@@ -162,6 +162,14 @@ export class SQLiteConnector implements Connector {
    * suffixed `_1`, `_2`, ... (see result-columns.ts). Older runtimes fall
    * back to the driver's own objects.
    */
+  /**
+   * Whether the connection is inside an explicit transaction, or `undefined` on a
+   * runtime without `DatabaseSync.isTransaction` (before Node 22.16/24).
+   */
+  private inTransaction(db: SqliteDatabase): boolean | undefined {
+    return (db as unknown as { isTransaction?: boolean }).isTransaction;
+  }
+
   private readRows(statement: StatementSync, parameters: any[]): Record<string, unknown>[] {
     const positional = statement as unknown as {
       columns?: () => { name: string }[];
@@ -521,6 +529,10 @@ export class SQLiteConnector implements Connector {
       this.db.exec("PRAGMA query_only = ON");
     }
 
+    // Read before the batch, so a failure rolls back only a transaction this call
+    // opened and never one the caller began in an earlier call.
+    const wasInTransaction = this.inTransaction(this.db);
+
     try {
       const statements = splitSQLStatements(sql, "sqlite");
       const isSingleStatement = statements.length === 1;
@@ -567,6 +579,18 @@ export class SQLiteConnector implements Connector {
       }
 
       return { resultSets };
+    } catch (error) {
+      // A batch that fails after its own BEGIN would leave the shared connection in
+      // that transaction: later calls would see its uncommitted writes and could not
+      // BEGIN again (bytebase/dbhub#554).
+      if (wasInTransaction === false && this.inTransaction(this.db)) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // ignore; preserve the original error
+        }
+      }
+      throw error;
     } finally {
       // Restore the connection to writable so non-read-only tools on the same
       // shared connection are unaffected. Best-effort: if this throws it must not
