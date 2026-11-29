@@ -217,6 +217,106 @@ describe("splitSQLStatements", () => {
     });
   });
 
+  describe("compound bodies (SQLite triggers, PostgreSQL BEGIN ATOMIC)", () => {
+    it.each<[string, ConnectorType, string, string[]]>([
+      [
+        "a trigger body with several statements",
+        "sqlite",
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES (1); INSERT INTO b VALUES (2); END; SELECT 1",
+        ["CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES (1); INSERT INTO b VALUES (2); END", "SELECT 1"],
+      ],
+      [
+        "a temporary trigger with IF NOT EXISTS, in lower case",
+        "sqlite",
+        "create temp trigger if not exists t_ad after delete on t begin delete from a; end; select 1",
+        ["create temp trigger if not exists t_ad after delete on t begin delete from a; end", "select 1"],
+      ],
+      [
+        "CASE ... END inside a trigger body is not the end of the body",
+        "sqlite",
+        "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN UPDATE a SET x = CASE WHEN new.y THEN CASE WHEN 1 THEN 2 END END; DELETE FROM b; END; SELECT 1",
+        [
+          "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN UPDATE a SET x = CASE WHEN new.y THEN CASE WHEN 1 THEN 2 END END; DELETE FROM b; END",
+          "SELECT 1",
+        ],
+      ],
+      [
+        "a CASE in the WHEN clause of a trigger",
+        "sqlite",
+        "CREATE TRIGGER t_ai AFTER INSERT ON t WHEN CASE WHEN new.a THEN 1 END BEGIN DELETE FROM a; END; SELECT 1",
+        ["CREATE TRIGGER t_ai AFTER INSERT ON t WHEN CASE WHEN new.a THEN 1 END BEGIN DELETE FROM a; END", "SELECT 1"],
+      ],
+      [
+        "END inside a string, a comment or a quoted name is not the end of the body",
+        "sqlite",
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES ('END;'); /* END; */ INSERT INTO a (\"end\") VALUES (new.[end]); END; SELECT 1",
+        [
+          "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES ('END;'); /* END; */ INSERT INTO a (\"end\") VALUES (new.[end]); END",
+          "SELECT 1",
+        ],
+      ],
+      [
+        "a column named end is not the end of the body",
+        "sqlite",
+        "CREATE TRIGGER t_au AFTER UPDATE OF end ON t BEGIN UPDATE a SET end = 1; INSERT INTO b (end) VALUES (new.end); END; SELECT 1",
+        ["CREATE TRIGGER t_au AFTER UPDATE OF end ON t BEGIN UPDATE a SET end = 1; INSERT INTO b (end) VALUES (new.end); END", "SELECT 1"],
+      ],
+      [
+        "a transaction BEGIN does not open a body",
+        "sqlite",
+        "BEGIN; INSERT INTO a VALUES (1); COMMIT; SELECT 1",
+        ["BEGIN", "INSERT INTO a VALUES (1)", "COMMIT", "SELECT 1"],
+      ],
+      [
+        "BEGIN in a statement that does not create a trigger",
+        "sqlite",
+        "SELECT 'a' AS begin; SELECT 1",
+        ["SELECT 'a' AS begin", "SELECT 1"],
+      ],
+      [
+        "an SQL-standard function body",
+        "postgres",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END; SELECT f()",
+        ["CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END", "SELECT f()"],
+      ],
+      [
+        "an SQL-standard procedure body with CASE and a comment between BEGIN and ATOMIC",
+        "postgres",
+        "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN /* a; */ ATOMIC INSERT INTO t VALUES (CASE WHEN true THEN 1 END); INSERT INTO t VALUES ('END;'); END; SELECT 1",
+        [
+          "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN /* a; */ ATOMIC INSERT INTO t VALUES (CASE WHEN true THEN 1 END); INSERT INTO t VALUES ('END;'); END",
+          "SELECT 1",
+        ],
+      ],
+      [
+        "a transaction BEGIN does not open a body",
+        "postgres",
+        "BEGIN; SELECT 1; COMMIT",
+        ["BEGIN", "SELECT 1", "COMMIT"],
+      ],
+      [
+        "BEGIN ATOMIC inside a dollar-quoted body is just text",
+        "postgres",
+        "CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql; SELECT 1",
+        ["CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql", "SELECT 1"],
+      ],
+      [
+        "a body with no END runs to the end of the input",
+        "sqlite",
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN DELETE FROM a; DELETE FROM b",
+        ["CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN DELETE FROM a; DELETE FROM b"],
+      ],
+      [
+        "other dialects keep splitting at every semicolon",
+        "mysql",
+        "CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a; END",
+        ["CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a", "END"],
+      ],
+    ])("%s (%s)", (_label, dialect, sql, expected) => {
+      expect(splitSQLStatements(sql, dialect)).toEqual(expected);
+    });
+  });
+
   describe("MySQL/MariaDB dialect-aware -- comments", () => {
     it.each<[string, ConnectorType, string, number]>([
       // `--1;DROP...` is not a comment in MySQL, so the ; still splits.
