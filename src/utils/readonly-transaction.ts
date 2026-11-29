@@ -192,7 +192,8 @@ function parseFlag(raw: unknown): 0 | 1 | undefined {
  * Run `execute` inside the read-only backstop.
  *
  * When `readonly` is false, or the server has no backstop (Doris), the callback
- * runs untouched, so callers can wrap unconditionally.
+ * runs without it, so callers can wrap unconditionally. A failure is still
+ * rolled back either way, so the connection returns to the pool clean.
  *
  * @param conn Pool connection; must be the same connection the callback queries on.
  * @param readonly Whether read-only enforcement is active for this execution.
@@ -207,7 +208,15 @@ export async function withReadOnlyTransaction<T>(
   execute: () => Promise<T>
 ): Promise<T> {
   if (!readonly || backstop.kind === "none") {
-    return execute();
+    try {
+      return await execute();
+    } catch (error) {
+      // A batch that fails after its own BEGIN leaves that transaction open on
+      // this pooled connection, and whichever caller draws it next would inherit
+      // its uncommitted writes and locks. A bare ROLLBACK is a no-op otherwise.
+      await rollbackQuietly(conn, TIDB_CLOSE, error);
+      throw error;
+    }
   }
 
   // A bare ROLLBACK until the flag has been raised: if the read of its value
@@ -233,20 +242,31 @@ export async function withReadOnlyTransaction<T>(
     await conn.query(commit);
     return result;
   } catch (error) {
-    // Best-effort rollback so the connection returns to the pool clean.
-    // Skipped for a client-side timeout: the connection is still busy with the
-    // abandoned statement, so the ROLLBACK would queue behind it (see
-    // isClientSideTimeout). The connector discards the connection instead.
-    // If the restore itself fails, the connection goes back to the pool with
-    // the flag still raised, which fails closed: a later writable tool is
-    // refused rather than a later read-only one let through.
-    if (!isClientSideTimeout(error)) {
-      try {
-        await conn.query(rollback);
-      } catch {
-        // ignore rollback failure; the original error is more useful
-      }
-    }
+    // If the restore fails, the connection goes back to the pool with the flag
+    // still raised, which fails closed: a later writable tool is refused rather
+    // than a later read-only one let through.
+    await rollbackQuietly(conn, rollback, error);
     throw error;
+  }
+}
+
+/**
+ * Best-effort rollback so the connection returns to the pool clean. Skipped for
+ * a client-side timeout: the connection is still busy with the abandoned
+ * statement, so the ROLLBACK would queue behind it (see isClientSideTimeout).
+ * The connector discards the connection instead.
+ */
+async function rollbackQuietly(
+  conn: ReadOnlyTransactionConnection,
+  rollback: string,
+  error: unknown
+): Promise<void> {
+  if (isClientSideTimeout(error)) {
+    return;
+  }
+  try {
+    await conn.query(rollback);
+  } catch {
+    // ignore rollback failure; the original error is more useful
   }
 }
