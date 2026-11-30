@@ -298,11 +298,20 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // SQLite doesn't have the concept of schemas like PostgreSQL or MySQL
-    // It has a concept of "attached databases" where each database has a name
-    // The default database is called 'main', and others can be attached with names
-    // We always return 'main' as the default schema name
-    return ["main"];
+    // SQLite has no schemas like PostgreSQL or MySQL, but each database on the
+    // connection has a name: 'main', 'temp' once it is used, and any database
+    // added with ATTACH DATABASE. PRAGMA database_list lists them, main first.
+    const rows = this.queryAll<{ name: string }>("PRAGMA database_list");
+    return rows.map((row) => row.name);
+  }
+
+  /**
+   * Prefix that qualifies `sqlite_master` or a PRAGMA with an attached database
+   * name (`"aux".`). Empty when no schema is given, so SQLite resolves the name
+   * as it always has.
+   */
+  private schemaPrefix(schema?: string): string {
+    return schema ? `${quoteIdentifier(schema, "sqlite")}.` : "";
   }
 
   async getTables(schema?: string): Promise<string[]> {
@@ -310,12 +319,9 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // In SQLite, schema parameter is ignored since SQLite doesn't have schemas like PostgreSQL
-    // SQLite has a single namespace for tables within a database file
-    // You could use 'schema.table' syntax if you have attached databases, but we're
-    // accessing the 'main' database by default
+    // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM sqlite_master
+      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
       WHERE type='table' AND name NOT LIKE 'sqlite_%'
       ORDER BY name
     `);
@@ -328,9 +334,9 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // In SQLite, schema parameter is ignored since SQLite doesn't have schemas like PostgreSQL
+    // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM sqlite_master
+      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
       WHERE type='view' AND name NOT LIKE 'sqlite_%'
       ORDER BY name
     `);
@@ -343,14 +349,16 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // In SQLite, schema parameter is ignored (no schema concept)
+    // The schema is the name of a database on the connection (main or attached)
+    const schemaPrefix = this.schemaPrefix(schema);
+
     // Get all indexes for the specified table
     const indexInfoRows = this.queryAll<{ index_name: string; is_unique: number }>(
       `
       SELECT
         name as index_name,
         0 as is_unique
-      FROM sqlite_master
+      FROM ${schemaPrefix}sqlite_master
       WHERE type = 'index'
       AND tbl_name = ?
     `,
@@ -361,7 +369,7 @@ export class SQLiteConnector implements Connector {
     // Note: PRAGMA commands require proper identifier quoting for special characters
     const quotedTableName = quoteIdentifier(tableName, "sqlite");
     const indexListRows = this.queryAll<{ name: string; unique: number }>(
-      `PRAGMA index_list(${quotedTableName})`
+      `PRAGMA ${schemaPrefix}index_list(${quotedTableName})`
     );
 
     // Create a map of index names to unique status
@@ -371,7 +379,7 @@ export class SQLiteConnector implements Connector {
     }
 
     // Get the primary key info
-    const tableInfo = this.queryAll<SQLiteTableInfo>(`PRAGMA table_info(${quotedTableName})`);
+    const tableInfo = this.queryAll<SQLiteTableInfo>(`PRAGMA ${schemaPrefix}table_info(${quotedTableName})`);
 
     // Find primary key columns
     const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
@@ -383,7 +391,7 @@ export class SQLiteConnector implements Connector {
       // Get the columns for this index
       const quotedIndexName = quoteIdentifier(indexInfo.index_name, "sqlite");
       const indexDetailRows = this.queryAll<{ name: string }>(
-        `PRAGMA index_info(${quotedIndexName})`
+        `PRAGMA ${schemaPrefix}index_info(${quotedIndexName})`
       );
       const columnNames = indexDetailRows.map((row) => row.name);
 
@@ -413,15 +421,13 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // In SQLite, schema parameter is ignored for the following reasons:
-    // 1. SQLite doesn't have schemas in the same way as PostgreSQL or MySQL
-    // 2. Each SQLite database file is its own separate namespace
-    // 3. The PRAGMA commands operate on the current database connection
+    // The schema is the name of a database on the connection (main or attached)
+    const schemaPrefix = this.schemaPrefix(schema);
     const quotedTableName = quoteIdentifier(tableName, "sqlite");
     // table_info omits generated columns. Keep them, but exclude virtual-table
     // implementation columns (hidden=1) exposed by table_xinfo.
     const rows = this.queryAll<SQLiteTableInfo & { hidden: number }>(
-      `PRAGMA table_xinfo(${quotedTableName})`
+      `PRAGMA ${schemaPrefix}table_xinfo(${quotedTableName})`
     ).filter((row) => row.hidden !== 1);
 
     // Convert SQLite schema format to our standard TableColumn format
