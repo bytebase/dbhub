@@ -515,6 +515,24 @@ export class SQLiteConnector implements Connector {
            (/^(?:insert|update|delete|replace)\b/.test(stripped) && /\breturning\b/.test(stripped));
   }
 
+  /**
+   * Whether the batch still holds a transaction it opened once `statement` has
+   * run: BEGIN opens one, and COMMIT, END or a ROLLBACK that is not ROLLBACK TO
+   * a savepoint closes it. SQLite rejects a nested BEGIN, so a BEGIN that ran in
+   * this batch was opened by it. Classified on the comment/string-stripped text,
+   * like returnsRows.
+   */
+  private ownTransactionAfter(statement: string, open: boolean): boolean {
+    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+    if (/^begin\b/.test(stripped)) {
+      return true;
+    }
+    if (/^(?:commit|end)\b/.test(stripped) || /^rollback\b(?!\s+(?:transaction\s+)?to\b)/.test(stripped)) {
+      return false;
+    }
+    return open;
+  }
+
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
     if (!this.db) {
       throw new Error("Not connected to SQLite database");
@@ -530,8 +548,10 @@ export class SQLiteConnector implements Connector {
     }
 
     // Read before the batch, so a failure rolls back only a transaction this call
-    // opened and never one the caller began in an earlier call.
+    // opened and never one the caller began in an earlier call. A runtime without
+    // `isTransaction` (Node 22.5 - 22.15) tracks the batch's own BEGIN instead.
     const wasInTransaction = this.inTransaction(this.db);
+    let batchOpenedTransaction = false;
 
     try {
       const statements = splitSQLStatements(sql, "sqlite");
@@ -576,6 +596,7 @@ export class SQLiteConnector implements Connector {
           const result = prepared.run(...statementParameters);
           resultSets.push({ sql: statement, rows: [], rowCount: Number(result.changes) });
         }
+        batchOpenedTransaction = this.ownTransactionAfter(statement, batchOpenedTransaction);
       }
 
       return { resultSets };
@@ -583,7 +604,11 @@ export class SQLiteConnector implements Connector {
       // A batch that fails after its own BEGIN would leave the shared connection in
       // that transaction: later calls would see its uncommitted writes and could not
       // BEGIN again (bytebase/dbhub#554).
-      if (wasInTransaction === false && this.inTransaction(this.db)) {
+      const leftOwnTransactionOpen =
+        wasInTransaction === undefined
+          ? batchOpenedTransaction
+          : wasInTransaction === false && this.inTransaction(this.db);
+      if (leftOwnTransactionOpen) {
         try {
           this.db.exec("ROLLBACK");
         } catch {
