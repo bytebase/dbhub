@@ -1,10 +1,13 @@
 import { describe, it, expect } from "vitest";
+import { CLIENT_QUERY_TIMEOUT_CODE } from "../query-timeout.js";
 import {
   detectReadOnlyBackstop,
   noBackstopWarning,
   readOnlyFlagQuery,
   readOnlyClose,
   READ_ONLY_OPEN,
+  withReadOnlyTransaction,
+  type ReadOnlyBackstop,
 } from "../readonly-transaction.js";
 
 describe("detectReadOnlyBackstop", () => {
@@ -68,5 +71,70 @@ describe("read-only guard statements", () => {
     expect(readOnlyClose("transaction_read_only", "COMMIT", 0)).toBe(
       "COMMIT; SET SESSION transaction_read_only = 0"
     );
+  });
+});
+
+describe("withReadOnlyTransaction without the backstop", () => {
+  const recordingConnection = (rejectWith?: Error) => {
+    const sent: string[] = [];
+    const conn = {
+      query: async (sql: string) => {
+        sent.push(sql);
+        if (rejectWith) throw rejectWith;
+      },
+    };
+    return { sent, conn };
+  };
+
+  const session: ReadOnlyBackstop = { kind: "session", variable: "transaction_read_only" };
+
+  describe.each([
+    ["a writable execution", false, session],
+    ["a read-only execution on a server with no backstop", true, { kind: "none" } as const],
+  ])("for %s", (_label, readonly, backstop) => {
+    it("rolls back whatever a failed batch left open, then rethrows", async () => {
+      const { sent, conn } = recordingConnection();
+      const failure = new Error("Table 'app.no_such_table' doesn't exist");
+
+      await expect(
+        withReadOnlyTransaction(conn, readonly, backstop, async () => {
+          throw failure;
+        })
+      ).rejects.toBe(failure);
+
+      expect(sent).toEqual(["ROLLBACK"]);
+    });
+
+    it("sends nothing of its own when the batch succeeds", async () => {
+      const { sent, conn } = recordingConnection();
+
+      await expect(withReadOnlyTransaction(conn, readonly, backstop, async () => "rows")).resolves.toBe("rows");
+
+      expect(sent).toEqual([]);
+    });
+
+    it("skips the rollback after a client-side timeout, whose connection is discarded", async () => {
+      const { sent, conn } = recordingConnection();
+      const timeout = Object.assign(new Error("Query timed out"), { code: CLIENT_QUERY_TIMEOUT_CODE });
+
+      await expect(
+        withReadOnlyTransaction(conn, readonly, backstop, async () => {
+          throw timeout;
+        })
+      ).rejects.toBe(timeout);
+
+      expect(sent).toEqual([]);
+    });
+
+    it("keeps the original error when the rollback itself fails", async () => {
+      const { conn } = recordingConnection(new Error("Lost connection"));
+      const failure = new Error("Duplicate entry '1' for key 'PRIMARY'");
+
+      await expect(
+        withReadOnlyTransaction(conn, readonly, backstop, async () => {
+          throw failure;
+        })
+      ).rejects.toBe(failure);
+    });
   });
 });
