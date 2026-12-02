@@ -424,13 +424,22 @@ export class SQLiteConnector implements Connector {
       `PRAGMA table_xinfo(${quotedTableName})`
     ).filter((row) => row.hidden !== 1);
 
+    // A PRIMARY KEY column of a rowid table accepts NULL unless it is declared
+    // NOT NULL (https://www.sqlite.org/lang_createtable.html#the_primary_key).
+    // The exception is a single-column INTEGER PRIMARY KEY, an alias for the
+    // rowid: a NULL inserted there is replaced by a new rowid. WITHOUT ROWID and
+    // STRICT tables already report notnull=1 for their key columns.
+    const pkColumnCount = rows.filter((row) => row.pk > 0).length;
+
     // Convert SQLite schema format to our standard TableColumn format
     // SQLite does not support column comments, so description is always null
     const columns = rows.map((row) => ({
       column_name: row.name,
       data_type: row.type,
-      // In SQLite, primary key columns are automatically NOT NULL even if notnull=0
-      is_nullable: (row.notnull === 1 || row.pk > 0) ? "NO" : "YES",
+      is_nullable:
+        row.notnull === 1 || (row.pk > 0 && pkColumnCount === 1 && row.type.toUpperCase() === "INTEGER")
+          ? "NO"
+          : "YES",
       column_default: row.dflt_value,
       description: null,
     }));
