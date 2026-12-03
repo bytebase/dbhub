@@ -198,6 +198,30 @@ describe("SQLRowLimiter", () => {
         "SELECT * FROM (SELECT * FROM users LIMIT -1, 1 + 100\n) AS subq LIMIT 100",
         "SELECT * FROM (SELECT * FROM users LIMIT -1, 1 + 100\n) AS subq LIMIT 101",
       ],
+      [
+        "wraps a negative count that is part of a comparison",
+        "SELECT * FROM users LIMIT -1 = -1",
+        "SELECT * FROM (SELECT * FROM users LIMIT -1 = -1\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT -1 = -1\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a count followed by a keyword operator",
+        "SELECT * FROM users LIMIT 500 IS 500",
+        "SELECT * FROM (SELECT * FROM users LIMIT 500 IS 500\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT 500 IS 500\n) AS subq LIMIT 101",
+      ],
+      [
+        "keeps LIMIT -0 at zero rows",
+        "SELECT * FROM users LIMIT -0",
+        "SELECT * FROM users LIMIT 0",
+        null,
+      ],
+      [
+        "keeps LIMIT - 0 OFFSET n at zero rows",
+        "SELECT * FROM users LIMIT - 0 OFFSET 5",
+        "SELECT * FROM users LIMIT 0 OFFSET 5",
+        null,
+      ],
     ])("SQLite: %s", (_name, sql, capped, probed) => {
       expect(SQLRowLimiter.applyMaxRows(sql, 100, "sqlite")).toBe(capped);
       expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "sqlite")).toEqual(probeResult(sql, probed));

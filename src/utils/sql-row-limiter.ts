@@ -179,14 +179,16 @@ export class SQLRowLimiter {
    * the count is not 1), or, after a comma, anything else (`LIMIT 5, :n`).
    * A negative count is no upper bound in SQLite (`LIMIT -1 OFFSET n` is how it
    * skips rows without capping them), so there its value is Infinity and it is
-   * tightened in place like any other literal. Other databases reject a
-   * negative count, so elsewhere it is null and the statement is wrapped.
+   * tightened in place like any other literal (`-0` is still zero rows).
+   * Other databases reject a negative count, so elsewhere it is null and the
+   * statement is wrapped.
    * `index`/`length` span a literal count only, so it can be tightened in place
    * while an offset before it stays exactly as written.
    */
   private static findTopLevelLimit(sql: string, dialect?: ConnectorType): TopLevelClause | null {
-    // A number is the count only when no operator follows it.
-    const whole = String.raw`(?![\w.]|\s*[-+*/%|&^(])`;
+    // A number is the count only when the clause can end right after it.
+    // Anything else (`1 + 100`, `-1 = -1`, `5 IS 5`) is an expression.
+    const whole = String.raw`(?=\s*(?:$|[;),]|(?:offset|for|into|lock|rows)\b))`;
     const match = this.findTopLevelMatch(
       sql,
       new RegExp(
@@ -207,11 +209,12 @@ export class SQLRowLimiter {
     if (count === undefined || (negative && dialect !== "sqlite")) {
       return { index: end, length: 0, value: null };
     }
+    const number = parseInt(count.replace(/\s+/g, ""), 10);
     // A literal count is always the last thing the pattern matched.
     return {
       index: end - count.length,
       length: count.length,
-      value: negative ? Number.POSITIVE_INFINITY : parseInt(count, 10),
+      value: number < 0 ? Number.POSITIVE_INFINITY : Math.abs(number),
     };
   }
 
