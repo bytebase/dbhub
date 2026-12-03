@@ -309,6 +309,27 @@ describe('SQLite Connector Integration Tests', () => {
       await sqliteTest.connector.executeSQL('DROP TABLE order_check', {});
     });
 
+    it('should create a trigger whose body holds several statements', async () => {
+      // The trigger text is what `sqlite-utils enable-fts --create-triggers` writes:
+      // its BEGIN ... END body has its own semicolons and must reach SQLite whole.
+      const result = await sqliteTest.connector.executeSQL(`
+        CREATE TABLE trigger_docs (id INTEGER PRIMARY KEY, body TEXT);
+        CREATE TABLE trigger_log (note TEXT);
+        CREATE TRIGGER trigger_docs_ai AFTER INSERT ON trigger_docs BEGIN
+          INSERT INTO trigger_log (note) VALUES ('inserted; END;');
+          INSERT INTO trigger_log (note) SELECT CASE WHEN new.body IS NULL THEN 'empty' ELSE new.body END;
+        END;
+        INSERT INTO trigger_docs (body) VALUES ('hello');
+        SELECT note FROM trigger_log ORDER BY rowid;
+      `, {});
+
+      expect(result.resultSets).toHaveLength(5);
+      expect(result.resultSets[2].sql).toMatch(/^CREATE TRIGGER trigger_docs_ai[\s\S]*END$/);
+      expect(result.resultSets[4].rows.map((row) => row.note)).toEqual(['inserted; END;', 'hello']);
+
+      await sqliteTest.connector.executeSQL('DROP TABLE trigger_docs; DROP TABLE trigger_log', {});
+    });
+
     it('should return rows and apply maxRows to a query introduced by a comment', async () => {
       // SQLite picks all() vs run() by leading keyword; a leading comment
       // used to send a SELECT down the run() path and discard its rows.
