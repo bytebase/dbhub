@@ -345,6 +345,22 @@ describe('SQLite Connector Integration Tests', () => {
       expect(result.resultSets[0].truncated).toBe(true);
     });
 
+    it('should not read a LIMIT expression that starts with a negative number as no limit', async () => {
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name LIMIT -1 = -1',
+        { maxRows: 2 }
+      );
+
+      expect(result.resultSets[0].rows).toHaveLength(1);
+    });
+
+    it('should keep LIMIT -0 at zero rows with maxRows', async () => {
+      for (const sql of ['SELECT name FROM users LIMIT -0', 'SELECT name FROM users LIMIT - 0 OFFSET 1']) {
+        const result = await sqliteTest.connector.executeSQL(sql, { maxRows: 2 });
+        expect(result.resultSets[0].rows).toHaveLength(0);
+      }
+    });
+
     it('should keep repeated column names under LIMIT -1 with maxRows', async () => {
       const sql = 'SELECT 1 AS n, 2 AS n LIMIT -1';
       const plain = await sqliteTest.connector.executeSQL(sql, {});
