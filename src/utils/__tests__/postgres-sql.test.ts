@@ -20,8 +20,15 @@ describe("PostgreSQL AST classification", () => {
     // Attribute notation: PostgreSQL calls a one-argument function written as a field.
     ["SELECT ('PG_VERSION'::text).pg_read_file", "admin"],
     ["SELECT (t.path).pg_ls_dir FROM t", "admin"],
+    ["SELECT t.pg_read_file FROM t", "admin"],
+    ["SELECT t.pg_ls_dir FROM (SELECT '.'::text) t", "admin"],
     ["SELECT (t.c).name FROM t", "read"],
     ["SELECT set_config, 'DELETE', $$; DROP TABLE t$$ FROM t", "read"],
+    // Row-locking clauses acquire row locks and are not pure reads.
+    ["SELECT id FROM orders FOR UPDATE", "dml"],
+    ["SELECT id FROM orders FOR NO KEY UPDATE", "dml"],
+    ["SELECT id FROM orders FOR SHARE", "dml"],
+    ["TABLE orders FOR UPDATE", "dml"],
     ["EXPLAIN DELETE FROM t", "read"],
     ["EXPLAIN ANALYZE SELECT 1", "read"],
     ["EXPLAIN (VERBOSE, FORMAT JSON) DELETE FROM t", "read"],
