@@ -194,9 +194,20 @@ describe("isReadOnlySQL", () => {
       ["writing the database header", "PRAGMA user_version(1337)"],
       ["changing durable state", "PRAGMA journal_mode(wal)"],
       ["disabling the read-only backstop", "PRAGMA query_only(0)"],
-    ])("should reject the parenthesized setter form (equivalent to '= value') %s", (_label, sql) => {
-      // SQLite accepts `PRAGMA name(value)` as an alias for `PRAGMA name = value`.
+      ["bracket-quoted setter", "PRAGMA [query_only](0)"],
+      ["double-quoted setter", 'PRAGMA "query_only"(0)'],
+      ["backtick-quoted setter", "PRAGMA `query_only`(0)"],
+      ["schema-qualified bracket setter", "PRAGMA main.[user_version](1337)"],
+      ["no-arg WAL checkpoint mutator", "PRAGMA wal_checkpoint"],
+      ["no-arg optimize mutator", "PRAGMA optimize"],
+      ["no-arg incremental_vacuum mutator", "PRAGMA incremental_vacuum"],
+    ])("should reject mutating or quoted pragma %s", (_label, sql) => {
+      // SQLite accepts `PRAGMA name(value)` (including quoted/bracketed names) as an alias for `= value`.
       expect(isReadOnlySQL(sql, "sqlite")).toBe(false);
+    });
+
+    it("should reject SQLite load_extension() escape hatch", () => {
+      expect(isReadOnlySQL("SELECT load_extension('evil.so')", "sqlite")).toBe(false);
     });
 
     it("should still allow introspection pragmas that take a name argument", () => {

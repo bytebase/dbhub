@@ -158,6 +158,7 @@ export const sqlServerPassThroughPattern = new RegExp(
 export const escapeHatchFunctionKeywords: Partial<Record<ConnectorType, readonly string[]>> = {
   mysql: ["load_file", "get_lock", "release_lock", "release_all_locks"],
   mariadb: ["load_file", "get_lock", "release_lock", "release_all_locks"],
+  sqlite: ["load_extension"],
   sqlserver: sqlServerPassThroughKeywords,
   // Oracle packages a SELECT can call to reach outside the database, matched
   // as `package.member(` (see escapeHatchCallSuffix).
@@ -279,13 +280,25 @@ const selectIntoPattern = /\bselect\b[\s\S]+\binto\b/i;
  */
 const sqliteReadOnlyArgPragmas = new Set([
   "table_info",
+  "table_xinfo",
   "index_info",
   "index_list",
   "foreign_key_list",
 ]);
 
+/** SQLite no-argument pragmas that mutate database, WAL, or statistics state. */
+const sqliteMutatingBarePragmas = new Set([
+  "wal_checkpoint",
+  "optimize",
+  "incremental_vacuum",
+  "shrink_memory",
+]);
+
 /** Matches `PRAGMA [schema.]name(` to extract the pragma name of the parenthesized form. */
 const sqlitePragmaParenPattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)\s*\(/;
+
+/** Matches a bare query-form `PRAGMA [schema.]name` with no assignment or arguments. */
+const sqlitePragmaBarePattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)$/;
 
 /**
  * The EXPLAIN keyword that makes it execute the statement, at the start of the
@@ -427,9 +440,16 @@ function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType | string
     if (cleanedSQL.includes("=")) {
       return false;
     }
-    const parenMatch = cleanedSQL.match(sqlitePragmaParenPattern);
-    if (parenMatch && !sqliteReadOnlyArgPragmas.has(parenMatch[1])) {
-      return false;
+    if (cleanedSQL.includes("(")) {
+      const parenMatch = cleanedSQL.match(sqlitePragmaParenPattern);
+      if (!parenMatch || !sqliteReadOnlyArgPragmas.has(parenMatch[1])) {
+        return false;
+      }
+    } else {
+      const bareMatch = cleanedSQL.match(sqlitePragmaBarePattern);
+      if (!bareMatch || sqliteMutatingBarePragmas.has(bareMatch[1])) {
+        return false;
+      }
     }
   }
 
