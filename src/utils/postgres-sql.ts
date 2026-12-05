@@ -35,10 +35,31 @@ export function assertPostgresParserLoaded(): void {
 
 const severity: Record<StatementClass, number> = { read: 0, dml: 1, ddl: 2, admin: 3, unknown: 4 };
 const restrictedFunctions = new Set([
+  // Server filesystem / directory listing (privilege-gated, not transaction mode).
   "pg_read_file",
   "pg_read_binary_file",
   "pg_ls_dir",
+  "pg_ls_logdir",
+  "pg_ls_waldir",
+  "pg_ls_tmpdir",
+  "pg_ls_archive_statusdir",
+  "pg_ls_logicalmapdir",
+  "pg_ls_logicalsnapdir",
+  "pg_ls_replslotdir",
+  "pg_stat_file",
+  // Large-object file I/O (lo_export writes even inside TRANSACTION READ ONLY).
+  "lo_import",
+  "lo_export",
+  // Session / server control callable from a plain SELECT.
   "set_config",
+  "pg_notify",
+  "pg_terminate_backend",
+  "pg_cancel_backend",
+  "pg_reload_conf",
+  // Execute SQL passed as text — bypasses the name denylist for nested calls.
+  "query_to_xml",
+  "query_to_xmlschema",
+  "query_to_xml_and_xmlschema",
 ]);
 const ddlNodes = new Set([
   "CreateStmt",
