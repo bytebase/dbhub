@@ -168,6 +168,33 @@ describe('SQLite Connector Integration Tests', () => {
       }
     });
 
+    it('should report a primary key column as nullable unless SQLite rejects NULL in it', async () => {
+      await sqliteTest.connector.executeSQL(`
+        CREATE TABLE pk_text (code TEXT PRIMARY KEY);
+        CREATE TABLE pk_pair (a INTEGER, b TEXT, PRIMARY KEY (a, b));
+        CREATE TABLE pk_rowid (id integer, PRIMARY KEY (id));
+        CREATE TABLE pk_without_rowid (code TEXT PRIMARY KEY) WITHOUT ROWID;
+        INSERT INTO pk_text VALUES (NULL);
+        INSERT INTO pk_pair VALUES (NULL, NULL);
+      `, {});
+
+      try {
+        const nullability = async (table: string) =>
+          (await sqliteTest.connector.getTableSchema(table, 'main')).map(
+            (column) => `${column.column_name}:${column.is_nullable}`
+          );
+        expect(await nullability('pk_text')).toEqual(['code:YES']);
+        expect(await nullability('pk_pair')).toEqual(['a:YES', 'b:YES']);
+        expect(await nullability('pk_rowid')).toEqual(['id:NO']);
+        expect(await nullability('pk_without_rowid')).toEqual(['code:NO']);
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          'DROP TABLE pk_text; DROP TABLE pk_pair; DROP TABLE pk_rowid; DROP TABLE pk_without_rowid',
+          {}
+        );
+      }
+    });
+
     it('should exclude hidden virtual-table columns from table schemas', async () => {
       await sqliteTest.connector.executeSQL(
         'CREATE VIRTUAL TABLE schema_fts USING fts5(title, content)', {}
