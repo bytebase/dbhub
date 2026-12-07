@@ -6,6 +6,8 @@ describe('validateAuthToken', () => {
     ['any request when no tokens are configured', undefined, []],
     ['any header when no tokens are configured', 'Bearer whatever', []],
     ['a matching bearer token', 'Bearer secret123', ['secret123']],
+    ['a lowercase bearer scheme (the scheme is case-insensitive)', 'bearer secret123', ['secret123']],
+    ['an uppercase BEARER scheme', 'BEARER secret123', ['secret123']],
     ['a token that matches any entry in a multi-token list', 'Bearer second-token', ['first-token', 'second-token', 'third-token']],
   ])('allows %s', (_label, header, tokens) => {
     expect(validateAuthToken(header, tokens)).toEqual({ ok: true });

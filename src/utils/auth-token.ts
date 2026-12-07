@@ -43,7 +43,11 @@ export function validateAuthToken(
 ): AuthTokenValidation {
   if (tokens.length === 0) return { ok: true };
 
-  if (!authorizationHeader || !authorizationHeader.startsWith(BEARER_PREFIX)) {
+  // The auth scheme is case-insensitive (RFC 9110 section 11.1); the token is not.
+  if (
+    !authorizationHeader ||
+    authorizationHeader.slice(0, BEARER_PREFIX.length).toLowerCase() !== BEARER_PREFIX.toLowerCase()
+  ) {
     return {
       ok: false,
       status: 401,
