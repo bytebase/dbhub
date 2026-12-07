@@ -548,8 +548,10 @@ export class SQLiteConnector implements Connector {
     }
 
     // Read before the batch, so a failure rolls back only a transaction this call
-    // opened and never one the caller began in an earlier call. A runtime without
-    // `isTransaction` (Node 22.5 - 22.15) tracks the batch's own BEGIN instead.
+    // opened and never one the caller began in an earlier call. The batch's own
+    // BEGIN is tracked as well: it catches a batch that ends the caller's
+    // transaction and opens another, and on a runtime without `isTransaction`
+    // (Node 22.5 - 22.15) it is the only signal.
     const wasInTransaction = this.inTransaction(this.db);
     let batchOpenedTransaction = false;
 
@@ -607,7 +609,7 @@ export class SQLiteConnector implements Connector {
       const leftOwnTransactionOpen =
         wasInTransaction === undefined
           ? batchOpenedTransaction
-          : wasInTransaction === false && this.inTransaction(this.db);
+          : this.inTransaction(this.db) === true && (!wasInTransaction || batchOpenedTransaction);
       if (leftOwnTransactionOpen) {
         try {
           this.db.exec("ROLLBACK");

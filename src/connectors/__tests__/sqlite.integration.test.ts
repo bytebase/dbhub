@@ -355,6 +355,23 @@ describe('SQLite Connector Integration Tests', () => {
         await sqliteTest.connector.executeSQL('ROLLBACK', {});
       });
 
+      it('should roll back a transaction the batch opened after committing an earlier one', async () => {
+        await sqliteTest.connector.executeSQL('BEGIN; INSERT INTO tx_check VALUES (2);', {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            'COMMIT; BEGIN; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;',
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        // The caller's write was committed by the batch; the batch's own was not.
+        expect(await countRows()).toBe(2);
+        // The next caller gets a connection with no transaction left open.
+        await sqliteTest.connector.executeSQL('BEGIN', {});
+        await sqliteTest.connector.executeSQL('ROLLBACK', {});
+      });
+
       it('should leave open a transaction an earlier call began', async () => {
         await sqliteTest.connector.executeSQL('BEGIN', {});
 
