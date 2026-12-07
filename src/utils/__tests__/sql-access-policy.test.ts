@@ -67,6 +67,22 @@ describe("classifyStatement", () => {
     expect(sqlVerdict(readonly, "SELECT set_config('statement_timeout', '0', false)", "postgres")).toBe("deny");
     expect(sqlVerdict(readonly, "SELECT current_setting('statement_timeout')", "postgres")).toBe("allow");
   });
+
+  it("classifies additional PostgreSQL SELECT escape hatches as admin (issue #558)", () => {
+    expect(classifyStatement("SELECT pg_stat_file('/etc/passwd')", "postgres")).toBe("admin");
+    expect(classifyStatement("SELECT lo_export(1, '/tmp/x')", "postgres")).toBe("admin");
+    expect(classifyStatement("SELECT pg_notify('c', 'p')", "postgres")).toBe("admin");
+    expect(classifyStatement("SELECT pg_terminate_backend(123)", "postgres")).toBe("admin");
+    expect(
+      classifyStatement(
+        "SELECT query_to_xml('SELECT pg_read_file(''/etc/passwd'')', true, false, '')",
+        "postgres"
+      )
+    ).toBe("admin");
+    const readonly = policyFromReadonly(true);
+    expect(sqlVerdict(readonly, "SELECT pg_ls_logdir()", "postgres")).toBe("deny");
+    expect(sqlVerdict(readonly, "SELECT 1", "postgres")).toBe("allow");
+  });
 });
 
 describe("classifySQL (multi-statement)", () => {
