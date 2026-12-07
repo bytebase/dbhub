@@ -234,7 +234,9 @@ This page covers command-line flags and environment variables. For TOML configur
         supported for Oracle. If the server requires Native Network Encryption
         (`NJS-533` / `ORA-12660`), install Oracle Instant Client and set
         `DBHUB_ORACLE_THICK=true` to use Thick mode; the Docker image does not
-        include Instant Client.
+        include Instant Client. In Thick mode, `sslmode=require`/`verify-full`
+        and the wallet options are rejected, since node-oracledb only enforces
+        them in Thin mode.
       </Note>
     </Tab>
 

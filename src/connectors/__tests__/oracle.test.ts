@@ -218,4 +218,21 @@ describe('OracleConnector thick mode', () => {
     // Thick mode is process-wide and must be enabled before the first pool exists.
     expect(calls).toEqual(expected);
   });
+
+  it.each([
+    'oracle://app:secret@db:2484/FREEPDB1?sslmode=require',
+    'oracle://app:secret@db:2484/FREEPDB1?sslmode=verify-full',
+    'oracle://app:secret@db:2484/FREEPDB1?sslmode=require&ssl_server_cert_dn=CN%3Ddb',
+  ])('rejects TLS options it cannot enforce in Thick mode: %s', async (dsn) => {
+    vi.stubEnv('DBHUB_ORACLE_THICK', 'true');
+    const initOracleClient = vi.spyOn(oracledb, 'initOracleClient').mockImplementation(() => {});
+    const createPool = vi.spyOn(oracledb, 'createPool');
+
+    await expect(new OracleConnector().connect(dsn)).rejects.toThrow(
+      /not supported with DBHUB_ORACLE_THICK=true/
+    );
+    // Fails before switching the process to Thick mode or opening a pool.
+    expect(initOracleClient).not.toHaveBeenCalled();
+    expect(createPool).not.toHaveBeenCalled();
+  });
 });

@@ -235,6 +235,18 @@ export class OracleConnector implements Connector {
       // needs Oracle Instant Client. The mode is process-wide and must be set before
       // the first pool; node-oracledb ignores repeat calls with the same arguments.
       if (process.env.DBHUB_ORACLE_THICK === "true") {
+        // node-oracledb honors sslServerDNMatch, sslServerCertDN and the wallet
+        // attributes only in Thin mode; Thick mode would silently skip the
+        // certificate checks this source asked for. The parser sets
+        // sslServerDNMatch for every TLS source (wallet options require TLS).
+        if (parsed.pool.sslServerDNMatch !== undefined) {
+          throw new Error(
+            "sslmode=require/verify-full, wallet_location, wallet_password and ssl_server_cert_dn " +
+              "are not supported with DBHUB_ORACLE_THICK=true: node-oracledb applies them only in " +
+              "Thin mode, so the server certificate would not be verified as configured. Use " +
+              "sslmode=disable for this source or unset DBHUB_ORACLE_THICK."
+          );
+        }
         oracledb.initOracleClient();
       }
       this.pool = await oracledb.createPool(parsed.pool);
