@@ -16,11 +16,11 @@ import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
 import {
   withReadOnlyTransaction,
+  mustDiscardConnection,
   MARIADB_READ_ONLY_BACKSTOP,
 } from "../../utils/readonly-transaction.js";
 import {
   clientQueryTimeoutMs,
-  isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
@@ -269,9 +269,11 @@ export class MariaDBConnector extends MySQLFamilyConnector {
           })
       );
     } catch (error) {
-      if (isClientSideTimeout(error)) {
-        // The statement is still running on the server and this connection is
-        // still waiting for its response, so it must not go back to the pool.
+      if (mustDiscardConnection(error)) {
+        // After a client-side timeout the statement is still running on the
+        // server and this connection is still waiting for its response; after
+        // a failed rollback the connection may still hold the batch's
+        // transaction. Either way it must not go back to the pool.
         // The driver's destroy() closes the socket and, because a command is
         // in flight, also issues `KILL <thread id>` over a fresh connection of
         // its own, which ends the statement on the server. That covers both

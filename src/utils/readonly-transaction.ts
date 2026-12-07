@@ -47,7 +47,7 @@
  * there.
  */
 
-import { isClientSideTimeout } from "./query-timeout.js";
+import { isClientSideTimeout, withClientQueryDeadline } from "./query-timeout.js";
 import { isDorisVersionComment, isTiDBVersion } from "./server-flavor.js";
 
 /** Minimal shape shared by the mysql2 and mariadb pool connections. */
@@ -242,19 +242,46 @@ export async function withReadOnlyTransaction<T>(
     await conn.query(commit);
     return result;
   } catch (error) {
-    // If the restore fails, the connection goes back to the pool with the flag
-    // still raised, which fails closed: a later writable tool is refused rather
-    // than a later read-only one let through.
+    // If the restore fails, the connection is marked for discard rather than
+    // going back to the pool with the flag still raised or a transaction open.
     await rollbackQuietly(conn, rollback, error);
     throw error;
   }
 }
 
 /**
+ * How long the cleanup ROLLBACK may take before the connection is given up on.
+ * A ROLLBACK that has not answered by then leaves the connection busy with it,
+ * so the connection is discarded rather than handed to the next caller.
+ */
+export const ROLLBACK_TIMEOUT_MS = 5_000;
+
+/**
+ * Batch errors whose connection did not come back clean: the cleanup ROLLBACK
+ * failed or did not answer in time, so a transaction or the raised read-only
+ * flag may still be in place. Kept beside the error rather than in place of it,
+ * so the caller still sees the batch's own failure.
+ */
+const unclean = new WeakSet<object>();
+
+/**
+ * True when the connection a batch failed on must be destroyed, not returned
+ * to the pool: after a client-side timeout (see isClientSideTimeout), or when
+ * withReadOnlyTransaction could not roll the failure back.
+ */
+export function mustDiscardConnection(error: unknown): boolean {
+  return (
+    isClientSideTimeout(error) ||
+    (typeof error === "object" && error !== null && unclean.has(error))
+  );
+}
+
+/**
  * Best-effort rollback so the connection returns to the pool clean. Skipped for
  * a client-side timeout: the connection is still busy with the abandoned
  * statement, so the ROLLBACK would queue behind it (see isClientSideTimeout).
- * The connector discards the connection instead.
+ * The connector discards the connection instead, and does the same when the
+ * ROLLBACK fails or outlasts ROLLBACK_TIMEOUT_MS (see mustDiscardConnection).
  */
 async function rollbackQuietly(
   conn: ReadOnlyTransactionConnection,
@@ -265,8 +292,13 @@ async function rollbackQuietly(
     return;
   }
   try {
-    await conn.query(rollback);
+    await withClientQueryDeadline(conn.query(rollback), ROLLBACK_TIMEOUT_MS);
   } catch {
-    // ignore rollback failure; the original error is more useful
+    // The original error is more useful; only remember that the connection
+    // may not be clean. A thrown non-object cannot be marked, but the drivers
+    // only throw Error objects.
+    if (typeof error === "object" && error !== null) {
+      unclean.add(error);
+    }
   }
 }
