@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 
-import { main } from "./server.js";
+import { cliInfoOutput } from "./config/cli-info.js";
+import { main, SERVER_VERSION } from "./server.js";
 import { loadConnectors } from "./utils/module-loader.js";
+
+const info = cliInfoOutput(process.argv.slice(2), SERVER_VERSION);
+if (info !== null) {
+  process.stdout.write(info);
+  process.exit(0);
+}
 
 // Each load function uses a string literal so the bundler can resolve it.
 const connectorModules = [

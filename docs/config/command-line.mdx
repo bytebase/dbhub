@@ -415,6 +415,15 @@ This page covers command-line flags and environment variables. For TOML configur
   </Warning>
 </ParamField>
 
+### `--help` / `--version`
+
+`--help` (`-h`) prints every option with its environment variable and exits; `--version` (`-v`) prints the version and exits. Neither needs a DSN or connects to anything.
+
+```bash
+npx @bytebase/dbhub@latest --help
+npx @bytebase/dbhub@latest --version
+```
+
 ### SSH Tunnel Options
 
 SSH tunnel configuration for connecting to databases through bastion/jump hosts.
