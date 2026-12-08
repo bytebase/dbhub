@@ -537,7 +537,12 @@ export class SQLiteConnector implements Connector {
     }
 
     try {
-      const statements = splitSQLStatements(sql, "sqlite");
+      const allStatements = splitSQLStatements(sql, "sqlite");
+      // A comment after the last `;` splits off as a fragment with no SQL in it,
+      // which node:sqlite cannot run ("statement has been finalized"). Drop those,
+      // unless that would leave nothing to run.
+      const withSql = allStatements.filter((s) => stripCommentsAndStrings(s, "sqlite").trim().length > 0);
+      const statements = withSql.length > 0 ? withSql : allStatements;
       const isSingleStatement = statements.length === 1;
 
       // Parameters are not supported for multi-statement queries
