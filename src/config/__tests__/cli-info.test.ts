@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { cliInfoOutput } from "../cli-info.js";
 
@@ -22,15 +25,28 @@ describe("cliInfoOutput", () => {
     expect(cliInfoOutput([], "1.2.3")).toBeNull();
   });
 
-  it("lists every flag the server reads", () => {
-    const out = cliInfoOutput(["--help"], "1.2.3")!;
-    for (const flag of [
-      "--dsn", "--config", "--id", "--demo", "--transport", "--port", "--host", "--allowed-hosts",
-      "--auth-token", "--ssh-host", "--ssh-port", "--ssh-user", "--ssh-password", "--ssh-key",
-      "--ssh-passphrase", "--ssh-agent", "--ssh-proxy-jump", "--ssh-keepalive-interval",
-      "--ssh-keepalive-count-max",
-    ]) {
-      expect(out).toContain(`${flag} `);
+  it("lists every flag the server reads, so a new flag cannot be left out", () => {
+    // Every CLI flag is read from parseCommandLineArgs() as args["name"] or
+    // args.name, or through requireFlagValue("name", ...). Scan the files that
+    // call it, so adding a flag without documenting it in --help fails here.
+    const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts") && !file.includes("__tests__"))
+      .map((file) => readFileSync(join(srcDir, file), "utf8"))
+      .filter((source) => source.includes("parseCommandLineArgs("));
+    const ignored = new Set(["length", "includes", "slice"]);
+    const flags = new Set<string>();
+    for (const source of sources) {
+      for (const [, name] of source.matchAll(/\bargs\["([a-z-]+)"\]/g)) flags.add(name);
+      for (const [, name] of source.matchAll(/\bargs\.([a-z][a-zA-Z]*)\b/g)) {
+        if (!ignored.has(name)) flags.add(name);
+      }
+      for (const [, name] of source.matchAll(/requireFlagValue\(\s*"([a-z-]+)"/g)) flags.add(name);
     }
+
+    expect(flags.size).toBeGreaterThan(10);
+    const help = cliInfoOutput(["--help"], "1.2.3")!;
+    const undocumented = [...flags].filter((flag) => !help.includes(`--${flag} `));
+    expect(undocumented).toEqual([]);
   });
 });
