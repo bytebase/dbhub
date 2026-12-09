@@ -11,6 +11,7 @@ import {
 import { SafeURL, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";
 import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
+import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
 import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
@@ -219,6 +220,9 @@ export class ConnectorManager {
         resolvedJumpHosts,
         keepaliveInterval: source.ssh_keepalive_interval,
         keepaliveCountMax: source.ssh_keepalive_count_max,
+        hostKeyFingerprints: source.ssh_host_key_fingerprint !== undefined
+          ? parseHostKeyFingerprints(source.ssh_host_key_fingerprint)
+          : undefined,
       };
 
       // Validate required SSH fields

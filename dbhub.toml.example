@@ -99,6 +99,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # # ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"  # SSH agent socket instead of ssh_key (default: $SSH_AUTH_SOCK)
 # # ssh_keepalive_interval = 60  # Send keepalive every 60 seconds to prevent idle disconnects
 # # ssh_keepalive_count_max = 3  # Disconnect after 3 missed responses
+# # ssh_host_key_fingerprint = "SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE"  # Refuse the tunnel unless the bastion presents this host key
 
 # Production PostgreSQL (multi-hop SSH through multiple jump hosts)
 # [[sources]]
@@ -459,6 +460,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #   ssh_proxy_jump (ProxyJump for multi-hop: "jump1.com,user@jump2.com:2222")
 #   ssh_keepalive_interval (seconds between keepalive packets, default: 0 = disabled)
 #   ssh_keepalive_count_max (max missed keepalive responses, default: 3)
+#   ssh_host_key_fingerprint (expected SHA256 host key fingerprint(s) of ssh_host from `ssh-keygen -lf`, comma-separated; default: not verified)
 #
 # SSL Mode (for network databases, not SQLite):
 #   sslmode = "disable"      # No SSL

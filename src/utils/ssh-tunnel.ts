@@ -6,6 +6,7 @@ import { Server, createServer } from 'net';
 import type { Duplex } from 'stream';
 import type { SSHTunnelConfig, SSHTunnelOptions, SSHTunnelInfo, JumpHost } from '../types/ssh.js';
 import { resolveSymlink, parseJumpHosts } from './ssh-config-parser.js';
+import { fingerprintHostKey } from './ssh-host-key.js';
 
 /** Credentials offered to a single SSH host. */
 interface SSHHostAuth {
@@ -212,12 +213,15 @@ export class SSHTunnel {
       previousStream = forwardStream;
     }
 
-    // Connect to the final target
+    // Connect to the final target. Only this host is pinned by hostKeyFingerprints;
+    // the connection to it runs end to end through the jump-host streams, so a
+    // spoofed jump host cannot impersonate it.
     const finalClient = await this.connectToHost(
       {
         host: targetConfig.host,
         port: targetConfig.port || 22,
         username: targetConfig.username,
+        hostKeyFingerprints: targetConfig.hostKeyFingerprints,
       },
       {
         password: targetConfig.password,
@@ -240,7 +244,7 @@ export class SSHTunnel {
    * Connect to a single SSH host.
    */
   private connectToHost(
-    hostInfo: { host: string; port: number; username: string },
+    hostInfo: { host: string; port: number; username: string; hostKeyFingerprints?: string[] },
     auth: SSHHostAuth,
     sock: Duplex | undefined,
     label: string | undefined,
@@ -288,6 +292,27 @@ export class SSHTunnel {
       if (sock) {
         sshConfig.sock = sock;
       }
+      // Check the host key the server presents during the handshake. With expected
+      // fingerprints configured, any other key aborts the connection before any
+      // credential is sent; without them the key is accepted (the historical
+      // behavior) and its fingerprint is logged so it can be pinned.
+      const hostDesc = label || `${hostInfo.host}:${hostInfo.port}`;
+      const expectedFingerprints = hostInfo.hostKeyFingerprints;
+      let rejectedFingerprint: string | undefined;
+      sshConfig.hostVerifier = (key: Buffer): boolean => {
+        const fingerprint = fingerprintHostKey(key);
+        if (!expectedFingerprints || expectedFingerprints.length === 0) {
+          console.error(`SSH host key for ${hostDesc}: ${fingerprint} (not verified)`);
+          return true;
+        }
+        if (expectedFingerprints.includes(fingerprint)) {
+          console.error(`SSH host key verified for ${hostDesc}: ${fingerprint}`);
+          return true;
+        }
+        rejectedFingerprint = fingerprint;
+        return false;
+      };
+
       if (keepaliveInterval !== undefined) {
         if (Number.isNaN(keepaliveInterval) || keepaliveInterval < 0) {
           const desc = label || `${hostInfo.host}:${hostInfo.port}`;
@@ -304,6 +329,14 @@ export class SSHTunnel {
       const onError = (err: Error) => {
         client.removeListener('ready', onReady);
         client.destroy();
+        if (rejectedFingerprint) {
+          reject(new Error(
+            `SSH host key verification failed for ${hostDesc}: the server presented ` +
+            `${rejectedFingerprint}, which does not match ssh_host_key_fingerprint. ` +
+            'The host key may have been changed, or the connection may be intercepted.'
+          ));
+          return;
+        }
         reject(new Error(`SSH connection error${label ? ` (${label})` : ''}: ${err.message}`));
       };
 

@@ -269,6 +269,37 @@ describe('Environment Configuration Tests', () => {
 
       expect(result!.sources[0].ssh_proxy_jump).toBe('jump1.example.com,admin@jump2.example.com:2222');
     });
+
+    it('should carry --ssh-host-key-fingerprint onto the source in canonical form', async () => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...sshArgs,
+        '--ssh-host-key-fingerprint=SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo=',
+      ];
+
+      const result = await resolveSourceConfigs();
+
+      expect(result!.sources[0].ssh_host_key_fingerprint).toBe('SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo');
+    });
+
+    it('should carry SSH_HOST_KEY_FINGERPRINT onto the source', async () => {
+      process.argv = ['node', 'script.js', ...sshArgs];
+      process.env.SSH_HOST_KEY_FINGERPRINT =
+        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo,SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY';
+
+      const result = await resolveSourceConfigs();
+
+      expect(result!.sources[0].ssh_host_key_fingerprint).toBe(
+        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo,SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY'
+      );
+    });
+
+    it('should reject a malformed --ssh-host-key-fingerprint', async () => {
+      process.argv = ['node', 'script.js', ...sshArgs, '--ssh-host-key-fingerprint=MD5:16:27:ac:a5'];
+
+      await expect(resolveSourceConfigs()).rejects.toThrow('Invalid SSH host key fingerprint');
+    });
   });
 
   describe('removed READONLY / MAX_ROWS settings', () => {

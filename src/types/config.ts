@@ -30,6 +30,12 @@ export interface SSHConfig {
   ssh_keepalive_interval?: number;
   /** Maximum number of missed keepalive responses before disconnecting (default: 3) */
   ssh_keepalive_count_max?: number;
+  /**
+   * Expected SHA256 fingerprint(s) of the SSH host key, comma-separated, as printed by
+   * `ssh-keygen -lf`: "SHA256:...". When set, the tunnel is refused unless `ssh_host`
+   * presents a matching key. Jump hosts in `ssh_proxy_jump` are not checked.
+   */
+  ssh_host_key_fingerprint?: string;
 }
 
 /**

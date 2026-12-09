@@ -733,7 +733,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### SSH Tunnel Options
 
 <ParamField path="ssh_*" type="group">
-  SSH tunnel configuration for connecting to databases through bastion/jump hosts. Available fields: `ssh_host`, `ssh_port`, `ssh_user`, `ssh_password`, `ssh_key`, `ssh_passphrase`, `ssh_agent`, `ssh_proxy_jump`, `ssh_keepalive_interval`, `ssh_keepalive_count_max`.
+  SSH tunnel configuration for connecting to databases through bastion/jump hosts. Available fields: `ssh_host`, `ssh_port`, `ssh_user`, `ssh_password`, `ssh_key`, `ssh_passphrase`, `ssh_agent`, `ssh_proxy_jump`, `ssh_keepalive_interval`, `ssh_keepalive_count_max`, `ssh_host_key_fingerprint`.
 
   ```toml
   [[sources]]
@@ -750,11 +750,14 @@ Sources define database connections. Each source represents a database that DBHu
   ssh_proxy_jump = "jump1.example.com,admin@jump2.internal:2222"
   # ssh_keepalive_interval = 30   # Seconds between keepalive packets (default: 0 = disabled)
   # ssh_keepalive_count_max = 3   # Missed responses before the tunnel is dropped (default: 3)
+  ssh_host_key_fingerprint = "SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE"  # Optional: pin the bastion's host key
   ```
 
   `ssh_key` accepts either a file path or a base64-encoded private key. DBHub automatically detects the format.
 
   `ssh_agent` is the path to an SSH agent socket (ssh-agent, the 1Password SSH agent, etc.). When it is unset, DBHub falls back to the `SSH_AUTH_SOCK` environment variable. With an agent available, `ssh_key` and `ssh_password` are optional; if they are set, they are tried before the agent. The agent is offered to every host in a `ssh_proxy_jump` chain. A configured socket that does not exist fails the connection.
+
+  `ssh_host_key_fingerprint` pins the SSH server's host key: one or more SHA256 fingerprints as printed by `ssh-keygen -lf`, comma-separated. During the handshake, before any credential is sent, DBHub compares the key `ssh_host` presents against them and refuses the connection on a mismatch. Without it, any host key is accepted and its fingerprint is logged. Only `ssh_host` is checked, not the hosts in `ssh_proxy_jump`. See [Command-Line Options - SSH Tunnel](/config/command-line#ssh-tunnel-options) for how to obtain a trustworthy fingerprint.
 
   See [Command-Line Options - SSH Tunnel](/config/command-line#ssh-tunnel-options) for complete documentation and examples.
 </ParamField>
@@ -1066,6 +1069,7 @@ default = 10
 | `ssh_proxy_jump` | string | ❌ | ProxyJump hosts |
 | `ssh_keepalive_interval` | number | ❌ | Seconds between SSH keepalive packets (default: `0`, disabled) |
 | `ssh_keepalive_count_max` | number | ❌ | Missed keepalive responses before the tunnel is dropped (default: `3`) |
+| `ssh_host_key_fingerprint` | string | ❌ | Expected SHA256 host key fingerprint(s) of `ssh_host`, comma-separated (default: not verified) |
 
 ### Tool Options
 
