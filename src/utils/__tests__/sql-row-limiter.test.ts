@@ -261,10 +261,15 @@ describe("SQLRowLimiter", () => {
 
   describe("dialect-aware scanning", () => {
     it("caps a PostgreSQL SELECT whatever it calls, and one the parser cannot read", () => {
-      // A restricted function changes what a read-only tool allows, not whether rows come back.
+      // A restricted function or locking clause changes what a read-only tool allows, not whether rows come back.
       const restricted = "SELECT pg_ls_dir('.')";
       expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(restricted, 10, "postgres")).toEqual({
         sql: `${restricted}\nLIMIT 11`,
+        probeApplied: true,
+      });
+      const locking = "SELECT id FROM orders FOR UPDATE";
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(locking, 10, "postgres")).toEqual({
+        sql: `${locking}\nLIMIT 11`,
         probeApplied: true,
       });
       // Another engine's syntax behind a postgres:// DSN: the keyword heuristic still applies.

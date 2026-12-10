@@ -34,11 +34,18 @@ describe("PostgreSQL AST classification", () => {
     // Attribute notation: PostgreSQL calls a one-argument function written as a field.
     ["SELECT ('PG_VERSION'::text).pg_read_file", "admin"],
     ["SELECT (t.path).pg_ls_dir FROM t", "admin"],
+    ["SELECT t.pg_read_file FROM t", "admin"],
+    ["SELECT t.pg_ls_dir FROM (SELECT '.'::text) t", "admin"],
     ["SELECT (t.c).name FROM t", "read"],
     // current_setting / pg_sleep stay read: name-only denylist is too broad / DoS is query_timeout's job (#379).
     ["SELECT current_setting('data_directory')", "read"],
     ["SELECT pg_sleep(1)", "read"],
     ["SELECT set_config, 'DELETE', $$; DROP TABLE t$$ FROM t", "read"],
+    // Row-locking clauses acquire row locks and are not pure reads.
+    ["SELECT id FROM orders FOR UPDATE", "dml"],
+    ["SELECT id FROM orders FOR NO KEY UPDATE", "dml"],
+    ["SELECT id FROM orders FOR SHARE", "dml"],
+    ["TABLE orders FOR UPDATE", "dml"],
     ["EXPLAIN DELETE FROM t", "read"],
     ["EXPLAIN ANALYZE SELECT 1", "read"],
     ["EXPLAIN (VERBOSE, FORMAT JSON) DELETE FROM t", "read"],
@@ -86,10 +93,12 @@ describe("PostgreSQL AST classification", () => {
 
   // Whether a LIMIT applies depends on the statement's shape, not on whether a
   // read-only tool would allow it.
-  it("treats a SELECT calling a restricted function as an ordinary SELECT to limit", () => {
+  it("treats a SELECT calling a restricted function or locking clause as an ordinary SELECT to limit", () => {
     expect(classifyPostgresSQL("SELECT pg_ls_dir('.')")).toBe("admin");
     expect(isPostgresSelect("SELECT pg_ls_dir('.')")).toBe(true);
     expect(isPostgresSelect("SELECT *, set_config('app.x', '1', true) FROM t")).toBe(true);
+    expect(isPostgresSelect("SELECT id FROM orders FOR UPDATE")).toBe(true);
+    expect(isPostgresSelect("TABLE orders FOR SHARE")).toBe(true);
     expect(isPostgresSelect("EXPLAIN ANALYZE SELECT 1")).toBe(false);
     expect(isPostgresSelect("-- comment")).toBe(false);
   });

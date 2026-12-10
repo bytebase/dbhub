@@ -171,13 +171,18 @@ function isRestrictedName(name: Node | undefined): boolean {
 }
 
 /**
- * Whether the node calls a restricted function, in either notation PostgreSQL
- * accepts: `name(args)`, or `(arg).name` for a function of one argument, which
- * the parser reads as a field selection rather than a call.
+ * Whether the node calls a restricted function, in any notation PostgreSQL
+ * accepts: `name(args)`, `(arg).name` (`A_Indirection`), or `alias.name`
+ * (`ColumnRef` with >= 2 fields) for a function of one argument, which the
+ * parser reads as a field/attribute selection rather than a `FuncCall`.
  */
 function callsRestrictedFunction(node: Node): boolean {
   if ("FuncCall" in node) return isRestrictedName(node.FuncCall.funcname?.slice(-1)[0]);
   if ("A_Indirection" in node) return !!node.A_Indirection.indirection?.some(isRestrictedName);
+  if ("ColumnRef" in node) {
+    const fields = node.ColumnRef.fields;
+    return !!fields && fields.length >= 2 && isRestrictedName(fields[fields.length - 1]);
+  }
   return false;
 }
 
@@ -213,10 +218,12 @@ function classifyNode(node: Node, restrictFunctions = true): StatementClass {
   }
   if ("SelectStmt" in node) {
     const { larg, rarg, ...select } = node.SelectStmt;
-    let result = strictest(
-      select.intoClause ? "ddl" : "read",
-      classifyChildren(select, restrictFunctions)
-    );
+    const baseClass: StatementClass = select.intoClause
+      ? "ddl"
+      : restrictFunctions && select.lockingClause?.length
+        ? "dml"
+        : "read";
+    let result = strictest(baseClass, classifyChildren(select, restrictFunctions));
     // Set-operation branches are unwrapped SelectStmt objects in PostgreSQL's AST.
     for (const branch of [larg, rarg]) {
       if (branch) result = strictest(result, classifyNode({ SelectStmt: branch }, restrictFunctions));
