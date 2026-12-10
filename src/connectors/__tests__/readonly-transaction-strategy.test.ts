@@ -9,6 +9,7 @@ import {
   readOnlyClose,
   TIDB_OPEN,
   TIDB_CLOSE,
+  SESSION_ROLLBACK,
   ROLLBACK_TIMEOUT_MS,
   VERSION_COMMENT_QUERY,
 } from "../../utils/readonly-transaction.js";
@@ -182,7 +183,7 @@ describe("readonly transaction strategy", () => {
         await expect(connector.executeSQL("SELECT 1", { readonly: true })).rejects.toThrow(
           "Could not read @@session.transaction_read_only"
         );
-        expect(statements).toEqual([READ_FLAG, TIDB_CLOSE]);
+        expect(statements).toEqual([READ_FLAG, SESSION_ROLLBACK]);
         expect(conn.release).toHaveBeenCalled();
       }
     );
@@ -211,7 +212,7 @@ describe("readonly transaction strategy", () => {
         "server gone"
       );
       // Nothing was raised, so nothing is restored; the query never ran.
-      expect(statements).toEqual([READ_FLAG, TIDB_CLOSE]);
+      expect(statements).toEqual([READ_FLAG, SESSION_ROLLBACK]);
       expect(conn.release).toHaveBeenCalled();
     });
 
@@ -353,7 +354,7 @@ describe("readonly transaction strategy", () => {
         const connector = await connect(pool);
 
         await expect(connector.executeSQL(BATCH, {})).rejects.toBe(failure);
-        expect(statements).toEqual([BATCH, TIDB_CLOSE]);
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
         expect(conn.release).toHaveBeenCalledTimes(1);
         expect(conn.destroy).not.toHaveBeenCalled();
       });
@@ -362,13 +363,13 @@ describe("readonly transaction strategy", () => {
         const failure = batchFailure();
         const { pool, conn, statements } = makeFakePool(version, wrap, (sql) => {
           if (sql === BATCH) return failure;
-          if (sql === TIDB_CLOSE) return new Error("Lost connection to server during query");
+          if (sql === SESSION_ROLLBACK) return new Error("Lost connection to server during query");
           return undefined;
         });
         const connector = await connect(pool);
 
         await expect(connector.executeSQL(BATCH, {})).rejects.toBe(failure);
-        expect(statements).toEqual([BATCH, TIDB_CLOSE]);
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
         expect(conn.destroy).toHaveBeenCalledTimes(1);
         expect(conn.release).not.toHaveBeenCalled();
       });
@@ -382,7 +383,7 @@ describe("readonly transaction strategy", () => {
         vi.useFakeTimers();
         const answer = conn.query.getMockImplementation()!;
         conn.query.mockImplementation(async (arg: any) => {
-          if (arg === TIDB_CLOSE) {
+          if (arg === SESSION_ROLLBACK) {
             statements.push(arg);
             return new Promise(() => {});
           }
@@ -393,7 +394,7 @@ describe("readonly transaction strategy", () => {
         await vi.advanceTimersByTimeAsync(ROLLBACK_TIMEOUT_MS);
         await settled;
 
-        expect(statements).toEqual([BATCH, TIDB_CLOSE]);
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
         expect(conn.destroy).toHaveBeenCalledTimes(1);
         expect(conn.release).not.toHaveBeenCalled();
       });

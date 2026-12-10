@@ -146,13 +146,24 @@ export function readOnlyFlagQuery(variable: ReadOnlyVariable): string {
 /** Opens the guard on stock MySQL/MariaDB: raise the flag, begin. */
 export const READ_ONLY_OPEN = "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY";
 
+/**
+ * Ends a transaction on stock MySQL/MariaDB without opening the next one or
+ * closing the connection. A bare COMMIT/ROLLBACK follows `completion_type`,
+ * which `[sources.session]` can set: 1 (CHAIN) starts a new transaction that
+ * would go back to the pool open, 2 (RELEASE) disconnects.
+ */
+const NO_CHAIN_NO_RELEASE = "AND NO CHAIN NO RELEASE";
+
+/** Rolls back a failed batch on stock MySQL/MariaDB (see NO_CHAIN_NO_RELEASE). */
+export const SESSION_ROLLBACK = `ROLLBACK ${NO_CHAIN_NO_RELEASE}`;
+
 /** Closes the guard: end the transaction, then put the flag back to `saved`. */
 export function readOnlyClose(
   variable: ReadOnlyVariable,
   end: "COMMIT" | "ROLLBACK",
   saved: 0 | 1
 ): string {
-  return `${end}; SET SESSION ${variable} = ${saved}`;
+  return `${end} ${NO_CHAIN_NO_RELEASE}; SET SESSION ${variable} = ${saved}`;
 }
 
 /** TiDB counterparts: no READ ONLY, and always discard. */
@@ -213,15 +224,15 @@ export async function withReadOnlyTransaction<T>(
     } catch (error) {
       // A batch that fails after its own BEGIN leaves that transaction open on
       // this pooled connection, and whichever caller draws it next would inherit
-      // its uncommitted writes and locks. A bare ROLLBACK is a no-op otherwise.
-      await rollbackQuietly(conn, TIDB_CLOSE, error);
+      // its uncommitted writes and locks. A ROLLBACK is a no-op otherwise.
+      await rollbackQuietly(conn, backstop.kind === "session" ? SESSION_ROLLBACK : TIDB_CLOSE, error);
       throw error;
     }
   }
 
-  // A bare ROLLBACK until the flag has been raised: if the read of its value
+  // Only a ROLLBACK until the flag has been raised: if the read of its value
   // fails there is nothing to restore, only a transaction to clean up.
-  let rollback = TIDB_CLOSE;
+  let rollback = backstop.kind === "session" ? SESSION_ROLLBACK : TIDB_CLOSE;
   // The open is inside the try so that a failure to open the guard still
   // attempts the best-effort rollback below: if it partially succeeded, or the
   // server left the session with an open transaction or a raised flag, the

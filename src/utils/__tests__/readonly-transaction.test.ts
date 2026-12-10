@@ -7,6 +7,7 @@ import {
   readOnlyClose,
   READ_ONLY_OPEN,
   ROLLBACK_TIMEOUT_MS,
+  SESSION_ROLLBACK,
   mustDiscardConnection,
   withReadOnlyTransaction,
   type ReadOnlyBackstop,
@@ -69,9 +70,9 @@ describe("read-only guard statements", () => {
     expect(READ_ONLY_OPEN).toBe("SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY");
     // The restore carries the value DBHub read, not a server-side variable the
     // executed SQL could have overwritten.
-    expect(readOnlyClose("tx_read_only", "ROLLBACK", 1)).toBe("ROLLBACK; SET SESSION tx_read_only = 1");
+    expect(readOnlyClose("tx_read_only", "ROLLBACK", 1)).toBe("ROLLBACK AND NO CHAIN NO RELEASE; SET SESSION tx_read_only = 1");
     expect(readOnlyClose("transaction_read_only", "COMMIT", 0)).toBe(
-      "COMMIT; SET SESSION transaction_read_only = 0"
+      "COMMIT AND NO CHAIN NO RELEASE; SET SESSION transaction_read_only = 0"
     );
   });
 });
@@ -108,7 +109,7 @@ describe("withReadOnlyTransaction without the backstop", () => {
         })
       ).rejects.toBe(failure);
 
-      expect(sent).toEqual(["ROLLBACK"]);
+      expect(sent).toEqual([backstop.kind === "session" ? SESSION_ROLLBACK : "ROLLBACK"]);
       // Rolled back cleanly, so the connection can go back to the pool.
       expect(mustDiscardConnection(failure)).toBe(false);
     });
@@ -166,7 +167,7 @@ describe("withReadOnlyTransaction without the backstop", () => {
       await vi.advanceTimersByTimeAsync(ROLLBACK_TIMEOUT_MS);
       await settled;
 
-      expect(sent).toEqual(["ROLLBACK"]);
+      expect(sent).toEqual([backstop.kind === "session" ? SESSION_ROLLBACK : "ROLLBACK"]);
       expect(mustDiscardConnection(failure)).toBe(true);
     });
   });
