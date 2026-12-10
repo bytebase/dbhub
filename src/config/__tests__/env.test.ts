@@ -301,6 +301,25 @@ describe('Environment Configuration Tests', () => {
 
       await expect(resolveSourceConfigs()).rejects.toThrow('Invalid SSH host key fingerprint');
     });
+
+    // An exported but empty variable (e.g. a deployment secret that failed to
+    // inject) must fail instead of silently leaving the tunnel unverified.
+    it.each(['', '   ', ','])('should reject SSH_HOST_KEY_FINGERPRINT=%j', async (value) => {
+      process.argv = ['node', 'script.js', ...sshArgs];
+      process.env.SSH_HOST_KEY_FINGERPRINT = value;
+
+      await expect(resolveSourceConfigs()).rejects.toThrow('Expected at least one SSH host key fingerprint');
+    });
+
+    it('should ignore an empty SSH_HOST_KEY_FINGERPRINT when no SSH tunnel is configured', async () => {
+      process.argv = ['node', 'script.js', '--dsn=postgres://user:pass@db.internal:5432/app'];
+      process.env.SSH_HOST_KEY_FINGERPRINT = '';
+
+      const result = await resolveSourceConfigs();
+
+      expect(result!.sources[0].ssh_host).toBeUndefined();
+      expect(result!.sources[0].ssh_host_key_fingerprint).toBeUndefined();
+    });
   });
 
   describe('removed READONLY / MAX_ROWS settings', () => {

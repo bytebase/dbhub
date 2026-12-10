@@ -735,12 +735,13 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
   }
 
   // SSH host key fingerprints (optional) - pin the server's host key. A bare flag
-  // is an error rather than silently leaving the tunnel unverified.
+  // or an empty SSH_HOST_KEY_FINGERPRINT (e.g. a secret that failed to inject) is
+  // an error rather than silently leaving the tunnel unverified.
   const cliHostKeyFingerprint = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
   if (cliHostKeyFingerprint) {
     config.hostKeyFingerprints = parseHostKeyFingerprints(cliHostKeyFingerprint);
     sources.push("ssh-host-key-fingerprint from command line");
-  } else if (process.env.SSH_HOST_KEY_FINGERPRINT) {
+  } else if (process.env.SSH_HOST_KEY_FINGERPRINT !== undefined) {
     config.hostKeyFingerprints = parseHostKeyFingerprints(process.env.SSH_HOST_KEY_FINGERPRINT);
     sources.push("SSH_HOST_KEY_FINGERPRINT from environment");
   }
