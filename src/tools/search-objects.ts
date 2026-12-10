@@ -684,43 +684,48 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         }
 
         let results: any[] = [];
+        // Probe one extra item so an exact-size result is not reported
+        // as truncated when nothing was actually omitted.
+        const probeLimit = limit + 1;
 
         // Route to appropriate search function
         switch (object_type) {
           case "schema":
-            results = await searchSchemas(connector, pattern, detail_level, limit);
+            results = await searchSchemas(connector, pattern, detail_level, probeLimit);
             break;
           case "table":
-            results = await searchTables(connector, pattern, schema, detail_level, limit);
+            results = await searchTables(connector, pattern, schema, detail_level, probeLimit);
             break;
           case "view":
-            results = await searchViews(connector, pattern, schema, detail_level, limit);
+            results = await searchViews(connector, pattern, schema, detail_level, probeLimit);
             break;
           case "column":
-            results = await searchColumns(connector, pattern, schema, table, detail_level, limit);
+            results = await searchColumns(connector, pattern, schema, table, detail_level, probeLimit);
             break;
           case "procedure":
-            results = await searchProcedures(connector, pattern, schema, detail_level, limit, "procedure");
+            results = await searchProcedures(connector, pattern, schema, detail_level, probeLimit, "procedure");
             break;
           case "function":
-            results = await searchProcedures(connector, pattern, schema, detail_level, limit, "function");
+            results = await searchProcedures(connector, pattern, schema, detail_level, probeLimit, "function");
             break;
           case "index":
-            results = await searchIndexes(connector, pattern, schema, table, detail_level, limit);
+            results = await searchIndexes(connector, pattern, schema, table, detail_level, probeLimit);
             break;
           default:
             throw new ToolError(`Unsupported object_type: ${object_type}`, "INVALID_OBJECT_TYPE");
         }
 
+        const truncated = results.length > limit;
+        const page = truncated ? results.slice(0, limit) : results;
         return {
           object_type,
           pattern,
           schema,
           table,
           detail_level,
-          count: results.length,
-          results,
-          truncated: results.length === limit,
+          count: page.length,
+          results: page,
+          truncated,
         };
       }
     );
