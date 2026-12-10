@@ -322,7 +322,7 @@ describe('SQLite Connector Integration Tests', () => {
         if (hideIsTransaction) {
           // node:sqlite defines isTransaction as a non-configurable own property of
           // each connection, so stand in for an older runtime at the connector's seam.
-          vi.spyOn(sqliteTest.connector as any, 'inTransaction').mockReturnValue(undefined);
+          vi.spyOn(sqliteTest.connector as any, 'nativeInTransaction').mockReturnValue(undefined);
         }
         await sqliteTest.connector.executeSQL('CREATE TABLE tx_check (a INTEGER); INSERT INTO tx_check VALUES (1);', {});
       });
@@ -370,6 +370,49 @@ describe('SQLite Connector Integration Tests', () => {
         // The next caller gets a connection with no transaction left open.
         await sqliteTest.connector.executeSQL('BEGIN', {});
         await sqliteTest.connector.executeSQL('ROLLBACK', {});
+      });
+
+      it('should roll back a transaction the batch opened with a SAVEPOINT', async () => {
+        await expect(
+          sqliteTest.connector.executeSQL(
+            'SAVEPOINT s; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;',
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL('BEGIN', {});
+        await sqliteTest.connector.executeSQL('ROLLBACK', {});
+      });
+
+      it('should roll back a SAVEPOINT transaction the batch opened after committing an earlier one', async () => {
+        await sqliteTest.connector.executeSQL('BEGIN; INSERT INTO tx_check VALUES (2);', {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            'COMMIT; SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;',
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(2);
+        await sqliteTest.connector.executeSQL('BEGIN', {});
+        await sqliteTest.connector.executeSQL('ROLLBACK', {});
+      });
+
+      it('should leave alone a SAVEPOINT inside a transaction an earlier call began', async () => {
+        await sqliteTest.connector.executeSQL('BEGIN; INSERT INTO tx_check VALUES (2);', {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            'SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;',
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(3);
+        await sqliteTest.connector.executeSQL('ROLLBACK', {});
+        expect(await countRows()).toBe(1);
       });
 
       it('should leave open a transaction an earlier call began', async () => {
