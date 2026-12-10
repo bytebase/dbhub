@@ -461,6 +461,12 @@ describe('Environment Configuration Tests', () => {
       ['--oracle-thick', {}, ['--oracle-thick=thick']],
       // A stray positional is bound as the flag's value, not silently dropped.
       ['--oracle-thick', {}, ['--oracle-thick', 'oracle://app@db/FREEPDB1']],
+      // An empty assignment is not the bare flag, wherever it sits; the parser
+      // alone cannot tell them apart.
+      ['--oracle-thick', {}, ['--oracle-thick=']],
+      ['--oracle-thick', { DBHUB_ORACLE_THICK: 'false' }, ['--oracle-thick=', '--dsn=oracle://app@db/PROD']],
+      ['--oracle-thick', {}, ['--oracle-thick=', 'true']],
+      ['--oracle-thick', {}, ['--oracle-thick=  ']],
     ])('throws on an unrecognized %s value', (label, env, argv) => {
       Object.assign(process.env, env);
       process.argv = ['node', 'script.js', ...argv];

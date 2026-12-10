@@ -542,6 +542,14 @@ function splitTokenList(value: string): string[] {
 export function resolveOracleThick(): { thick: boolean; source: string } {
   const args = parseCommandLineArgs();
 
+  // parseCommandLineArgs() turns an empty `--oracle-thick=` into "true" (or
+  // binds the token after it), so it would read as the bare flag. Check argv
+  // for it: a launch script that expands an unset variable there should get an
+  // error, not Thick mode.
+  if (process.argv.slice(2).includes("--oracle-thick=")) {
+    throw new Error('Invalid value for --oracle-thick: "". Use true or false.');
+  }
+
   const cliValue = args["oracle-thick"];
   if (cliValue !== undefined) {
     return { thick: parseBooleanSetting("--oracle-thick", cliValue), source: "command line argument" };
