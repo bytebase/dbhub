@@ -167,7 +167,10 @@ export class SQLiteConnector implements Connector {
       columns?: () => { name: string }[];
       setReturnArrays?: (enabled: boolean) => void;
     };
-    if (typeof positional.columns !== "function" || typeof positional.setReturnArrays !== "function") {
+    if (
+      typeof positional.columns !== "function" ||
+      typeof positional.setReturnArrays !== "function"
+    ) {
       return statement.all(...parameters);
     }
     const names = positional.columns().map((column) => column.name);
@@ -277,7 +280,7 @@ export class SQLiteConnector implements Connector {
         } else {
           // If in transaction, try to rollback first
           try {
-            this.db.exec('ROLLBACK');
+            this.db.exec("ROLLBACK");
           } catch (rollbackError) {
             // Ignore rollback errors, proceed with close
           }
@@ -286,7 +289,7 @@ export class SQLiteConnector implements Connector {
         this.db = null;
       } catch (error) {
         // Log the error but don't throw to prevent test failures
-        console.error('Error during SQLite disconnect:', error);
+        console.error("Error during SQLite disconnect:", error);
         this.db = null;
       }
     }
@@ -379,7 +382,9 @@ export class SQLiteConnector implements Connector {
     }
 
     // Get the primary key info
-    const tableInfo = this.queryAll<SQLiteTableInfo>(`PRAGMA ${schemaPrefix}table_info(${quotedTableName})`);
+    const tableInfo = this.queryAll<SQLiteTableInfo>(
+      `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
+    );
 
     // Find primary key columns
     const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
@@ -443,7 +448,8 @@ export class SQLiteConnector implements Connector {
       column_name: row.name,
       data_type: row.type,
       is_nullable:
-        row.notnull === 1 || (row.pk > 0 && pkColumnCount === 1 && row.type.toUpperCase() === "INTEGER")
+        row.notnull === 1 ||
+        (row.pk > 0 && pkColumnCount === 1 && row.type.toUpperCase() === "INTEGER")
           ? "NO"
           : "YES",
       column_default: row.dflt_value,
@@ -453,7 +459,10 @@ export class SQLiteConnector implements Connector {
     return columns;
   }
 
-  async getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]> {
+  async getStoredProcedures(
+    schema?: string,
+    routineType?: "procedure" | "function"
+  ): Promise<string[]> {
     if (!this.db) {
       throw new Error("Not connected to SQLite database");
     }
@@ -487,7 +496,6 @@ export class SQLiteConnector implements Connector {
     );
   }
 
-
   /**
    * Whether a statement returns rows (and so must run via `all()` rather than
    * `run()`).
@@ -514,12 +522,27 @@ export class SQLiteConnector implements Connector {
       return true;
     }
     const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    return stripped.startsWith('select') ||
-           stripped.startsWith('with') ||
-           stripped.startsWith('explain') ||
-           stripped.startsWith('analyze') ||
-           stripped.startsWith('pragma') ||
-           (/^(?:insert|update|delete|replace)\b/.test(stripped) && /\breturning\b/.test(stripped));
+    return (
+      stripped.startsWith("select") ||
+      stripped.startsWith("with") ||
+      stripped.startsWith("explain") ||
+      stripped.startsWith("analyze") ||
+      stripped.startsWith("pragma") ||
+      (/^(?:insert|update|delete|replace)\b/.test(stripped) && /\breturning\b/.test(stripped))
+    );
+  }
+
+  /**
+   * Check if a stripped SQL statement is a Data Manipulation Language (DML)
+   * statement (INSERT, UPDATE, DELETE, REPLACE) without RETURNING.
+   * DDL (CREATE, DROP, ALTER) and other statements are not DML.
+   *
+   * This is needed because SQLite's `sqlite3_changes()` is connection-level
+   * and retains the stale count from previous DML operations across DDL calls.
+   */
+  private isDMLStatement(statement: string): boolean {
+    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+    return /^(?:insert|update|delete|replace)\b/.test(stripped);
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
@@ -541,7 +564,9 @@ export class SQLiteConnector implements Connector {
       // A comment after the last `;` splits off as a fragment with no SQL in it,
       // which node:sqlite cannot run ("statement has been finalized"). Drop those,
       // unless that would leave nothing to run.
-      const withSql = allStatements.filter((s) => stripCommentsAndStrings(s, "sqlite").trim().length > 0);
+      const withSql = allStatements.filter(
+        (s) => stripCommentsAndStrings(s, "sqlite").trim().length > 0
+      );
       const statements = withSql.length > 0 ? withSql : allStatements;
       const isSingleStatement = statements.length === 1;
 
@@ -565,11 +590,8 @@ export class SQLiteConnector implements Connector {
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
-        const { sql: processedStatement, probeApplied } = SQLRowLimiter.applyMaxRowsWithTruncationProbe(
-          statement,
-          options.maxRows,
-          "sqlite"
-        );
+        const { sql: processedStatement, probeApplied } =
+          SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
         const prepared = this.prepare(processedStatement);
         if (this.returnsRows(prepared, statement)) {
@@ -581,8 +603,16 @@ export class SQLiteConnector implements Connector {
           // Use run() for statements that don't return data.
           // node:sqlite returns `changes` as BigInt when BigInt reads are
           // enabled; normalize to a number to match the SQLResult contract.
+          // Only report rowCount for DML statements (INSERT/UPDATE/DELETE/REPLACE),
+          // not for DDL (CREATE/DROP/ALTER) or other statements, because
+          // SQLite's `sqlite3_changes()` is connection-level and retains stale
+          // counts across DDL calls within the same connection (bytebase/dbhub#568).
           const result = prepared.run(...statementParameters);
-          resultSets.push({ sql: statement, rows: [], rowCount: Number(result.changes) });
+          if (this.isDMLStatement(statement)) {
+            resultSets.push({ sql: statement, rows: [], rowCount: Number(result.changes) });
+          } else {
+            resultSets.push({ sql: statement, rows: [], rowCount: 0 });
+          }
         }
       }
 
