@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@bytebase/dbhub@2.1.1",
+        "@bytebase/dbhub@2.2.0",
         "--transport",
         "stdio",
         "--config",
