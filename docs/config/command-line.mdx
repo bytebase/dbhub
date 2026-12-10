@@ -158,6 +158,27 @@ This page covers command-line flags and environment variables. For TOML configur
   </Warning>
 </ParamField>
 
+### `--oracle-thick`
+
+<ParamField path="--oracle-thick" type="boolean" env="DBHUB_ORACLE_THICK" default="false">
+  Run the Oracle driver (node-oracledb) in **Thick mode** instead of the default Thin mode. Env: `DBHUB_ORACLE_THICK` (`true` or `false`).
+
+  Thin mode is pure JavaScript and needs no Oracle software, but it cannot negotiate Oracle Native Network Encryption. A server that requires it rejects the connection with `NJS-533` / `ORA-12660`. Thick mode can, and requires [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client.html) on the library search path of the machine running DBHub.
+
+  ```bash
+  npx @bytebase/dbhub@latest --oracle-thick --dsn "oracle://app:secret@db.example.com:1521/PROD"
+
+  # Or through the environment, e.g. in an MCP client's `env` block
+  DBHUB_ORACLE_THICK=true npx @bytebase/dbhub@latest --config ./dbhub.toml
+  ```
+
+  <Note>
+  - The setting applies to **every Oracle source** in the process: node-oracledb cannot mix Thin and Thick connections, which is why this is a server option rather than a DSN or TOML source option.
+  - In Thick mode, `sslmode=require`/`verify-full`, `wallet_location`, `wallet_password` and `ssl_server_cert_dn` are rejected, since node-oracledb only enforces them in Thin mode.
+  - The Docker image and the MCP bundle do not include Instant Client.
+  </Note>
+</ParamField>
+
 ### `--dsn`
 
 <ParamField path="--dsn" type="string" env="DSN">
@@ -232,11 +253,9 @@ This page covers command-line flags and environment variables. For TOML configur
         Instant Client is needed. `verify-full` validates the server
         certificate against the system trust store; `sslrootcert` is not
         supported for Oracle. If the server requires Native Network Encryption
-        (`NJS-533` / `ORA-12660`), install Oracle Instant Client and set
-        `DBHUB_ORACLE_THICK=true` to use Thick mode; the Docker image does not
-        include Instant Client. In Thick mode, `sslmode=require`/`verify-full`
-        and the wallet options are rejected, since node-oracledb only enforces
-        them in Thin mode.
+        (`NJS-533` / `ORA-12660`), install Oracle Instant Client and start
+        DBHub with [`--oracle-thick`](#param-oracle-thick) (or
+        `DBHUB_ORACLE_THICK=true`) to use Thick mode.
       </Note>
     </Tab>
 
@@ -489,6 +508,7 @@ npx @bytebase/dbhub@latest --dsn "..." \
 | `--host` | `DBHUB_HOST` | string | HTTP bind address (http transport only, default: `0.0.0.0`) |
 | `--allowed-hosts` | `DBHUB_ALLOWED_HOSTS` | string | Extra hostnames accepted in Host/Origin headers (http transport only, default: loopback + this machine) |
 | `--auth-token` | `DBHUB_AUTH_TOKEN` | string | Comma-separated bearer token(s) required on requests (http transport only, default: auth disabled) |
+| `--oracle-thick` | `DBHUB_ORACLE_THICK` | boolean | Run the Oracle driver in Thick mode; requires Oracle Instant Client (default: `false`) |
 | `--demo` | - | boolean | Use sample employee database |
 | `--id` | `ID` | string | Source ID for the DSN's database (default: `default`) |
 | `--config` | - | string | Path to TOML config file (not loaded unless given) |

@@ -26,6 +26,7 @@ import {
 import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { expandHomeDir } from "../../utils/home-dir.js";
+import { resolveOracleThick } from "../../config/env.js";
 
 /**
  * End-to-end tracing attributes for V$SESSION / ASH: `module` is the DBHub
@@ -183,8 +184,9 @@ export class OracleDSNParser implements DSNParser {
 
 /**
  * Oracle connector, built on node-oracledb's Thin mode by default (pure
- * JavaScript, no Oracle Instant Client needed). Set DBHUB_ORACLE_THICK=true to
- * use Thick mode instead, which requires Oracle Instant Client.
+ * JavaScript, no Oracle Instant Client needed). `--oracle-thick` /
+ * DBHUB_ORACLE_THICK switches the process to Thick mode instead, which requires
+ * Oracle Instant Client (see resolveOracleThick).
  *
  * Identifier case: Oracle folds unquoted identifiers to upper case, so the
  * catalog stores `users` as `USERS`. Metadata lookups apply the same folding
@@ -231,10 +233,11 @@ export class OracleConnector implements Connector {
       const parsed = await this.dsnParser.parse(dsn, config);
       this.callTimeoutMs = parsed.callTimeoutMs;
       // Thin mode (the default) cannot negotiate Oracle Native Network Encryption
-      // (NJS-533 / ORA-12660). DBHUB_ORACLE_THICK=true opts into Thick mode, which
-      // needs Oracle Instant Client. The mode is process-wide and must be set before
-      // the first pool; node-oracledb ignores repeat calls with the same arguments.
-      if (process.env.DBHUB_ORACLE_THICK === "true") {
+      // (NJS-533 / ORA-12660). --oracle-thick / DBHUB_ORACLE_THICK opts into Thick
+      // mode, which needs Oracle Instant Client. The mode is process-wide and must
+      // be set before the first pool; node-oracledb ignores repeat calls with the
+      // same arguments.
+      if (resolveOracleThick().thick) {
         // node-oracledb honors sslServerDNMatch, sslServerCertDN and the wallet
         // attributes only in Thin mode; Thick mode would silently skip the
         // certificate checks this source asked for. The parser sets
@@ -242,9 +245,9 @@ export class OracleConnector implements Connector {
         if (parsed.pool.sslServerDNMatch !== undefined) {
           throw new Error(
             "sslmode=require/verify-full, wallet_location, wallet_password and ssl_server_cert_dn " +
-              "are not supported with DBHUB_ORACLE_THICK=true: node-oracledb applies them only in " +
-              "Thin mode, so the server certificate would not be verified as configured. Use " +
-              "sslmode=disable for this source or unset DBHUB_ORACLE_THICK."
+              "are not supported in Thick mode (--oracle-thick / DBHUB_ORACLE_THICK): node-oracledb " +
+              "applies them only in Thin mode, so the server certificate would not be verified as " +
+              "configured. Use sslmode=disable for this source or turn Thick mode off."
           );
         }
         oracledb.initOracleClient();

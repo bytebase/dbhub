@@ -32,7 +32,7 @@ src/
 │   ├── mysql/           # MySQL connector
 │   ├── mariadb/         # MariaDB connector
 │   ├── sqlserver/       # SQL Server connector
-│   ├── oracle/          # Oracle connector (node-oracledb Thin mode, no Instant Client)
+│   ├── oracle/          # Oracle connector (node-oracledb Thin mode by default, no Instant Client)
 │   ├── clickhouse/      # ClickHouse connector (@clickhouse/client over the HTTP interface)
 │   └── sqlite/          # SQLite connector
 ├── tools/               # MCP tool handlers
@@ -143,6 +143,7 @@ DBHub supports three configuration methods:
 - `--host`: HTTP bind host (default: `0.0.0.0`; env `DBHUB_HOST`)
 - `--allowed-hosts`: Comma-separated extra hostnames accepted in the HTTP `Host`/`Origin` headers, for DNS-rebinding protection (env `DBHUB_ALLOWED_HOSTS`). Loopback is always allowed; on a wildcard bind (`0.0.0.0`/`::`) this machine's hostname and IPs are auto-allowed so local/by-IP access needs no config. Set the flag for other names (e.g. a reverse-proxy/public DNS name); use `*` to disable the check when fronted by your own auth/proxy. See `buildAllowedHosts`/`getSelfHosts` in `src/utils/cross-origin.ts`.
 - `--auth-token`: Comma-separated bearer token(s) required on every HTTP request via `Authorization: Bearer <token>` (env `DBHUB_AUTH_TOKEN`). Unset by default (no auth); configuring a token is itself the opt-in — there is no separate enforcement flag. A comma-separated list supports zero-downtime rotation (add the new token, redeploy, drop the old one) and per-client tokens. `/healthz` is exempt. Not OAuth — a flat shared-secret allow-list, not full identity-based authorization; see `validateAuthToken` in `src/utils/auth-token.ts`.
+- `--oracle-thick`: Run node-oracledb in Thick mode (env `DBHUB_ORACLE_THICK`; needs Oracle Instant Client), for servers that require Native Network Encryption. Process-wide, so a server setting rather than a source option; see `resolveOracleThick` in `src/config/env.ts`. TLS/wallet source options are rejected in Thick mode.
 - `--config`: Path to TOML configuration file
 - `--demo`: Use bundled SQLite employee database
 - `--readonly` / `--max-rows` (and the `READONLY` / `MAX_ROWS` environment variables): removed. Using one exits at startup with a pointer to the TOML `[[tools]]` `readonly` / `max_rows` settings — see `rejectRemovedEnvVars` / `failRemovedSetting` in `src/config/env.ts`
