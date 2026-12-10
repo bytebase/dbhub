@@ -805,9 +805,13 @@ export class PostgresConnector implements Connector {
           await client.query('COMMIT');
         }
       } catch (error) {
-        if (inTransaction) {
-          // Read-only violations are expected under BEGIN READ ONLY.
-          await this.rollbackQuietly(client, error);
+        // Read-only violations are expected under BEGIN READ ONLY.
+        if (inTransaction && !(await this.rollbackQuietly(client, error))) {
+          // The ROLLBACK failed, so the transaction may still be open on this
+          // client, or (after its own client-side timeout) the client may still
+          // be waiting on it. Either way it must not go back to the pool.
+          isClientDiscarded = true;
+          client.release(true);
         }
         throw error;
       }
@@ -878,15 +882,20 @@ export class PostgresConnector implements Connector {
    * client-side timeout: the client is still busy with the abandoned
    * statement, so the ROLLBACK would queue behind it (see isClientSideTimeout).
    * executeSQL discards that client instead.
+   *
+   * Returns false when the ROLLBACK itself failed: the caller must then
+   * discard the client rather than return it to the pool.
    */
-  private async rollbackQuietly(client: pg.PoolClient, error: unknown): Promise<void> {
+  private async rollbackQuietly(client: pg.PoolClient, error: unknown): Promise<boolean> {
     if (isClientSideTimeout(error)) {
-      return;
+      return true;
     }
     try {
       await client.query('ROLLBACK');
+      return true;
     } catch {
       // ignore; the original error is more useful
+      return false;
     }
   }
 

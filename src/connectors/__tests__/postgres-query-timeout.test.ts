@@ -138,3 +138,50 @@ describe("PostgreSQL client-side query timeout", () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 });
+
+describe("PostgreSQL failed rollback", () => {
+  beforeEach(() => {
+    pool = new FakePgPool();
+  });
+
+  const batchError = () =>
+    Object.assign(new Error('relation "no_such_table" does not exist'), { code: "42P01" });
+
+  it.each([
+    ["the ROLLBACK fails", () => Object.assign(new Error("terminating connection"), { code: "57P01" })],
+    ["the ROLLBACK itself times out on the client", clientTimeout],
+  ])("discards the client when %s, keeping the batch's error", async (_label, rollbackError) => {
+    const failure = batchError();
+    pool.failOn = (statement) => {
+      if (statement.includes("no_such_table")) return failure;
+      if (statement === "ROLLBACK") return rollbackError();
+      return undefined;
+    };
+    const connector = await connect();
+
+    await expect(
+      connector.executeSQL("BEGIN; INSERT INTO t VALUES (1); SELECT * FROM no_such_table", {})
+    ).rejects.toBe(failure);
+
+    // The transaction may still be open (or the ROLLBACK still in flight), so
+    // the client is dropped, released exactly once, and nothing is cancelled.
+    expect(pool.statements[pool.statements.length - 1]).toBe("ROLLBACK");
+    expect(pool.release).toHaveBeenCalledTimes(1);
+    expect(pool.release).toHaveBeenCalledWith(true);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it("returns the client to the pool when the ROLLBACK succeeds", async () => {
+    const failure = batchError();
+    pool.failOn = (statement) => (statement.includes("no_such_table") ? failure : undefined);
+    const connector = await connect();
+
+    await expect(
+      connector.executeSQL("INSERT INTO t VALUES (1); SELECT * FROM no_such_table", {})
+    ).rejects.toBe(failure);
+
+    expect(pool.statements[pool.statements.length - 1]).toBe("ROLLBACK");
+    expect(pool.release).toHaveBeenCalledTimes(1);
+    expect(pool.release).toHaveBeenCalledWith();
+  });
+});
