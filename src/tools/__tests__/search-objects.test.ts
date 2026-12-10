@@ -93,6 +93,12 @@ describe('search_database_objects tool', () => {
       expect(parsed.data.truncated).toBe(true);
     });
 
+    it('should not report truncation when matches exactly equal the limit', async () => {
+      const { parsed } = await search({ object_type: 'schema', pattern: 'p%', detail_level: 'names', limit: 3 });
+      expect(parsed.data.count).toBe(3);
+      expect(parsed.data.truncated).toBe(false);
+    });
+
     it('should return summary with table counts', async () => {
       vi.mocked(mockConnector.getTables).mockResolvedValue(['users', 'orders']);
 
