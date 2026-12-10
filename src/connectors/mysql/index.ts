@@ -17,6 +17,7 @@ import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-data
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
+  mustDiscardConnection,
   detectReadOnlyBackstop,
   noBackstopWarning,
   VERSION_COMMENT_QUERY,
@@ -495,6 +496,12 @@ export class MySQLConnector extends MySQLFamilyConnector {
         isConnectionDiscarded = true;
         conn.destroy();
         await this.killQuery(threadId);
+      } else if (mustDiscardConnection(error)) {
+        // The failed batch could not be rolled back, so the connection may
+        // still hold its transaction (or the raised read-only flag). Nothing
+        // is left running on the server to kill; just keep it out of the pool.
+        isConnectionDiscarded = true;
+        conn.destroy();
       }
       throw error;
     } finally {
