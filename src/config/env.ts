@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 
 import type { SSHTunnelConfig } from "../types/ssh.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath } from "../utils/ssh-config-parser.js";
+import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import type { SourceConfig } from "../types/config.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-obfuscate.js";
@@ -733,6 +734,17 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
     sources.push("SSH_KEEPALIVE_COUNT_MAX from environment");
   }
 
+  // SSH host key fingerprints (optional) - pin the server's host key. A bare flag
+  // is an error rather than silently leaving the tunnel unverified.
+  const cliHostKeyFingerprint = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
+  if (cliHostKeyFingerprint) {
+    config.hostKeyFingerprints = parseHostKeyFingerprints(cliHostKeyFingerprint);
+    sources.push("ssh-host-key-fingerprint from command line");
+  } else if (process.env.SSH_HOST_KEY_FINGERPRINT) {
+    config.hostKeyFingerprints = parseHostKeyFingerprints(process.env.SSH_HOST_KEY_FINGERPRINT);
+    sources.push("SSH_HOST_KEY_FINGERPRINT from environment");
+  }
+
   // Validate required fields
   if (!config.host || !config.username) {
     throw new Error("SSH tunnel configuration requires at least --ssh-host and --ssh-user");
@@ -900,6 +912,7 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
       source.ssh_proxy_jump = sshResult.config.proxyJump;
       source.ssh_keepalive_interval = sshResult.config.keepaliveInterval;
       source.ssh_keepalive_count_max = sshResult.config.keepaliveCountMax;
+      source.ssh_host_key_fingerprint = sshResult.config.hostKeyFingerprints?.join(",");
     }
 
     // Add init script for demo mode

@@ -24,7 +24,7 @@ describe('SSH Config Integration', () => {
   // Values exported in the developer's shell must not leak into a test, nor
   // one test's values into the next.
   const clearSSHEnv = (): void => {
-    for (const name of ['SSH_HOST', 'SSH_USER', 'SSH_PORT', 'SSH_KEY', 'SSH_PASSWORD', 'SSH_AUTH_SOCK']) {
+    for (const name of ['SSH_HOST', 'SSH_USER', 'SSH_PORT', 'SSH_KEY', 'SSH_PASSWORD', 'SSH_AUTH_SOCK', 'SSH_HOST_KEY_FINGERPRINT']) {
       delete process.env[name];
     }
   };
@@ -127,6 +127,26 @@ describe('SSH Config Integration', () => {
 
       expect(() => resolveSSHConfig()).toThrow('process.exit: 1');
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--ssh-agent requires a value'));
+    } finally {
+      exitSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('should exit when --ssh-host-key-fingerprint is given without a value', () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`process.exit: ${code}`);
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      process.argv = [
+        'node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser', '--ssh-password=mypass',
+        '--ssh-host-key-fingerprint'
+      ];
+
+      expect(() => resolveSSHConfig()).toThrow('process.exit: 1');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--ssh-host-key-fingerprint requires a value'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();

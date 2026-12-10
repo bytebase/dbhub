@@ -204,6 +204,31 @@ describe("ConnectorManager SSH config resolution", () => {
       agent: "/tmp/configured.sock",
     });
   });
+
+  it("should pass ssh_host_key_fingerprint to the tunnel as parsed fingerprints", async () => {
+    mocks.looksLikeSSHAlias.mockReturnValue(false);
+
+    const source = sshSource({
+      ...BASTION,
+      ssh_host_key_fingerprint:
+        "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo=, SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
+    });
+
+    await expect(new ConnectorManager().connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toEqual([
+      "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo",
+      "SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
+    ]);
+  });
+
+  it("should leave hostKeyFingerprints unset when no fingerprint is configured", async () => {
+    mocks.looksLikeSSHAlias.mockReturnValue(false);
+
+    await expect(new ConnectorManager().connectWithSources([sshSource(BASTION)])).rejects.toThrow(
+      "stop after config resolution"
+    );
+    expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toBeUndefined();
+  });
 });
 
 describe("ConnectorManager IAM DSN rewrite", () => {

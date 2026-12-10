@@ -311,6 +311,22 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       expect(result?.sources[0].ssh_key_discovered).toBeUndefined();
     });
 
+    it('should accept comma-separated ssh_host_key_fingerprint values and keep them as given', () => {
+      const fingerprints =
+        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo, SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY';
+      const result = loadToml(`
+[[sources]]
+id = "remote_db"
+dsn = "postgres://user:pass@10.0.0.5:5432/db"
+ssh_host = "bastion.example.com"
+ssh_user = "ubuntu"
+ssh_password = "secret"
+ssh_host_key_fingerprint = "${fingerprints}"
+`);
+
+      expect(result?.sources[0].ssh_host_key_fingerprint).toBe(fingerprints);
+    });
+
     it('should throw error for non-existent config file specified by --config', () => {
       process.argv = ['node', 'test', '--config', '/nonexistent/path/config.toml'];
 
@@ -460,6 +476,10 @@ wallet_password = "fieldSecret"
         ['pool_max_connections above the limit', 'postgres', 'pool_max_connections = 1001', 'invalid pool_max_connections'],
         ['empty ssh_agent', 'postgres', `${ssh}ssh_agent = ""`, 'invalid ssh_agent'],
         ['non-string ssh_agent', 'postgres', `${ssh}ssh_agent = 123`, 'invalid ssh_agent'],
+        // An unusable pin must stop startup instead of leaving the tunnel unverified
+        ['empty ssh_host_key_fingerprint', 'postgres', `${ssh}ssh_host_key_fingerprint = ""`, 'invalid ssh_host_key_fingerprint'],
+        ['non-string ssh_host_key_fingerprint (TOML array)', 'postgres', `${ssh}ssh_host_key_fingerprint = ["SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo"]`, 'invalid ssh_host_key_fingerprint'],
+        ['MD5 ssh_host_key_fingerprint', 'postgres', `${ssh}ssh_host_key_fingerprint = "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48"`, 'Invalid SSH host key fingerprint'],
         ['out-of-range ssh_port', 'postgres', `${ssh}ssh_key = "~/.ssh/id_rsa"\nssh_port = 99999`, 'invalid ssh_port'],
         ['non-string aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = 42', 'invalid aws_profile'],
         ['blank aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = "   "', 'invalid aws_profile'],

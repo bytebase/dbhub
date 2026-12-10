@@ -463,6 +463,7 @@ SSH tunnel configuration for connecting to databases through bastion/jump hosts.
 | `--ssh-proxy-jump` | `SSH_PROXY_JUMP` | string | ProxyJump hosts for multi-hop SSH. Format: `[user@]host[:port]` (comma-separated for chains) |
 | `--ssh-keepalive-interval` | `SSH_KEEPALIVE_INTERVAL` | number | Seconds between SSH keepalive packets (default: `0`, disabled). Set it when an idle tunnel is dropped by a firewall or NAT |
 | `--ssh-keepalive-count-max` | `SSH_KEEPALIVE_COUNT_MAX` | number | Missed keepalive responses tolerated before the tunnel is considered dead (default: `3`) |
+| `--ssh-host-key-fingerprint` | `SSH_HOST_KEY_FINGERPRINT` | string | Expected SHA256 fingerprint of the SSH server's host key, as printed by `ssh-keygen -lf` (comma-separated to allow several). The connection is refused unless the server presents a matching key. Default: not verified |
 
 **Examples:**
 
@@ -495,6 +496,11 @@ npx @bytebase/dbhub@latest --dsn "..." \
 export SSH_AUTH_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
 npx @bytebase/dbhub@latest --dsn "..." \
   --ssh-host bastion.example.com --ssh-user ubuntu
+
+# Pin the bastion's host key (refuse the tunnel if it presents any other key)
+npx @bytebase/dbhub@latest --dsn "..." \
+  --ssh-host bastion.example.com --ssh-user ubuntu --ssh-key ~/.ssh/id_ed25519 \
+  --ssh-host-key-fingerprint "SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE"
 ```
 
 <Note>
@@ -504,6 +510,7 @@ npx @bytebase/dbhub@latest --dsn "..." \
 - When `--ssh-host` is a plain alias (no dots, not an IP address), DBHub automatically resolves it from `~/.ssh/config`, reading the `HostName`, `User`, `IdentityFile`, and `ProxyJump` directives. Explicit flags always override values from the config file.
 - `ProxyJump` hops that are themselves `~/.ssh/config` aliases are resolved recursively — each hop uses its own `HostName`/`User`/`Port`/`IdentityFile` (and its own nested `ProxyJump`), matching how `ssh` connects. Cyclic `ProxyJump` chains are rejected with an error.
 - ProxyCommand is not supported (requires shell execution). Use ProxyJump instead.
+- Host key verification: by default DBHub accepts whatever host key the SSH server presents and logs its fingerprint (`SSH host key for ...: SHA256:... (not verified)`); `~/.ssh/known_hosts` is not read. Set `--ssh-host-key-fingerprint` / `SSH_HOST_KEY_FINGERPRINT` (or `ssh_host_key_fingerprint` in TOML) to pin it: the check runs during the handshake, before any password or key is offered, and a mismatch fails the connection. Obtain the fingerprint from a trusted source, e.g. by running `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server; `ssh-keyscan host | ssh-keygen -lf -` shows what the server presents now but proves nothing on its own. List several fingerprints, comma-separated, to cover multiple key types or a key rotation. Only the `--ssh-host` server is pinned; jump hosts in `--ssh-proxy-jump` are not checked (the tunnel to the pinned host runs end to end through them, but credentials offered to a jump host are not protected).
 - Path expansion for `~/` is supported in file paths.
 </Note>
 
@@ -537,3 +544,4 @@ npx @bytebase/dbhub@latest --dsn "..." \
 | `--ssh-proxy-jump` | `SSH_PROXY_JUMP` | string | ProxyJump hosts |
 | `--ssh-keepalive-interval` | `SSH_KEEPALIVE_INTERVAL` | number | Seconds between SSH keepalive packets (default: `0`, disabled) |
 | `--ssh-keepalive-count-max` | `SSH_KEEPALIVE_COUNT_MAX` | number | Missed keepalive responses before the tunnel is dropped (default: `3`) |
+| `--ssh-host-key-fingerprint` | `SSH_HOST_KEY_FINGERPRINT` | string | Expected SHA256 host key fingerprint(s) of the SSH server (default: not verified) |

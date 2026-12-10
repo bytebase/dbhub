@@ -212,8 +212,8 @@ Key points:
 
 DBHub supports SSH tunnels for secure database connections through bastion hosts:
 
-- Configuration via command-line options: `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, `--ssh-key`, `--ssh-passphrase`, `--ssh-agent`
-- Configuration via environment variables: `SSH_HOST`, `SSH_PORT`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KEY`, `SSH_PASSPHRASE`, `SSH_AUTH_SOCK`
+- Configuration via command-line options: `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, `--ssh-key`, `--ssh-passphrase`, `--ssh-agent`, `--ssh-host-key-fingerprint`
+- Configuration via environment variables: `SSH_HOST`, `SSH_PORT`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KEY`, `SSH_PASSPHRASE`, `SSH_AUTH_SOCK`, `SSH_HOST_KEY_FINGERPRINT`
 - SSH config file support: Automatically reads from `~/.ssh/config` when using host aliases
 - Implementation in `src/utils/ssh-tunnel.ts` using the `ssh2` library
 - SSH config parsing in `src/utils/ssh-config-parser.ts` using the `ssh-config` library
@@ -221,6 +221,7 @@ DBHub supports SSH tunnels for secure database connections through bastion hosts
 - Support for password, key-based, and SSH agent authentication (agent via `--ssh-agent`, TOML `ssh_agent`, or `SSH_AUTH_SOCK`, offered to every hop after any explicit password/key; makes `ssh_password`/`ssh_key` optional)
 - A key picked up from `~/.ssh/config` that ssh2 cannot parse (e.g. encrypted, no passphrase) is skipped when a password or agent is available (`privateKeyDiscovered` in `SSHTunnelConfig`); an explicitly configured key never is
 - Default SSH key detection (tries `~/.ssh/id_rsa`, `~/.ssh/id_ed25519`, etc.)
+- Optional host key pinning (`--ssh-host-key-fingerprint`, TOML `ssh_host_key_fingerprint`, `SSH_HOST_KEY_FINGERPRINT`): SHA256 fingerprints parsed by `src/utils/ssh-host-key.ts`, checked by the ssh2 `hostVerifier` for the target host only (not jump hosts); without a pin any key is accepted and its fingerprint logged. `src/utils/__tests__/ssh-tunnel-host-key.test.ts` runs the check against a real in-process ssh2 server
 - Tunnel lifecycle managed by `ConnectorManager`
 
 ## Code Style

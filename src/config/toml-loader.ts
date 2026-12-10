@@ -6,6 +6,7 @@ import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { parseConnectionInfoFromDSN, getDefaultPortForType } from "../utils/dsn-obfuscate.js";
 import { SafeURL } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
+import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import {
   SQLITE_DSN_PREFIX,
   SQLITE_MEMORY_PATH,
@@ -694,6 +695,25 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has invalid ssh_agent. ` +
           `Must be a path to an SSH agent socket.`
+      );
+    }
+  }
+
+  // Validate SSH host key fingerprints if provided. A malformed entry must stop
+  // startup: silently skipping it would leave the tunnel unverified.
+  if (source.ssh_host_key_fingerprint !== undefined) {
+    if (typeof source.ssh_host_key_fingerprint !== "string") {
+      throw new Error(
+        `Configuration file ${configPath}: source '${source.id}' has invalid ssh_host_key_fingerprint. ` +
+          `Must be a string of one or more comma-separated SHA256 fingerprints.`
+      );
+    }
+    try {
+      parseHostKeyFingerprints(source.ssh_host_key_fingerprint);
+    } catch (error) {
+      throw new Error(
+        `Configuration file ${configPath}: source '${source.id}' has invalid ssh_host_key_fingerprint. ` +
+          (error instanceof Error ? error.message : String(error))
       );
     }
   }

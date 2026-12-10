@@ -46,6 +46,13 @@ export interface SSHTunnelConfig {
   keepaliveCountMax?: number;
 
   /**
+   * Expected SHA256 fingerprints (as printed by `ssh-keygen -lf`) of the target SSH
+   * host's key. When set, the connection is refused unless the server presents a key
+   * matching one of them. Jump hosts are not checked.
+   */
+  hostKeyFingerprints?: string[];
+
+  /**
    * Fully-resolved jump-host chain (in connection order), produced by
    * `resolveJumpHosts` from `proxyJump` + `~/.ssh/config`. When present, the tunnel
    * uses these (with their per-hop credentials) instead of re-parsing `proxyJump`
