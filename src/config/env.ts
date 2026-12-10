@@ -522,6 +522,62 @@ function splitTokenList(value: string): string[] {
 }
 
 /**
+ * Resolve whether the Oracle connector runs node-oracledb in Thick mode
+ * (Oracle Instant Client) instead of the default Thin mode.
+ *
+ * Sources (highest priority first):
+ *   1. --oracle-thick (bare, or --oracle-thick=true|false)
+ *   2. DBHUB_ORACLE_THICK=true|false environment variable
+ *
+ * This is a server-level setting rather than a per-source one because
+ * node-oracledb cannot mix modes: the first Oracle pool fixes the mode for
+ * the whole process.
+ *
+ * An unrecognized value throws instead of falling back to Thin mode. The only
+ * symptom of a silently ignored `DBHUB_ORACLE_THICK=yes` would be the same
+ * NJS-533 the setting exists to fix. It throws rather than exits because the
+ * Oracle connector calls this on every connect, where a failure belongs to
+ * that source; startup calls it too, so a bad value is normally caught there.
+ */
+export function resolveOracleThick(): { thick: boolean; source: string } {
+  const args = parseCommandLineArgs();
+
+  // parseCommandLineArgs() turns an empty `--oracle-thick=` into "true" (or
+  // binds the token after it), so it would read as the bare flag. Check argv
+  // for it: a launch script that expands an unset variable there should get an
+  // error, not Thick mode.
+  if (process.argv.slice(2).includes("--oracle-thick=")) {
+    throw new Error('Invalid value for --oracle-thick: "". Use true or false.');
+  }
+
+  const cliValue = args["oracle-thick"];
+  if (cliValue !== undefined) {
+    return { thick: parseBooleanSetting("--oracle-thick", cliValue), source: "command line argument" };
+  }
+
+  const envValue = process.env.DBHUB_ORACLE_THICK?.trim();
+  if (envValue) {
+    return { thick: parseBooleanSetting("DBHUB_ORACLE_THICK", envValue), source: "environment variable" };
+  }
+
+  return { thick: false, source: "default" };
+}
+
+/** Parse an on/off setting, rejecting anything that is not clearly one or the other. */
+function parseBooleanSetting(label: string, value: string): boolean {
+  switch (value.trim().toLowerCase()) {
+    case "true":
+    case "1":
+      return true;
+    case "false":
+    case "0":
+      return false;
+    default:
+      throw new Error(`Invalid value for ${label}: "${value}". Use true or false.`);
+  }
+}
+
+/**
  * Resolve ID from command line args or environment variables
  * Returns ID or null if not provided
  */

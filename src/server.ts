@@ -9,7 +9,7 @@ import { fileURLToPath } from "url";
 
 import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
-import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveSourceConfigs, isDemoMode } from "./config/env.js";
+import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
 import { registerTools } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
 import { listRequests } from "./api/requests.js";
@@ -124,6 +124,13 @@ See documentation for more details on configuring database connections.
     const sources = sourceConfigsData.sources;
 
     console.error(`Configuration source: ${sourceConfigsData.source}`);
+
+    // Resolve the Oracle driver mode before any source connects, so a mistyped
+    // value fails startup instead of the first (possibly lazy) Oracle connection.
+    const oracleThick = resolveOracleThick();
+    if (oracleThick.thick) {
+      console.error(`Oracle Thick mode enabled (${oracleThick.source}); requires Oracle Instant Client`);
+    }
 
     // Connect to database(s) - works uniformly for all modes (demo, single DSN, multi-source TOML)
     await connectorManager.connectWithSources(sources);

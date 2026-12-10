@@ -229,7 +229,7 @@ describe('OracleConnector thick mode', () => {
     const createPool = vi.spyOn(oracledb, 'createPool');
 
     await expect(new OracleConnector().connect(dsn)).rejects.toThrow(
-      /not supported with DBHUB_ORACLE_THICK=true/
+      /not supported in Thick mode/
     );
     // Fails before switching the process to Thick mode or opening a pool.
     expect(initOracleClient).not.toHaveBeenCalled();
