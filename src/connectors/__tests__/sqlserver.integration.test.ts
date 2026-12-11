@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MSSQLServerContainer, type StartedMSSQLServerContainer } from '@testcontainers/mssqlserver';
 import { SQLServerConnector } from '../sqlserver/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
@@ -328,6 +328,80 @@ describe('SQL Server Connector Integration Tests', () => {
 
       expect(plan).toContain('RunTimeInformation');
       expect(plan).toMatch(/ActualRows="1"/);
+    });
+  });
+
+  describe('a writable batch that opens a transaction and fails', () => {
+    const table = 'dbo.tx_leak_probe';
+    const tranCounts = async (calls = 5): Promise<number[]> => {
+      const counts: number[] = [];
+      for (let i = 0; i < calls; i++) {
+        const result = await sqlServerTest.connector.executeSQL('SELECT @@TRANCOUNT AS n', {});
+        counts.push(Number(Object.values(result.resultSets[0].rows[0])[0]));
+      }
+      return counts;
+    };
+    const rowCount = async (): Promise<number> => {
+      const result = await sqlServerTest.connector.executeSQL(`SELECT COUNT(*) AS n FROM ${table}`, {});
+      return Number(Object.values(result.resultSets[0].rows[0])[0]);
+    };
+
+    beforeEach(async () => {
+      await sqlServerTest.connector.executeSQL(
+        `IF OBJECT_ID('${table}') IS NOT NULL DROP TABLE ${table}; CREATE TABLE ${table} (id INT PRIMARY KEY)`,
+        {}
+      );
+    });
+
+    afterEach(async () => {
+      await sqlServerTest.connector.executeSQL(`IF OBJECT_ID('${table}') IS NOT NULL DROP TABLE ${table}`, {});
+    });
+
+    it.each([
+      ['a missing table', `SELECT * FROM dbo.tx_leak_no_such_table`, /Invalid object name/],
+      ['a primary key violation', `INSERT INTO ${table} VALUES (1)`, /PRIMARY KEY/],
+      ['RAISERROR', `RAISERROR ('batch failed on purpose', 16, 1)`, /batch failed on purpose/],
+    ])('rolls it back and reports the real error for %s', async (_label, failing, error) => {
+      await expect(
+        sqlServerTest.connector.executeSQL(
+          `BEGIN TRANSACTION; INSERT INTO ${table} VALUES (1); ${failing}`,
+          {}
+        )
+      ).rejects.toThrow(error);
+
+      // Every pooled connection the next calls draw is outside any transaction.
+      expect(await tranCounts()).toEqual([0, 0, 0, 0, 0]);
+      expect(await rowCount()).toBe(0);
+    });
+
+    it('keeps the commit of a batch that handles its own error', async () => {
+      // The batch catches the duplicate key and commits: its valid row must stay.
+      await sqlServerTest.connector.executeSQL(
+        `BEGIN TRANSACTION;
+         INSERT INTO ${table} VALUES (1);
+         BEGIN TRY INSERT INTO ${table} VALUES (1); END TRY BEGIN CATCH END CATCH;
+         COMMIT;`,
+        {}
+      );
+
+      expect(await rowCount()).toBe(1);
+      expect(await tranCounts()).toEqual([0, 0, 0, 0, 0]);
+    });
+
+    it('still creates a procedure whose body opens a transaction', async () => {
+      try {
+        await sqlServerTest.connector.executeSQL(
+          `CREATE PROCEDURE dbo.tx_leak_proc AS BEGIN TRANSACTION; INSERT INTO ${table} VALUES (7); COMMIT;`,
+          {}
+        );
+        await sqlServerTest.connector.executeSQL('EXEC dbo.tx_leak_proc', {});
+        expect(await rowCount()).toBe(1);
+      } finally {
+        await sqlServerTest.connector.executeSQL(
+          "IF OBJECT_ID('dbo.tx_leak_proc') IS NOT NULL DROP PROCEDURE dbo.tx_leak_proc",
+          {}
+        );
+      }
     });
   });
 
