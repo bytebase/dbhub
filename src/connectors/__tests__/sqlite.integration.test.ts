@@ -415,6 +415,42 @@ describe('SQLite Connector Integration Tests', () => {
         expect(await countRows()).toBe(1);
       });
 
+      it('should roll back a SAVEPOINT transaction opened after releasing an earlier call\'s outermost savepoint', async () => {
+        await sqliteTest.connector.executeSQL('SAVEPOINT old', {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            'RELEASE old; SAVEPOINT fresh; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;',
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL('BEGIN', {});
+        await sqliteTest.connector.executeSQL('ROLLBACK', {});
+      });
+
+      it('should keep defer_foreign_keys that an earlier call set', async () => {
+        await sqliteTest.connector.executeSQL(
+          'PRAGMA foreign_keys = ON; CREATE TABLE fk_parent (id INTEGER PRIMARY KEY); CREATE TABLE fk_child (parent_id INTEGER REFERENCES fk_parent(id));',
+          {}
+        );
+        try {
+          await sqliteTest.connector.executeSQL('PRAGMA defer_foreign_keys = ON', {});
+          await sqliteTest.connector.executeSQL(
+            'BEGIN; INSERT INTO fk_child VALUES (1); INSERT INTO fk_parent VALUES (1); COMMIT;',
+            {}
+          );
+          const result = await sqliteTest.connector.executeSQL('SELECT COUNT(*) AS n FROM fk_child', {});
+          expect(Number(result.resultSets[0].rows[0].n)).toBe(1);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            'DROP TABLE fk_child; DROP TABLE fk_parent; PRAGMA foreign_keys = OFF;',
+            {}
+          );
+        }
+      });
+
       it('should leave open a transaction an earlier call began', async () => {
         await sqliteTest.connector.executeSQL('BEGIN', {});
 

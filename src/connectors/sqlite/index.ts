@@ -176,13 +176,17 @@ export class SQLiteConnector implements Connector {
   /**
    * Whether the connection is inside an explicit transaction. Without
    * `isTransaction`, a BEGIN answers it: SQLite refuses one inside a
-   * transaction, and one that succeeds is rolled back at once.
+   * transaction, and one that succeeds is rolled back at once. That ROLLBACK
+   * also switches `defer_foreign_keys` off, so a caller's setting is restored.
    */
   private inTransaction(db: SqliteDatabase): boolean {
     const native = this.nativeInTransaction(db);
     if (native !== undefined) {
       return native;
     }
+    const deferForeignKeys = Number(
+      Object.values(db.prepare("PRAGMA defer_foreign_keys").get() ?? {})[0] ?? 0
+    );
     try {
       db.exec("BEGIN");
     } catch (error) {
@@ -192,6 +196,9 @@ export class SQLiteConnector implements Connector {
       throw error;
     }
     db.exec("ROLLBACK");
+    if (deferForeignKeys) {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+    }
     return false;
   }
 
@@ -545,11 +552,14 @@ export class SQLiteConnector implements Connector {
    * does a SAVEPOINT when none is open; COMMIT, END or a ROLLBACK that is not
    * ROLLBACK TO a savepoint closes it. A transaction the batch opened is its own.
    * Classified on the comment/string-stripped text, like returnsRows. A RELEASE
-   * that commits is not tracked: the caller asks whether a transaction is still
-   * open before acting on this.
+   * commits only when it releases the outermost savepoint, which the text can't
+   * tell, so after one the connection itself is asked.
    */
   private transactionAfter(statement: string, state: BatchTransaction): BatchTransaction {
     const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+    if (/^release\b/.test(stripped)) {
+      return this.inTransaction(this.db!) ? state : { own: false, closed: true };
+    }
     if (/^begin\b/.test(stripped) || (state.closed && /^savepoint\b/.test(stripped))) {
       return { own: true, closed: false };
     }
