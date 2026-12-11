@@ -310,6 +310,14 @@ describe('parseJumpHost', () => {
   ])('should throw for %j', (input, message) => {
     expect(() => parseJumpHost(input)).toThrow(message);
   });
+
+  it.each([
+    ['ssh://bastion.example.com', 'bastion.example.com', 22, undefined],
+    ['ssh://admin@bastion.example.com:2222', 'bastion.example.com', 2222, 'admin'],
+    ['SSH://admin@[2001:db8::1]:2222/', '2001:db8::1', 2222, 'admin'],
+  ])('should parse the ssh URI form %j', (input, host, port, username) => {
+    expect(parseJumpHost(input)).toEqual({ host, port, username });
+  });
 });
 
 describe('parseJumpHosts', () => {

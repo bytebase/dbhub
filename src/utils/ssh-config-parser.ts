@@ -271,6 +271,13 @@ export function parseJumpHost(jumpHostStr: string): JumpHost {
     throw new Error('Jump host string cannot be empty');
   }
 
+  // ProxyJump also takes an ssh URI (ssh://[user@]host[:port]); drop the
+  // scheme and any trailing '/' so the rest parses as the plain form.
+  const uri = /^ssh:\/\/([^/]*)\/?$/i.exec(remaining);
+  if (uri) {
+    remaining = uri[1];
+  }
+
   // Extract username if present (user@...)
   const atIndex = remaining.indexOf('@');
   if (atIndex !== -1) {
