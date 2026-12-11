@@ -26,6 +26,8 @@ import {
   assertNoReadOnlyEscapes,
   bindParameters,
   collectInfoMessages,
+  reportedErrorMessage,
+  runOnOwnConnection,
   runRolledBack,
 } from "./request-helpers.js";
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
@@ -780,19 +782,9 @@ export class SQLServerConnector implements Connector {
         return { result: await request.query(processedSQL), messages };
       };
 
-      // A writable batch that opens its own transaction and then fails would
-      // otherwise leave it open on the pooled connection (no reset on release),
-      // and SQL Server reports error 266 in place of the real one. XACT_ABORT
-      // rolls it back and surfaces the real error; set inside the batch, it
-      // lasts only for this batch. Not added before a statement that must
-      // start its batch (CREATE PROCEDURE, VIEW, ...).
-      if (!options.readonly && SQLServerConnector.opensOwnTransaction(sqlQuery, statements)) {
-        processedSQL = `SET XACT_ABORT ON;\n${processedSQL}`;
-      }
-
       const { result, messages } = options.readonly
         ? await this.executeReadOnly(processedSQL, run)
-        : await run(this.connection.request());
+        : await runOnOwnConnection(this.connection, run);
 
       const resultSets = SQLServerConnector.buildResultSets(
         result.recordsets,
@@ -807,7 +799,7 @@ export class SQLServerConnector implements Connector {
         ...(messages.length > 0 ? { messages } : {}),
       };
     } catch (error) {
-      throw new Error(`Failed to execute query: ${(error as Error).message}`);
+      throw new Error(`Failed to execute query: ${reportedErrorMessage(error)}`);
     }
   }
 
@@ -833,23 +825,6 @@ export class SQLServerConnector implements Connector {
    * multi-statement batch there's no reliable way to say which source
    * statement a given recordset (or the trailing writes set) came from.
    */
-  /** Text that starts a transaction: BEGIN [DISTRIBUTED] TRAN[SACTION], or implicit transactions. */
-  private static readonly OPENS_TRANSACTION =
-    /\bbegin\s+(?:distributed\s+)?tran(?:saction)?\b|\bimplicit_transactions\b/i;
-
-  /** Statements SQL Server only accepts as the first statement of a batch. */
-  private static readonly STARTS_BATCH =
-    /^\s*(?:create|alter)\s+(?:or\s+alter\s+)?(?:proc|procedure|function|trigger|view|schema|default|rule)\b/i;
-
-  /** Whether the batch opens a transaction of its own and can take a leading SET. */
-  private static opensOwnTransaction(sqlQuery: string, statements: string[]): boolean {
-    const first = statements[0] ?? "";
-    return (
-      SQLServerConnector.OPENS_TRANSACTION.test(stripCommentsAndStrings(sqlQuery, "sqlserver")) &&
-      !SQLServerConnector.STARTS_BATCH.test(stripCommentsAndStrings(first, "sqlserver"))
-    );
-  }
-
   /** A segment that opens a module whose body extends to the end of the batch. */
   private static readonly MODULE_DEFINITION =
     /^\s*(?:create|alter)\s+(?:or\s+alter\s+)?(?:proc|procedure|function|trigger)\b/i;

@@ -360,6 +360,7 @@ describe('SQL Server Connector Integration Tests', () => {
     it.each([
       ['a missing table', `SELECT * FROM dbo.tx_leak_no_such_table`, /Invalid object name/],
       ['a primary key violation', `INSERT INTO ${table} VALUES (1)`, /PRIMARY KEY/],
+      ['RAISERROR', `RAISERROR ('batch failed on purpose', 16, 1)`, /batch failed on purpose/],
     ])('rolls it back and reports the real error for %s', async (_label, failing, error) => {
       await expect(
         sqlServerTest.connector.executeSQL(
@@ -371,6 +372,20 @@ describe('SQL Server Connector Integration Tests', () => {
       // Every pooled connection the next calls draw is outside any transaction.
       expect(await tranCounts()).toEqual([0, 0, 0, 0, 0]);
       expect(await rowCount()).toBe(0);
+    });
+
+    it('keeps the commit of a batch that handles its own error', async () => {
+      // The batch catches the duplicate key and commits: its valid row must stay.
+      await sqlServerTest.connector.executeSQL(
+        `BEGIN TRANSACTION;
+         INSERT INTO ${table} VALUES (1);
+         BEGIN TRY INSERT INTO ${table} VALUES (1); END TRY BEGIN CATCH END CATCH;
+         COMMIT;`,
+        {}
+      );
+
+      expect(await rowCount()).toBe(1);
+      expect(await tranCounts()).toEqual([0, 0, 0, 0, 0]);
     });
 
     it('still creates a procedure whose body opens a transaction', async () => {
