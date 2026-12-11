@@ -101,7 +101,9 @@ export class SafeURL {
           this.username = decodeURIComponent(this.username);
           this.password = decodeURIComponent(this.password);
         } else {
-          this.username = auth;
+          // A user with no password (IAM or trust auth) is percent-encoded the
+          // same way, e.g. user%40domain for user@domain.
+          this.username = decodeURIComponent(auth);
         }
       }
 
