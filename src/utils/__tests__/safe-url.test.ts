@@ -36,6 +36,11 @@ describe('SafeURL', () => {
       'postgres://user%40domain:pass%26word@localhost:5432/dbname',
       { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'user@domain', password: 'pass&word' },
     ],
+    [
+      'a percent-encoded username without a password',
+      'postgres://user%40domain@localhost:5432/dbname',
+      { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'user@domain' },
+    ],
     // The authority is split on its last '@', not the first. Splitting on the
     // first yields a truncated password and hostname 'ss@localhost', so the
     // failure surfaces as a DNS lookup error rather than as a bad password — a
