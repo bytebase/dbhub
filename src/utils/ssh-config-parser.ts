@@ -271,8 +271,9 @@ export function parseJumpHost(jumpHostStr: string): JumpHost {
     throw new Error('Jump host string cannot be empty');
   }
 
-  // Extract username if present (user@...)
-  const atIndex = remaining.indexOf('@');
+  // Extract username if present (user@...). Like OpenSSH, split at the last
+  // '@', so a user name that holds one (alice@corp.example) stays whole.
+  const atIndex = remaining.lastIndexOf('@');
   if (atIndex !== -1) {
     const extractedUsername = remaining.substring(0, atIndex).trim();
     // Only set username if non-empty (handles case like "@host" or " @host")
