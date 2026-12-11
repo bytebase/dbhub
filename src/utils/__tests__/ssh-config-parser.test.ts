@@ -291,6 +291,9 @@ describe('parseJumpHost', () => {
     // Upper bound of the valid port range, hostname and IPv6
     ['host:65535', 'host', 65535, undefined],
     ['[::1]:8080', '::1', 8080, undefined],
+    // The user name ends at the last @, as in OpenSSH
+    ['alice@corp.example@bastion.example.com', 'bastion.example.com', 22, 'alice@corp.example'],
+    ['alice@corp.example@bastion.example.com:2222', 'bastion.example.com', 2222, 'alice@corp.example'],
   ])('should parse %j', (input, host, port, username) => {
     expect(parseJumpHost(input)).toEqual({ host, port, username });
   });
