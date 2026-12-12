@@ -93,11 +93,31 @@ export class SQLRowLimiter {
   /**
    * Check if the statement's own LIMIT clause has a row count that is not a
    * literal number: a parameter placeholder ($1, ?, @p1), or an unrecognized
-   * count in the `LIMIT offset, count` form.
+   * count in the `LIMIT offset, count` form. A row limit the scanner cannot
+   * tighten in place at all (see hasUnparsedRowLimit) counts as well.
    */
   private static hasParameterizedLimit(sql: string, dialect?: ConnectorType): boolean {
     const limit = this.findTopLevelLimit(sql, dialect);
-    return limit !== null && limit.value === null;
+    return (limit !== null && limit.value === null) || this.hasUnparsedRowLimit(sql, dialect);
+  }
+
+  /**
+   * Check if the statement's own row-limiting clause is one the scanner cannot
+   * tighten in place: the SQL-standard `FETCH FIRST|NEXT n ROWS ONLY`
+   * (PostgreSQL), or a LIMIT whose count is not a plain number or placeholder
+   * (`LIMIT ALL`, `LIMIT (5)`, `LIMIT (SELECT ...)`, `LIMIT :n`). Appending a
+   * second LIMIT to such a statement is a syntax error, so it is wrapped like a
+   * parameterized LIMIT.
+   */
+  private static hasUnparsedRowLimit(sql: string, dialect?: ConnectorType): boolean {
+    return (
+      this.findTopLevelMatch(
+        sql,
+        /\(|\)|\bfetch\s+(?:first|next)\b|\blimit\b(?!\s*(?:\d|\$\d|\?|@p\d|-))(?=\s*\S)/gi,
+        "first",
+        dialect
+      ) !== null
+    );
   }
 
   /**
