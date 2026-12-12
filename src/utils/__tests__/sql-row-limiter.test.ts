@@ -686,4 +686,79 @@ describe("SQLRowLimiter", () => {
       expect(resultSet).toEqual({ rows: [{ id: 1 }, { id: 2 }, { id: 3 }], rowCount: 3 });
     });
   });
+
+  describe("applyMaxRows - non-literal row limits", () => {
+    // A row-limiting clause the scanner cannot tighten in place (SQL-standard
+    // FETCH FIRST/NEXT, or a LIMIT count that is not a plain number) must be
+    // wrapped: appending a second LIMIT is a syntax error on a working query.
+    it.each<CapAndProbeCase>([
+      [
+        "wraps FETCH FIRST n ROWS ONLY",
+        "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps OFFSET n ROWS FETCH NEXT m ROWS ONLY",
+        "SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY;",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY\n) AS subq LIMIT 100;",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY\n) AS subq LIMIT 101;",
+      ],
+      [
+        "wraps LIMIT ALL",
+        "SELECT * FROM users LIMIT ALL",
+        "SELECT * FROM (SELECT * FROM users LIMIT ALL\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT ALL\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a parenthesised LIMIT count",
+        "SELECT * FROM users LIMIT (5)",
+        "SELECT * FROM (SELECT * FROM users LIMIT (5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT (5)\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT count that is a scalar subquery",
+        "SELECT * FROM users LIMIT (SELECT 5)",
+        "SELECT * FROM (SELECT * FROM users LIMIT (SELECT 5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT (SELECT 5)\n) AS subq LIMIT 101",
+      ],
+      // Extra whitespace before a plain number must not read as a non-literal count.
+      [
+        "tightens a literal LIMIT written with extra whitespace",
+        "SELECT * FROM users LIMIT  \n 200",
+        "SELECT * FROM users LIMIT  \n 100",
+        "SELECT * FROM users LIMIT  \n 101",
+      ],
+      [
+        "wraps a SQLite named-parameter LIMIT",
+        "SELECT * FROM users LIMIT :n",
+        "SELECT * FROM (SELECT * FROM users LIMIT :n\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT :n\n) AS subq LIMIT 101",
+      ],
+      // A parenthesised count in a subquery must not throw off the scan's
+      // parenthesis depth: the outer FETCH FIRST is still the statement's own.
+      [
+        "wraps for a top-level FETCH FIRST after a subquery with LIMIT (5)",
+        "SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY",
+        "SELECT * FROM (SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY\n) AS subq LIMIT 101",
+      ],
+      [
+        "tightens a top-level literal LIMIT after a subquery with LIMIT ALL",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 200",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 100",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 101",
+      ],
+      // The FETCH is the CTE's own; the statement still needs its own cap.
+      [
+        "appends its own LIMIT instead of wrapping for a CTE's FETCH FIRST",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x\nLIMIT 100",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x\nLIMIT 101",
+      ],
+    ])("non-literal row limit: %s", (_name, sql, capped, probed) => {
+      expect(SQLRowLimiter.applyMaxRows(sql, 100)).toBe(capped);
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100)).toEqual(probeResult(sql, probed));
+    });
+  });
 });
