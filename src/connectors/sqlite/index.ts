@@ -355,67 +355,54 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
 
-    // Get all indexes for the specified table
-    const indexInfoRows = this.queryAll<{ index_name: string; is_unique: number }>(
-      `
-      SELECT
-        name as index_name,
-        0 as is_unique
-      FROM ${schemaPrefix}sqlite_master
-      WHERE type = 'index'
-      AND tbl_name = ?
-    `,
-      tableName
-    );
-
-    // Get unique info from PRAGMA index_list which provides the unique flag
+    // PRAGMA index_list reports every index of the table, including the ones
+    // SQLite creates for constraints (and for a WITHOUT ROWID primary key, which
+    // has no row in sqlite_master). `origin` is 'c' = CREATE INDEX,
+    // 'u' = UNIQUE constraint, 'pk' = PRIMARY KEY constraint.
     // Note: PRAGMA commands require proper identifier quoting for special characters
     const quotedTableName = quoteIdentifier(tableName, "sqlite");
-    const indexListRows = this.queryAll<{ name: string; unique: number }>(
+    const indexListRows = this.queryAll<{ name: string; unique: number; origin: string }>(
       `PRAGMA ${schemaPrefix}index_list(${quotedTableName})`
     );
 
-    // Create a map of index names to unique status
-    const indexUniqueMap = new Map<string, boolean>();
-    for (const indexListRow of indexListRows) {
-      indexUniqueMap.set(indexListRow.name, indexListRow.unique === 1);
-    }
-
-    // Get the primary key info
-    const tableInfo = this.queryAll<SQLiteTableInfo>(
-      `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
-    );
-
-    // Find primary key columns
-    const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
-
     const results: TableIndex[] = [];
 
-    // Add regular indexes
-    for (const indexInfo of indexInfoRows) {
+    for (const indexListRow of indexListRows) {
       // Get the columns for this index
-      const quotedIndexName = quoteIdentifier(indexInfo.index_name, "sqlite");
+      const quotedIndexName = quoteIdentifier(indexListRow.name, "sqlite");
       const indexDetailRows = this.queryAll<{ name: string }>(
         `PRAGMA ${schemaPrefix}index_info(${quotedIndexName})`
       );
-      const columnNames = indexDetailRows.map((row) => row.name);
 
       results.push({
-        index_name: indexInfo.index_name,
-        column_names: columnNames,
-        is_unique: indexUniqueMap.get(indexInfo.index_name) || false,
-        is_primary: false,
+        index_name: indexListRow.name,
+        column_names: indexDetailRows.map((row) => row.name),
+        is_unique: indexListRow.unique === 1,
+        is_primary: indexListRow.origin === "pk",
       });
     }
 
-    // Add primary key if it exists
-    if (pkColumns.length > 0) {
-      results.push({
-        index_name: "PRIMARY",
-        column_names: pkColumns,
-        is_unique: true,
-        is_primary: true,
-      });
+    // An INTEGER PRIMARY KEY is an alias of the rowid, so SQLite creates no index
+    // for it. The primary key is not exposed anywhere else (see TableColumn), so
+    // report it as a single synthetic entry. It is not a SQLite object: its name
+    // must not be passed to PRAGMA index_info or DROP INDEX.
+    if (!results.some((index) => index.is_primary)) {
+      const tableInfo = this.queryAll<SQLiteTableInfo>(
+        `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
+      );
+      const pkColumns = tableInfo
+        .filter((col) => col.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((col) => col.name);
+
+      if (pkColumns.length > 0) {
+        results.push({
+          index_name: "PRIMARY KEY",
+          column_names: pkColumns,
+          is_unique: true,
+          is_primary: true,
+        });
+      }
     }
 
     return results;
