@@ -243,6 +243,84 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should report each primary key once, as an index SQLite has when it has one", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE idx_rowid (id INTEGER PRIMARY KEY, v TEXT);
+        CREATE TABLE idx_text (k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE idx_pair (a INTEGER, b TEXT, PRIMARY KEY (a, b));
+        CREATE TABLE idx_without_rowid (code TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE idx_mixed (id INTEGER PRIMARY KEY, email TEXT UNIQUE, name TEXT);
+        CREATE INDEX idx_mixed_name ON idx_mixed (name);
+        CREATE TABLE idx_none (v TEXT);
+      `,
+        {}
+      );
+
+      try {
+        const indexes = (table: string) => sqliteTest.connector.getTableIndexes(table, "main");
+
+        // A rowid alias has no SQLite index: the key is reported as one synthetic entry
+        expect(await indexes("idx_rowid")).toEqual([
+          { index_name: "PRIMARY KEY", column_names: ["id"], is_unique: true, is_primary: true },
+        ]);
+
+        // Other keys are backed by a sqlite_autoindex_* index, reported once and as primary
+        expect(await indexes("idx_text")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_text_1",
+            column_names: ["k"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+        expect(await indexes("idx_pair")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_pair_1",
+            column_names: ["a", "b"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+        // Its index is in PRAGMA index_list but has no row in sqlite_master
+        expect(await indexes("idx_without_rowid")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_without_rowid_1",
+            column_names: ["code"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+
+        const mixed = await indexes("idx_mixed");
+        expect(mixed.map((index) => [index.index_name, index.is_primary]).sort()).toEqual([
+          ["PRIMARY KEY", true],
+          ["idx_mixed_name", false],
+          ["sqlite_autoindex_idx_mixed_1", false],
+        ]);
+
+        expect(await indexes("idx_none")).toEqual([]);
+
+        // No fabricated MySQL-style name, and every other name is a real index
+        for (const table of ["idx_rowid", "idx_text", "idx_pair", "idx_mixed"]) {
+          for (const index of await indexes(table)) {
+            expect(index.index_name).not.toBe("PRIMARY");
+            if (index.index_name === "PRIMARY KEY") continue;
+            const found = await sqliteTest.connector.executeSQL(
+              `SELECT name FROM sqlite_master WHERE type = 'index' AND name = '${index.index_name}'`,
+              {}
+            );
+            expect(found.resultSets[0].rows).toHaveLength(1);
+          }
+        }
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP TABLE idx_rowid; DROP TABLE idx_text; DROP TABLE idx_pair; DROP TABLE idx_without_rowid; DROP TABLE idx_mixed; DROP TABLE idx_none",
+          {}
+        );
+      }
+    });
+
     it("should exclude hidden virtual-table columns from table schemas", async () => {
       await sqliteTest.connector.executeSQL(
         "CREATE VIRTUAL TABLE schema_fts USING fts5(title, content)",
