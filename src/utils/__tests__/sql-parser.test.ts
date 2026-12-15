@@ -295,6 +295,30 @@ describe("splitSQLStatements", () => {
         ["BEGIN", "SELECT 1", "COMMIT"],
       ],
       [
+        "a view that selects a column named begin as atomic does not open a body",
+        "postgres",
+        "CREATE VIEW v AS SELECT begin atomic FROM t; SELECT 2",
+        ["CREATE VIEW v AS SELECT begin atomic FROM t", "SELECT 2"],
+      ],
+      [
+        "a table named begin with a column named atomic does not open a body",
+        "postgres",
+        "CREATE TABLE begin (atomic integer); SELECT 2",
+        ["CREATE TABLE begin (atomic integer)", "SELECT 2"],
+      ],
+      [
+        "a function named begin with a parameter named atomic does not open a body",
+        "postgres",
+        "CREATE FUNCTION begin(atomic int) RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
+        ["CREATE FUNCTION begin(atomic int) RETURNS int LANGUAGE sql RETURN 1", "SELECT 2"],
+      ],
+      [
+        "a parameter named begin of a type named atomic does not open a body",
+        "postgres",
+        "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
+        ["CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1", "SELECT 2"],
+      ],
+      [
         "BEGIN ATOMIC inside a dollar-quoted body is just text",
         "postgres",
         "CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql; SELECT 1",

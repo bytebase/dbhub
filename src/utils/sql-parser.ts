@@ -513,6 +513,11 @@ export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType):
  * incomplete input. (Procedure bodies elsewhere are quoted by the dialect, as in
  * PostgreSQL's `$$ ... $$`, or sent as one batch, as on MySQL and SQL Server.)
  *
+ * The body opens only outside parentheses, and on PostgreSQL only in a
+ * `CREATE [OR REPLACE] FUNCTION` or `PROCEDURE` whose `BEGIN` and `ATOMIC` are
+ * next to each other, so a table or parameter named `begin` or `atomic` opens
+ * nothing.
+ *
  * The body ends at the first `END` that starts a statement, as in
  * sqlite3_complete(). A `CASE ... END`, or a column that is named `end`, does
  * not start one.
@@ -520,24 +525,29 @@ export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType):
 interface CompoundBody {
   /** The statement's first words, enough to tell what it creates */
   first: string[];
-  /** The word before the one being read */
+  /** The word right before the one being read, or "" when anything else came between them */
   previous: string;
+  /** Parenthesis depth, which must be 0 for a body to open */
+  depth: number;
   open: boolean;
   /** Inside the body, true until a token other than whitespace or a comment follows `BEGIN`, `ATOMIC` or a `;` */
   atStatementStart: boolean;
 }
 
 function newCompoundBody(): CompoundBody {
-  return { first: [], previous: "", open: false, atStatementStart: false };
+  return { first: [], previous: "", depth: 0, open: false, atStatementStart: false };
 }
 
+const ROUTINES = new Set(["function", "procedure"]);
+
 function opensCompoundBody(body: CompoundBody, word: string, dialect: ConnectorType): boolean {
-  const [verb, kind, third] = body.first;
-  if (verb !== "create") { return false; }
+  const [verb, kind, third, fourth] = body.first;
+  if (verb !== "create" || body.depth !== 0) { return false; }
   if (dialect === "sqlite") {
     return word === "begin" && (kind === "trigger" || ((kind === "temp" || kind === "temporary") && third === "trigger"));
   }
-  return word === "atomic" && body.previous === "begin";
+  const routine = ROUTINES.has(kind) || (kind === "or" && third === "replace" && ROUTINES.has(fourth));
+  return routine && word === "atomic" && body.previous === "begin";
 }
 
 function observeWord(body: CompoundBody, word: string, dialect: ConnectorType): void {
@@ -567,8 +577,17 @@ function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToke
       if (word) { observeWord(body, word[0], dialect); return; }
     } else if (/\s/.test(sql[i])) {
       return;
+    } else if (WORD_CHAR.test(sql[i])) {
+      // The rest of a word that was already read
+      body.atStatementStart = false;
+      return;
+    } else if (sql[i] === "(") {
+      body.depth++;
+    } else if (sql[i] === ")") {
+      body.depth--;
     }
   }
+  body.previous = "";
   body.atStatementStart = false;
 }
 
