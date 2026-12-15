@@ -60,6 +60,8 @@ const restrictedFunctions = new Set([
   "query_to_xml",
   "query_to_xmlschema",
   "query_to_xml_and_xmlschema",
+  "ts_stat",
+  "ts_rewrite",
 ]);
 const ddlNodes = new Set([
   "CreateStmt",

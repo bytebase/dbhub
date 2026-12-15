@@ -83,6 +83,19 @@ describe("classifyStatement", () => {
     expect(sqlVerdict(readonly, "SELECT pg_ls_logdir()", "postgres")).toBe("deny");
     expect(sqlVerdict(readonly, "SELECT 1", "postgres")).toBe("allow");
   });
+
+  it("classifies ts_stat / ts_rewrite as admin: they run SQL passed as text", () => {
+    const readonly = policyFromReadonly(true);
+    expect(
+      sqlVerdict(
+        readonly,
+        "SELECT * FROM ts_stat($q$SELECT to_tsvector(set_config('search_path', 'x', false))$q$)",
+        "postgres"
+      )
+    ).toBe("deny");
+    expect(sqlVerdict(readonly, "SELECT ts_rewrite('a'::tsquery, 'SELECT t, s FROM aliases')", "postgres")).toBe("deny");
+    expect(sqlVerdict(readonly, "SELECT to_tsvector('a b')", "postgres")).toBe("allow");
+  });
 });
 
 describe("classifySQL (multi-statement)", () => {
