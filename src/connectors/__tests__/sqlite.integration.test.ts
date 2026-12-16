@@ -772,5 +772,26 @@ describe("SQLite Connector Integration Tests", () => {
       );
       expect(Number(check.resultSets[0].rows[0].c)).toBe(0);
     });
+
+    it("should preserve a caller-set PRAGMA query_only = ON across readonly queries", async () => {
+      await sqliteTest.connector.executeSQL("PRAGMA query_only = ON", {});
+      try {
+        await sqliteTest.connector.executeSQL("SELECT COUNT(*) AS c FROM users", {
+          readonly: true,
+        });
+
+        const pragma = await sqliteTest.connector.executeSQL("PRAGMA query_only", {});
+        expect(Number(pragma.resultSets[0].rows[0].query_only)).toBe(1);
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "INSERT INTO users (name, email) VALUES ('blocked', 'blocked@test.com')",
+            {}
+          )
+        ).rejects.toThrow(/readonly|query_only/i);
+      } finally {
+        await sqliteTest.connector.executeSQL("PRAGMA query_only = OFF", {});
+      }
+    });
   });
 });

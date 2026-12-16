@@ -555,8 +555,15 @@ export class SQLiteConnector implements Connector {
     // `wal_checkpoint(...)`) regardless of what the keyword classifier allowed. The
     // body below runs synchronously (node:sqlite is sync), so no other executeSQL
     // call can interleave between toggling the flag on and restoring it.
+    let priorQueryOnly = 0;
     if (options.readonly) {
-      this.db.exec("PRAGMA query_only = ON");
+      const row = this.db.prepare("PRAGMA query_only").get() as
+        | { query_only?: number | bigint }
+        | undefined;
+      priorQueryOnly = Number(row?.query_only ?? 0);
+      if (priorQueryOnly === 0) {
+        this.db.exec("PRAGMA query_only = ON");
+      }
     }
 
     try {
@@ -618,12 +625,12 @@ export class SQLiteConnector implements Connector {
 
       return { resultSets };
     } finally {
-      // Restore the connection to writable so non-read-only tools on the same
-      // shared connection are unaffected. Best-effort: if this throws it must not
-      // mask the primary execution error (the expected read-only rejection).
+      // Restore the connection's prior query_only state so non-read-only tools
+      // remain writable while a caller-set `PRAGMA query_only = ON` guard is preserved.
+      // Best-effort: if this throws it must not mask the primary execution error.
       if (options.readonly) {
         try {
-          this.db.exec("PRAGMA query_only = OFF");
+          this.db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
         } catch {
           // ignore; preserve the original error
         }
