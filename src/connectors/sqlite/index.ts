@@ -516,25 +516,114 @@ export class SQLiteConnector implements Connector {
    * RETURNING clause; the stripped text has no strings, comments or quoted
    * identifiers left, so the word can only be the keyword.
    */
-  private returnsRows(prepared: StatementSync, statement: string): boolean {
-    const withColumns = prepared as unknown as { columns?: () => unknown[] };
-    if (typeof withColumns.columns === "function" && withColumns.columns().length > 0) {
-      return true;
+  /**
+   * Return the leading keyword of the main SQL statement after skipping any
+   * leading SQLite CTE prefix (`WITH [RECURSIVE] name [(cols)] AS
+   * [[NOT] MATERIALIZED] (...) [, ...]`). Expects lowercased,
+   * comment/string-stripped SQL from `stripCommentsAndStrings`.
+   */
+  private mainStatementKeyword(stripped: string): string {
+    if (!/^with\b/.test(stripped)) {
+      return stripped.match(/^[a-z]+/)?.[0] ?? "";
     }
+
+    let pos = 4; // skip "with"
+    const skipWs = () => {
+      while (pos < stripped.length && /\s/.test(stripped[pos])) {
+        pos++;
+      }
+    };
+    const skipBalancedParens = (): boolean => {
+      if (stripped[pos] !== "(") {
+        return false;
+      }
+      let depth = 0;
+      while (pos < stripped.length) {
+        const ch = stripped[pos++];
+        if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          depth--;
+          if (depth === 0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    skipWs();
+    if (/^recursive\b/.test(stripped.slice(pos))) {
+      pos += 9;
+    }
+
+    while (pos < stripped.length) {
+      skipWs();
+      // CTE name (may be blanked out if it was a quoted identifier)
+      const nameMatch = stripped.slice(pos).match(/^[a-z0-9_$]+/);
+      if (nameMatch) {
+        pos += nameMatch[0].length;
+        skipWs();
+      }
+      // Optional column list: cte_name(col1, col2)
+      if (stripped[pos] === "(") {
+        if (!skipBalancedParens()) {
+          return "with";
+        }
+        skipWs();
+      }
+      if (!/^as\b/.test(stripped.slice(pos))) {
+        return "with";
+      }
+      pos += 2;
+      skipWs();
+      // Optional [NOT] MATERIALIZED hint
+      const matMatch = stripped.slice(pos).match(/^(?:not\s+)?materialized\b/);
+      if (matMatch) {
+        pos += matMatch[0].length;
+        skipWs();
+      }
+      if (!skipBalancedParens()) {
+        return "with";
+      }
+      skipWs();
+      if (stripped[pos] === ",") {
+        pos++;
+        continue;
+      }
+      break;
+    }
+
+    skipWs();
+    return stripped.slice(pos).match(/^[a-z]+/)?.[0] ?? "with";
+  }
+
+  private returnsRows(prepared: StatementSync, statement: string): boolean {
     const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+    const withColumns = prepared as unknown as { columns?: () => unknown[] };
+    if (typeof withColumns.columns === "function") {
+      // Authoritative on Node >= 22.17: sqlite3_column_count() > 0 means the
+      // statement returns rows (including SELECT, VALUES, EXPLAIN, PRAGMA queries,
+      // and INSERT/UPDATE/DELETE/REPLACE ... RETURNING). Preserve ANALYZE via all().
+      return withColumns.columns().length > 0 || stripped.startsWith("analyze");
+    }
+    const mainKeyword = this.mainStatementKeyword(stripped);
     return (
-      stripped.startsWith("select") ||
-      stripped.startsWith("with") ||
-      stripped.startsWith("explain") ||
-      stripped.startsWith("analyze") ||
-      stripped.startsWith("pragma") ||
-      (/^(?:insert|update|delete|replace)\b/.test(stripped) && /\breturning\b/.test(stripped))
+      mainKeyword === "select" ||
+      mainKeyword === "values" ||
+      mainKeyword === "with" ||
+      mainKeyword === "explain" ||
+      mainKeyword === "analyze" ||
+      mainKeyword === "pragma" ||
+      (["insert", "update", "delete", "replace"].includes(mainKeyword) &&
+        /\breturning\b/.test(stripped))
     );
   }
 
   /**
    * Check if a stripped SQL statement is a Data Manipulation Language (DML)
-   * statement (INSERT, UPDATE, DELETE, REPLACE) without RETURNING.
+   * statement (INSERT, UPDATE, DELETE, REPLACE) without RETURNING, including
+   * CTE-prefixed forms (`WITH ... INSERT/UPDATE/DELETE/REPLACE`).
    * DDL (CREATE, DROP, ALTER) and other statements are not DML.
    *
    * This is needed because SQLite's `sqlite3_changes()` is connection-level
@@ -542,7 +631,13 @@ export class SQLiteConnector implements Connector {
    */
   private isDMLStatement(statement: string): boolean {
     const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    return /^(?:insert|update|delete|replace)\b/.test(stripped);
+    const keyword = this.mainStatementKeyword(stripped);
+    return (
+      keyword === "insert" ||
+      keyword === "update" ||
+      keyword === "delete" ||
+      keyword === "replace"
+    );
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {

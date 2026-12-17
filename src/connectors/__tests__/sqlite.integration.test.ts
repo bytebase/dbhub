@@ -283,6 +283,56 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should report affected rowCount for CTE-prefixed DML while returning rows for CTE SELECT and RETURNING", async () => {
+      await sqliteTest.connector.executeSQL("CREATE TABLE cte_dml (a INTEGER)", {});
+
+      try {
+        const ins = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT 2 AS a) INSERT INTO cte_dml(a) SELECT a FROM c",
+          {}
+        );
+        expect(ins.resultSets[0].rows).toEqual([]);
+        expect(ins.resultSets[0].rowCount).toBe(1);
+
+        const recIns = await sqliteTest.connector.executeSQL(
+          "WITH RECURSIVE c(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM c WHERE x < 12) INSERT INTO cte_dml(a) SELECT x FROM c",
+          {}
+        );
+        expect(recIns.resultSets[0].rows).toEqual([]);
+        expect(recIns.resultSets[0].rowCount).toBe(3);
+
+        const upd = await sqliteTest.connector.executeSQL(
+          "WITH target AS MATERIALIZED (SELECT 10 AS v) UPDATE cte_dml SET a = 99 WHERE a IN (SELECT v FROM target)",
+          {}
+        );
+        expect(upd.resultSets[0].rows).toEqual([]);
+        expect(upd.resultSets[0].rowCount).toBe(1);
+
+        const del = await sqliteTest.connector.executeSQL(
+          "WITH target AS (SELECT 99 AS v) DELETE FROM cte_dml WHERE a IN (SELECT v FROM target)",
+          {}
+        );
+        expect(del.resultSets[0].rows).toEqual([]);
+        expect(del.resultSets[0].rowCount).toBe(1);
+
+        const ret = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT 77 AS a) INSERT INTO cte_dml(a) SELECT a FROM c RETURNING a",
+          {}
+        );
+        expect(ret.resultSets[0].rows).toEqual([{ a: 77n }]);
+        expect(ret.resultSets[0].rowCount).toBe(1);
+
+        const sel = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT a FROM cte_dml ORDER BY a) SELECT a FROM c",
+          {}
+        );
+        expect(sel.resultSets[0].rows).toEqual([{ a: 2n }, { a: 11n }, { a: 12n }, { a: 77n }]);
+        expect(sel.resultSets[0].rowCount).toBe(4);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE cte_dml", {});
+      }
+    });
+
     it("should handle SQLite data types correctly", async () => {
       await sqliteTest.connector.executeSQL(
         `
