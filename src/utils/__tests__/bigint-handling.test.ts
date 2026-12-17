@@ -22,6 +22,24 @@ describe('BigInt handling', () => {
       expect(bigIntReplacer('id', belowMin)).toBe(belowMin.toString());
     });
 
+    it('should convert non-finite numbers to strings so they are not serialized as null', () => {
+      expect(bigIntReplacer('f8', NaN)).toBe('NaN');
+      expect(bigIntReplacer('f8', Infinity)).toBe('Infinity');
+      expect(bigIntReplacer('f8', -Infinity)).toBe('-Infinity');
+
+      const response = createToolSuccessResponse({
+        rows: [{ id: 2, f8: NaN }, { id: 3, f8: Infinity }, { id: 4, f8: -Infinity }, { id: 7, f8: null }],
+        count: 4,
+      });
+      const parsed = JSON.parse(response.content[0].text);
+      expect(parsed.data.rows).toEqual([
+        { id: 2, f8: 'NaN' },
+        { id: 3, f8: 'Infinity' },
+        { id: 4, f8: '-Infinity' },
+        { id: 7, f8: null },
+      ]);
+    });
+
     it('should pass through non-BigInt values unchanged', () => {
       expect(bigIntReplacer('key', 42)).toBe(42);
       expect(bigIntReplacer('key', 'hello')).toBe('hello');

@@ -6,9 +6,11 @@ const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 /**
- * Custom JSON replacer function to handle BigInt serialization.
+ * Custom JSON replacer function to handle BigInt and non-finite number serialization.
  * Values within Number.MAX_SAFE_INTEGER are converted to Number.
  * Values exceeding safe range are converted to string to preserve precision.
+ * NaN, Infinity and -Infinity are converted to strings, because JSON.stringify
+ * would otherwise turn them into null, indistinguishable from a database NULL.
  */
 export function bigIntReplacer(_key: string, value: any): any {
   if (typeof value === 'bigint') {
@@ -16,6 +18,9 @@ export function bigIntReplacer(_key: string, value: any): any {
       return Number(value);
     }
     return value.toString();
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return String(value);
   }
   return value;
 }
