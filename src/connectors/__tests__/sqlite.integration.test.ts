@@ -257,6 +257,32 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should list tables and views starting with sqlite without treating underscore as a LIKE wildcard", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE sqlitefoo (id INTEGER PRIMARY KEY);
+        CREATE TABLE sqlite1_metrics (id INTEGER PRIMARY KEY);
+        CREATE VIEW sqlitebar AS SELECT id FROM sqlitefoo;
+        `,
+        {}
+      );
+
+      try {
+        const tables = await sqliteTest.connector.getTables();
+        expect(tables).toContain("sqlitefoo");
+        expect(tables).toContain("sqlite1_metrics");
+        expect(tables).not.toContain("sqlite_sequence");
+
+        const views = await sqliteTest.connector.getViews();
+        expect(views).toContain("sqlitebar");
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP VIEW sqlitebar; DROP TABLE sqlite1_metrics; DROP TABLE sqlitefoo",
+          {}
+        );
+      }
+    });
+
     it("should handle SQLite data types correctly", async () => {
       await sqliteTest.connector.executeSQL(
         `

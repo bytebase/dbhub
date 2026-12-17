@@ -325,7 +325,7 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='table' AND name NOT LIKE 'sqlite_%'
+      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
 
@@ -340,7 +340,7 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='view' AND name NOT LIKE 'sqlite_%'
+      WHERE type='view' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
 
