@@ -713,6 +713,176 @@ describe("SQLite Connector Integration Tests", () => {
       await sqliteTest.connector.executeSQL('DROP TABLE trigger_docs; DROP TABLE trigger_log', {});
     });
 
+    describe.each([
+      ["with DatabaseSync.isTransaction", false],
+      ["on a runtime without DatabaseSync.isTransaction (Node 22.5 - 22.15)", true],
+    ])("a batch that fails inside a transaction, %s", (_runtime, hideIsTransaction) => {
+      const countRows = async () => {
+        const result = await sqliteTest.connector.executeSQL(
+          "SELECT COUNT(*) AS n FROM tx_check",
+          {}
+        );
+        return Number(result.resultSets[0].rows[0].n);
+      };
+
+      beforeEach(async () => {
+        if (hideIsTransaction) {
+          // node:sqlite defines isTransaction as a non-configurable own property of
+          // each connection, so stand in for an older runtime at the connector's seam.
+          vi.spyOn(sqliteTest.connector as any, "nativeInTransaction").mockReturnValue(undefined);
+        }
+        await sqliteTest.connector.executeSQL(
+          "CREATE TABLE tx_check (a INTEGER); INSERT INTO tx_check VALUES (1);",
+          {}
+        );
+      });
+
+      afterEach(async () => {
+        await sqliteTest.connector.executeSQL("DROP TABLE tx_check", {});
+        vi.restoreAllMocks();
+      });
+
+      it("should roll back a transaction still open after ROLLBACK TO a savepoint", async () => {
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "BEGIN; SAVEPOINT s; INSERT INTO tx_check VALUES (2); ROLLBACK TO s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should roll back the transaction the batch opened", async () => {
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "BEGIN; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should roll back a transaction the batch opened after committing an earlier one", async () => {
+        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "COMMIT; BEGIN; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        // The caller's write was committed by the batch; the batch's own was not.
+        expect(await countRows()).toBe(2);
+        // The next caller gets a connection with no transaction left open.
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should roll back a transaction the batch opened with a SAVEPOINT", async () => {
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "SAVEPOINT s; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should roll back a SAVEPOINT transaction the batch opened after committing an earlier one", async () => {
+        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "COMMIT; SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(2);
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should leave alone a SAVEPOINT inside a transaction an earlier call began", async () => {
+        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(3);
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+        expect(await countRows()).toBe(1);
+      });
+
+      it("should roll back a SAVEPOINT transaction opened after releasing an earlier call's outermost savepoint", async () => {
+        await sqliteTest.connector.executeSQL("SAVEPOINT old", {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "RELEASE old; SAVEPOINT fresh; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(1);
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      });
+
+      it("should keep defer_foreign_keys that an earlier call set", async () => {
+        await sqliteTest.connector.executeSQL(
+          "PRAGMA foreign_keys = ON; CREATE TABLE fk_parent (id INTEGER PRIMARY KEY); CREATE TABLE fk_child (parent_id INTEGER REFERENCES fk_parent(id));",
+          {}
+        );
+        try {
+          await sqliteTest.connector.executeSQL("PRAGMA defer_foreign_keys = ON", {});
+          await sqliteTest.connector.executeSQL(
+            "BEGIN; INSERT INTO fk_child VALUES (1); INSERT INTO fk_parent VALUES (1); COMMIT;",
+            {}
+          );
+          const result = await sqliteTest.connector.executeSQL(
+            "SELECT COUNT(*) AS n FROM fk_child",
+            {}
+          );
+          expect(Number(result.resultSets[0].rows[0].n)).toBe(1);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            "DROP TABLE fk_child; DROP TABLE fk_parent; PRAGMA foreign_keys = OFF;",
+            {}
+          );
+        }
+      });
+
+      it("should leave open a transaction an earlier call began", async () => {
+        await sqliteTest.connector.executeSQL("BEGIN", {});
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
+            {}
+          )
+        ).rejects.toThrow(/no such table/);
+
+        expect(await countRows()).toBe(2);
+        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+        expect(await countRows()).toBe(1);
+      });
+    });
+
     it('should return rows and apply maxRows to a query introduced by a comment', async () => {
       // SQLite picks all() vs run() by leading keyword; a leading comment
       // used to send a SELECT down the run() path and discard its rows.

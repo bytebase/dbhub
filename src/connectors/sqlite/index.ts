@@ -127,6 +127,9 @@ interface SQLiteTableNameRow {
   name: string;
 }
 
+/** A batch's view of the connection's transaction (see transactionAfter). */
+type BatchTransaction = { own: boolean; closed: boolean };
+
 export class SQLiteConnector implements Connector {
   id: ConnectorType = "sqlite";
   name = "SQLite";
@@ -175,6 +178,43 @@ export class SQLiteConnector implements Connector {
    * suffixed `_1`, `_2`, ... (see result-columns.ts). Older runtimes fall
    * back to the driver's own objects.
    */
+  /**
+   * `DatabaseSync.isTransaction`, or `undefined` on a runtime without it
+   * (before Node 22.16/24).
+   */
+  private nativeInTransaction(db: SqliteDatabase): boolean | undefined {
+    return (db as unknown as { isTransaction?: boolean }).isTransaction;
+  }
+
+  /**
+   * Whether the connection is inside an explicit transaction. Without
+   * `isTransaction`, a BEGIN answers it: SQLite refuses one inside a
+   * transaction, and one that succeeds is rolled back at once. That ROLLBACK
+   * also switches `defer_foreign_keys` off, so a caller's setting is restored.
+   */
+  private inTransaction(db: SqliteDatabase): boolean {
+    const native = this.nativeInTransaction(db);
+    if (native !== undefined) {
+      return native;
+    }
+    const deferForeignKeys = Number(
+      Object.values(db.prepare("PRAGMA defer_foreign_keys").get() ?? {})[0] ?? 0
+    );
+    try {
+      db.exec("BEGIN");
+    } catch (error) {
+      if (/within a transaction/i.test(String((error as Error)?.message))) {
+        return true;
+      }
+      throw error;
+    }
+    db.exec("ROLLBACK");
+    if (deferForeignKeys) {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+    }
+    return false;
+  }
+
   private readRows(statement: StatementSync, parameters: any[]): Record<string, unknown>[] {
     const positional = statement as unknown as {
       columns?: () => { name: string }[];
@@ -510,6 +550,28 @@ export class SQLiteConnector implements Connector {
     return { total: Number(row?.total ?? 0), last: Number(row?.last ?? 0) };
   }
 
+  /**
+   * Who holds the transaction once `statement` has run. BEGIN opens one, and so
+   * does a SAVEPOINT when none is open; COMMIT, END or a ROLLBACK that is not
+   * ROLLBACK TO a savepoint closes it. A transaction the batch opened is its own.
+   * Classified on the comment/string-stripped text, like canChangeRows. A RELEASE
+   * commits only when it releases the outermost savepoint, which the text can't
+   * tell, so after one the connection itself is asked.
+   */
+  private transactionAfter(statement: string, state: BatchTransaction): BatchTransaction {
+    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+    if (/^release\b/.test(stripped)) {
+      return this.inTransaction(this.db!) ? state : { own: false, closed: true };
+    }
+    if (/^begin\b/.test(stripped) || (state.closed && /^savepoint\b/.test(stripped))) {
+      return { own: true, closed: false };
+    }
+    if (/^(?:commit|end)\b/.test(stripped) || /^rollback\b(?!\s+(?:transaction\s+)?to\b)/.test(stripped)) {
+      return { own: false, closed: true };
+    }
+    return state;
+  }
+
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
     if (!this.db) {
       throw new Error("Not connected to SQLite database");
@@ -530,6 +592,13 @@ export class SQLiteConnector implements Connector {
         this.db.exec("PRAGMA query_only = ON");
       }
     }
+
+    // Read before the batch, so a failure rolls back only a transaction this call
+    // opened and never one the caller began in an earlier call. What the batch
+    // does to the transaction is tracked as well, which catches a batch that
+    // ends the caller's transaction and opens another.
+    const wasInTransaction = this.inTransaction(this.db);
+    let batchTransaction: BatchTransaction = { own: false, closed: !wasInTransaction };
 
     try {
       const allStatements = splitSQLStatements(sql, "sqlite");
@@ -596,9 +665,24 @@ export class SQLiteConnector implements Connector {
         };
         SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
         resultSets.push(resultSet);
+        batchTransaction = this.transactionAfter(statement, batchTransaction);
       }
 
       return { resultSets };
+    } catch (error) {
+      // A batch that fails after its own BEGIN would leave the shared connection in
+      // that transaction: later calls would see its uncommitted writes and could not
+      // BEGIN again (bytebase/dbhub#554).
+      const leftOwnTransactionOpen =
+        this.inTransaction(this.db) && (!wasInTransaction || batchTransaction.own);
+      if (leftOwnTransactionOpen) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // ignore; preserve the original error
+        }
+      }
+      throw error;
     } finally {
       // Restore the connection's prior query_only state so non-read-only tools
       // remain writable while a caller-set `PRAGMA query_only = ON` guard is preserved.
