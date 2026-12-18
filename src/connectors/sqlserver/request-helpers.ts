@@ -162,3 +162,75 @@ export async function runRolledBack<T>(
     }
   }
 }
+
+/** What a node-mssql pool lends out, as far as cleanup needs it. */
+interface PooledConnection {
+  close(): void;
+}
+
+/**
+ * The part of node-mssql's ConnectionPool used to pin one connection: `acquire`
+ * and `release` are public pool methods the typings omit, and a Request reads
+ * nothing from its parent beyond them, `config` and `connected`.
+ */
+interface PinnablePool {
+  config: unknown;
+  acquire(requester: unknown): Promise<PooledConnection>;
+  release(connection: PooledConnection): void;
+}
+
+/**
+ * Runs a writable batch on one pooled connection, and rolls back whatever
+ * transaction it left open if it fails. node-mssql does not reset a connection
+ * on release, so a batch that opens a transaction and then fails would hand
+ * the next caller that transaction, with its uncommitted writes and locks.
+ * Only a failed batch is cleaned up: one that handles its own errors (TRY/CATCH)
+ * and commits keeps its behavior. If the cleanup itself fails, the connection
+ * is closed so the pool drops it.
+ */
+export async function runOnOwnConnection<T>(
+  pool: sql.ConnectionPool,
+  run: (request: sql.Request) => Promise<T>
+): Promise<T> {
+  const pinnable = pool as unknown as PinnablePool;
+  const connection = await pinnable.acquire(pool);
+  const pinned = {
+    config: pinnable.config,
+    connected: true,
+    acquire: (
+      _requester: unknown,
+      callback: (error: Error | null, connection: PooledConnection, config: unknown) => void
+    ) => callback(null, connection, pinnable.config),
+    release: () => {},
+  } as unknown as sql.ConnectionPool;
+
+  let discard = false;
+  try {
+    return await run(new sql.Request(pinned));
+  } catch (error) {
+    try {
+      await new sql.Request(pinned).query("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    if (discard) {
+      connection.close();
+    }
+    pinnable.release(connection);
+  }
+}
+
+/**
+ * The message to report for a failed request. When a batch fails with its own
+ * transaction open, SQL Server ends the call with error 266 ("Transaction count
+ * after EXECUTE indicates a mismatching number of BEGIN and COMMIT statements"),
+ * which hides the error that actually stopped the batch; node-mssql keeps that
+ * one in `precedingErrors`.
+ */
+export function reportedErrorMessage(error: unknown): string {
+  const failure = error as { number?: number; message?: string; precedingErrors?: { message?: string }[] };
+  const first = failure?.precedingErrors?.[0]?.message;
+  return failure?.number === 266 && first ? first : String(failure?.message ?? error);
+}

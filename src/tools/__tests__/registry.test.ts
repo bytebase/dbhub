@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ToolRegistry } from "../registry.js";
 import { ALL_BUILTIN_TOOL_NAMES } from "../builtin-tools.js";
+import { ConnectorManager } from "../../connectors/manager.js";
 import type { TomlConfig, ToolConfig } from "../../types/config.js";
 
 vi.mock("../../connectors/manager.js");
@@ -25,6 +26,35 @@ describe("ToolRegistry", () => {
 
     expect(registry.getEnabledToolConfigs("db1").map((t) => t.name)).toEqual(["execute_sql", name]);
     expect(registry.getBuiltinToolConfig(name, "db1")).toMatchObject({ name, source: "db1" });
+  });
+
+  describe("custom tool statements on a postgres source", () => {
+    const customTool = (statement: string, parameters?: unknown[]) =>
+      ({ name: "first_tags", source: "db1", description: "First tags of an item", statement, parameters }) as any;
+
+    it.each([
+      "SELECT tags[1:2] AS first_two FROM items",
+      "SELECT tags[:3] FROM items",
+    ])("registers an array slice with no parameters: %j", (statement) => {
+      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: "db1", type: "postgres" } as any);
+
+      const registry = new ToolRegistry({ sources, tools: [customTool(statement)] });
+
+      expect(registry.getEnabledToolConfigs("db1").map((t) => t.name)).toEqual(["first_tags"]);
+    });
+
+    it("still rejects a :1 placeholder outside brackets", () => {
+      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: "db1", type: "postgres" } as any);
+      const tools = [
+        customTool("SELECT tags[1:2] FROM items WHERE id = :1", [
+          { name: "id", type: "integer", description: "Item ID" },
+        ]),
+      ];
+
+      expect(() => new ToolRegistry({ sources, tools })).toThrow(
+        /Tool 'first_tags' validation failed: Invalid parameter syntax for postgres.*found colon style/
+      );
+    });
   });
 
   it.each([...ALL_BUILTIN_TOOL_NAMES])(

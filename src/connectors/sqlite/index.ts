@@ -102,6 +102,19 @@ function openFailure(dbPath: string, error?: unknown, missingFileNote = ""): Err
   });
 }
 
+/**
+ * Whether a statement can be an INSERT, UPDATE, DELETE or REPLACE, going by
+ * the word it opens with. Those four are the statements themselves and WITH is
+ * the only thing that can precede one, so every other opening word (CREATE,
+ * DROP, ALTER, PRAGMA, ...) rules them out. Which statement a WITH leads to is
+ * left to the engine's change counters (see executeSQL).
+ */
+function canChangeRows(statement: string): boolean {
+  return /^(?:insert|update|delete|replace|with)\b/i.test(
+    stripCommentsAndStrings(statement, "sqlite").trimStart()
+  );
+}
+
 interface SQLiteTableInfo {
   name: string;
   type: string;
@@ -365,7 +378,7 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='table' AND name NOT LIKE 'sqlite_%'
+      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
 
@@ -380,7 +393,7 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='view' AND name NOT LIKE 'sqlite_%'
+      WHERE type='view' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
 
@@ -395,67 +408,56 @@ export class SQLiteConnector implements Connector {
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
 
-    // Get all indexes for the specified table
-    const indexInfoRows = this.queryAll<{ index_name: string; is_unique: number }>(
-      `
-      SELECT
-        name as index_name,
-        0 as is_unique
-      FROM ${schemaPrefix}sqlite_master
-      WHERE type = 'index'
-      AND tbl_name = ?
-    `,
-      tableName
-    );
-
-    // Get unique info from PRAGMA index_list which provides the unique flag
+    // PRAGMA index_list reports every index of the table, including the ones
+    // SQLite creates for constraints (and for a WITHOUT ROWID primary key, which
+    // has no row in sqlite_master). `origin` is 'c' = CREATE INDEX,
+    // 'u' = UNIQUE constraint, 'pk' = PRIMARY KEY constraint.
     // Note: PRAGMA commands require proper identifier quoting for special characters
     const quotedTableName = quoteIdentifier(tableName, "sqlite");
-    const indexListRows = this.queryAll<{ name: string; unique: number }>(
+    const indexListRows = this.queryAll<{ name: string; unique: number; origin: string }>(
       `PRAGMA ${schemaPrefix}index_list(${quotedTableName})`
     );
 
-    // Create a map of index names to unique status
-    const indexUniqueMap = new Map<string, boolean>();
-    for (const indexListRow of indexListRows) {
-      indexUniqueMap.set(indexListRow.name, indexListRow.unique === 1);
-    }
-
-    // Get the primary key info
-    const tableInfo = this.queryAll<SQLiteTableInfo>(
-      `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
-    );
-
-    // Find primary key columns
-    const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
-
     const results: TableIndex[] = [];
 
-    // Add regular indexes
-    for (const indexInfo of indexInfoRows) {
-      // Get the columns for this index
-      const quotedIndexName = quoteIdentifier(indexInfo.index_name, "sqlite");
-      const indexDetailRows = this.queryAll<{ name: string }>(
+    for (const indexListRow of indexListRows) {
+      // Get the key columns of this index. A key that is an expression
+      // (`lower(name)`) has no name, and SQLite reports its text nowhere but in
+      // the index's CREATE statement.
+      const quotedIndexName = quoteIdentifier(indexListRow.name, "sqlite");
+      const indexDetailRows = this.queryAll<{ name: string | null }>(
         `PRAGMA ${schemaPrefix}index_info(${quotedIndexName})`
       );
-      const columnNames = indexDetailRows.map((row) => row.name);
 
       results.push({
-        index_name: indexInfo.index_name,
-        column_names: columnNames,
-        is_unique: indexUniqueMap.get(indexInfo.index_name) || false,
-        is_primary: false,
+        index_name: indexListRow.name,
+        column_names: indexDetailRows.map((row) => row.name ?? "<expression>"),
+        is_unique: indexListRow.unique === 1,
+        is_primary: indexListRow.origin === "pk",
       });
     }
 
-    // Add primary key if it exists
-    if (pkColumns.length > 0) {
-      results.push({
-        index_name: "PRIMARY",
-        column_names: pkColumns,
-        is_unique: true,
-        is_primary: true,
-      });
+    // An `INTEGER PRIMARY KEY` column is an alias of the rowid: the table's own
+    // b-tree is its index, so index_list has no entry for it. It is still the
+    // table's primary key and its fastest lookup path, and this list is the only
+    // place a connector reports a primary key (columns carry no such flag), so
+    // it gets an entry of its own. "PRIMARY KEY" names the constraint, as in the
+    // ClickHouse connector; there is no index object by that name to inspect or
+    // drop.
+    if (!results.some((index) => index.is_primary)) {
+      const tableInfo = this.queryAll<SQLiteTableInfo>(
+        `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
+      );
+      const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
+
+      if (pkColumns.length > 0) {
+        results.push({
+          index_name: "PRIMARY KEY",
+          column_names: pkColumns,
+          is_unique: true,
+          is_primary: true,
+        });
+      }
     }
 
     return results;
@@ -537,59 +539,22 @@ export class SQLiteConnector implements Connector {
   }
 
   /**
-   * Whether a statement returns rows (and so must run via `all()` rather than
-   * `run()`).
-   *
-   * The prepared statement's own column list is the driver's answer and is
-   * used where the runtime exposes it (`columns()`, Node 22.17+/24+): it covers
-   * every pragma that reports a value (`PRAGMA user_version`,
-   * `PRAGMA table_xinfo(t)`, ...) and `INSERT ... RETURNING`, none of which a
-   * keyword list can enumerate.
-   *
-   * The keyword check stays as the fallback for older supported runtimes
-   * (Node 22.5 - 22.16 have no `columns()`) and for statements that have always
-   * been read through `all()` despite having no columns (ANALYZE). It is
-   * classified on the comment/string-stripped text so a leading attribution
-   * comment cannot hide a SELECT, matching the row limiter and the read-only
-   * classifier. Every PRAGMA counts: `all()` runs a pragma that reports nothing
-   * just as well, returning no rows. A DML statement counts when it carries a
-   * RETURNING clause; the stripped text has no strings, comments or quoted
-   * identifiers left, so the word can only be the keyword.
+   * The connection's change counters: `total` is every row changed since the
+   * connection opened (triggers and foreign-key actions included), `last` the
+   * rows the most recent INSERT / UPDATE / DELETE changed itself.
    */
-  private returnsRows(prepared: StatementSync, statement: string): boolean {
-    const withColumns = prepared as unknown as { columns?: () => unknown[] };
-    if (typeof withColumns.columns === "function" && withColumns.columns().length > 0) {
-      return true;
-    }
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    return (
-      stripped.startsWith("select") ||
-      stripped.startsWith("with") ||
-      stripped.startsWith("explain") ||
-      stripped.startsWith("analyze") ||
-      stripped.startsWith("pragma") ||
-      (/^(?:insert|update|delete|replace)\b/.test(stripped) && /\breturning\b/.test(stripped))
+  private changeCounters(): { total: number; last: number } {
+    const row = this.queryOne<{ total: number; last: number }>(
+      "SELECT total_changes() AS total, changes() AS last"
     );
-  }
-
-  /**
-   * Check if a stripped SQL statement is a Data Manipulation Language (DML)
-   * statement (INSERT, UPDATE, DELETE, REPLACE) without RETURNING.
-   * DDL (CREATE, DROP, ALTER) and other statements are not DML.
-   *
-   * This is needed because SQLite's `sqlite3_changes()` is connection-level
-   * and retains the stale count from previous DML operations across DDL calls.
-   */
-  private isDMLStatement(statement: string): boolean {
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    return /^(?:insert|update|delete|replace)\b/.test(stripped);
+    return { total: Number(row?.total ?? 0), last: Number(row?.last ?? 0) };
   }
 
   /**
    * Who holds the transaction once `statement` has run. BEGIN opens one, and so
    * does a SAVEPOINT when none is open; COMMIT, END or a ROLLBACK that is not
    * ROLLBACK TO a savepoint closes it. A transaction the batch opened is its own.
-   * Classified on the comment/string-stripped text, like returnsRows. A RELEASE
+   * Classified on the comment/string-stripped text, like canChangeRows. A RELEASE
    * commits only when it releases the outermost savepoint, which the text can't
    * tell, so after one the connection itself is asked.
    */
@@ -617,8 +582,15 @@ export class SQLiteConnector implements Connector {
     // `wal_checkpoint(...)`) regardless of what the keyword classifier allowed. The
     // body below runs synchronously (node:sqlite is sync), so no other executeSQL
     // call can interleave between toggling the flag on and restoring it.
+    let priorQueryOnly = 0;
     if (options.readonly) {
-      this.db.exec("PRAGMA query_only = ON");
+      const row = this.db.prepare("PRAGMA query_only").get() as
+        | { query_only?: number | bigint }
+        | undefined;
+      priorQueryOnly = Number(row?.query_only ?? 0);
+      if (priorQueryOnly === 0) {
+        this.db.exec("PRAGMA query_only = ON");
+      }
     }
 
     // Read before the batch, so a failure rolls back only a transaction this call
@@ -649,6 +621,7 @@ export class SQLiteConnector implements Connector {
       // statement sees the effects of earlier ones and result sets line up
       // with the batch as written.
       const resultSets: SQLResultSet[] = [];
+      let totalChanges = this.changeCounters().total;
       for (const statement of statements) {
         // Re-assert the read-only backstop before each statement so an earlier
         // statement in the batch (e.g. `PRAGMA query_only = OFF` / `query_only(0)`)
@@ -662,27 +635,36 @@ export class SQLiteConnector implements Connector {
         const { sql: processedStatement, probeApplied } =
           SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
-        const prepared = this.prepare(processedStatement);
-        if (this.returnsRows(prepared, statement)) {
-          const rows = this.readRows(prepared, statementParameters);
-          const resultSet: SQLResultSet = { sql: statement, rows, rowCount: rows.length };
-          SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
-          resultSets.push(resultSet);
-        } else {
-          // Use run() for statements that don't return data.
-          // node:sqlite returns `changes` as BigInt when BigInt reads are
-          // enabled; normalize to a number to match the SQLResult contract.
-          // Only report rowCount for DML statements (INSERT/UPDATE/DELETE/REPLACE),
-          // not for DDL (CREATE/DROP/ALTER) or other statements, because
-          // SQLite's `sqlite3_changes()` is connection-level and retains stale
-          // counts across DDL calls within the same connection (bytebase/dbhub#568).
-          const result = prepared.run(...statementParameters);
-          if (this.isDMLStatement(statement)) {
-            resultSets.push({ sql: statement, rows: [], rowCount: Number(result.changes) });
-          } else {
-            resultSets.push({ sql: statement, rows: [], rowCount: 0 });
-          }
-        }
+        // all() runs every kind of statement and returns the rows of the ones
+        // that have any, so whether a statement is a query is never guessed
+        // from its text.
+        const rows = this.readRows(this.prepare(processedStatement), statementParameters);
+
+        // A statement that returned no rows reports the rows it changed.
+        // changes() alone cannot say: it is connection-level and keeps the count
+        // of the last INSERT / UPDATE / DELETE across DDL and other statements
+        // that change no rows (bytebase/dbhub#568). Two checks decide whether
+        // that count is this statement's:
+        // - total_changes() moved, so rows were changed while it ran. This is
+        //   what tells `WITH ... INSERT` from a `WITH ... SELECT` that found
+        //   nothing, with no need to read past the CTEs. It is not the count
+        //   itself: it includes rows changed by triggers and foreign-key actions.
+        // - the statement can be an INSERT / UPDATE / DELETE at all. DDL moves
+        //   the counters too, through writes SQLite makes on its behalf
+        //   (CREATE VIRTUAL TABLE ... USING fts5 fills its shadow tables, DROP
+        //   TABLE cascades to child rows), and those are not its row count.
+        const counters = this.changeCounters();
+        const changedRows =
+          counters.total !== totalChanges && canChangeRows(statement) ? counters.last : 0;
+        totalChanges = counters.total;
+
+        const resultSet: SQLResultSet = {
+          sql: statement,
+          rows,
+          rowCount: rows.length > 0 ? rows.length : changedRows,
+        };
+        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+        resultSets.push(resultSet);
         batchTransaction = this.transactionAfter(statement, batchTransaction);
       }
 
@@ -702,12 +684,12 @@ export class SQLiteConnector implements Connector {
       }
       throw error;
     } finally {
-      // Restore the connection to writable so non-read-only tools on the same
-      // shared connection are unaffected. Best-effort: if this throws it must not
-      // mask the primary execution error (the expected read-only rejection).
+      // Restore the connection's prior query_only state so non-read-only tools
+      // remain writable while a caller-set `PRAGMA query_only = ON` guard is preserved.
+      // Best-effort: if this throws it must not mask the primary execution error.
       if (options.readonly) {
         try {
-          this.db.exec("PRAGMA query_only = OFF");
+          this.db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
         } catch {
           // ignore; preserve the original error
         }

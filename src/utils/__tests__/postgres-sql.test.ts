@@ -29,6 +29,12 @@ describe("PostgreSQL AST classification", () => {
     ["SELECT query_to_xmlschema('SELECT 1', true, false, '')", "admin"],
     ["SELECT query_to_xml_and_xmlschema('SELECT 1', true, false, '')", "admin"],
     ["SELECT xpath('/r', query_to_xml('SELECT pg_ls_dir(''/'')', true, false, ''))", "admin"],
+    ["SELECT * FROM ts_stat('SELECT to_tsvector(set_config(''search_path'', ''x'', false))')", "admin"],
+    ["SELECT * FROM ts_stat('SELECT v FROM t', 'ab')", "admin"],
+    ["SELECT * FROM pg_catalog.ts_stat('SELECT v FROM t')", "admin"],
+    ["SELECT * FROM TS_STAT('SELECT v FROM t')", "admin"],
+    ["SELECT ts_rewrite('a & b'::tsquery, 'SELECT t, s FROM aliases')", "admin"],
+    ["SELECT pg_catalog.TS_REWRITE('a'::tsquery, 'SELECT t, s FROM aliases')", "admin"],
     ["SELECT 1 UNION SELECT pg_read_file('x')", "admin"],
     ["INSERT INTO t SELECT pg_read_file('x')", "admin"],
     // Attribute notation: PostgreSQL calls a one-argument function written as a field.

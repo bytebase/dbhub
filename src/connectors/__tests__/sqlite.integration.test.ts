@@ -243,6 +243,149 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should report each primary key once, as an index SQLite has when it has one", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE idx_rowid (id INTEGER PRIMARY KEY, v TEXT);
+        CREATE TABLE idx_text (k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE idx_pair (a INTEGER, b TEXT, PRIMARY KEY (a, b));
+        CREATE TABLE idx_without_rowid (code TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE idx_mixed (id INTEGER PRIMARY KEY, email TEXT UNIQUE, name TEXT);
+        CREATE INDEX idx_mixed_name ON idx_mixed (name);
+        CREATE TABLE idx_none (v TEXT);
+      `,
+        {}
+      );
+
+      try {
+        const indexes = (table: string) => sqliteTest.connector.getTableIndexes(table, "main");
+
+        // A rowid alias has no SQLite index: the key is reported as one synthetic entry
+        expect(await indexes("idx_rowid")).toEqual([
+          { index_name: "PRIMARY KEY", column_names: ["id"], is_unique: true, is_primary: true },
+        ]);
+
+        // Other keys are backed by a sqlite_autoindex_* index, reported once and as primary
+        expect(await indexes("idx_text")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_text_1",
+            column_names: ["k"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+        expect(await indexes("idx_pair")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_pair_1",
+            column_names: ["a", "b"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+        // Its index is in PRAGMA index_list but has no row in sqlite_master
+        expect(await indexes("idx_without_rowid")).toEqual([
+          {
+            index_name: "sqlite_autoindex_idx_without_rowid_1",
+            column_names: ["code"],
+            is_unique: true,
+            is_primary: true,
+          },
+        ]);
+
+        const mixed = await indexes("idx_mixed");
+        expect(mixed.map((index) => [index.index_name, index.is_primary]).sort()).toEqual([
+          ["PRIMARY KEY", true],
+          ["idx_mixed_name", false],
+          ["sqlite_autoindex_idx_mixed_1", false],
+        ]);
+
+        expect(await indexes("idx_none")).toEqual([]);
+
+        // No fabricated MySQL-style name, and every other name is a real index
+        for (const table of ["idx_rowid", "idx_text", "idx_pair", "idx_mixed"]) {
+          for (const index of await indexes(table)) {
+            expect(index.index_name).not.toBe("PRIMARY");
+            if (index.index_name === "PRIMARY KEY") continue;
+            const found = await sqliteTest.connector.executeSQL(
+              `SELECT name FROM sqlite_master WHERE type = 'index' AND name = '${index.index_name}'`,
+              {}
+            );
+            expect(found.resultSets[0].rows).toHaveLength(1);
+          }
+        }
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP TABLE idx_rowid; DROP TABLE idx_text; DROP TABLE idx_pair; DROP TABLE idx_without_rowid; DROP TABLE idx_mixed; DROP TABLE idx_none",
+          {}
+        );
+      }
+    });
+
+    it("should tell a rowid primary key from one SQLite keeps an index for", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE pk_unique_first (k TEXT UNIQUE PRIMARY KEY);
+        CREATE TABLE pk_desc (id INTEGER PRIMARY KEY DESC);
+        CREATE TABLE pk_plus_unique (id INTEGER PRIMARY KEY, UNIQUE (id));
+        CREATE TABLE pk_without_rowid (a TEXT, b INTEGER, PRIMARY KEY (b, a)) WITHOUT ROWID;
+        CREATE VIEW pk_view AS SELECT * FROM pk_desc;
+      `,
+        {}
+      );
+
+      try {
+        const summary = async (table: string) =>
+          (await sqliteTest.connector.getTableIndexes(table, "main"))
+            .map((index) => [index.index_name, index.column_names, index.is_primary])
+            .sort();
+
+        // One index serves both constraints: it is the primary key, reported once
+        expect(await summary("pk_unique_first")).toEqual([
+          ["sqlite_autoindex_pk_unique_first_1", ["k"], true],
+        ]);
+        // `INTEGER PRIMARY KEY DESC` is not a rowid alias, so it has a real index
+        expect(await summary("pk_desc")).toEqual([["sqlite_autoindex_pk_desc_1", ["id"], true]]);
+        // A rowid alias with its own UNIQUE index: the index is real, but not the key
+        expect(await summary("pk_plus_unique")).toEqual([
+          ["PRIMARY KEY", ["id"], true],
+          ["sqlite_autoindex_pk_plus_unique_1", ["id"], false],
+        ]);
+        // Key columns come in key order, not table order
+        expect(await summary("pk_without_rowid")).toEqual([
+          ["sqlite_autoindex_pk_without_rowid_1", ["b", "a"], true],
+        ]);
+        expect(await summary("pk_view")).toEqual([]);
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP VIEW pk_view; DROP TABLE pk_unique_first; DROP TABLE pk_desc; DROP TABLE pk_plus_unique; DROP TABLE pk_without_rowid",
+          {}
+        );
+      }
+    });
+
+    it("should name every key of an index, including one that is an expression", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE idx_keys (id INTEGER PRIMARY KEY, name TEXT, n INTEGER);
+        CREATE INDEX idx_keys_expr ON idx_keys (lower(name), n);
+        CREATE INDEX idx_keys_alias ON idx_keys (n, id);
+      `,
+        {}
+      );
+
+      try {
+        const indexes = await sqliteTest.connector.getTableIndexes("idx_keys", "main");
+        const columnsOf = (name: string) =>
+          indexes.find((index) => index.index_name === name)?.column_names;
+
+        expect(columnsOf("idx_keys_expr")).toEqual(["<expression>", "n"]);
+        // The rowid alias is an ordinary named column when it is an index key
+        expect(columnsOf("idx_keys_alias")).toEqual(["n", "id"]);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE idx_keys", {});
+      }
+    });
+
     it("should exclude hidden virtual-table columns from table schemas", async () => {
       await sqliteTest.connector.executeSQL(
         "CREATE VIRTUAL TABLE schema_fts USING fts5(title, content)",
@@ -254,6 +397,111 @@ describe("SQLite Connector Integration Tests", () => {
         expect(columns.map((column) => column.column_name)).toEqual(["title", "content"]);
       } finally {
         await sqliteTest.connector.executeSQL("DROP TABLE schema_fts", {});
+      }
+    });
+
+    it("should list tables and views starting with sqlite without treating underscore as a LIKE wildcard", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE sqlitefoo (id INTEGER PRIMARY KEY);
+        CREATE TABLE sqlite1_metrics (id INTEGER PRIMARY KEY);
+        CREATE VIEW sqlitebar AS SELECT id FROM sqlitefoo;
+        `,
+        {}
+      );
+
+      try {
+        const tables = await sqliteTest.connector.getTables();
+        expect(tables).toContain("sqlitefoo");
+        expect(tables).toContain("sqlite1_metrics");
+        expect(tables).not.toContain("sqlite_sequence");
+
+        const views = await sqliteTest.connector.getViews();
+        expect(views).toContain("sqlitebar");
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP VIEW sqlitebar; DROP TABLE sqlite1_metrics; DROP TABLE sqlitefoo",
+          {}
+        );
+      }
+    });
+
+    it("should report affected rowCount for CTE-prefixed DML while returning rows for CTE SELECT and RETURNING", async () => {
+      await sqliteTest.connector.executeSQL("CREATE TABLE cte_dml (a INTEGER)", {});
+
+      try {
+        const ins = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT 2 AS a) INSERT INTO cte_dml(a) SELECT a FROM c",
+          {}
+        );
+        expect(ins.resultSets[0].rows).toEqual([]);
+        expect(ins.resultSets[0].rowCount).toBe(1);
+
+        const recIns = await sqliteTest.connector.executeSQL(
+          "WITH RECURSIVE c(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM c WHERE x < 12) INSERT INTO cte_dml(a) SELECT x FROM c",
+          {}
+        );
+        expect(recIns.resultSets[0].rows).toEqual([]);
+        expect(recIns.resultSets[0].rowCount).toBe(3);
+
+        const upd = await sqliteTest.connector.executeSQL(
+          "WITH target AS MATERIALIZED (SELECT 10 AS v) UPDATE cte_dml SET a = 99 WHERE a IN (SELECT v FROM target)",
+          {}
+        );
+        expect(upd.resultSets[0].rows).toEqual([]);
+        expect(upd.resultSets[0].rowCount).toBe(1);
+
+        const del = await sqliteTest.connector.executeSQL(
+          "WITH target AS (SELECT 99 AS v) DELETE FROM cte_dml WHERE a IN (SELECT v FROM target)",
+          {}
+        );
+        expect(del.resultSets[0].rows).toEqual([]);
+        expect(del.resultSets[0].rowCount).toBe(1);
+
+        const ret = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT 77 AS a) INSERT INTO cte_dml(a) SELECT a FROM c RETURNING a",
+          {}
+        );
+        expect(ret.resultSets[0].rows).toEqual([{ a: 77n }]);
+        expect(ret.resultSets[0].rowCount).toBe(1);
+
+        const sel = await sqliteTest.connector.executeSQL(
+          "WITH c AS (SELECT a FROM cte_dml ORDER BY a) SELECT a FROM c",
+          {}
+        );
+        expect(sel.resultSets[0].rows).toEqual([{ a: 2n }, { a: 11n }, { a: 12n }, { a: 77n }]);
+        expect(sel.resultSets[0].rowCount).toBe(4);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE cte_dml", {});
+      }
+    });
+
+    it("should report affected rowCount for CTE-prefixed DML whatever the CTE is named", async () => {
+      await sqliteTest.connector.executeSQL("CREATE TABLE cte_names (a INTEGER)", {});
+
+      try {
+        const statements = [
+          `WITH "my cte" AS (SELECT 1 AS a) INSERT INTO cte_names(a) SELECT a FROM "my cte"`,
+          "WITH [my cte] AS (SELECT 2 AS a) INSERT INTO cte_names(a) SELECT a FROM [my cte]",
+          "WITH `my cte` AS (SELECT 3 AS a) INSERT INTO cte_names(a) SELECT a FROM `my cte`",
+          "WITH données AS (SELECT 4 AS a) INSERT INTO cte_names(a) SELECT a FROM données",
+          `WITH "as" AS (SELECT 5 AS a), b("x y") AS NOT MATERIALIZED (SELECT 6) INSERT INTO cte_names(a) SELECT a FROM "as" UNION ALL SELECT "x y" FROM b`,
+        ];
+        const counts: number[] = [];
+        for (const statement of statements) {
+          const result = await sqliteTest.connector.executeSQL(statement, {});
+          expect(result.resultSets[0].rows).toEqual([]);
+          counts.push(result.resultSets[0].rowCount);
+        }
+        expect(counts).toEqual([1, 1, 1, 1, 2]);
+
+        const del = await sqliteTest.connector.executeSQL(
+          `WITH "to go" AS (SELECT a FROM cte_names WHERE a > 2) DELETE FROM cte_names WHERE a IN (SELECT a FROM "to go")`,
+          {}
+        );
+        expect(del.resultSets[0].rowCount).toBe(4);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE cte_names", {});
       }
     });
 
@@ -367,8 +615,8 @@ describe("SQLite Connector Integration Tests", () => {
       });
 
       it("should do the same on a runtime without StatementSync.columns() (Node 22.5 - 22.16)", async () => {
-        // Hide columns() the way an older runtime lacks it, so both
-        // returnsRows() and readRows() take their fallback paths.
+        // Hide columns() the way an older runtime lacks it, so readRows()
+        // takes its fallback path.
         const statement = (sqliteTest.connector as any).db.prepare("SELECT 1");
         const prototype = Object.getPrototypeOf(statement);
         const original = Object.getOwnPropertyDescriptor(prototype, "columns");
@@ -390,6 +638,17 @@ describe("SQLite Connector Integration Tests", () => {
           );
           expect(plain.resultSets[0].rows).toEqual([]);
           expect(plain.resultSets[0].rowCount).toBe(1);
+
+          // Writes, DDL and queries are still told apart without columns()
+          const mixed = await sqliteTest.connector.executeSQL(
+            `CREATE TABLE fallback_counts (a INTEGER);
+             WITH "my cte" AS (SELECT 1 AS a UNION ALL SELECT 2) INSERT INTO fallback_counts(a) SELECT a FROM "my cte";
+             CREATE INDEX fallback_counts_a ON fallback_counts (a);
+             SELECT a FROM fallback_counts WHERE a > 100;
+             DROP TABLE fallback_counts`,
+            {}
+          );
+          expect(mixed.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([0, 2, 0, 0, 0]);
         } finally {
           if (original) {
             Object.defineProperty(prototype, "columns", original);
@@ -431,6 +690,27 @@ describe("SQLite Connector Integration Tests", () => {
       expect(Number(result.resultSets[2].rows[0].after_delete)).toBe(0);
 
       await sqliteTest.connector.executeSQL("DROP TABLE order_check", {});
+    });
+
+    it('should create a trigger whose body holds several statements', async () => {
+      // The trigger text is what `sqlite-utils enable-fts --create-triggers` writes:
+      // its BEGIN ... END body has its own semicolons and must reach SQLite whole.
+      const result = await sqliteTest.connector.executeSQL(`
+        CREATE TABLE trigger_docs (id INTEGER PRIMARY KEY, body TEXT);
+        CREATE TABLE trigger_log (note TEXT);
+        CREATE TRIGGER trigger_docs_ai AFTER INSERT ON trigger_docs BEGIN
+          INSERT INTO trigger_log (note) VALUES ('inserted; END;');
+          INSERT INTO trigger_log (note) SELECT CASE WHEN new.body IS NULL THEN 'empty' ELSE new.body END;
+        END;
+        INSERT INTO trigger_docs (body) VALUES ('hello');
+        SELECT note FROM trigger_log ORDER BY rowid;
+      `, {});
+
+      expect(result.resultSets).toHaveLength(5);
+      expect(result.resultSets[2].sql).toMatch(/^CREATE TRIGGER trigger_docs_ai[\s\S]*END$/);
+      expect(result.resultSets[4].rows.map((row) => row.note)).toEqual(['inserted; END;', 'hello']);
+
+      await sqliteTest.connector.executeSQL('DROP TABLE trigger_docs; DROP TABLE trigger_log', {});
     });
 
     describe.each([
@@ -603,7 +883,7 @@ describe("SQLite Connector Integration Tests", () => {
       });
     });
 
-    it("should return rows and apply maxRows to a query introduced by a comment", async () => {
+    it('should return rows and apply maxRows to a query introduced by a comment', async () => {
       // SQLite picks all() vs run() by leading keyword; a leading comment
       // used to send a SELECT down the run() path and discard its rows.
       const result = await sqliteTest.connector.executeSQL(
@@ -691,7 +971,146 @@ describe("SQLite Connector Integration Tests", () => {
 
         await sqliteTest.connector.executeSQL("DROP TABLE ddl_test_after", {});
       });
+
+      it("should report rowCount: 0 for every statement that changes no rows", async () => {
+        await sqliteTest.connector.executeSQL("CREATE TABLE no_rows (id INTEGER, name TEXT)", {});
+
+        try {
+          const result = await sqliteTest.connector.executeSQL(
+            `INSERT INTO no_rows (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+             CREATE TABLE no_rows_copy AS SELECT * FROM no_rows;
+             ALTER TABLE no_rows_copy RENAME COLUMN name TO label;
+             ANALYZE;
+             PRAGMA user_version = 7;
+             BEGIN;
+             UPDATE no_rows SET name = 'z' WHERE id = 99;
+             COMMIT;
+             DROP TABLE no_rows_copy`,
+            {}
+          );
+          expect(result.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
+            3, 0, 0, 0, 0, 0, 0, 0, 0,
+          ]);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            "PRAGMA user_version = 0; DROP TABLE IF EXISTS no_rows_copy; DROP TABLE no_rows",
+            {}
+          );
+        }
+      });
+
+      it("should report rowCount: 0 for DDL that makes SQLite write rows on its behalf", async () => {
+        // Creating an FTS5 table fills its shadow tables
+        const fts = await sqliteTest.connector.executeSQL(
+          `CREATE TABLE ddl_writes (id INTEGER);
+           INSERT INTO ddl_writes VALUES (1), (2), (3);
+           CREATE VIRTUAL TABLE ddl_fts USING fts5(body);
+           INSERT INTO ddl_fts (body) VALUES ('one two'), ('three four');
+           DELETE FROM ddl_fts WHERE rowid = 1;
+           DROP TABLE ddl_fts;
+           DROP TABLE ddl_writes`,
+          {}
+        );
+        expect(fts.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
+          0, 3, 0, 2, 1, 0, 0,
+        ]);
+
+        // Dropping a parent table deletes its rows, which cascades to the children
+        try {
+          const cascade = await sqliteTest.connector.executeSQL(
+            `PRAGMA foreign_keys = ON;
+             CREATE TABLE ddl_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE ddl_child (id INTEGER PRIMARY KEY, parent_id REFERENCES ddl_parent (id) ON DELETE CASCADE);
+             INSERT INTO ddl_parent VALUES (1), (2);
+             INSERT INTO ddl_child VALUES (1, 1), (2, 1), (3, 2);
+             DROP TABLE ddl_parent;
+             SELECT count(*) AS n FROM ddl_child`,
+            {}
+          );
+          expect(cascade.resultSets.slice(0, 6).map((resultSet) => resultSet.rowCount)).toEqual([
+            0, 0, 0, 2, 3, 0,
+          ]);
+          // The cascade did run: this is the case where the counters move
+          expect(Number(cascade.resultSets[6].rows[0].n)).toBe(0);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            "PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS ddl_child; DROP TABLE IF EXISTS ddl_parent",
+            {}
+          );
+        }
+      });
+
+      it("should count the rows a statement changed itself, not the ones its triggers changed", async () => {
+        await sqliteTest.connector.executeSQL(
+          `CREATE TABLE trg_src (id INTEGER);
+           CREATE TABLE trg_log (id INTEGER);
+           CREATE TRIGGER trg_src_ai AFTER INSERT ON trg_src BEGIN
+             INSERT INTO trg_log VALUES (new.id);
+             INSERT INTO trg_log VALUES (new.id);
+           END`,
+          {}
+        );
+
+        try {
+          const result = await sqliteTest.connector.executeSQL(
+            "INSERT INTO trg_src VALUES (1), (2); SELECT count(*) AS n FROM trg_log",
+            {}
+          );
+          expect(result.resultSets[0].rowCount).toBe(2);
+          expect(Number(result.resultSets[1].rows[0].n)).toBe(4);
+        } finally {
+          await sqliteTest.connector.executeSQL("DROP TABLE trg_src; DROP TABLE trg_log", {});
+        }
+      });
     });
+    it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {
+      const all = await sqliteTest.connector.executeSQL('SELECT name FROM users ORDER BY name', {});
+      const skipped = all.resultSets[0].rows.length - 1;
+
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name LIMIT -1 OFFSET 1',
+        { maxRows: 2 }
+      );
+
+      expect(result.resultSets[0].rows).toHaveLength(Math.min(2, skipped));
+      // truncated is only set when rows were cut off
+      expect(result.resultSets[0].truncated).toBe(skipped > 2 ? true : undefined);
+    });
+
+    it('should apply maxRows to a LIMIT count that is an expression', async () => {
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name LIMIT -1, 1 + 100',
+        { maxRows: 2 }
+      );
+
+      expect(result.resultSets[0].rows).toHaveLength(2);
+      expect(result.resultSets[0].truncated).toBe(true);
+    });
+
+    it('should not read a LIMIT expression that starts with a negative number as no limit', async () => {
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name LIMIT -1 = -1',
+        { maxRows: 2 }
+      );
+
+      expect(result.resultSets[0].rows).toHaveLength(1);
+    });
+
+    it('should keep LIMIT -0 at zero rows with maxRows', async () => {
+      for (const sql of ['SELECT name FROM users LIMIT -0', 'SELECT name FROM users LIMIT - 0 OFFSET 1']) {
+        const result = await sqliteTest.connector.executeSQL(sql, { maxRows: 2 });
+        expect(result.resultSets[0].rows).toHaveLength(0);
+      }
+    });
+
+    it('should keep repeated column names under LIMIT -1 with maxRows', async () => {
+      const sql = 'SELECT 1 AS n, 2 AS n LIMIT -1';
+      const plain = await sqliteTest.connector.executeSQL(sql, {});
+      const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 5 });
+
+      expect(Object.keys(capped.resultSets[0].rows[0])).toEqual(Object.keys(plain.resultSets[0].rows[0]));
+    });
+
   });
 
   describe("DSN Path Parsing", () => {
@@ -941,6 +1360,27 @@ describe("SQLite Connector Integration Tests", () => {
         {}
       );
       expect(Number(check.resultSets[0].rows[0].c)).toBe(0);
+    });
+
+    it("should preserve a caller-set PRAGMA query_only = ON across readonly queries", async () => {
+      await sqliteTest.connector.executeSQL("PRAGMA query_only = ON", {});
+      try {
+        await sqliteTest.connector.executeSQL("SELECT COUNT(*) AS c FROM users", {
+          readonly: true,
+        });
+
+        const pragma = await sqliteTest.connector.executeSQL("PRAGMA query_only", {});
+        expect(Number(pragma.resultSets[0].rows[0].query_only)).toBe(1);
+
+        await expect(
+          sqliteTest.connector.executeSQL(
+            "INSERT INTO users (name, email) VALUES ('blocked', 'blocked@test.com')",
+            {}
+          )
+        ).rejects.toThrow(/readonly|query_only/i);
+      } finally {
+        await sqliteTest.connector.executeSQL("PRAGMA query_only = OFF", {});
+      }
     });
   });
 });
