@@ -263,8 +263,8 @@ export class PostgresConnector implements Connector {
     try {
       const poolConfig = await this.dsnParser.parse(dsn, config);
 
-      // Return date/timestamp values as the server's verbatim text so they are
-      // not shifted by the host's local timezone (see type-parsers.ts).
+      // Return date/timestamp and interval values as the server's verbatim text
+      // instead of host-local Dates and interval objects (see type-parsers.ts).
       poolConfig.types = postgresTypeParsers;
 
       // Set search_path if configured

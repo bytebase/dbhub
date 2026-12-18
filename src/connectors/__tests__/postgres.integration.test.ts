@@ -337,6 +337,22 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(row.naive_arr).toBe('{"2026-01-01 12:00:00"}');
     });
 
+    it('should return interval values as text, not postgres-interval objects', async () => {
+      // Regression test for https://github.com/bytebase/dbhub/issues/591
+      const result = await postgresTest.connector.executeSQL(
+        `SELECT
+           '1 year 2 mons 3 days 04:05:06'::interval AS span,
+           '0 seconds'::interval AS zero,
+           ARRAY['1 day'::interval, '-01:30:00'::interval] AS span_arr`,
+        {}
+      );
+
+      const row = result.resultSets[0].rows[0];
+      expect(row.span).toBe('1 year 2 mons 3 days 04:05:06');
+      expect(row.zero).toBe('00:00:00');
+      expect(row.span_arr).toBe('{"1 day",-01:30:00}');
+    });
+
     it('should return comment for views via getTableComment', async () => {
       const comment = await postgresTest.connector.getTableComment!('active_users');
       expect(comment).toBe('Users aged 25 or older');
