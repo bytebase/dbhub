@@ -381,32 +381,34 @@ export class SQLiteConnector implements Connector {
     const results: TableIndex[] = [];
 
     for (const indexListRow of indexListRows) {
-      // Get the columns for this index
+      // Get the key columns of this index. A key that is an expression
+      // (`lower(name)`) has no name, and SQLite reports its text nowhere but in
+      // the index's CREATE statement.
       const quotedIndexName = quoteIdentifier(indexListRow.name, "sqlite");
-      const indexDetailRows = this.queryAll<{ name: string }>(
+      const indexDetailRows = this.queryAll<{ name: string | null }>(
         `PRAGMA ${schemaPrefix}index_info(${quotedIndexName})`
       );
 
       results.push({
         index_name: indexListRow.name,
-        column_names: indexDetailRows.map((row) => row.name),
+        column_names: indexDetailRows.map((row) => row.name ?? "<expression>"),
         is_unique: indexListRow.unique === 1,
         is_primary: indexListRow.origin === "pk",
       });
     }
 
-    // An INTEGER PRIMARY KEY is an alias of the rowid, so SQLite creates no index
-    // for it. The primary key is not exposed anywhere else (see TableColumn), so
-    // report it as a single synthetic entry. It is not a SQLite object: its name
-    // must not be passed to PRAGMA index_info or DROP INDEX.
+    // An `INTEGER PRIMARY KEY` column is an alias of the rowid: the table's own
+    // b-tree is its index, so index_list has no entry for it. It is still the
+    // table's primary key and its fastest lookup path, and this list is the only
+    // place a connector reports a primary key (columns carry no such flag), so
+    // it gets an entry of its own. "PRIMARY KEY" names the constraint, as in the
+    // ClickHouse connector; there is no index object by that name to inspect or
+    // drop.
     if (!results.some((index) => index.is_primary)) {
       const tableInfo = this.queryAll<SQLiteTableInfo>(
         `PRAGMA ${schemaPrefix}table_info(${quotedTableName})`
       );
-      const pkColumns = tableInfo
-        .filter((col) => col.pk > 0)
-        .sort((a, b) => a.pk - b.pk)
-        .map((col) => col.name);
+      const pkColumns = tableInfo.filter((col) => col.pk > 0).map((col) => col.name);
 
       if (pkColumns.length > 0) {
         results.push({

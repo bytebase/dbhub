@@ -321,6 +321,71 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should tell a rowid primary key from one SQLite keeps an index for", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE pk_unique_first (k TEXT UNIQUE PRIMARY KEY);
+        CREATE TABLE pk_desc (id INTEGER PRIMARY KEY DESC);
+        CREATE TABLE pk_plus_unique (id INTEGER PRIMARY KEY, UNIQUE (id));
+        CREATE TABLE pk_without_rowid (a TEXT, b INTEGER, PRIMARY KEY (b, a)) WITHOUT ROWID;
+        CREATE VIEW pk_view AS SELECT * FROM pk_desc;
+      `,
+        {}
+      );
+
+      try {
+        const summary = async (table: string) =>
+          (await sqliteTest.connector.getTableIndexes(table, "main"))
+            .map((index) => [index.index_name, index.column_names, index.is_primary])
+            .sort();
+
+        // One index serves both constraints: it is the primary key, reported once
+        expect(await summary("pk_unique_first")).toEqual([
+          ["sqlite_autoindex_pk_unique_first_1", ["k"], true],
+        ]);
+        // `INTEGER PRIMARY KEY DESC` is not a rowid alias, so it has a real index
+        expect(await summary("pk_desc")).toEqual([["sqlite_autoindex_pk_desc_1", ["id"], true]]);
+        // A rowid alias with its own UNIQUE index: the index is real, but not the key
+        expect(await summary("pk_plus_unique")).toEqual([
+          ["PRIMARY KEY", ["id"], true],
+          ["sqlite_autoindex_pk_plus_unique_1", ["id"], false],
+        ]);
+        // Key columns come in key order, not table order
+        expect(await summary("pk_without_rowid")).toEqual([
+          ["sqlite_autoindex_pk_without_rowid_1", ["b", "a"], true],
+        ]);
+        expect(await summary("pk_view")).toEqual([]);
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DROP VIEW pk_view; DROP TABLE pk_unique_first; DROP TABLE pk_desc; DROP TABLE pk_plus_unique; DROP TABLE pk_without_rowid",
+          {}
+        );
+      }
+    });
+
+    it("should name every key of an index, including one that is an expression", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        CREATE TABLE idx_keys (id INTEGER PRIMARY KEY, name TEXT, n INTEGER);
+        CREATE INDEX idx_keys_expr ON idx_keys (lower(name), n);
+        CREATE INDEX idx_keys_alias ON idx_keys (n, id);
+      `,
+        {}
+      );
+
+      try {
+        const indexes = await sqliteTest.connector.getTableIndexes("idx_keys", "main");
+        const columnsOf = (name: string) =>
+          indexes.find((index) => index.index_name === name)?.column_names;
+
+        expect(columnsOf("idx_keys_expr")).toEqual(["<expression>", "n"]);
+        // The rowid alias is an ordinary named column when it is an index key
+        expect(columnsOf("idx_keys_alias")).toEqual(["n", "id"]);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE idx_keys", {});
+      }
+    });
+
     it("should exclude hidden virtual-table columns from table schemas", async () => {
       await sqliteTest.connector.executeSQL(
         "CREATE VIRTUAL TABLE schema_fts USING fts5(title, content)",
