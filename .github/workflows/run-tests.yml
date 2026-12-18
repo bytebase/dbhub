@@ -12,13 +12,14 @@ jobs:
   tests:
     # One job per suite, run in parallel.
     #
-    # The integration suite is split over two runners because its time goes to
-    # pulling and booting database containers, which is bound by one runner's
-    # CPU and disk: starting every database at once on a single runner makes
-    # each boot 2-3x slower and saves nothing. The databases that boot slowest
-    # (Oracle, MySQL) get a runner of their own; `args` are Vitest file filters.
-    # A new integration file needs no entry here: it runs in the second job,
-    # which takes everything the first one does not name.
+    # The integration suite is split over three runners because its time goes
+    # to pulling and booting database containers, and one runner does that at a
+    # fixed rate: starting more databases at once on a runner only makes each
+    # one slower (measured: Oracle, MySQL and MariaDB together took 65s to boot
+    # on one runner, and all six databases 100s). Oracle, the largest image,
+    # gets a runner of its own, and MySQL and MariaDB share one; `args` are
+    # Vitest file filters. A new integration file needs no entry here: it runs
+    # in the last job, which takes everything the others do not name.
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     strategy:
@@ -28,9 +29,13 @@ jobs:
           - name: Unit Tests
             script: test:unit
             docker: false
-          - name: Integration Tests (Oracle, MySQL, MariaDB)
+          - name: Integration Tests (Oracle)
             script: test:integration
-            args: oracle.integration mysql.integration mariadb.integration
+            args: oracle.integration
+            docker: true
+          - name: Integration Tests (MySQL, MariaDB)
+            script: test:integration
+            args: mysql.integration mariadb.integration
             docker: true
           - name: Integration Tests (others)
             script: test:integration
