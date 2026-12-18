@@ -333,6 +333,35 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should report affected rowCount for CTE-prefixed DML whatever the CTE is named", async () => {
+      await sqliteTest.connector.executeSQL("CREATE TABLE cte_names (a INTEGER)", {});
+
+      try {
+        const statements = [
+          `WITH "my cte" AS (SELECT 1 AS a) INSERT INTO cte_names(a) SELECT a FROM "my cte"`,
+          "WITH [my cte] AS (SELECT 2 AS a) INSERT INTO cte_names(a) SELECT a FROM [my cte]",
+          "WITH `my cte` AS (SELECT 3 AS a) INSERT INTO cte_names(a) SELECT a FROM `my cte`",
+          "WITH données AS (SELECT 4 AS a) INSERT INTO cte_names(a) SELECT a FROM données",
+          `WITH "as" AS (SELECT 5 AS a), b("x y") AS NOT MATERIALIZED (SELECT 6) INSERT INTO cte_names(a) SELECT a FROM "as" UNION ALL SELECT "x y" FROM b`,
+        ];
+        const counts: number[] = [];
+        for (const statement of statements) {
+          const result = await sqliteTest.connector.executeSQL(statement, {});
+          expect(result.resultSets[0].rows).toEqual([]);
+          counts.push(result.resultSets[0].rowCount);
+        }
+        expect(counts).toEqual([1, 1, 1, 1, 2]);
+
+        const del = await sqliteTest.connector.executeSQL(
+          `WITH "to go" AS (SELECT a FROM cte_names WHERE a > 2) DELETE FROM cte_names WHERE a IN (SELECT a FROM "to go")`,
+          {}
+        );
+        expect(del.resultSets[0].rowCount).toBe(4);
+      } finally {
+        await sqliteTest.connector.executeSQL("DROP TABLE cte_names", {});
+      }
+    });
+
     it("should handle SQLite data types correctly", async () => {
       await sqliteTest.connector.executeSQL(
         `
@@ -443,8 +472,8 @@ describe("SQLite Connector Integration Tests", () => {
       });
 
       it("should do the same on a runtime without StatementSync.columns() (Node 22.5 - 22.16)", async () => {
-        // Hide columns() the way an older runtime lacks it, so both
-        // returnsRows() and readRows() take their fallback paths.
+        // Hide columns() the way an older runtime lacks it, so readRows()
+        // takes its fallback path.
         const statement = (sqliteTest.connector as any).db.prepare("SELECT 1");
         const prototype = Object.getPrototypeOf(statement);
         const original = Object.getOwnPropertyDescriptor(prototype, "columns");
@@ -466,6 +495,17 @@ describe("SQLite Connector Integration Tests", () => {
           );
           expect(plain.resultSets[0].rows).toEqual([]);
           expect(plain.resultSets[0].rowCount).toBe(1);
+
+          // Writes, DDL and queries are still told apart without columns()
+          const mixed = await sqliteTest.connector.executeSQL(
+            `CREATE TABLE fallback_counts (a INTEGER);
+             WITH "my cte" AS (SELECT 1 AS a UNION ALL SELECT 2) INSERT INTO fallback_counts(a) SELECT a FROM "my cte";
+             CREATE INDEX fallback_counts_a ON fallback_counts (a);
+             SELECT a FROM fallback_counts WHERE a > 100;
+             DROP TABLE fallback_counts`,
+            {}
+          );
+          expect(mixed.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([0, 2, 0, 0, 0]);
         } finally {
           if (original) {
             Object.defineProperty(prototype, "columns", original);
@@ -617,6 +657,56 @@ describe("SQLite Connector Integration Tests", () => {
         expect(result.resultSets[0].rowCount).toBe(1); // INSERT
 
         await sqliteTest.connector.executeSQL("DROP TABLE ddl_test_after", {});
+      });
+
+      it("should report rowCount: 0 for every statement that changes no rows", async () => {
+        await sqliteTest.connector.executeSQL("CREATE TABLE no_rows (id INTEGER, name TEXT)", {});
+
+        try {
+          const result = await sqliteTest.connector.executeSQL(
+            `INSERT INTO no_rows (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+             CREATE TABLE no_rows_copy AS SELECT * FROM no_rows;
+             ALTER TABLE no_rows_copy RENAME COLUMN name TO label;
+             ANALYZE;
+             PRAGMA user_version = 7;
+             BEGIN;
+             UPDATE no_rows SET name = 'z' WHERE id = 99;
+             COMMIT;
+             DROP TABLE no_rows_copy`,
+            {}
+          );
+          expect(result.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
+            3, 0, 0, 0, 0, 0, 0, 0, 0,
+          ]);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            "PRAGMA user_version = 0; DROP TABLE IF EXISTS no_rows_copy; DROP TABLE no_rows",
+            {}
+          );
+        }
+      });
+
+      it("should count the rows a statement changed itself, not the ones its triggers changed", async () => {
+        await sqliteTest.connector.executeSQL(
+          `CREATE TABLE trg_src (id INTEGER);
+           CREATE TABLE trg_log (id INTEGER);
+           CREATE TRIGGER trg_src_ai AFTER INSERT ON trg_src BEGIN
+             INSERT INTO trg_log VALUES (new.id);
+             INSERT INTO trg_log VALUES (new.id);
+           END`,
+          {}
+        );
+
+        try {
+          const result = await sqliteTest.connector.executeSQL(
+            "INSERT INTO trg_src VALUES (1), (2); SELECT count(*) AS n FROM trg_log",
+            {}
+          );
+          expect(result.resultSets[0].rowCount).toBe(2);
+          expect(Number(result.resultSets[1].rows[0].n)).toBe(4);
+        } finally {
+          await sqliteTest.connector.executeSQL("DROP TABLE trg_src; DROP TABLE trg_log", {});
+        }
       });
     });
     it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {

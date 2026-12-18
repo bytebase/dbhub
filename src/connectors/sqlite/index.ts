@@ -497,147 +497,15 @@ export class SQLiteConnector implements Connector {
   }
 
   /**
-   * Whether a statement returns rows (and so must run via `all()` rather than
-   * `run()`).
-   *
-   * The prepared statement's own column list is the driver's answer and is
-   * used where the runtime exposes it (`columns()`, Node 22.17+/24+): it covers
-   * every pragma that reports a value (`PRAGMA user_version`,
-   * `PRAGMA table_xinfo(t)`, ...) and `INSERT ... RETURNING`, none of which a
-   * keyword list can enumerate.
-   *
-   * The keyword check stays as the fallback for older supported runtimes
-   * (Node 22.5 - 22.16 have no `columns()`) and for statements that have always
-   * been read through `all()` despite having no columns (ANALYZE). It is
-   * classified on the comment/string-stripped text so a leading attribution
-   * comment cannot hide a SELECT, matching the row limiter and the read-only
-   * classifier. Every PRAGMA counts: `all()` runs a pragma that reports nothing
-   * just as well, returning no rows. A DML statement counts when it carries a
-   * RETURNING clause; the stripped text has no strings, comments or quoted
-   * identifiers left, so the word can only be the keyword.
+   * The connection's change counters: `total` is every row changed since the
+   * connection opened (triggers and foreign-key actions included), `last` the
+   * rows the most recent INSERT / UPDATE / DELETE changed itself.
    */
-  /**
-   * Return the leading keyword of the main SQL statement after skipping any
-   * leading SQLite CTE prefix (`WITH [RECURSIVE] name [(cols)] AS
-   * [[NOT] MATERIALIZED] (...) [, ...]`). Expects lowercased,
-   * comment/string-stripped SQL from `stripCommentsAndStrings`.
-   */
-  private mainStatementKeyword(stripped: string): string {
-    if (!/^with\b/.test(stripped)) {
-      return stripped.match(/^[a-z]+/)?.[0] ?? "";
-    }
-
-    let pos = 4; // skip "with"
-    const skipWs = () => {
-      while (pos < stripped.length && /\s/.test(stripped[pos])) {
-        pos++;
-      }
-    };
-    const skipBalancedParens = (): boolean => {
-      if (stripped[pos] !== "(") {
-        return false;
-      }
-      let depth = 0;
-      while (pos < stripped.length) {
-        const ch = stripped[pos++];
-        if (ch === "(") {
-          depth++;
-        } else if (ch === ")") {
-          depth--;
-          if (depth === 0) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    skipWs();
-    if (/^recursive\b/.test(stripped.slice(pos))) {
-      pos += 9;
-    }
-
-    while (pos < stripped.length) {
-      skipWs();
-      // CTE name (may be blanked out if it was a quoted identifier)
-      const nameMatch = stripped.slice(pos).match(/^[a-z0-9_$]+/);
-      if (nameMatch) {
-        pos += nameMatch[0].length;
-        skipWs();
-      }
-      // Optional column list: cte_name(col1, col2)
-      if (stripped[pos] === "(") {
-        if (!skipBalancedParens()) {
-          return "with";
-        }
-        skipWs();
-      }
-      if (!/^as\b/.test(stripped.slice(pos))) {
-        return "with";
-      }
-      pos += 2;
-      skipWs();
-      // Optional [NOT] MATERIALIZED hint
-      const matMatch = stripped.slice(pos).match(/^(?:not\s+)?materialized\b/);
-      if (matMatch) {
-        pos += matMatch[0].length;
-        skipWs();
-      }
-      if (!skipBalancedParens()) {
-        return "with";
-      }
-      skipWs();
-      if (stripped[pos] === ",") {
-        pos++;
-        continue;
-      }
-      break;
-    }
-
-    skipWs();
-    return stripped.slice(pos).match(/^[a-z]+/)?.[0] ?? "with";
-  }
-
-  private returnsRows(prepared: StatementSync, statement: string): boolean {
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    const withColumns = prepared as unknown as { columns?: () => unknown[] };
-    if (typeof withColumns.columns === "function") {
-      // Authoritative on Node >= 22.17: sqlite3_column_count() > 0 means the
-      // statement returns rows (including SELECT, VALUES, EXPLAIN, PRAGMA queries,
-      // and INSERT/UPDATE/DELETE/REPLACE ... RETURNING). Preserve ANALYZE via all().
-      return withColumns.columns().length > 0 || stripped.startsWith("analyze");
-    }
-    const mainKeyword = this.mainStatementKeyword(stripped);
-    return (
-      mainKeyword === "select" ||
-      mainKeyword === "values" ||
-      mainKeyword === "with" ||
-      mainKeyword === "explain" ||
-      mainKeyword === "analyze" ||
-      mainKeyword === "pragma" ||
-      (["insert", "update", "delete", "replace"].includes(mainKeyword) &&
-        /\breturning\b/.test(stripped))
+  private changeCounters(): { total: number; last: number } {
+    const row = this.queryOne<{ total: number; last: number }>(
+      "SELECT total_changes() AS total, changes() AS last"
     );
-  }
-
-  /**
-   * Check if a stripped SQL statement is a Data Manipulation Language (DML)
-   * statement (INSERT, UPDATE, DELETE, REPLACE) without RETURNING, including
-   * CTE-prefixed forms (`WITH ... INSERT/UPDATE/DELETE/REPLACE`).
-   * DDL (CREATE, DROP, ALTER) and other statements are not DML.
-   *
-   * This is needed because SQLite's `sqlite3_changes()` is connection-level
-   * and retains the stale count from previous DML operations across DDL calls.
-   */
-  private isDMLStatement(statement: string): boolean {
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
-    const keyword = this.mainStatementKeyword(stripped);
-    return (
-      keyword === "insert" ||
-      keyword === "update" ||
-      keyword === "delete" ||
-      keyword === "replace"
-    );
+    return { total: Number(row?.total ?? 0), last: Number(row?.last ?? 0) };
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
@@ -682,6 +550,7 @@ export class SQLiteConnector implements Connector {
       // statement sees the effects of earlier ones and result sets line up
       // with the batch as written.
       const resultSets: SQLResultSet[] = [];
+      let totalChanges = this.changeCounters().total;
       for (const statement of statements) {
         // Re-assert the read-only backstop before each statement so an earlier
         // statement in the batch (e.g. `PRAGMA query_only = OFF` / `query_only(0)`)
@@ -695,27 +564,29 @@ export class SQLiteConnector implements Connector {
         const { sql: processedStatement, probeApplied } =
           SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
-        const prepared = this.prepare(processedStatement);
-        if (this.returnsRows(prepared, statement)) {
-          const rows = this.readRows(prepared, statementParameters);
-          const resultSet: SQLResultSet = { sql: statement, rows, rowCount: rows.length };
-          SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
-          resultSets.push(resultSet);
-        } else {
-          // Use run() for statements that don't return data.
-          // node:sqlite returns `changes` as BigInt when BigInt reads are
-          // enabled; normalize to a number to match the SQLResult contract.
-          // Only report rowCount for DML statements (INSERT/UPDATE/DELETE/REPLACE),
-          // not for DDL (CREATE/DROP/ALTER) or other statements, because
-          // SQLite's `sqlite3_changes()` is connection-level and retains stale
-          // counts across DDL calls within the same connection (bytebase/dbhub#568).
-          const result = prepared.run(...statementParameters);
-          if (this.isDMLStatement(statement)) {
-            resultSets.push({ sql: statement, rows: [], rowCount: Number(result.changes) });
-          } else {
-            resultSets.push({ sql: statement, rows: [], rowCount: 0 });
-          }
-        }
+        // all() runs every kind of statement and returns the rows of the ones
+        // that have any, so nothing here has to guess from the SQL text whether
+        // a statement is a query, a write or DDL.
+        const rows = this.readRows(this.prepare(processedStatement), statementParameters);
+
+        // A statement that returned no rows reports the rows it changed.
+        // changes() alone cannot say: it is connection-level and keeps the count
+        // of the last INSERT / UPDATE / DELETE across DDL and other statements
+        // that change no rows (bytebase/dbhub#568). total_changes() moves only
+        // when this statement changed rows, so it decides whether that count is
+        // this statement's. It is not the count itself, because it also includes
+        // rows changed by triggers and foreign-key actions.
+        const counters = this.changeCounters();
+        const changedRows = counters.total !== totalChanges ? counters.last : 0;
+        totalChanges = counters.total;
+
+        const resultSet: SQLResultSet = {
+          sql: statement,
+          rows,
+          rowCount: rows.length > 0 ? rows.length : changedRows,
+        };
+        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+        resultSets.push(resultSet);
       }
 
       return { resultSets };
