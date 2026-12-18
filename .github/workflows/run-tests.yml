@@ -32,12 +32,10 @@ jobs:
           - name: Integration Tests (Oracle)
             script: test:integration
             args: oracle.integration
-            images: gvenzl/oracle-free:23-slim-faststart
             docker: true
           - name: Integration Tests (MySQL, MariaDB)
             script: test:integration
             args: mysql.integration mariadb.integration
-            images: mysql:8.0 mariadb:10.11
             docker: true
           - name: Integration Tests (others)
             script: test:integration
@@ -45,10 +43,6 @@ jobs:
               --exclude '**/oracle.integration.test.ts'
               --exclude '**/mysql.integration.test.ts'
               --exclude '**/mariadb.integration.test.ts'
-            images: >-
-              postgres:15-alpine
-              clickhouse/clickhouse-server:25.8
-              mcr.microsoft.com/mssql/server:2019-latest
             docker: true
 
     steps:
@@ -61,18 +55,6 @@ jobs:
         run: |
           docker --version
           docker info
-
-      # Start pulling this job's database images now, so the pull overlaps the
-      # toolchain setup below instead of starting with the first test.
-      # Testcontainers finds the image present, or joins the pull in progress.
-      # `images` only has to match the tags in the test files to save time: a
-      # stale entry costs a wasted pull, never a wrong result.
-      - name: Start pulling database images
-        if: matrix.images
-        run: |
-          for image in ${{ matrix.images }}; do
-            nohup docker pull --quiet "$image" > /dev/null 2>&1 &
-          done
 
       # pnpm must be on PATH before setup-node can use the pnpm store cache
       - name: Install pnpm
