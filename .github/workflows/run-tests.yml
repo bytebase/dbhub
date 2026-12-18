@@ -10,9 +10,17 @@ on:
 
 jobs:
   tests:
-    # One job per suite, run in parallel. The job names are the status check
-    # names ("Unit Tests", "Integration Tests") — keep them stable, branch
-    # protection may require them.
+    # One job per suite, run in parallel.
+    #
+    # The integration suite is split over three runners because its time goes
+    # to pulling and booting database containers, and one runner does that at a
+    # fixed rate: starting more databases at once on a runner only makes each
+    # one slower (measured: Oracle, MySQL and MariaDB together took 65s to boot
+    # on one runner, and all six databases 100s). Oracle gets a runner of its
+    # own because it sets the floor: about 30s to pull and 35s to boot with
+    # nothing else running. MySQL and MariaDB share one; `args` are Vitest file
+    # filters. A new integration file needs no entry here: it runs in the last
+    # job, which takes everything the others do not name.
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     strategy:
@@ -22,8 +30,20 @@ jobs:
           - name: Unit Tests
             script: test:unit
             docker: false
-          - name: Integration Tests
+          - name: Integration Tests (Oracle)
             script: test:integration
+            args: oracle.integration
+            docker: true
+          - name: Integration Tests (MySQL, MariaDB)
+            script: test:integration
+            args: mysql.integration mariadb.integration
+            docker: true
+          - name: Integration Tests (others)
+            script: test:integration
+            args: >-
+              --exclude '**/oracle.integration.test.ts'
+              --exclude '**/mysql.integration.test.ts'
+              --exclude '**/mariadb.integration.test.ts'
             docker: true
 
     steps:
@@ -60,4 +80,4 @@ jobs:
         run: pnpm run typecheck
 
       - name: Run ${{ matrix.name }}
-        run: pnpm ${{ matrix.script }}
+        run: pnpm ${{ matrix.script }} ${{ matrix.args }}
