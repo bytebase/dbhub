@@ -14,7 +14,13 @@ import pg from "pg";
  * Date.UTC and so was never shifted, but it is included here so all three
  * date/time types render consistently as the text psql would show.
  *
- * See https://github.com/bytebase/dbhub/issues/416
+ * `interval` and `interval[]` are passed through too: pg-types turns interval into a
+ * postgres-interval object, so `'1 year 2 mons 3 days 04:05:06'` came back as
+ * `{"years":1,"months":2,"days":3,"hours":4,"minutes":5,"seconds":6}` and
+ * `'0 seconds'` as `{}`. The text keeps the server's IntervalStyle output.
+ *
+ * See https://github.com/bytebase/dbhub/issues/416 and
+ * https://github.com/bytebase/dbhub/issues/591
  */
 export const VERBATIM_DATE_TIME_OIDS: ReadonlySet<number> = new Set([
   1082, // date
@@ -23,6 +29,8 @@ export const VERBATIM_DATE_TIME_OIDS: ReadonlySet<number> = new Set([
   1182, // date[]
   1115, // timestamp[]
   1185, // timestamptz[]
+  1186, // interval
+  1187, // interval[]
 ]);
 
 const passthrough = (value: string): string => value;

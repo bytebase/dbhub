@@ -8,6 +8,8 @@ const OID_TIMESTAMPTZ = 1184;
 const OID_TIME = 1083;
 const OID_INT4 = 23;
 const OID_TIMESTAMP_ARRAY = 1115;
+const OID_INTERVAL = 1186;
+const OID_INTERVAL_ARRAY = 1187;
 
 // Regression test for https://github.com/bytebase/dbhub/issues/416:
 // `timestamp without time zone` and `date` values were parsed into JavaScript
@@ -22,6 +24,10 @@ describe('PostgreSQL date/time type parsers', () => {
     ['timestamp with time zone, preserving the session offset', OID_TIMESTAMPTZ, '2026-01-01 12:00:00+00'],
     // pg's TypeId enum lists scalar types only; array OIDs are valid at runtime
     ['the element text of timestamp[]', OID_TIMESTAMP_ARRAY, '{"2026-01-01 12:00:00"}'],
+    // https://github.com/bytebase/dbhub/issues/591: interval was a postgres-interval object
+    ['interval, instead of a postgres-interval object', OID_INTERVAL, '1 year 2 mons 3 days 04:05:06'],
+    ['a zero interval, instead of an empty object', OID_INTERVAL, '00:00:00'],
+    ['the element text of interval[]', OID_INTERVAL_ARRAY, '{"1 day",-01:30:00}'],
   ])('returns %s verbatim', (_type, oid, text) => {
     expect(postgresTypeParsers.getTypeParser(oid as any, 'text')(text)).toBe(text);
     // The text format is the default when none is given
@@ -52,5 +58,6 @@ describe('PostgreSQL date/time type parsers', () => {
       expect(pg.types.getTypeParser(oid, 'text')).not.toBe(postgresTypeParsers.getTypeParser(oid, 'text'));
     }
     expect(pg.types.getTypeParser(OID_TIMESTAMP, 'text')('2026-01-01 12:00:00')).toBeInstanceOf(Date);
+    expect(pg.types.getTypeParser(OID_INTERVAL, 'text')('1 day')).not.toBe('1 day');
   });
 });
