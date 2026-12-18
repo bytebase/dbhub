@@ -26,6 +26,8 @@ import {
   assertNoReadOnlyEscapes,
   bindParameters,
   collectInfoMessages,
+  reportedErrorMessage,
+  runOnOwnConnection,
   runRolledBack,
 } from "./request-helpers.js";
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
@@ -782,7 +784,7 @@ export class SQLServerConnector implements Connector {
 
       const { result, messages } = options.readonly
         ? await this.executeReadOnly(processedSQL, run)
-        : await run(this.connection.request());
+        : await runOnOwnConnection(this.connection, run);
 
       const resultSets = SQLServerConnector.buildResultSets(
         result.recordsets,
@@ -797,7 +799,7 @@ export class SQLServerConnector implements Connector {
         ...(messages.length > 0 ? { messages } : {}),
       };
     } catch (error) {
-      throw new Error(`Failed to execute query: ${(error as Error).message}`);
+      throw new Error(`Failed to execute query: ${reportedErrorMessage(error)}`);
     }
   }
 
