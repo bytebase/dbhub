@@ -491,7 +491,7 @@ export const LEADING_SQL_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/;
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
 export function splitSQLStatements(sql: string, dialect?: ConnectorType): string[] {
-  return splitWith(sql, getScanner(dialect));
+  return splitWith(sql, getScanner(dialect), dialect);
 }
 
 /**
@@ -500,24 +500,124 @@ export function splitSQLStatements(sql: string, dialect?: ConnectorType): string
  * splitSQLStatements.
  */
 export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType): string[][] {
-  return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken));
+  return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
 }
 
-function splitWith(sql: string, scanToken: TokenScanner): string[] {
+/**
+ * Where a statement is inside a compound body: a block of statements of its
+ * own, each ended by `;`, that runs from one `BEGIN` to its `END`. Only the
+ * two forms that reach a driver as one statement are tracked: a SQLite trigger
+ * (`CREATE TRIGGER ... BEGIN stmt; stmt; END`) and a PostgreSQL 14+ function or
+ * procedure with an SQL-standard body (`CREATE FUNCTION ... BEGIN ATOMIC stmt;
+ * stmt; END`). Split at every `;`, neither can be created: the pieces are
+ * incomplete input. (Procedure bodies elsewhere are quoted by the dialect, as in
+ * PostgreSQL's `$$ ... $$`, or sent as one batch, as on MySQL and SQL Server.)
+ *
+ * The body opens only outside parentheses, and on PostgreSQL only in a
+ * `CREATE [OR REPLACE] FUNCTION` or `PROCEDURE` whose `BEGIN` and `ATOMIC` are
+ * next to each other, so a table or parameter named `begin` or `atomic` opens
+ * nothing.
+ *
+ * The body ends at the first `END` that starts a statement, as in
+ * sqlite3_complete(). A `CASE ... END`, or a column that is named `end`, does
+ * not start one.
+ */
+interface CompoundBody {
+  /** The statement's first words, enough to tell what it creates */
+  first: string[];
+  /** The word right before the one being read, or "" when anything else came between them */
+  previous: string;
+  /** Parenthesis depth, which must be 0 for a body to open */
+  depth: number;
+  open: boolean;
+  /** Inside the body, true until a token other than whitespace or a comment follows `BEGIN`, `ATOMIC` or a `;` */
+  atStatementStart: boolean;
+}
+
+function newCompoundBody(): CompoundBody {
+  return { first: [], previous: "", depth: 0, open: false, atStatementStart: false };
+}
+
+const ROUTINES = new Set(["function", "procedure"]);
+
+function opensCompoundBody(body: CompoundBody, word: string, dialect: ConnectorType): boolean {
+  const [verb, kind, third, fourth] = body.first;
+  if (verb !== "create" || body.depth !== 0) { return false; }
+  if (dialect === "sqlite") {
+    return word === "begin" && (kind === "trigger" || ((kind === "temp" || kind === "temporary") && third === "trigger"));
+  }
+  const routine = ROUTINES.has(kind) || (kind === "or" && third === "replace" && ROUTINES.has(fourth));
+  return routine && word === "atomic" && body.previous === "begin";
+}
+
+function observeWord(body: CompoundBody, word: string, dialect: ConnectorType): void {
+  const lower = word.toLowerCase();
+  if (body.first.length < 4) { body.first.push(lower); }
+  if (body.open) {
+    if (lower === "end" && body.atStatementStart) { body.open = false; }
+    body.atStatementStart = false;
+  } else if (opensCompoundBody(body, lower, dialect)) {
+    body.open = true;
+    body.atStatementStart = true;
+  }
+  body.previous = lower;
+}
+
+const WORD_START = /[A-Za-z_]/;
+const WORD_CHAR = /[\w$.:@\u0080-\uFFFF]/;
+const WORD = /[A-Za-z_][\w$]*/y;
+
+/** Feed the token at `i` to the body tracker: comments and white space are skipped, words are read */
+function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToken, dialect: ConnectorType): void {
+  if (token.type === TokenType.Comment) { return; }
+  if (token.type === TokenType.Plain) {
+    if (WORD_START.test(sql[i]) && !(i > 0 && WORD_CHAR.test(sql[i - 1]))) {
+      WORD.lastIndex = i;
+      const word = WORD.exec(sql);
+      if (word) { observeWord(body, word[0], dialect); return; }
+    } else if (/\s/.test(sql[i])) {
+      return;
+    } else if (WORD_CHAR.test(sql[i])) {
+      // The rest of a word that was already read
+      body.atStatementStart = false;
+      return;
+    } else if (sql[i] === "(") {
+      body.depth++;
+    } else if (sql[i] === ")") {
+      body.depth--;
+    }
+  }
+  body.previous = "";
+  body.atStatementStart = false;
+}
+
+/** Dialects whose compound bodies the splitter keeps whole (see CompoundBody) */
+function hasCompoundBodies(dialect?: ConnectorType): dialect is "sqlite" | "postgres" {
+  return dialect === "sqlite" || dialect === "postgres";
+}
+
+function splitWith(sql: string, scanToken: TokenScanner, dialect?: ConnectorType): string[] {
   const statements: string[] = [];
+  const body = hasCompoundBodies(dialect) ? newCompoundBody() : undefined;
   let stmtStart = 0;
   let i = 0;
 
   while (i < sql.length) {
     if (sql[i] === ";") {
-      const trimmed = sql.substring(stmtStart, i).trim();
-      if (trimmed.length > 0) { statements.push(trimmed); }
-      stmtStart = i + 1;
+      if (body?.open) {
+        body.atStatementStart = true;
+      } else {
+        const trimmed = sql.substring(stmtStart, i).trim();
+        if (trimmed.length > 0) { statements.push(trimmed); }
+        stmtStart = i + 1;
+        if (body) { Object.assign(body, newCompoundBody()); }
+      }
       i++;
       continue;
     }
 
     const token = scanToken(sql, i);
+    if (body && dialect) { observeToken(body, sql, i, token, dialect); }
     i = token.end;
   }
 
