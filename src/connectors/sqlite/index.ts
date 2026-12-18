@@ -102,6 +102,19 @@ function openFailure(dbPath: string, error?: unknown, missingFileNote = ""): Err
   });
 }
 
+/**
+ * Whether a statement can be an INSERT, UPDATE, DELETE or REPLACE, going by
+ * the word it opens with. Those four are the statements themselves and WITH is
+ * the only thing that can precede one, so every other opening word (CREATE,
+ * DROP, ALTER, PRAGMA, ...) rules them out. Which statement a WITH leads to is
+ * left to the engine's change counters (see executeSQL).
+ */
+function canChangeRows(statement: string): boolean {
+  return /^(?:insert|update|delete|replace|with)\b/i.test(
+    stripCommentsAndStrings(statement, "sqlite").trimStart()
+  );
+}
+
 interface SQLiteTableInfo {
   name: string;
   type: string;
@@ -565,19 +578,26 @@ export class SQLiteConnector implements Connector {
           SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
         // all() runs every kind of statement and returns the rows of the ones
-        // that have any, so nothing here has to guess from the SQL text whether
-        // a statement is a query, a write or DDL.
+        // that have any, so whether a statement is a query is never guessed
+        // from its text.
         const rows = this.readRows(this.prepare(processedStatement), statementParameters);
 
         // A statement that returned no rows reports the rows it changed.
         // changes() alone cannot say: it is connection-level and keeps the count
         // of the last INSERT / UPDATE / DELETE across DDL and other statements
-        // that change no rows (bytebase/dbhub#568). total_changes() moves only
-        // when this statement changed rows, so it decides whether that count is
-        // this statement's. It is not the count itself, because it also includes
-        // rows changed by triggers and foreign-key actions.
+        // that change no rows (bytebase/dbhub#568). Two checks decide whether
+        // that count is this statement's:
+        // - total_changes() moved, so rows were changed while it ran. This is
+        //   what tells `WITH ... INSERT` from a `WITH ... SELECT` that found
+        //   nothing, with no need to read past the CTEs. It is not the count
+        //   itself: it includes rows changed by triggers and foreign-key actions.
+        // - the statement can be an INSERT / UPDATE / DELETE at all. DDL moves
+        //   the counters too, through writes SQLite makes on its behalf
+        //   (CREATE VIRTUAL TABLE ... USING fts5 fills its shadow tables, DROP
+        //   TABLE cascades to child rows), and those are not its row count.
         const counters = this.changeCounters();
-        const changedRows = counters.total !== totalChanges ? counters.last : 0;
+        const changedRows =
+          counters.total !== totalChanges && canChangeRows(statement) ? counters.last : 0;
         totalChanges = counters.total;
 
         const resultSet: SQLResultSet = {

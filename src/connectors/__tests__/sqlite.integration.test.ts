@@ -686,6 +686,47 @@ describe("SQLite Connector Integration Tests", () => {
         }
       });
 
+      it("should report rowCount: 0 for DDL that makes SQLite write rows on its behalf", async () => {
+        // Creating an FTS5 table fills its shadow tables
+        const fts = await sqliteTest.connector.executeSQL(
+          `CREATE TABLE ddl_writes (id INTEGER);
+           INSERT INTO ddl_writes VALUES (1), (2), (3);
+           CREATE VIRTUAL TABLE ddl_fts USING fts5(body);
+           INSERT INTO ddl_fts (body) VALUES ('one two'), ('three four');
+           DELETE FROM ddl_fts WHERE rowid = 1;
+           DROP TABLE ddl_fts;
+           DROP TABLE ddl_writes`,
+          {}
+        );
+        expect(fts.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
+          0, 3, 0, 2, 1, 0, 0,
+        ]);
+
+        // Dropping a parent table deletes its rows, which cascades to the children
+        try {
+          const cascade = await sqliteTest.connector.executeSQL(
+            `PRAGMA foreign_keys = ON;
+             CREATE TABLE ddl_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE ddl_child (id INTEGER PRIMARY KEY, parent_id REFERENCES ddl_parent (id) ON DELETE CASCADE);
+             INSERT INTO ddl_parent VALUES (1), (2);
+             INSERT INTO ddl_child VALUES (1, 1), (2, 1), (3, 2);
+             DROP TABLE ddl_parent;
+             SELECT count(*) AS n FROM ddl_child`,
+            {}
+          );
+          expect(cascade.resultSets.slice(0, 6).map((resultSet) => resultSet.rowCount)).toEqual([
+            0, 0, 0, 2, 3, 0,
+          ]);
+          // The cascade did run: this is the case where the counters move
+          expect(Number(cascade.resultSets[6].rows[0].n)).toBe(0);
+        } finally {
+          await sqliteTest.connector.executeSQL(
+            "PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS ddl_child; DROP TABLE IF EXISTS ddl_parent",
+            {}
+          );
+        }
+      });
+
       it("should count the rows a statement changed itself, not the ones its triggers changed", async () => {
         await sqliteTest.connector.executeSQL(
           `CREATE TABLE trg_src (id INTEGER);
