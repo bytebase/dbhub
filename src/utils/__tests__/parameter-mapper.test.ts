@@ -68,6 +68,49 @@ describe("Parameter Mapper", () => {
     });
   });
 
+  describe("PostgreSQL array slices", () => {
+    const rejected =
+      /Invalid parameter syntax for postgres\. Expected numbered style \(\$1, \$2, \$3\), but found colon style/;
+
+    // `tags[1:2]` is a slice, not an Oracle-style `:2` placeholder
+    it.each([
+      "SELECT tags[1:2] AS first_two FROM items",
+      "SELECT tags[:3] FROM items",
+      "SELECT tags[2:] FROM items",
+      "SELECT matrix[1:2][2:3] FROM grids",
+      "SELECT (ARRAY[1,2,3])[1:2]",
+      "SELECT arr[idx[1]:3] FROM t",
+      "SELECT tags[1:2]::text[] FROM items",
+    ])("should read %j as having no parameters", (sql) => {
+      expect(detectParameterStyle(sql, "postgres")).toBe("none");
+      expect(countParameters(sql, "postgres")).toBe(0);
+      expect(() => validateParameterStyle(sql, "postgres")).not.toThrow();
+      expect(() => validateParameters(sql, undefined, "postgres")).not.toThrow();
+      expect(() => validateParameters(sql, [], "postgres")).not.toThrow();
+    });
+
+    it("should still bind a $N placeholder next to a slice", () => {
+      const sql = "SELECT tags[1:2] FROM items WHERE id = $1";
+      expect(detectParameterStyle(sql, "postgres")).toBe("numbered");
+      expect(countParameters(sql, "postgres")).toBe(1);
+      expect(() => validateParameters(sql, [idParam], "postgres")).not.toThrow();
+    });
+
+    it.each([
+      "SELECT * FROM items WHERE id = :1",
+      "SELECT tags[1:2] FROM items WHERE id = :1",
+      "SELECT tags[:3] FROM items WHERE id = :1",
+    ])("should still reject a :1 outside brackets in %j", (sql) => {
+      expect(detectParameterStyle(sql, "postgres")).toBe("colon");
+      expect(() => validateParameterStyle(sql, "postgres")).toThrow(rejected);
+      expect(() => validateParameters(sql, [idParam], "postgres")).toThrow(rejected);
+    });
+
+    it("should not count slice bounds as placeholders", () => {
+      expect(countParameters("SELECT tags[1:2] FROM items WHERE id = :1", "postgres")).toBe(1);
+    });
+  });
+
   describe("ClickHouse {pN:Type} placeholders", () => {
     it("should count placeholders by their highest index, whatever the type", () => {
       const sql =
