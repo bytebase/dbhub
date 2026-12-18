@@ -28,6 +28,36 @@ export const PARAMETER_STYLES = {
 const BRACED_PARAMETER = /\{p\d+\s*:/;
 
 /**
+ * Replace every balanced `[...]` group, nested ones included, with spaces.
+ * An unmatched bracket is left as it is.
+ */
+function blankBracketGroups(sql: string): string {
+  const chars = sql.split("");
+  const opened: number[] = [];
+  for (let i = 0; i < sql.length; i++) {
+    if (sql[i] === "[") {
+      opened.push(i);
+    } else if (sql[i] === "]" && opened.length > 0) {
+      const start = opened.pop()!;
+      if (opened.length === 0) {
+        chars.fill(" ", start, i + 1);
+      }
+    }
+  }
+  return chars.join("");
+}
+
+/**
+ * The text to search for Oracle-style `:N` placeholders. In PostgreSQL a `:N`
+ * inside brackets is an array slice bound (`tags[1:2]`, `tags[:3]`), never a
+ * bind placeholder (PostgreSQL's own are `$N`), so bracketed text is blanked
+ * for that connector.
+ */
+function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType): string {
+  return connectorType === "postgres" ? blankBracketGroups(cleanedSQL) : cleanedSQL;
+}
+
+/**
  * Detect the parameter style used in a SQL statement.
  * Strips comments and string literals first to avoid false positives.
  * @param statement SQL statement to analyze
@@ -59,8 +89,9 @@ export function detectParameterStyle(
 
   // Check for Oracle-style colon-numbered bind placeholders (:1, :2, etc.).
   // A PostgreSQL cast (`x::int`) never matches: the character after `::` is a
-  // type name, not a digit.
-  if (/(?<!:):\d+/.test(cleanedSQL)) {
+  // type name, not a digit. A PostgreSQL array slice (`tags[1:2]`) is skipped
+  // too, see colonPlaceholderText.
+  if (/(?<!:):\d+/.test(colonPlaceholderText(cleanedSQL, connectorType))) {
     return "colon";
   }
 
@@ -125,7 +156,12 @@ export function countParameters(statement: string, connectorType?: ConnectorType
     case "named":
       return countIndexedParameters(cleanedSQL, /@p\d+/g, "@p", "named");
     case "colon":
-      return countIndexedParameters(cleanedSQL, /(?<!:):\d+/g, ":", "colon-numbered");
+      return countIndexedParameters(
+        colonPlaceholderText(cleanedSQL, connectorType),
+        /(?<!:):\d+/g,
+        ":",
+        "colon-numbered"
+      );
     case "braced":
       return countIndexedParameters(
         cleanedSQL,
