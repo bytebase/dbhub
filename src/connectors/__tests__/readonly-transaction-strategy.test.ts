@@ -9,6 +9,8 @@ import {
   readOnlyClose,
   TIDB_OPEN,
   TIDB_CLOSE,
+  SESSION_ROLLBACK,
+  ROLLBACK_TIMEOUT_MS,
   VERSION_COMMENT_QUERY,
 } from "../../utils/readonly-transaction.js";
 
@@ -181,7 +183,7 @@ describe("readonly transaction strategy", () => {
         await expect(connector.executeSQL("SELECT 1", { readonly: true })).rejects.toThrow(
           "Could not read @@session.transaction_read_only"
         );
-        expect(statements).toEqual([READ_FLAG, TIDB_CLOSE]);
+        expect(statements).toEqual([READ_FLAG, SESSION_ROLLBACK]);
         expect(conn.release).toHaveBeenCalled();
       }
     );
@@ -210,7 +212,7 @@ describe("readonly transaction strategy", () => {
         "server gone"
       );
       // Nothing was raised, so nothing is restored; the query never ran.
-      expect(statements).toEqual([READ_FLAG, TIDB_CLOSE]);
+      expect(statements).toEqual([READ_FLAG, SESSION_ROLLBACK]);
       expect(conn.release).toHaveBeenCalled();
     });
 
@@ -317,7 +319,7 @@ describe("readonly transaction strategy", () => {
       expect(conn.release).toHaveBeenCalled();
     });
 
-    it("surfaces the original error even if the rollback also fails", async () => {
+    it("surfaces the original error and destroys the connection if the rollback also fails", async () => {
       const { pool, conn } = makeFakePool(MYSQL_VERSION, asMysql, (sql) => {
         if (sql === "SELECT bad") return new Error("syntax error");
         if (sql === READ_ONLY_ROLLBACK) return new Error("connection lost");
@@ -329,7 +331,73 @@ describe("readonly transaction strategy", () => {
       await expect(connector.executeSQL("SELECT bad", { readonly: true })).rejects.toThrow(
         "syntax error"
       );
-      expect(conn.release).toHaveBeenCalled();
+      // The connection may still hold the transaction and the raised flag, so
+      // it must not go back to the pool. Nothing is running to kill, so no
+      // second connection is drawn.
+      expect(conn.destroy).toHaveBeenCalledTimes(1);
+      expect(conn.release).not.toHaveBeenCalled();
+      expect(pool.getConnection).toHaveBeenCalledTimes(1);
+    });
+
+    describe.each([
+      ["MySQL", MYSQL_VERSION, asMysql, connectMysql],
+      ["MariaDB", MARIADB_VERSION, asMariadb, connectMariadb],
+    ] as const)("%s, on a writable execution", (_name, version, wrap, connect) => {
+      const BATCH = "BEGIN; INSERT INTO t VALUES (1); SELECT * FROM no_such_table";
+      const batchFailure = () => new Error("Table 'db.no_such_table' doesn't exist");
+
+      it("rolls back a failed batch and returns the connection to the pool", async () => {
+        const failure = batchFailure();
+        const { pool, conn, statements } = makeFakePool(version, wrap, (sql) =>
+          sql === BATCH ? failure : undefined
+        );
+        const connector = await connect(pool);
+
+        await expect(connector.executeSQL(BATCH, {})).rejects.toBe(failure);
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
+        expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(conn.destroy).not.toHaveBeenCalled();
+      });
+
+      it("destroys the connection when the rollback fails, keeping the batch's error", async () => {
+        const failure = batchFailure();
+        const { pool, conn, statements } = makeFakePool(version, wrap, (sql) => {
+          if (sql === BATCH) return failure;
+          if (sql === SESSION_ROLLBACK) return new Error("Lost connection to server during query");
+          return undefined;
+        });
+        const connector = await connect(pool);
+
+        await expect(connector.executeSQL(BATCH, {})).rejects.toBe(failure);
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
+        expect(conn.destroy).toHaveBeenCalledTimes(1);
+        expect(conn.release).not.toHaveBeenCalled();
+      });
+
+      it("destroys the connection when the rollback does not answer in time", async () => {
+        const failure = batchFailure();
+        const { pool, conn, statements } = makeFakePool(version, wrap, (sql) =>
+          sql === BATCH ? failure : undefined
+        );
+        const connector = await connect(pool);
+        vi.useFakeTimers();
+        const answer = conn.query.getMockImplementation()!;
+        conn.query.mockImplementation(async (arg: any) => {
+          if (arg === SESSION_ROLLBACK) {
+            statements.push(arg);
+            return new Promise(() => {});
+          }
+          return answer(arg);
+        });
+
+        const settled = expect(connector.executeSQL(BATCH, {})).rejects.toBe(failure);
+        await vi.advanceTimersByTimeAsync(ROLLBACK_TIMEOUT_MS);
+        await settled;
+
+        expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
+        expect(conn.destroy).toHaveBeenCalledTimes(1);
+        expect(conn.release).not.toHaveBeenCalled();
+      });
     });
 
     it("kills the query and destroys the connection on a client-side timeout, skipping rollback", async () => {

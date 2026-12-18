@@ -73,6 +73,36 @@ describe('MySQL Connector Integration Tests', () => {
     });
   });
 
+  describe('completion_type = 1 (CHAIN)', () => {
+    it('should not leave a chained transaction open after rolling back a failed batch', async () => {
+      // With CHAIN, a bare ROLLBACK starts a new transaction at once, so the
+      // connection would go back to the pool inside it and the next caller's
+      // writes would never commit. A pool of one makes the next call reuse it.
+      const table = 'dbhub_completion_chain_probe';
+      await mysqlTest.withConnector({ poolMaxConnections: 1 }, (connector) =>
+        mysqlTest.withConnector(undefined, async (observer) => {
+          try {
+            await observer.executeSQL(`CREATE TABLE ${table} (id INT)`, {});
+            await connector.executeSQL('SET SESSION completion_type = 1', {});
+
+            await expect(
+              connector.executeSQL(
+                `BEGIN; INSERT INTO ${table} VALUES (1); SELECT * FROM dbhub_no_such_table`,
+                {}
+              )
+            ).rejects.toThrow();
+            await connector.executeSQL(`INSERT INTO ${table} VALUES (2)`, {});
+
+            const result = await observer.executeSQL(`SELECT id FROM ${table} ORDER BY id`, {});
+            expect(result.resultSets[0].rows).toEqual([{ id: 2 }]);
+          } finally {
+            await observer.executeSQL(`DROP TABLE IF EXISTS ${table}`, {});
+          }
+        })
+      );
+    });
+  });
+
   describe('pool_max_connections', () => {
     it('should stop waiting for a free connection after connection_timeout', async () => {
       await mysqlTest.withConnector(
