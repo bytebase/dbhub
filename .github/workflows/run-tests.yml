@@ -16,10 +16,11 @@ jobs:
     # to pulling and booting database containers, and one runner does that at a
     # fixed rate: starting more databases at once on a runner only makes each
     # one slower (measured: Oracle, MySQL and MariaDB together took 65s to boot
-    # on one runner, and all six databases 100s). Oracle, the largest image,
-    # gets a runner of its own, and MySQL and MariaDB share one; `args` are
-    # Vitest file filters. A new integration file needs no entry here: it runs
-    # in the last job, which takes everything the others do not name.
+    # on one runner, and all six databases 100s). Oracle gets a runner of its
+    # own because it sets the floor: about 30s to pull and 35s to boot with
+    # nothing else running. MySQL and MariaDB share one; `args` are Vitest file
+    # filters. A new integration file needs no entry here: it runs in the last
+    # job, which takes everything the others do not name.
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     strategy:
