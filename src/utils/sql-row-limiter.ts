@@ -96,11 +96,39 @@ export class SQLRowLimiter {
   /**
    * Check if the statement's own LIMIT clause has a row count that is not a
    * literal number: a parameter placeholder ($1, ?, @p1), or an unrecognized
-   * count in the `LIMIT offset, count` form.
+   * count in the `LIMIT offset, count` form. A row limit the scanner cannot
+   * tighten in place at all (see hasUnparsedRowLimit) counts as well.
    */
   private static hasParameterizedLimit(sql: string, dialect?: ConnectorType): boolean {
     const limit = this.findTopLevelLimit(sql, dialect);
-    return limit !== null && limit.value === null;
+    return (limit !== null && limit.value === null) || this.hasUnparsedRowLimit(sql, dialect);
+  }
+
+  /**
+   * Check if the statement's own row-limiting clause is one the scanner cannot
+   * tighten in place: the SQL-standard `FETCH FIRST|NEXT n ROWS ONLY`
+   * (PostgreSQL, MariaDB 10.6+), or a LIMIT whose count is not a plain number
+   * or placeholder (`LIMIT ALL`, `LIMIT (5)`, `LIMIT (SELECT ...)`,
+   * `LIMIT :n`). Appending a second LIMIT to such a statement is a syntax
+   * error, so it is wrapped like a parameterized LIMIT.
+   *
+   * Only the keyword counts: `limit` after a qualifier dot (`a.limit`) or a
+   * parameter prefix (`:limit`, `@limit`, `$limit`) is a column or placeholder
+   * name (a dot ending a numeric literal, as in `1. LIMIT 5`, is no qualifier).
+   * MySQL and SQLite have no FETCH FIRST, so there `fetch first` is an
+   * ordinary column and alias; a dialect-less call keeps recognising it.
+   */
+  private static hasUnparsedRowLimit(sql: string, dialect?: ConnectorType): boolean {
+    const hasFetchClause = dialect !== "mysql" && dialect !== "sqlite";
+    const fetch = hasFetchClause ? "\\bfetch\\s+(?:first|next)\\b|" : "";
+    // `(?<!\.\s*)` skips a qualifier dot (`a.limit`, `t1.limit`; a quoted
+    // qualifier is blanked to spaces). A dot that ends a numeric literal
+    // (`SELECT 1. LIMIT (5)`, digits only before it) is not a qualifier.
+    const regex = new RegExp(
+      `\\(|\\)|${fetch}(?:(?<!\\.\\s*)|(?<=(?<![\\w$])\\d+\\.\\s*))(?<![:@$])\\blimit\\b(?!\\s*(?:\\d|\\$\\d|\\?|@p\\d|-))(?=\\s*\\S)`,
+      "gi"
+    );
+    return this.findTopLevelMatch(sql, regex, "first", dialect) !== null;
   }
 
   /**
