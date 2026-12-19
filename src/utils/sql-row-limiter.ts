@@ -104,20 +104,24 @@ export class SQLRowLimiter {
   /**
    * Check if the statement's own row-limiting clause is one the scanner cannot
    * tighten in place: the SQL-standard `FETCH FIRST|NEXT n ROWS ONLY`
-   * (PostgreSQL), or a LIMIT whose count is not a plain number or placeholder
-   * (`LIMIT ALL`, `LIMIT (5)`, `LIMIT (SELECT ...)`, `LIMIT :n`). Appending a
-   * second LIMIT to such a statement is a syntax error, so it is wrapped like a
-   * parameterized LIMIT.
+   * (PostgreSQL, MariaDB 10.6+), or a LIMIT whose count is not a plain number
+   * or placeholder (`LIMIT ALL`, `LIMIT (5)`, `LIMIT (SELECT ...)`,
+   * `LIMIT :n`). Appending a second LIMIT to such a statement is a syntax
+   * error, so it is wrapped like a parameterized LIMIT.
+   *
+   * Only the keyword counts: `limit` after a qualifier dot (`a.limit`) or a
+   * parameter prefix (`:limit`, `@limit`, `$limit`) is a column or placeholder
+   * name. MySQL and SQLite have no FETCH FIRST, so there `fetch first` is an
+   * ordinary column and alias; a dialect-less call keeps recognising it.
    */
   private static hasUnparsedRowLimit(sql: string, dialect?: ConnectorType): boolean {
-    return (
-      this.findTopLevelMatch(
-        sql,
-        /\(|\)|\bfetch\s+(?:first|next)\b|\blimit\b(?!\s*(?:\d|\$\d|\?|@p\d|-))(?=\s*\S)/gi,
-        "first",
-        dialect
-      ) !== null
+    const hasFetchClause = dialect !== "mysql" && dialect !== "sqlite";
+    const fetch = hasFetchClause ? "\\bfetch\\s+(?:first|next)\\b|" : "";
+    const regex = new RegExp(
+      `\\(|\\)|${fetch}(?<!\\.\\s*)(?<![:@$])\\blimit\\b(?!\\s*(?:\\d|\\$\\d|\\?|@p\\d|-))(?=\\s*\\S)`,
+      "gi"
     );
+    return this.findTopLevelMatch(sql, regex, "first", dialect) !== null;
   }
 
   /**
