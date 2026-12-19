@@ -111,14 +111,18 @@ export class SQLRowLimiter {
    *
    * Only the keyword counts: `limit` after a qualifier dot (`a.limit`) or a
    * parameter prefix (`:limit`, `@limit`, `$limit`) is a column or placeholder
-   * name. MySQL and SQLite have no FETCH FIRST, so there `fetch first` is an
+   * name (a dot ending a numeric literal, as in `1. LIMIT 5`, is no qualifier).
+   * MySQL and SQLite have no FETCH FIRST, so there `fetch first` is an
    * ordinary column and alias; a dialect-less call keeps recognising it.
    */
   private static hasUnparsedRowLimit(sql: string, dialect?: ConnectorType): boolean {
     const hasFetchClause = dialect !== "mysql" && dialect !== "sqlite";
     const fetch = hasFetchClause ? "\\bfetch\\s+(?:first|next)\\b|" : "";
+    // `(?<!\.\s*)` skips a qualifier dot (`a.limit`, `t1.limit`; a quoted
+    // qualifier is blanked to spaces). A dot that ends a numeric literal
+    // (`SELECT 1. LIMIT (5)`, digits only before it) is not a qualifier.
     const regex = new RegExp(
-      `\\(|\\)|${fetch}(?<!\\.\\s*)(?<![:@$])\\blimit\\b(?!\\s*(?:\\d|\\$\\d|\\?|@p\\d|-))(?=\\s*\\S)`,
+      `\\(|\\)|${fetch}(?:(?<!\\.\\s*)|(?<=(?<![\\w$])\\d+\\.\\s*))(?<![:@$])\\blimit\\b(?!\\s*(?:\\d|\\$\\d|\\?|@p\\d|-))(?=\\s*\\S)`,
       "gi"
     );
     return this.findTopLevelMatch(sql, regex, "first", dialect) !== null;

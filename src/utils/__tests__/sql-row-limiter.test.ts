@@ -819,6 +819,50 @@ describe("SQLRowLimiter", () => {
         "SELECT $limit AS n, 2 AS n\nLIMIT 101",
       ],
       [
+        "reads a digit-ending qualifier (t1.limit) as a column",
+        "sqlite",
+        "SELECT t1.limit FROM t1",
+        "SELECT t1.limit FROM t1\nLIMIT 100",
+        "SELECT t1.limit FROM t1\nLIMIT 101",
+      ],
+      [
+        "reads a quoted qualifier (\"t\".limit) as a column",
+        "postgres",
+        'SELECT "t".limit FROM "t"',
+        'SELECT "t".limit FROM "t"\nLIMIT 100',
+        'SELECT "t".limit FROM "t"\nLIMIT 101',
+      ],
+      [
+        "reads a backtick-quoted qualifier as a column",
+        "mysql",
+        "SELECT `t`.limit FROM `t`",
+        "SELECT `t`.limit FROM `t`\nLIMIT 100",
+        "SELECT `t`.limit FROM `t`\nLIMIT 101",
+      ],
+      // A dot that ends a numeric literal (`1.`) is not a qualifier: the LIMIT
+      // after it is the clause, and a second LIMIT would be a syntax error.
+      [
+        "wraps a LIMIT (5) that follows a numeric literal ending in a dot",
+        "sqlite",
+        "SELECT 1. LIMIT (5)",
+        "SELECT * FROM (SELECT 1. LIMIT (5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1. LIMIT (5)\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT :n that follows a numeric literal ending in a dot",
+        "sqlite",
+        "SELECT 1. LIMIT :n",
+        "SELECT * FROM (SELECT 1. LIMIT :n\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1. LIMIT :n\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT ALL on the next line after a numeric literal ending in a dot",
+        "postgres",
+        "SELECT 1.\nLIMIT ALL",
+        "SELECT * FROM (SELECT 1.\nLIMIT ALL\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1.\nLIMIT ALL\n) AS subq LIMIT 101",
+      ],
+      [
         "still wraps LIMIT ALL after a qualified limit column",
         "postgres",
         "SELECT a.limit FROM a LIMIT ALL",
