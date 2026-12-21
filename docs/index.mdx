@@ -14,7 +14,7 @@ import { FeaturedBlog } from "/snippets/featured-blog.jsx";
     <h1 id="dbhub-heading">Universal database MCP.<br />Minimal context overhead.</h1>
     <p className="dbhub-hero-description">Connect your AI assistant to your databases with just two tools and under 300 tokens of tool definitions. Explore schemas, write SQL, and debug data without crowding your context window.</p>
     <div className="dbhub-hero-actions">
-      <a className="dbhub-primary-link" href="/quickstart">Get started <span aria-hidden="true">→</span></a>
+      <a className="dbhub-primary-link" href="/docs/quickstart">Get started <span aria-hidden="true">→</span></a>
       <a className="not-prose dbhub-featured" href="https://code.claude.com/docs/en/mcp#example-query-your-postgresql-database">
         <img className="block dark:hidden" src="/images/featured-by-claude-code-light.svg" alt="Featured in the official Claude Code docs" width={290} height={44} />
         <img className="hidden dark:block" src="/images/featured-by-claude-code-dark.svg" alt="Featured in the official Claude Code docs" width={290} height={44} />
@@ -61,7 +61,7 @@ docker run --rm --init --publish 8080:8080 \
 
 <div className="not-prose dbhub-client-install">
   <a className="dbhub-client-button" href="https://github.com/bytebase/dbhub/releases/latest">Download for Claude Desktop</a>
-  <a className="dbhub-client-guide" href="/mcpb#install">Setup guide <span aria-hidden="true">→</span></a>
+  <a className="dbhub-client-guide" href="/docs/mcpb#install">Setup guide <span aria-hidden="true">→</span></a>
   <p>Download the .mcpb bundle, open it, and enter your database connection.</p>
 </div>
 
@@ -81,7 +81,7 @@ codex plugin add dbhub@dbhub
 
 <div className="not-prose dbhub-client-install">
   <a className="dbhub-client-button" href="vscode:mcp/install?%7B%22name%22%3A%22dbhub%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40bytebase%2Fdbhub%40latest%22%2C%22--transport%22%2C%22stdio%22%2C%22--demo%22%5D%7D">Install in VS Code</a>
-  <a className="dbhub-client-guide" href="/installation#vs-code">VS Code setup guide <span aria-hidden="true">→</span></a>
+  <a className="dbhub-client-guide" href="/docs/installation#vs-code">VS Code setup guide <span aria-hidden="true">→</span></a>
   <p>Try the demo database. Requires Node.js 22.5+.</p>
 </div>
 
@@ -191,7 +191,7 @@ codex plugin add dbhub@dbhub
       <div className="dbhub-use-case-body">
         <h3>Local Development</h3>
         <p>Explore schemas, validate queries, and debug data with Claude Code, VS Code, Cursor, and other AI assistants.</p>
-        <a href="/quickstart">Connect your coding assistant <span aria-hidden="true">→</span></a>
+        <a href="/docs/quickstart">Connect your coding assistant <span aria-hidden="true">→</span></a>
       </div>
     </div>
     <div className="dbhub-use-case">
@@ -201,7 +201,7 @@ codex plugin add dbhub@dbhub
       <div className="dbhub-use-case-body">
         <h3>Non-Technical Access</h3>
         <p>Expose curated, read-only views to non-technical staff through Claude Desktop, VS Code, Cursor, and other AI clients.</p>
-        <a href="/mcpb">Set up the desktop bundle <span aria-hidden="true">→</span></a>
+        <a href="/docs/mcpb">Set up the desktop bundle <span aria-hidden="true">→</span></a>
       </div>
     </div>
     <div className="dbhub-use-case">
@@ -211,7 +211,7 @@ codex plugin add dbhub@dbhub
       <div className="dbhub-use-case-body">
         <h3>Multi-Database Consolidation</h3>
         <p>Replace separate MCP servers for each database with a single DBHub process.</p>
-        <a href="/config/toml">Configure multiple sources <span aria-hidden="true">→</span></a>
+        <a href="/docs/config/toml">Configure multiple sources <span aria-hidden="true">→</span></a>
       </div>
     </div>
     <div className="dbhub-use-case">
@@ -221,7 +221,7 @@ codex plugin add dbhub@dbhub
       <div className="dbhub-use-case-body">
         <h3>Production Troubleshooting</h3>
         <p>Run read-only diagnostics with guardrails against runaway queries. Use a read-only database account, row limits, and query timeouts.</p>
-        <a href="/config/read-only-mode">Explore read-only guardrails <span aria-hidden="true">→</span></a>
+        <a href="/docs/config/read-only-mode">Explore read-only guardrails <span aria-hidden="true">→</span></a>
       </div>
     </div>
   </div>
@@ -231,22 +231,22 @@ codex plugin add dbhub@dbhub
   <p className="dbhub-section-label">Resources</p>
   <h2 id="resources-heading">Start building with DBHub</h2>
   <div className="dbhub-resource-grid">
-    <a className="dbhub-resource" href="/introduction">
+    <a className="dbhub-resource" href="/docs/introduction">
       <h3>Intro to DBHub</h3>
       <p>How DBHub connects AI to your databases.</p>
       <img className="dbhub-resource-icon" src="/images/illustrations/seastar.svg" alt="" width="132" height="88" />
     </a>
-    <a className="dbhub-resource" href="/quickstart">
+    <a className="dbhub-resource" href="/docs/quickstart">
       <h3>Quickstart</h3>
       <p>Run the demo and connect your first client.</p>
       <img className="dbhub-resource-icon" src="/images/illustrations/sailboat.svg" alt="" width="132" height="88" />
     </a>
-    <a className="dbhub-resource" href="/tools/overview">
+    <a className="dbhub-resource" href="/docs/tools/overview">
       <h3>MCP tools</h3>
       <p>Explore schemas, run SQL, and define tools.</p>
       <img className="dbhub-resource-icon" src="/images/illustrations/octopus.svg" alt="" width="132" height="88" />
     </a>
-    <a className="dbhub-resource" href="/workbench/overview">
+    <a className="dbhub-resource" href="/docs/workbench/overview">
       <h3>Workbench</h3>
       <p>Run tools and inspect requests in your browser.</p>
       <img className="dbhub-resource-icon" src="/images/illustrations/harbor.svg" alt="" width="132" height="88" />

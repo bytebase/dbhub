@@ -14,7 +14,7 @@
     "url": "https://github.com/bytebase/dbhub"
   },
   "homepage": "https://dbhub.ai",
-  "documentation": "https://dbhub.ai/mcpb",
+  "documentation": "https://dbhub.ai/docs/mcpb",
   "support": "https://github.com/bytebase/dbhub/issues",
   "icon": "icon.png",
   "license": "MIT",

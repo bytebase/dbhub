@@ -2,8 +2,8 @@
   display: none;
 }
 
-#navigation-items > .sidebar-group:has(> li[id="/installation"]),
-#navigation-items > .sidebar-group:has(> li[id="/quickstart"]) {
+#navigation-items > .sidebar-group:has(> li[id="/docs/installation"]),
+#navigation-items > .sidebar-group:has(> li[id="/docs/quickstart"]) {
   margin-top: 1px;
 }
 

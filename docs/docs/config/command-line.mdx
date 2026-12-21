@@ -5,11 +5,11 @@ title: "Command-Line Options"
 DBHub connects to your database in one of two ways:
 
 - **A DSN** — one connection string for a single database.
-- **A [TOML file](/config/toml)** — passed with `--config`, for one or more databases plus per-source and per-tool settings.
+- **A [TOML file](/docs/config/toml)** — passed with `--config`, for one or more databases plus per-source and per-tool settings.
 
 Choose one. A TOML file defines its sources itself, so `--config` and `--dsn` cannot be combined.
 
-Environment variables are a different matter: `DSN` and `DB_*` stay available to a TOML file through [`${VAR}` interpolation](/config/toml#environment-variable-interpolation), which is the recommended way to keep credentials out of the file.
+Environment variables are a different matter: `DSN` and `DB_*` stay available to a TOML file through [`${VAR}` interpolation](/docs/config/toml#environment-variable-interpolation), which is the recommended way to keep credentials out of the file.
 
 When you use a DSN, DBHub takes it from the first of:
 
@@ -25,7 +25,7 @@ Every other option — transport, port, host, and so on — is set by flag or en
 3. `.env` file
 4. Built-in default
 
-This page covers command-line flags and environment variables. For TOML configuration, see [TOML Configuration](/config/toml).
+This page covers command-line flags and environment variables. For TOML configuration, see [TOML Configuration](/docs/config/toml).
 
 ### `--transport`
 
@@ -303,7 +303,7 @@ This page covers command-line flags and environment variables. For TOML configur
 
       A relative path is resolved against the directory DBHub is started from,
       or against the config file's directory when the DSN comes from a
-      [TOML file](/config/toml). The startup output prints the absolute path
+      [TOML file](/docs/config/toml). The startup output prints the absolute path
       DBHub opened.
 
       A `?` ends the path, so write a literal `?` in a file or directory name
@@ -312,7 +312,7 @@ This page covers command-line flags and environment variables. For TOML configur
 
       If the file does not exist, DBHub creates an empty database there and
       prints a warning naming it, unless every tool on the source is
-      [read-only](/config/read-only-mode), in which case startup fails. If the
+      [read-only](/docs/config/read-only-mode), in which case startup fails. If the
       file cannot be opened at all, startup fails with an error naming the
       path and what is missing.
     </Tab>
@@ -450,7 +450,7 @@ This page covers command-line flags and environment variables. For TOML configur
 <ParamField path="--id" type="string" env="ID">
   Source ID for the database given by the DSN (default: `default`). Env: `ID`.
 
-  The ID labels the source in tool output (`source_id`), the workbench and the request trace. It does **not** change tool names: a DBHub instance with a single source always exposes the bare `execute_sql` and `search_objects`. Tool names are suffixed only when a [TOML file](/config/toml) defines two or more sources — see [Tool Naming](/tools/overview#tool-naming).
+  The ID labels the source in tool output (`source_id`), the workbench and the request trace. It does **not** change tool names: a DBHub instance with a single source always exposes the bare `execute_sql` and `search_objects`. Tool names are suffixed only when a [TOML file](/docs/config/toml) defines two or more sources — see [Tool Naming](/docs/tools/overview#tool-naming).
 
   ```bash
   npx @bytebase/dbhub@latest --id prod --dsn "postgres://user:pass@prod-host:5432/db"
@@ -482,7 +482,7 @@ This page covers command-line flags and environment variables. For TOML configur
   npx @bytebase/dbhub@latest --config ./dbhub.toml --transport http --port 8080
   ```
 
-  See [TOML Configuration](/config/toml) for the complete reference, including source options, tool options, SSH tunnels, and custom tools.
+  See [TOML Configuration](/docs/config/toml) for the complete reference, including source options, tool options, SSH tunnels, and custom tools.
 
   <Warning>
   A TOML file defines its own sources and source IDs, so `--config` is mutually exclusive with `--dsn` and `--id`. Use either a TOML file or command-line/environment configuration.

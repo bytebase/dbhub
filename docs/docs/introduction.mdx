@@ -63,7 +63,7 @@ Full tool definitions, not session usage. See the [November 2026 benchmark](/blo
 - **Production Troubleshooting**: Read-only diagnostics with guardrails against runaway queries
 
 <Note>
-Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](/config/read-only-mode).
+Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](/docs/config/read-only-mode).
 </Note>
 
 ## Supported Databases
@@ -85,15 +85,15 @@ DBHub brings powerful database capabilities to AI coding assistants:
 ### MCP Tools
 
 DBHub provides AI assistants with direct database access through these tools:
-- **[execute_sql](/tools/execute-sql)**: Run queries with transaction support and safety controls
-- **[search_objects](/tools/search-objects)**: Explore schemas, tables, columns, indexes, and procedures
-- **[explain_sql](/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
-- **[health_check](/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio
-- **[Custom Tools](/tools/custom-tools)**: Define reusable, parameterized SQL operations
+- **[execute_sql](/docs/tools/execute-sql)**: Run queries with transaction support and safety controls
+- **[search_objects](/docs/tools/search-objects)**: Explore schemas, tables, columns, indexes, and procedures
+- **[explain_sql](/docs/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
+- **[health_check](/docs/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio
+- **[Custom Tools](/docs/tools/custom-tools)**: Define reusable, parameterized SQL operations
 
 ### Workbench
 
-A [web-based interface](/workbench/overview) for running database tools and viewing request traces without requiring an MCP client.
+A [web-based interface](/docs/workbench/overview) for running database tools and viewing request traces without requiring an MCP client.
 
 ## Architecture
 
@@ -143,11 +143,11 @@ flowchart TB
 DBHub acts as a gateway between databases and AI agents. AI agents access databases through the `/mcp` endpoint using MCP tools, while the Workbench provides direct browser-based access for humans.
 
 <CardGroup cols={2}>
-  <Card title="Installation" icon="download" href="/installation">
+  <Card title="Installation" icon="download" href="/docs/installation">
     Install DBHub using Docker, NPM, the MCP Bundle, or the Claude Code and Codex plugins
   </Card>
 
-  <Card title="Quickstart" icon="rocket" href="/quickstart">
+  <Card title="Quickstart" icon="rocket" href="/docs/quickstart">
     Get DBHub running with your first database connection
   </Card>
 </CardGroup>

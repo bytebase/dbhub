@@ -47,7 +47,7 @@ Until now, DBHub focused on operational databases: PostgreSQL, MySQL, MariaDB, S
 
 Useful questions often need both. Suppose you want to know which paying customers stopped using a feature after a release. PostgreSQL might hold accounts and subscription status, while ClickHouse holds the product events. An assistant can look up paying accounts in PostgreSQL, query usage trends in ClickHouse, and combine the results in one conversation.
 
-With [multiple sources configured](/config/toml), one DBHub process gives the assistant access to both. Each SQL query runs against its selected source; the assistant connects the findings across queries. You can investigate customer activity without setting up a separate MCP server for each engine.
+With [multiple sources configured](/docs/config/toml), one DBHub process gives the assistant access to both. Each SQL query runs against its selected source; the assistant connects the findings across queries. You can investigate customer activity without setting up a separate MCP server for each engine.
 
 ## PostgreSQL parsing
 
@@ -55,7 +55,7 @@ Alongside this release, we have replaced PostgreSQL's keyword-based SQL classifi
 
 The parser lets DBHub inspect the structure of a statement, including writes nested inside a `WITH` query, instead of inferring its behavior from keywords. Statements it cannot parse are rejected. This makes classification more reliable as SQL gets more complex. PostgreSQL's read-only transaction guard remains a second layer of protection.
 
-We will evaluate whether suitable parsers can bring the same approach to the other database engines. See [read-only mode](/config/read-only-mode) for how the protections work.
+We will evaluate whether suitable parsers can bring the same approach to the other database engines. See [read-only mode](/docs/config/read-only-mode) for how the protections work.
 
 ## More databases, still minimal
 
@@ -91,4 +91,4 @@ Try the latest release with the built-in demo:
 npx @bytebase/dbhub@latest --demo
 ```
 
-Or follow the [quickstart](/quickstart) to connect your own database. Thank you to everyone who filed a report, shared a use case, or contributed a fix.
+Or follow the [quickstart](/docs/quickstart) to connect your own database. Thank you to everyone who filed a report, shared a use case, or contributed a fix.

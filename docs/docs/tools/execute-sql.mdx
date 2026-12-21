@@ -9,7 +9,7 @@ Execute SQL queries and statements on your database with support for transaction
 - **Single statements**: Execute a single SQL query or command
 - **Multiple statements**: Separate multiple statements with semicolons (`;`)
 - **Transactions**: Wrap operations in `BEGIN`/`COMMIT` blocks for atomic execution
-- **[Read-only mode](/config/read-only-mode)**: Configure a tool with `readonly = true` to restrict execution to read-only operations, enforced by both a keyword classifier and the database's own read-only mode
+- **[Read-only mode](/docs/config/read-only-mode)**: Configure a tool with `readonly = true` to restrict execution to read-only operations, enforced by both a keyword classifier and the database's own read-only mode
 - **Row limiting**: Configure `max_rows` per tool via TOML `[[tools]]` to limit SELECT query results
 
 ## Single Query
@@ -116,7 +116,7 @@ source = "production"
 ```
 </CodeGroup>
 
-In read-only mode, each statement must pass a keyword classifier (`SELECT`, `WITH` and `EXPLAIN` everywhere, plus a few read-only statements specific to each database), and is then executed under the database's own read-only mechanism where the engine has one. See [Read-Only Mode](/config/read-only-mode) for how it is enforced on each database and what it does not cover.
+In read-only mode, each statement must pass a keyword classifier (`SELECT`, `WITH` and `EXPLAIN` everywhere, plus a few read-only statements specific to each database), and is then executed under the database's own read-only mechanism where the engine has one. See [Read-Only Mode](/docs/config/read-only-mode) for how it is enforced on each database and what it does not cover.
 
 <Warning>
 Read-only mode is a guardrail, not a permission boundary. Always connect DBHub with a least-privilege, read-only database user.
@@ -141,7 +141,7 @@ max_rows = 1000
 
 - Only applied to SELECT statements, not INSERT/UPDATE/DELETE
 - If your query already has a `LIMIT` or `TOP` clause, DBHub uses the smaller value
-- Can be configured per-tool in [TOML configuration](/config/toml)
+- Can be configured per-tool in [TOML configuration](/docs/config/toml)
 - When the cap actually cuts off rows, the statement's result carries `"truncated": true` alongside `count`, so a capped result is distinguishable from a table that genuinely has exactly `max_rows` rows (detection is exact — DBHub fetches one probe row past the cap; the flag is omitted for complete results). Run `COUNT(*)` to get the true total when you see it.
 
 ## Response Format
@@ -228,7 +228,7 @@ If no `[[tools]]` entries are defined for a source, both `execute_sql` and `sear
 
 ## See Also
 
-- [search_objects](/tools/search-objects) - Database schema exploration tool
-- [explain_sql](/tools/explain-sql) - Query execution plan tool (opt-in)
-- [health_check](/tools/health-check) - Connection pool and buffer cache metrics tool (opt-in)
-- [Custom Tools](/tools/custom-tools) - Reusable, parameterized SQL operations
+- [search_objects](/docs/tools/search-objects) - Database schema exploration tool
+- [explain_sql](/docs/tools/explain-sql) - Query execution plan tool (opt-in)
+- [health_check](/docs/tools/health-check) - Connection pool and buffer cache metrics tool (opt-in)
+- [Custom Tools](/docs/tools/custom-tools) - Reusable, parameterized SQL operations

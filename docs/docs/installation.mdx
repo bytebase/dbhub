@@ -55,7 +55,7 @@ Available driver packages:
 - `mysql2` — MySQL
 - `mariadb` — MariaDB
 - `mssql` — SQL Server
-- `oracledb` — Oracle (Thin mode: pure JavaScript, no Oracle Instant Client required; optional Thick mode via [`--oracle-thick`](/config/command-line#param-oracle-thick))
+- `oracledb` — Oracle (Thin mode: pure JavaScript, no Oracle Instant Client required; optional Thick mode via [`--oracle-thick`](/docs/config/command-line#param-oracle-thick))
 - `@clickhouse/client` — ClickHouse (pure JavaScript, over the HTTP interface)
 
 SQLite uses the built-in `node:sqlite` module (Node.js 22.5+), so it requires no driver package or native compilation and is always available.
@@ -84,15 +84,15 @@ Upgrading npm (`npm install -g npm@latest`) prevents it from recurring.
 
 ## MCP Bundle (.mcpb)
 
-The [MCP Bundle](/mcpb) is a one-click install for MCPB-compatible clients — Claude Desktop, Claude Code, MCP for Windows: download the `.mcpb` from the [latest release](https://github.com/bytebase/dbhub/releases/latest), install, enter your connection string. Read-only by default, no Node.js or JSON editing required — the recommended path for non-technical users. The guide also covers packaging your own bundle.
+The [MCP Bundle](/docs/mcpb) is a one-click install for MCPB-compatible clients — Claude Desktop, Claude Code, MCP for Windows: download the `.mcpb` from the [latest release](https://github.com/bytebase/dbhub/releases/latest), install, enter your connection string. Read-only by default, no Node.js or JSON editing required — the recommended path for non-technical users. The guide also covers packaging your own bundle.
 
 ## Claude Code Plugin
 
-The [Claude Code Plugin](/claude-code-plugin) registers the DBHub MCP server in Claude Code with one install command and adds `/dbhub:setup` and `/dbhub:explore` skills. Claude Code prompts for the connection string and keeps it in secure storage. Read-only by design, like the MCP Bundle.
+The [Claude Code Plugin](/docs/claude-code-plugin) registers the DBHub MCP server in Claude Code with one install command and adds `/dbhub:setup` and `/dbhub:explore` skills. Claude Code prompts for the connection string and keeps it in secure storage. Read-only by design, like the MCP Bundle.
 
 ## Codex Plugin
 
-The [Codex Plugin](/codex-plugin) registers the DBHub MCP server in Codex with two commands and adds `dbhub:setup` and `dbhub:explore` skills. The connection string is read from the `DBHUB_DSN` environment variable. Read-only by design, like the MCP Bundle.
+The [Codex Plugin](/docs/codex-plugin) registers the DBHub MCP server in Codex with two commands and adds `dbhub:setup` and `dbhub:explore` skills. The connection string is read from the `DBHUB_DSN` environment variable. Read-only by design, like the MCP Bundle.
 
 ## Docker
 
@@ -182,7 +182,7 @@ The [Codex Plugin](/codex-plugin) registers the DBHub MCP server in Codex with t
     `${POSTGRES_PASSWORD:?...}` makes `docker compose up` fail fast when the password is unset, and
     `depends_on` with `condition: service_healthy` holds DBHub back until Postgres accepts connections.
     Binding to `127.0.0.1` keeps the MCP endpoint off the network; drop the prefix, or add
-    [`--auth-token`](/config/command-line), if other machines need to reach it.
+    [`--auth-token`](/docs/config/command-line), if other machines need to reach it.
     </Note>
   </Tab>
 </Tabs>
@@ -194,7 +194,7 @@ Once DBHub is installed and running, configure your MCP client to connect to it.
 ### Claude Code
 
 <Note>
-Prefer a one-command, read-only install with a prompted connection string? Use the [Claude Code Plugin](/claude-code-plugin). The manual registration below gives full control over flags, transports, and TOML configs.
+Prefer a one-command, read-only install with a prompted connection string? Use the [Claude Code Plugin](/docs/claude-code-plugin). The manual registration below gives full control over flags, transports, and TOML configs.
 </Note>
 
 <Tabs>
@@ -328,7 +328,7 @@ Verify DBHub is loaded:
 ![Claude Desktop with DBHub](https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/claude-desktop.webp)
 
 <Note>
-Prefer a one-click, read-only install with no JSON editing? Use the [MCP Bundle](/mcpb). The manual config below gives full control over flags and transports.
+Prefer a one-click, read-only install with no JSON editing? Use the [MCP Bundle](/docs/mcpb). The manual config below gives full control over flags and transports.
 </Note>
 
 <Tabs>
@@ -417,7 +417,7 @@ Prefer a one-click, read-only install with no JSON editing? Use the [MCP Bundle]
 
     Accept the installation prompt in Cursor, then open an Agent chat and ask: **"What tables are in the database?"** Cursor starts DBHub automatically using stdio.
 
-    To connect your own database, edit the `dbhub` entry in your Cursor MCP configuration (`~/.cursor/mcp.json` on macOS/Linux or `%USERPROFILE%\.cursor\mcp.json` on Windows). Replace `"--demo"` in `args` with `"--dsn", "YOUR_CONNECTION_STRING"`. See the **Stdio (Local)** tab for a complete example and [DSN Configuration](/config/command-line#param-dsn) for supported connection strings.
+    To connect your own database, edit the `dbhub` entry in your Cursor MCP configuration (`~/.cursor/mcp.json` on macOS/Linux or `%USERPROFILE%\.cursor\mcp.json` on Windows). Replace `"--demo"` in `args` with `"--dsn", "YOUR_CONNECTION_STRING"`. See the **Stdio (Local)** tab for a complete example and [DSN Configuration](/docs/config/command-line#param-dsn) for supported connection strings.
   </Tab>
 
   <Tab title="Stdio (Local)">
@@ -533,7 +533,7 @@ Connect DBHub to VS Code with the demo install below, or use the manual configur
 
     Review the configuration in VS Code and choose to install it. Open an agent chat and ask: **"What tables are in the database?"**
 
-    To connect your own database, replace `"--demo"` in the server's `args` with `"--dsn", "YOUR_CONNECTION_STRING"`. See **Stdio (Local)** for an example and [DSN Configuration](/config/command-line#param-dsn) for connection strings.
+    To connect your own database, replace `"--demo"` in the server's `args` with `"--dsn", "YOUR_CONNECTION_STRING"`. See **Stdio (Local)** for an example and [DSN Configuration](/docs/config/command-line#param-dsn) for connection strings.
 
     <Note>
     The install link and `.vscode/mcp.json` examples use VS Code's editor-managed configuration. For a native Copilot session, run **MCP: Add Server**, choose a stdio command (`npx -y @bytebase/dbhub@latest --transport stdio --demo`), and select **Global → Copilot Global**. Verify the connection with a tool call in your intended session. See [VS Code's configuration guide](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
@@ -704,7 +704,7 @@ Connect DBHub to VS Code with the demo install below, or use the manual configur
 ### Codex
 
 <Note>
-Prefer a read-only install that also adds setup and schema-exploration skills? Use the [Codex Plugin](/codex-plugin). The manual registration below gives full control over flags and TOML configs.
+Prefer a read-only install that also adds setup and schema-exploration skills? Use the [Codex Plugin](/docs/codex-plugin). The manual registration below gives full control over flags and TOML configs.
 </Note>
 
 The Codex CLI, desktop app, and IDE extension share the same MCP configuration.
@@ -749,7 +749,7 @@ The Codex CLI, desktop app, and IDE extension share the same MCP configuration.
   </Tab>
 
   <Tab title="Config File">
-    For multi-database setups, use a [TOML config file](/config/toml):
+    For multi-database setups, use a [TOML config file](/docs/config/toml):
 
     ```toml ~/.codex/config.toml
     [mcp_servers.dbhub]

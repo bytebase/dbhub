@@ -1,6 +1,6 @@
 # DBHub Multi-Database Configuration
 #
-# Documentation: https://dbhub.ai/config/toml
+# Documentation: https://dbhub.ai/docs/config/toml
 #
 # Quick Start:
 #   1. Copy this file to 'dbhub.toml' in your project directory
@@ -514,7 +514,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #
 # Tool Options:
 #   readonly = true    # Restrict to read-only statements (works for execute_sql and custom tools;
-#                      # allow-list per database: https://dbhub.ai/config/read-only-mode)
+#                      # allow-list per database: https://dbhub.ai/docs/config/read-only-mode)
 #   max_rows = 1000    # Limit result set size (works for execute_sql and custom tools)
 #   explain_sql        # Opt-in tool (name = "explain_sql"); no readonly/max_rows options - always safe
 #   health_check       # Opt-in tool (name = "health_check"); every database but SQLite, always safe

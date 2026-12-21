@@ -13,32 +13,45 @@
   "favicon": "/favicon.svg",
   "navigation": {
     "pages": [
-      "introduction",
+      "docs/introduction",
       {
         "group": "Installation",
-        "root": "installation",
+        "root": "docs/installation",
         "expanded": true,
-        "pages": ["mcpb", "claude-code-plugin", "codex-plugin"]
+        "pages": [
+          "docs/mcpb",
+          "docs/claude-code-plugin",
+          "docs/codex-plugin"
+        ]
       },
-      "quickstart",
+      "docs/quickstart",
       {
         "group": "MCP Tools",
         "pages": [
-          "tools/overview",
-          "tools/execute-sql",
-          "tools/search-objects",
-          "tools/explain-sql",
-          "tools/health-check",
-          "tools/custom-tools"
+          "docs/tools/overview",
+          "docs/tools/execute-sql",
+          "docs/tools/search-objects",
+          "docs/tools/explain-sql",
+          "docs/tools/health-check",
+          "docs/tools/custom-tools"
         ]
       },
       {
         "group": "Workbench",
-        "pages": ["workbench/overview", "workbench/tool-execution", "workbench/request-trace"]
+        "pages": [
+          "docs/workbench/overview",
+          "docs/workbench/tool-execution",
+          "docs/workbench/request-trace"
+        ]
       },
       {
         "group": "Configuration",
-        "pages": ["config/command-line", "config/toml", "config/read-only-mode", "config/debug"]
+        "pages": [
+          "docs/config/command-line",
+          "docs/config/toml",
+          "docs/config/read-only-mode",
+          "docs/config/debug"
+        ]
       },
       {
         "group": "Blog",
@@ -59,6 +72,48 @@
       }
     ]
   },
+  "redirects": [
+    {
+      "source": "/docs",
+      "destination": "/docs/introduction"
+    },
+    {
+      "source": "/introduction",
+      "destination": "/docs/introduction"
+    },
+    {
+      "source": "/installation",
+      "destination": "/docs/installation"
+    },
+    {
+      "source": "/mcpb",
+      "destination": "/docs/mcpb"
+    },
+    {
+      "source": "/claude-code-plugin",
+      "destination": "/docs/claude-code-plugin"
+    },
+    {
+      "source": "/codex-plugin",
+      "destination": "/docs/codex-plugin"
+    },
+    {
+      "source": "/quickstart",
+      "destination": "/docs/quickstart"
+    },
+    {
+      "source": "/tools/:slug*",
+      "destination": "/docs/tools/:slug*"
+    },
+    {
+      "source": "/workbench/:slug*",
+      "destination": "/docs/workbench/:slug*"
+    },
+    {
+      "source": "/config/:slug*",
+      "destination": "/docs/config/:slug*"
+    }
+  ],
   "logo": {
     "light": "/images/logo/full-light.svg",
     "dark": "/images/logo/full-dark.svg",
@@ -72,7 +127,7 @@
     "links": [
       {
         "label": "Docs",
-        "href": "/introduction"
+        "href": "/docs/introduction"
       },
       {
         "label": "Blog",
@@ -87,7 +142,10 @@
     }
   },
   "contextual": {
-    "options": ["copy", "view"]
+    "options": [
+      "copy",
+      "view"
+    ]
   },
   "errors": {
     "404": {

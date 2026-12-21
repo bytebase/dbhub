@@ -128,7 +128,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### id
 
 <ParamField path="id" type="string" required>
-  **Required.** Unique identifier for this data source. It appears as `source_id` in tool output, and when the file defines two or more sources it is appended to each tool name (`execute_sql_production`). A single source keeps the bare tool names — see [Tool Naming](/tools/overview#tool-naming).
+  **Required.** Unique identifier for this data source. It appears as `source_id` in tool output, and when the file defines two or more sources it is appended to each tool name (`execute_sql_production`). A single source keeps the bare tool names — see [Tool Naming](/docs/tools/overview#tool-naming).
 
   ```toml
   [[sources]]
@@ -152,7 +152,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### dsn
 
 <ParamField path="dsn" type="string">
-  Database connection string. Same format as command-line [`--dsn`](/config/command-line#param-dsn). Every source needs either a `dsn` or the individual parameters (`type` plus `host`, or `type = "sqlite"` plus `database`) shown in the second tab.
+  Database connection string. Same format as command-line [`--dsn`](/docs/config/command-line#param-dsn). Every source needs either a `dsn` or the individual parameters (`type` plus `host`, or `type = "sqlite"` plus `database`) shown in the second tab.
 
   <Tabs>
     <Tab title="Using DSN">
@@ -170,7 +170,7 @@ Sources define database connections. Each source represents a database that DBHu
       dsn = "sqlite:///./dev.db"  # relative to this config file
       ```
 
-      A relative SQLite path (`sqlite:///./dev.db`) is resolved against the directory holding the config file, so the config names the same database wherever DBHub is started from. Without the `./`, the path is absolute: `sqlite:///dev.db` is `/dev.db`. See the [SQLite DSN formats](/config/command-line#param-dsn).
+      A relative SQLite path (`sqlite:///./dev.db`) is resolved against the directory holding the config file, so the config names the same database wherever DBHub is started from. Without the `./`, the path is absolute: `sqlite:///dev.db` is `/dev.db`. See the [SQLite DSN formats](/docs/config/command-line#param-dsn).
     </Tab>
 
     <Tab title="Individual Parameters">
@@ -757,9 +757,9 @@ Sources define database connections. Each source represents a database that DBHu
 
   `ssh_agent` is the path to an SSH agent socket (ssh-agent, the 1Password SSH agent, etc.). When it is unset, DBHub falls back to the `SSH_AUTH_SOCK` environment variable. With an agent available, `ssh_key` and `ssh_password` are optional; if they are set, they are tried before the agent. The agent is offered to every host in a `ssh_proxy_jump` chain. A configured socket that does not exist fails the connection.
 
-  `ssh_host_key_fingerprint` pins the SSH server's host key: one or more SHA256 fingerprints as printed by `ssh-keygen -lf`, comma-separated. During the handshake, before any credential is sent, DBHub compares the key `ssh_host` presents against them and refuses the connection on a mismatch. Without it, any host key is accepted and its fingerprint is logged. Only `ssh_host` is checked, not the hosts in `ssh_proxy_jump`. See [Command-Line Options - SSH Tunnel](/config/command-line#ssh-tunnel-options) for how to obtain a trustworthy fingerprint.
+  `ssh_host_key_fingerprint` pins the SSH server's host key: one or more SHA256 fingerprints as printed by `ssh-keygen -lf`, comma-separated. During the handshake, before any credential is sent, DBHub compares the key `ssh_host` presents against them and refuses the connection on a mismatch. Without it, any host key is accepted and its fingerprint is logged. Only `ssh_host` is checked, not the hosts in `ssh_proxy_jump`. See [Command-Line Options - SSH Tunnel](/docs/config/command-line#ssh-tunnel-options) for how to obtain a trustworthy fingerprint.
 
-  See [Command-Line Options - SSH Tunnel](/config/command-line#ssh-tunnel-options) for complete documentation and examples.
+  See [Command-Line Options - SSH Tunnel](/docs/config/command-line#ssh-tunnel-options) for complete documentation and examples.
 </ParamField>
 
 ## Tool Options
@@ -773,7 +773,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### name
 
 <ParamField path="name" type="string" required>
-  **Required.** Tool name. Built-in tools are `execute_sql`, `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/tools/explain-sql)) and `health_check` (see [health_check](/tools/health-check)); any other name defines a [custom tool](/tools/custom-tools).
+  **Required.** Tool name. Built-in tools are `execute_sql`, `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/docs/tools/explain-sql)) and `health_check` (see [health_check](/docs/tools/health-check)); any other name defines a [custom tool](/docs/tools/custom-tools).
 
   ```toml
   [[tools]]
@@ -801,7 +801,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### readonly
 
 <ParamField path="readonly" type="boolean" default="false">
-  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/config/read-only-mode#how-it-is-enforced).
+  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/docs/config/read-only-mode#how-it-is-enforced).
 
   ```toml
   [[tools]]
@@ -814,7 +814,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   This is a **tool-level** setting, not a source-level setting. Configure it in the `[[tools]]` section, not in `[[sources]]`.
   </Note>
 
-  See [Read-Only Mode](/config/read-only-mode) for how it is enforced and what it does not cover.
+  See [Read-Only Mode](/docs/config/read-only-mode) for how it is enforced and what it does not cover.
 </ParamField>
 
 ### max_rows
@@ -833,7 +833,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   This is a **tool-level** setting, not a source-level setting. Configure it in the `[[tools]]` section, not in `[[sources]]`.
   </Note>
 
-  See [Execute SQL documentation](/tools/execute-sql#row-limiting) for more details.
+  See [Execute SQL documentation](/docs/tools/execute-sql#row-limiting) for more details.
 </ParamField>
 
 ### statement
@@ -854,7 +854,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   description = "The unique user ID"
   ```
 
-  See [Custom Tools documentation](/tools/custom-tools) for examples and patterns.
+  See [Custom Tools documentation](/docs/tools/custom-tools) for examples and patterns.
 </ParamField>
 
 ### description

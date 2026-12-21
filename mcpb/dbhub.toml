@@ -11,7 +11,7 @@
 #
 # To ship a different policy (multiple sources, custom tools, write access),
 # repackage the bundle with your own dbhub.toml — see
-# https://dbhub.ai/mcpb for the recipe.
+# https://dbhub.ai/docs/mcpb for the recipe.
 
 [[sources]]
 id = "default"

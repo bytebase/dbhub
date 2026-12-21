@@ -37,6 +37,6 @@ export function requireDatabaseInDSN(database: string, dsn: string, label: strin
       `Provided: ${obfuscateDSNPassword(dsn)}\n` +
       `Add the database to the DSN, e.g. ...:3306/mydb\n` +
       `To work with several databases, define one [[sources]] entry per ` +
-      `database in a TOML config file: https://dbhub.ai/config/toml`
+      `database in a TOML config file: https://dbhub.ai/docs/config/toml`
   );
 }

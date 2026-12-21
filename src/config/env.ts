@@ -25,7 +25,7 @@ const __dirname = path.dirname(__filename);
 interface RemovedSetting {
   /** The `[[tools]]` line that replaces it */
   tomlLine: string;
-  /** Anchor on https://dbhub.ai/tools/execute-sql describing the replacement */
+  /** Anchor on https://dbhub.ai/docs/tools/execute-sql describing the replacement */
   docsAnchor: string;
 }
 
@@ -47,7 +47,7 @@ function failRemovedSetting(label: string, setting: RemovedSetting): never {
   console.error("  name = \"execute_sql\"");
   console.error("  source = \"default\"");
   console.error(`  ${setting.tomlLine}\n`);
-  console.error(`See https://dbhub.ai/tools/execute-sql#${setting.docsAnchor} for details.\n`);
+  console.error(`See https://dbhub.ai/docs/tools/execute-sql#${setting.docsAnchor} for details.\n`);
   process.exit(1);
 }
 

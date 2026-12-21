@@ -1,6 +1,6 @@
 # DBHub Plugin for Claude Code and Codex
 
-Plugin for [DBHub](https://dbhub.ai) — a minimal, token-efficient database MCP server for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite. One directory serves both hosts: Claude Code reads `.claude-plugin/plugin.json` + `.mcp.json`, Codex reads `.codex-plugin/plugin.json` + `mcp.codex.json`. Full guides: https://dbhub.ai/claude-code-plugin and https://dbhub.ai/codex-plugin
+Plugin for [DBHub](https://dbhub.ai) — a minimal, token-efficient database MCP server for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite. One directory serves both hosts: Claude Code reads `.claude-plugin/plugin.json` + `.mcp.json`, Codex reads `.codex-plugin/plugin.json` + `mcp.codex.json`. Full guides: https://dbhub.ai/docs/claude-code-plugin and https://dbhub.ai/docs/codex-plugin
 
 ## What's included
 
@@ -36,9 +36,9 @@ Codex has no install-time prompt, so the plugin reads the DSN from the `DBHUB_DS
 
 ## Read-only by design
 
-Like the [MCPB bundle](https://dbhub.ai/mcpb), this plugin ships a fixed read-only configuration (`dbhub.toml`): mutating statements are rejected by the SQL classifier, the database session is set read-only at the engine level, and results are capped at 1000 rows. Pair it with a least-privilege, read-only database account.
+Like the [MCPB bundle](https://dbhub.ai/docs/mcpb), this plugin ships a fixed read-only configuration (`dbhub.toml`): mutating statements are rejected by the SQL classifier, the database session is set read-only at the engine level, and results are capped at 1000 rows. Pair it with a least-privilege, read-only database account.
 
-Need write access, multiple databases, SSH tunnels, or custom tools? Register DBHub directly with your own [TOML config](https://dbhub.ai/config/toml) instead:
+Need write access, multiple databases, SSH tunnels, or custom tools? Register DBHub directly with your own [TOML config](https://dbhub.ai/docs/config/toml) instead:
 
 ```bash
 # Claude Code

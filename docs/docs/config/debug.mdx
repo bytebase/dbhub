@@ -46,7 +46,7 @@ Run the same command the client runs in a terminal to see it. For Claude Code, `
 npx @bytebase/dbhub@latest --transport stdio --dsn "sqlite:///./shop.db"
 ```
 
-A common cause with SQLite is the path: `sqlite:///shop.db` is `/shop.db` at the root of the filesystem. Use `sqlite:///./shop.db` for a relative path. The startup output prints the absolute path DBHub opened, and the error names the file it could not open. See the [SQLite DSN formats](/config/command-line#param-dsn).
+A common cause with SQLite is the path: `sqlite:///shop.db` is `/shop.db` at the root of the filesystem. Use `sqlite:///./shop.db` for a relative path. The startup output prints the absolute path DBHub opened, and the error names the file it could not open. See the [SQLite DSN formats](/docs/config/command-line#param-dsn).
 
 ### Database Connection Errors
 
