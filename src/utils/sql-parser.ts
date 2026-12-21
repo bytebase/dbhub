@@ -249,6 +249,18 @@ function scanPostgresIdentifier(sql: string, i: number): SQLToken | null {
     : null;
 }
 
+/** A `--` comment ending at CR or LF: DuckDB's lexer ends it at either. */
+function scanSingleLineCommentCrLf(sql: string, i: number): SQLToken | null {
+  if (sql[i] !== "-" || sql[i + 1] !== "-") { return null; }
+  let j = i;
+  while (j < sql.length && sql[j] !== "\n" && sql[j] !== "\r") { j++; }
+  return { type: TokenType.Comment, end: j };
+}
+
+function scanTokenDuckdb(sql: string, i: number): SQLToken {
+  return scanSingleLineCommentCrLf(sql, i) ?? scanTokenPostgres(sql, i);
+}
+
 function scanTokenPostgres(sql: string, i: number): SQLToken {
   return scanSingleLineComment(sql, i)
     ?? scanNestedMultiLineComment(sql, i)
@@ -385,6 +397,10 @@ const dialectScanners: Record<ConnectorType, TokenScanner> = {
   sqlserver: scanTokenSQLServer,
   oracle: scanTokenOracle,
   clickhouse: scanTokenClickHouse,
+  // DuckDB's parser is derived from PostgreSQL's: the same comments (nested
+  // block comments included), '' and E'' strings, "" identifiers and dollar
+  // quoting; a `--` comment also ends at CR.
+  duckdb: scanTokenDuckdb,
 };
 
 function getScanner(dialect?: ConnectorType): TokenScanner {
@@ -474,6 +490,30 @@ export function blankCommentsAndStrings(sql: string, dialect?: ConnectorType): s
   }
 
   return result;
+}
+
+/**
+ * The string literals and quoted identifiers of `sql`, as [start, end) ranges
+ * in source order, under the dialect's quoting rules. Comments are skipped.
+ * `quote` is the character that opens the literal: `'` or `"` (a PostgreSQL
+ * E'' string reports `'`; a dollar-quoted block reports `$`).
+ */
+export function quotedRanges(
+  sql: string,
+  dialect?: ConnectorType
+): { start: number; end: number; quote: string }[] {
+  const scanToken = getScanner(dialect);
+  const ranges: { start: number; end: number; quote: string }[] = [];
+  let i = 0;
+  while (i < sql.length) {
+    const token = scanToken(sql, i);
+    if (token.type === TokenType.QuotedBlock) {
+      const opener = /^[eE]'/.test(sql.substring(i, i + 2)) ? "'" : sql[i];
+      ranges.push({ start: i, end: token.end, quote: opener });
+    }
+    i = token.end;
+  }
+  return ranges;
 }
 
 /**

@@ -46,6 +46,7 @@ const AUTH_CODES: Record<ConnectorType, ReadonlyArray<string | number>> = {
   // 194 REQUIRED_PASSWORD. The client reports the code as a string.
   clickhouse: ["516", "192", "193", "194"],
   sqlite: [], // no network/auth layer
+  duckdb: [], // embedded engine; remote targets report through DuckDB's own errors
 };
 
 function unreachableMessage(sourceId: string): string {

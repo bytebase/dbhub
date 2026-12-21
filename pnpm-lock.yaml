@@ -121,6 +121,9 @@ importers:
       '@clickhouse/client':
         specifier: ^1.25.0
         version: 1.25.0
+      '@duckdb/node-api':
+        specifier: 2.0.1-r.2
+        version: 2.0.1-r.2
       mariadb:
         specifier: ^3.4.0
         version: 3.4.2
@@ -590,6 +593,52 @@ packages:
 
   '@codemirror/view@6.39.5':
     resolution: {integrity: sha512-A2MwwJB5vC0UeOKHTsB0ZX19DH3/0KMaPgz45r0wd+SRwjk8x3KvYVQ/lYHRdZXxE59H0eUea1ANPqIPxX7QTw==}
+
+  '@duckdb/node-api@2.0.1-r.2':
+    resolution: {integrity: sha512-Lb562DaIMbktPRGk0nUpRyG5OxNh4AAx9SHYipWKx8qXE/LwlpQL3KJgwNvRHoLeUnIKm34/ZqWJw4MF0l9psQ==}
+
+  '@duckdb/node-bindings-darwin-arm64@2.0.1-r.2':
+    resolution: {integrity: sha512-vQMSAU2WUKIaKzHzRTki8FQtY/UEMvyd9hPE839OT1kFvGT037qdRPcjK7PY0zI4c9BzSpdrvL6yizp+H067eA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-darwin-x64@2.0.1-r.2':
+    resolution: {integrity: sha512-hKLu8XAlRyCLVlluq+O+92KHnMxaQILtTU1NpjePDXktjzMFQZxeKuJoqgEn8GLuvmKGOYmrIvd5x1sQ2WzctQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-linux-arm64-musl@2.0.1-r.2':
+    resolution: {integrity: sha512-skw0fULT01R9VYRjKQYB0OEeEtdMQ5C24ifhjjtgvV8ccjvPtu+QbF9arrWmxLKrScD5mCtdc2L56oMAOFnTOg==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-arm64@2.0.1-r.2':
+    resolution: {integrity: sha512-yg7S+zEBjvqlo72xgOhpl17zEuGmw30mhXSZ/P1SpUwjoBmy1WEUJINyMCJbgpbU05wwh1MrJQ7uAu7eHmrIzQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-x64-musl@2.0.1-r.2':
+    resolution: {integrity: sha512-z3A0/+0BNFA3tAp56zKq/yrXv7kQZFyOcynsHr4UJIJH4oSbSZSu0LNsPEnNActuehEOjePsbr2NWIt+A9BzXg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-x64@2.0.1-r.2':
+    resolution: {integrity: sha512-vbakzlXbmQXNPOuXLnqOX5V4TXHuv5DqsPjE5HNfjyGVNjFBYD1aaoBII05jE7Kg9yOE6IF64Pr4mO95aHG5oA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@duckdb/node-bindings-win32-arm64@2.0.1-r.2':
+    resolution: {integrity: sha512-niiGb35MZQAfkowvCw4zdtS+DBQ7+M4j/Xmdo9ptcHKJ1KOX91TIhzSE619CzxmiXuSsTbjjOtpl5upW0PFwOQ==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@duckdb/node-bindings-win32-x64@2.0.1-r.2':
+    resolution: {integrity: sha512-E3QYSYD59h6YHWrUMR9Rw6Dmpv2f6taTJFXFlbQvNbj5GET0u92L9TP2JIuNQhaTN7rg28/b1uMwQCoPRHczrw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@duckdb/node-bindings@2.0.1-r.2':
+    resolution: {integrity: sha512-Fi4wJCGpqsvsDHsTi9iuqTOIyD2zQZY4SX7T/vMwcjF7CHIIxrZIuCjgYN5AW9gtAbtdYyZvIjus5WBuPJar0w==}
 
   '@esbuild/aix-ppc64@0.25.5':
     resolution: {integrity: sha512-9o3TMmpmftaCMepOdA5k/yDw8SfInyzWWTjYTFCX3kPSDJMROQTb8jg+h9Cnwnmm1vOzvxN7gIfB5V2ewpjtGA==}
@@ -1891,6 +1940,10 @@ packages:
     resolution: {integrity: sha512-3UDv+G9CsCKO1WKMGw9fwq/SWJYbI0c5Y7LU1AXYoDdbhE2AHQ6N6Nb34sG8Fj7T5APy8qXDCKuuIHd1BR0tVA==}
     engines: {node: '>=8'}
 
+  detect-libc@2.1.2:
+    resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
+    engines: {node: '>=8'}
+
   docker-compose@1.2.0:
     resolution: {integrity: sha512-wIU1eHk3Op7dFgELRdmOYlPYS4gP8HhH1ZmZa13QZF59y0fblzFDFmKPhyc05phCy2hze9OEvNZAsoljrs+72w==}
     engines: {node: '>= 6.0.0'}
@@ -3147,6 +3200,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   tweetnacl@0.14.5:
     resolution: {integrity: sha512-KXXFFdAbFXY4geFIwoyNK+f5Z1b7swfXABfL7HXCmoIWMKU3dmS26672A4EeQtDzLKy7SXmfBu51JolvEKwtGA==}
@@ -4246,6 +4300,49 @@ snapshots:
       crelt: 1.0.6
       style-mod: 4.1.3
       w3c-keyname: 2.2.8
+
+  '@duckdb/node-api@2.0.1-r.2':
+    dependencies:
+      '@duckdb/node-bindings': 2.0.1-r.2
+    optional: true
+
+  '@duckdb/node-bindings-darwin-arm64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-darwin-x64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-arm64-musl@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-arm64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-x64-musl@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-x64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-win32-arm64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-win32-x64@2.0.1-r.2':
+    optional: true
+
+  '@duckdb/node-bindings@2.0.1-r.2':
+    dependencies:
+      detect-libc: 2.1.2
+    optionalDependencies:
+      '@duckdb/node-bindings-darwin-arm64': 2.0.1-r.2
+      '@duckdb/node-bindings-darwin-x64': 2.0.1-r.2
+      '@duckdb/node-bindings-linux-arm64': 2.0.1-r.2
+      '@duckdb/node-bindings-linux-arm64-musl': 2.0.1-r.2
+      '@duckdb/node-bindings-linux-x64': 2.0.1-r.2
+      '@duckdb/node-bindings-linux-x64-musl': 2.0.1-r.2
+      '@duckdb/node-bindings-win32-arm64': 2.0.1-r.2
+      '@duckdb/node-bindings-win32-x64': 2.0.1-r.2
+    optional: true
 
   '@esbuild/aix-ppc64@0.25.5':
     optional: true
@@ -5678,6 +5775,9 @@ snapshots:
   destroy@1.2.0: {}
 
   detect-libc@2.0.4: {}
+
+  detect-libc@2.1.2:
+    optional: true
 
   docker-compose@1.2.0:
     dependencies:

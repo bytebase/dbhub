@@ -18,7 +18,7 @@ import type { ConnectorType } from "../connectors/interface.js";
  * not for user input. User input should always use parameterized queries.
  *
  * @param identifier - The identifier to quote (e.g., table name, schema name)
- * @param dbType - The database type (postgres, mysql, mariadb, sqlite, sqlserver, oracle, clickhouse)
+ * @param dbType - The database type (postgres, mysql, mariadb, sqlite, sqlserver, oracle, clickhouse, duckdb)
  * @returns The properly quoted identifier
  * @throws Error if identifier contains null bytes or control characters
  */
@@ -37,7 +37,8 @@ export function quoteIdentifier(identifier: string, dbType: ConnectorType): stri
     case "postgres":
     case "sqlite":
     case "oracle":
-      // PostgreSQL, SQLite and Oracle use double quotes
+    case "duckdb":
+      // PostgreSQL, SQLite, Oracle and DuckDB use double quotes
       // Escape existing double quotes by doubling them
       return `"${identifier.replace(/"/g, '""')}"`;
 

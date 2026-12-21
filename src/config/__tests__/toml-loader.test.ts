@@ -177,6 +177,64 @@ dsn = "sqlite://"
 `)).toThrow(/source 'empty' has an invalid SQLite DSN/);
     });
 
+    describe('DuckDB sources', () => {
+      it('should resolve a relative duckdb database and dsn against the config file directory', () => {
+        const { confDir, source } = loadFromConfDir('type = "duckdb"\ndatabase = "data/app.duckdb"');
+        expect(source.database).toBe(path.join(confDir, 'data', 'app.duckdb').replace(/\\/g, '/'));
+        expect(buildDSNFromSource(source)).toBe(`duckdb://${path.join(confDir, 'data', 'app.duckdb').replace(/\\/g, '/')}`);
+      });
+
+      it('should resolve the relative path in a duckdb dsn against the config file directory', () => {
+        const { confDir, source } = loadFromConfDir('dsn = "duckdb:///./data/app.duckdb"');
+        expect(source.type).toBe('duckdb');
+        expect(source.dsn).toBe(`duckdb://${path.join(confDir, 'data', 'app.duckdb')}`);
+      });
+
+      it('should keep a remote target as written, in the database field and the dsn', () => {
+        const fromField = loadToml('\n[[sources]]\nid = "q"\ntype = "duckdb"\ndatabase = "quack:h:9494"\n')!.sources[0];
+        expect(buildDSNFromSource(fromField)).toBe('duckdb://quack:h:9494');
+        expect(() => loadToml('\n[[sources]]\nid = "md"\ntype = "duckdb"\ndatabase = "md:my_db"\n')).toThrow(
+          /MotherDuck \(md:\) targets are not supported/
+        );
+
+        const fromDsn = loadToml('\n[[sources]]\nid = "q"\ndsn = "duckdb://quack:localhost:9494?token=t"\n')!.sources[0];
+        expect(fromDsn.dsn).toBe('duckdb://quack:localhost:9494?token=t');
+        expect(fromDsn.database).toBe('quack:localhost:9494');
+      });
+
+      it('should reject sslmode and an invalid dsn', () => {
+        expect(() =>
+          loadToml('\n[[sources]]\nid = "d"\ntype = "duckdb"\ndatabase = "x.duckdb"\nsslmode = "require"\n')
+        ).toThrow(/DuckDB does not use it/);
+        expect(() => loadToml('\n[[sources]]\nid = "d"\ndsn = "duckdb://quack:h?tokn=x"\n')).toThrow(
+          /invalid DuckDB DSN: unknown DuckDB DSN parameter 'tokn'/
+        );
+      });
+
+      it('should mark a DuckDB source whose tools are all read-only, :memory: included', () => {
+        const tools = '[[tools]]\nname = "execute_sql"\nsource = "db"\nreadonly = true';
+        const load = (connection: string): SourceConfig =>
+          loadToml(`\n[[sources]]\nid = "db"\n${connection}\n\n${tools}\n`)!.sources[0];
+        expect(load('dsn = "duckdb:///./shop.duckdb"').tools_read_only).toBe(true);
+        expect(load('dsn = "duckdb://quack:h:9494"').tools_read_only).toBe(true);
+        expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBe(true);
+      });
+
+      it('should accept a dsn and a relative database field naming the same file, with no type', () => {
+        expect(() => loadToml('\n[[sources]]\nid = "db"\ndsn = "duckdb:///./app.duckdb"\ndatabase = "./app.duckdb"\n')).not.toThrow();
+      });
+
+      it('should reject a database field naming another target than the DSN, without echoing credentials', () => {
+        const load = (connection: string) => () => loadToml(`\n[[sources]]\nid = "db"\n${connection}\n`);
+        expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:other:9494"')).toThrow(/conflicting database/);
+        expect(load('dsn = "duckdb:///:memory:"\ndatabase = "./shop.duckdb"')).toThrow(/conflicting database/);
+        const secret = load('dsn = "duckdb://https://h/a.duckdb%3Fsig=s3cret"\ndatabase = "https://h/b.duckdb?sig=s3cret"');
+        expect(secret).toThrow(/conflicting database/);
+        expect(secret).not.toThrow(/s3cret/);
+        expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:h:9494"')).not.toThrow();
+      });
+    });
+
     describe('tools_read_only marker', () => {
       const writableTool = '[[tools]]\nname = "execute_sql"\nsource = "db"';
       const readOnlyTool = `${writableTool}\nreadonly = true`;

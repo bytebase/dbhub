@@ -1,6 +1,7 @@
 import type { ConnectorType } from '../connectors/interface.js';
 import { SafeURL } from './safe-url.js';
 import { parseSqliteDsnPath } from './sqlite-dsn.js';
+import { duckdbDsnDatabase, obfuscateDuckdbDsn } from './duckdb-dsn.js';
 
 /**
  * Parsed connection information from a DSN string
@@ -40,6 +41,12 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
       } catch {
         return { type };
       }
+    }
+
+    // DuckDB names a file, `:memory:` or a remote target (quack:, s3://, ducklake:, ...)
+    if (type === 'duckdb') {
+      const database = duckdbDsnDatabase(dsn);
+      return database ? { type, database } : { type };
     }
 
     // Parse other database DSNs using SafeURL
@@ -136,6 +143,12 @@ export function obfuscateDSNPassword(dsn: string): string {
       return dsn;
     }
 
+    // DuckDB: credentials in query parameters and inside a remote target.
+    // A malformed form (`duckdb:https://...`) has no target to redact safely.
+    if (type === 'duckdb') {
+      return dsn.startsWith('duckdb://') ? obfuscateDuckdbDsn(dsn) : REDACTED_DSN;
+    }
+
     // Parse DSN using SafeURL
     const url = new SafeURL(dsn);
 
@@ -216,7 +229,8 @@ function protocolToConnectorType(protocol: string): ConnectorType | undefined {
     'sqlserver': 'sqlserver',
     'sqlite': 'sqlite',
     'oracle': 'oracle',
-    'clickhouse': 'clickhouse'
+    'clickhouse': 'clickhouse',
+    'duckdb': 'duckdb'
   };
   return mapping[protocol];
 }
@@ -226,7 +240,7 @@ function protocolToConnectorType(protocol: string): ConnectorType | undefined {
  * @param type The database connector type
  * @param sslmode The source's sslmode, for the one type whose port depends on it:
  *   ClickHouse serves HTTP on 8123 and HTTPS on 8443
- * @returns The default port or undefined for SQLite
+ * @returns The default port or undefined for SQLite and DuckDB
  */
 export function getDefaultPortForType(type: ConnectorType, sslmode?: string): number | undefined {
   const ports: Record<ConnectorType, number | undefined> = {
@@ -237,6 +251,7 @@ export function getDefaultPortForType(type: ConnectorType, sslmode?: string): nu
     'oracle': 1521,
     'clickhouse': sslmode === 'require' || sslmode === 'verify-full' ? 8443 : 8123,
     'sqlite': undefined,
+    'duckdb': undefined,
   };
   return ports[type];
 }

@@ -28,6 +28,7 @@ export default defineConfig({
     'mssql',
     'oracledb',
     '@clickhouse/client',
+    '@duckdb/node-api', // Native addon (platform-specific binary package).
     '@aws-sdk/credential-providers',
     '@aws-sdk/rds-signer',
     '@azure/identity',

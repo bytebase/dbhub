@@ -19,6 +19,7 @@ const connectorModules = [
   { load: () => import("./connectors/mariadb/index.js"), name: "MariaDB", driver: "mariadb", schemes: ["mariadb"] },
   { load: () => import("./connectors/oracle/index.js"), name: "Oracle", driver: "oracledb", schemes: ["oracle"] },
   { load: () => import("./connectors/clickhouse/index.js"), name: "ClickHouse", driver: "@clickhouse/client", schemes: ["clickhouse"] },
+  { load: () => import("./connectors/duckdb/index.js"), name: "DuckDB", driver: "@duckdb/node-api", schemes: ["duckdb"] },
 ];
 
 loadConnectors(connectorModules)

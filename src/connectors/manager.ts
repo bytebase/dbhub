@@ -92,6 +92,20 @@ export class ConnectorManager {
     }
   }
 
+  /** Whether a source is registered lazily and has not connected yet. */
+  isLazyPending(sourceId: string): boolean {
+    // A first connection under way counts as connected: it may already hold data.
+    return this.lazySources.has(sourceId) && !this.pendingConnections.has(sourceId);
+  }
+
+  /**
+   * Wait for a lazy source's first connection if one is under way (its outcome
+   * is ignored), so a caller then sees whether the source connected.
+   */
+  async settleConnection(sourceId: string): Promise<void> {
+    await this.pendingConnections.get(sourceId)?.catch(() => undefined);
+  }
+
   /**
    * Register a lazy source without establishing connection
    * Connection will be established on first use via ensureConnected()
@@ -178,6 +192,14 @@ export class ConnectorManager {
     // Setup SSH tunnel if needed
     let actualDSN = dsn;
     let tunnel: SSHTunnel | undefined;
+    if (source.ssh_host && dsn.startsWith("duckdb://")) {
+      // DuckDB is embedded: there is no host:port to forward, and a remote
+      // target (quack:, s3://, ducklake:, ...) is dialed by DuckDB's own extension.
+      throw new Error(
+        `Source '${sourceId}': SSH tunnels are not supported for DuckDB sources. ` +
+          "Remove the SSH settings; reach a remote DuckDB target directly by its scheme."
+      );
+    }
     if (source.ssh_host) {
       const sshConfigPath = getDefaultSSHConfigPath();
       // If ssh_host looks like an SSH config alias, resolve from ~/.ssh/config
@@ -317,6 +339,11 @@ export class ConnectorManager {
       // A SQLite file that no tool can write to must already exist.
       if (source.tools_read_only) {
         config.requireExistingFile = true;
+        // DuckDB: opens (or attaches) the database READ_ONLY and locks the
+        // engine down. Safe here because no tool on the source can write.
+        if (connector.id === "duckdb") {
+          config.readonly = true;
+        }
       }
       // Pass search_path for PostgreSQL
       if (source.search_path) {

@@ -12,6 +12,7 @@ import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-o
 import { SafeURL } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
+import { buildDuckdbDSN, isDuckdbRemoteTarget, normalizeDuckdbDsn } from "../utils/duckdb-dsn.js";
 
 // Create __dirname equivalent for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -178,8 +179,8 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   const dbName = process.env.DB_NAME;
   const dbPort = process.env.DB_PORT;
 
-  // For SQLite, only DB_TYPE and DB_NAME are required
-  if (dbType?.toLowerCase() === 'sqlite') {
+  // For SQLite and DuckDB, only DB_TYPE and DB_NAME are required
+  if (dbType?.toLowerCase() === 'sqlite' || dbType?.toLowerCase() === 'duckdb') {
     if (!dbName) {
       return null;
     }
@@ -191,7 +192,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   }
 
   // Validate supported database types
-  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse'];
+  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb'];
   if (!supportedTypes.includes(dbType.toLowerCase())) {
     throw new Error(`Unsupported DB_TYPE: ${dbType}. Supported types: ${supportedTypes.join(', ')}`);
   }
@@ -203,6 +204,16 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   if (dbType.toLowerCase() === 'sqlite') {
     return {
       dsn: buildSqliteDSN(resolveSqliteFilePath(dbName as string)),
+      source: 'individual environment variables'
+    };
+  }
+
+  // DuckDB: DB_NAME is a local path (relative to the working directory unless
+  // absolute), ":memory:", or a remote target such as "quack:host:9494".
+  if (dbType.toLowerCase() === 'duckdb') {
+    const database = dbName as string;
+    return {
+      dsn: buildDuckdbDSN(isDuckdbRemoteTarget(database) ? database : resolveSqliteFilePath(database)),
       source: 'individual environment variables'
     };
   }
@@ -835,7 +846,7 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
     const protocol = dsnUrl.protocol.replace(':', '');
 
     // Map protocol to database type
-    let dbType: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse";
+    let dbType: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb";
     if (protocol === 'postgresql' || protocol === 'postgres') {
       dbType = 'postgres';
     } else if (protocol === 'mysql') {
@@ -850,6 +861,8 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
       dbType = 'oracle';
     } else if (protocol === 'clickhouse') {
       dbType = 'clickhouse';
+    } else if (protocol === 'duckdb') {
+      dbType = 'duckdb';
     } else {
       throw new Error(`Unsupported database type in DSN: ${protocol}`);
     }
@@ -871,6 +884,17 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
         throw new Error(
           `Invalid SQLite DSN: ${error instanceof Error ? error.message : String(error)}. ` +
             `Expected format: sqlite:///path/to/database.db`
+        );
+      }
+    }
+
+    if (dbType === 'duckdb') {
+      try {
+        dsn = normalizeDuckdbDsn(dsn);
+      } catch (error) {
+        throw new Error(
+          `Invalid DuckDB DSN: ${error instanceof Error ? error.message : String(error)}. ` +
+            `Expected format: duckdb:///path/to/database.duckdb`
         );
       }
     }

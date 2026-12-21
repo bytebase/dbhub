@@ -68,6 +68,23 @@ describe("Parameter Mapper", () => {
     });
   });
 
+  describe("DuckDB list slices and struct literals", () => {
+    it.each([
+      "SELECT tags[1:2] FROM items",
+      "SELECT {'n': 1} AS s",
+      "SELECT MAP {'k': 1}",
+    ])("should read %j as having no parameters", (sql) => {
+      expect(countParameters(sql, "duckdb")).toBe(0);
+      expect(() => validateParameters(sql, undefined, "duckdb")).not.toThrow();
+    });
+
+    it("should still bind a ? placeholder next to a struct literal", () => {
+      const sql = "SELECT {'n': 1} AS s WHERE id = ?";
+      expect(countParameters(sql, "duckdb")).toBe(1);
+      expect(() => validateParameters(sql, [idParam], "duckdb")).not.toThrow();
+    });
+  });
+
   describe("PostgreSQL array slices", () => {
     const rejected =
       /Invalid parameter syntax for postgres\. Expected numbered style \(\$1, \$2, \$3\), but found colon style/;

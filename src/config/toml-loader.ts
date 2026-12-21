@@ -15,6 +15,14 @@ import {
   parseSqliteDsnPath,
   resolveSqliteFilePath,
 } from "../utils/sqlite-dsn.js";
+import {
+  DUCKDB_DSN_PREFIX,
+  buildDuckdbDSN,
+  isDuckdbRemoteTarget,
+  normalizeDuckdbDsn,
+  parseDuckdbDsn,
+  redactDuckdbTarget,
+} from "../utils/duckdb-dsn.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import { BUILTIN_TOOL_EXECUTE_SQL, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
@@ -72,6 +80,14 @@ export function loadTomlConfig(): { sources: SourceConfig[]; tools?: TomlConfig[
         parseSqliteDsnPath(buildDSNFromSource(source)) !== SQLITE_MEMORY_PATH &&
         toolsAreReadOnly(source.id, parsedToml.tools)
       ) {
+        source.tools_read_only = true;
+      }
+      // DuckDB also uses the marker to open (or attach) the database READ_ONLY
+      // and lock the engine down (see DuckDBConnector). An in-memory source
+      // gets it too, so a macro from its init_script cannot read files for a
+      // read-only tool; a reload ignores the marker on such a source rather
+      // than reconnect and drop its data (see sourceConfigEquals).
+      if (source.type === "duckdb" && toolsAreReadOnly(source.id, parsedToml.tools)) {
         source.tools_read_only = true;
       }
     }
@@ -402,6 +418,21 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
     conflict("type", source.type, info.type);
   }
 
+  // A DuckDB DSN names what is opened; a database field naming something else
+  // would be shown while the DSN is used. Compared (and reported) in their
+  // display form, so a credential in either target is never echoed.
+  if (info?.type === "duckdb") {
+    if (source.database && info.database !== undefined) {
+      const field = isDuckdbRemoteTarget(source.database)
+        ? redactDuckdbTarget(source.database)
+        : source.database;
+      if (field !== info.database) {
+        conflict("database", field, info.database);
+      }
+    }
+    return;
+  }
+
   // A SQLite DSN only carries a database path — no host/credentials or
   // query-string fields to cross-check.
   if (info?.type === "sqlite") {
@@ -551,20 +582,22 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
  */
 function validateSourceConfig(source: SourceConfig, configPath: string): void {
   const hasConnectionParams =
-    source.type && (source.type === "sqlite" ? source.database : source.host);
+    source.type &&
+    (source.type === "sqlite" || source.type === "duckdb" ? source.database : source.host);
 
   if (!source.dsn && !hasConnectionParams) {
     throw new Error(
       `Configuration file ${configPath}: source '${source.id}' must have either:\n` +
         `  - 'dsn' field (e.g., dsn = "postgres://user:pass@host:5432/dbname")\n` +
         `  - OR connection parameters (type, host, database, user, password)\n` +
-        `  - For SQLite: type = "sqlite" and database path`
+        `  - For SQLite: type = "sqlite" and database path\n` +
+        `  - For DuckDB: type = "duckdb" and database (a path, ":memory:", or a target such as "quack:host:9494")`
     );
   }
 
   // Validate type if provided
   if (source.type) {
-    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse"];
+    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb"];
     if (!validTypes.includes(source.type)) {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has invalid type '${source.type}'. ` +
@@ -725,6 +758,13 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has sslmode but SQLite does not support SSL. ` +
           `Remove the sslmode field for SQLite sources.`
+      );
+    }
+    // DuckDB is embedded; a remote target's transport is chosen by its scheme
+    if (source.type === "duckdb") {
+      throw new Error(
+        `Configuration file ${configPath}: source '${source.id}' has sslmode but DuckDB does not use it. ` +
+          `Remove the sslmode field for DuckDB sources; a remote target's transport follows its scheme (e.g. https://, quack:).`
       );
     }
 
@@ -1083,6 +1123,33 @@ function processSourceConfigs(
       processed.database = resolveSqliteDatabasePath(processed.database, configPath);
     }
 
+    // Same for a local DuckDB database path; a remote target is left as written.
+    // A DuckDB DSN marks the source as DuckDB before `type` is inferred from it.
+    const isDuckdb = processed.type === "duckdb" || !!processed.dsn?.startsWith(DUCKDB_DSN_PREFIX);
+    if (isDuckdb && processed.database && !isDuckdbRemoteTarget(processed.database)) {
+      processed.database = resolveSqliteDatabasePath(processed.database, configPath);
+    }
+    if (processed.type === "duckdb" && processed.database && !processed.dsn) {
+      try {
+        parseDuckdbDsn(buildDuckdbDSN(processed.database));
+      } catch (error) {
+        throw new Error(
+          `Configuration file ${configPath}: source '${source.id}' has an invalid DuckDB database: ` +
+            `${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    if (processed.dsn && processed.dsn.startsWith(DUCKDB_DSN_PREFIX)) {
+      try {
+        processed.dsn = normalizeDuckdbDsn(processed.dsn, path.dirname(configPath));
+      } catch (error) {
+        throw new Error(
+          `Configuration file ${configPath}: source '${source.id}' has an invalid DuckDB DSN: ` +
+            `${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+
     // Expand ~ and resolve a relative path in a SQLite DSN, against the config
     // file's directory like the `database` field above
     if (processed.dsn && processed.dsn.startsWith(SQLITE_DSN_PREFIX)) {
@@ -1264,8 +1331,8 @@ const SQLSERVER_QUERY_FIELDS = ["instanceName", "authentication", "domain", "app
  * skips the ones that DSN already carries.
  */
 function dualHomeQueryParams(source: SourceConfig): SourceQueryParam[] {
-  // SQLite DSNs never carry these parameters
-  if (source.type === "sqlite") {
+  // SQLite and DuckDB DSNs never carry these parameters
+  if (source.type === "sqlite" || source.type === "duckdb") {
     return [];
   }
   const params: SourceQueryParam[] = [];
@@ -1359,6 +1426,16 @@ export function buildDSNFromSource(source: SourceConfig): string {
       );
     }
     return buildSqliteDSN(source.database);
+  }
+
+  // Handle DuckDB: a local path, ":memory:", or a remote target (quack:..., s3://..., ...)
+  if (source.type === "duckdb") {
+    if (!source.database) {
+      throw new Error(
+        `Source '${source.id}': 'database' field is required for DuckDB`
+      );
+    }
+    return buildDuckdbDSN(source.database);
   }
 
   // For other databases, require host, user, database

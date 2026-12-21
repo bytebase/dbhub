@@ -47,6 +47,7 @@ A statement goes through two layers.
 | Oracle | `SET TRANSACTION READ ONLY` transaction | DDL |
 | SQLite | `PRAGMA query_only = ON` | — |
 | ClickHouse | `readonly = 1` setting on the request | — |
+| DuckDB | `BEGIN TRANSACTION READ ONLY`, plus the statement type DuckDB's parser reports (only `SELECT` and `EXPLAIN` run). When every tool on the source is read-only (in-memory sources included), the database is also opened (or attached) `READ_ONLY` and the configuration is locked; a source that reaches no remote database additionally loses filesystem and network access (`enable_external_access = false`) | File reads (`read_csv`, `FROM 'file.csv'`) on a source shared with a writable tool, or on a remote source |
 | TiDB (`mysql://`) | Transaction that is always rolled back (TiDB rejects `READ ONLY` transactions) | DDL |
 | Apache Doris (`mysql://`) | None. Doris does not run queries inside a transaction; DBHub logs a warning when it connects | Everything |
 

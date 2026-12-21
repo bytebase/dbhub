@@ -35,6 +35,8 @@ DBHub is a minimal MCP server: token-efficient, zero-dependency, and just two to
  |                  |    |              |    |                  |
  |                  |    |              +--->+    ClickHouse    |
  |                  |    |              |    |                  |
+ |                  |    |              +--->+    DuckDB        |
+ |                  |    |              |    |                  |
  +------------------+    +--------------+    +------------------+
      MCP Clients           MCP Server             Databases
 ```
@@ -66,7 +68,7 @@ Read-only mode is a guardrail, not a permission boundary. Always connect with a 
 
 ## Supported Databases
 
-PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, and SQLite.
+PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite, and DuckDB.
 
 ## Why DBHub?
 

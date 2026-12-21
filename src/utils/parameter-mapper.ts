@@ -18,6 +18,7 @@ export const PARAMETER_STYLES = {
   sqlite: "positional", // ?, ?, ?
   oracle: "colon", // :1, :2, :3
   clickhouse: "braced", // {p1:String}, {p2:UInt32}
+  duckdb: "positional", // ?, ?, ? (DuckDB also reads $1, but one style per connector)
 } as const;
 
 /**
@@ -35,9 +36,9 @@ function blankBracketGroups(sql: string): string {
   const chars = sql.split("");
   const opened: number[] = [];
   for (let i = 0; i < sql.length; i++) {
-    if (sql[i] === "[") {
+    if (sql[i] === "[" || sql[i] === "{") {
       opened.push(i);
-    } else if (sql[i] === "]" && opened.length > 0) {
+    } else if ((sql[i] === "]" || sql[i] === "}") && opened.length > 0) {
       const start = opened.pop()!;
       if (opened.length === 0) {
         chars.fill(" ", start, i + 1);
@@ -48,13 +49,16 @@ function blankBracketGroups(sql: string): string {
 }
 
 /**
- * The text to search for Oracle-style `:N` placeholders. In PostgreSQL a `:N`
- * inside brackets is an array slice bound (`tags[1:2]`, `tags[:3]`), never a
- * bind placeholder (PostgreSQL's own are `$N`), so bracketed text is blanked
- * for that connector.
+ * The text to search for Oracle-style `:N` placeholders. In PostgreSQL and
+ * DuckDB a `:N` inside brackets is a list/array slice bound (`tags[1:2]`,
+ * `tags[:3]`), and in DuckDB one inside braces a struct or map entry
+ * (`{'n': 1}`), never a bind placeholder, so that text is blanked for those
+ * connectors.
  */
 function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType): string {
-  return connectorType === "postgres" ? blankBracketGroups(cleanedSQL) : cleanedSQL;
+  return connectorType === "postgres" || connectorType === "duckdb"
+    ? blankBracketGroups(cleanedSQL)
+    : cleanedSQL;
 }
 
 /**

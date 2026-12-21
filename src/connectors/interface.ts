@@ -10,7 +10,8 @@ export type ConnectorType =
   | "sqlite"
   | "sqlserver"
   | "oracle"
-  | "clickhouse";
+  | "clickhouse"
+  | "duckdb";
 
 /**
  * Database Connector Interface
