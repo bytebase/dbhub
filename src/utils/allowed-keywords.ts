@@ -478,7 +478,9 @@ export function isReadOnlySQL(sql: string, connectorType: ConnectorType | string
   return checkReadOnlyKeywords(sql, connectorType);
 }
 
-export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: ReadonlySet<string>): boolean {
+export type DuckdbBlockedNames = ReadonlyMap<string, "reserved" | "identifier">;
+
+export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: DuckdbBlockedNames): boolean {
   return !hasDuckdbFileReference(sql, blockedNames) && checkReadOnlyKeywords(sql, "duckdb");
 }
 
@@ -574,12 +576,8 @@ interface DuckdbClauseLevel {
  * `EXTRACT(YEAR FROM '2024-01-01'::DATE)`) or follows `IS DISTINCT FROM` does
  * not count.
  */
-export function hasDuckdbFileReference(sql: string, blockedNames?: ReadonlySet<string>): boolean {
-  // DuckDB treats these Unicode spaces as separators even within what
-  // PostgreSQL's scanner would otherwise consume as one identifier.
-  const blanked = blankCommentsAndStrings(sql, "duckdb").replace(
-    /[\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/g, " "
-  );
+export function hasDuckdbFileReference(sql: string, blockedNames?: DuckdbBlockedNames): boolean {
+  const blanked = blankCommentsAndStrings(sql, "duckdb");
   const quoted = new Map(quotedRanges(sql, "duckdb").map((r) => [r.start, r]));
   const newLevel = (query: boolean | undefined): DuckdbClauseLevel => ({
     query,
@@ -678,8 +676,17 @@ export function hasDuckdbFileReference(sql: string, blockedNames?: ReadonlySet<s
     const word = scanPostgresIdentifier(blanked, i);
     if (word) {
       const lower = blanked.substring(i, word.end).toLowerCase();
+      // A reserved word can name a view or macro when quoted (handled
+      // above) or after a qualifier, e.g. main.select. Otherwise it is SQL.
+      const blocked = blockedNames?.get(lower);
+      if (
+        blocked === "identifier" ||
+        (blocked === "reserved" && blanked.slice(0, i).trimEnd().endsWith("."))
+      ) {
+        return true;
+      }
       i = word.end;
-      if (blockedNames?.has(lower) || (callFollows(i) && isDuckdbExternalFunction(lower))) {
+      if (callFollows(i) && isDuckdbExternalFunction(lower)) {
         return true;
       }
       const wasExpectingTable = level.expectTable;

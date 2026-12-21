@@ -132,6 +132,8 @@ describe("DuckDB DSN credentials and escaping", () => {
   it("masks credentials in a body read as a local path", () => {
     expect(obfuscateDSNPassword("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
     expect(duckdbDsnDatabase("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
+    expect(redactDuckdbTarget("/tmp/https:/user:secret@host/db")).toBe("/tmp/https:/user:********@host/db");
+    expect(redactDuckdbTarget("C:\\tmp\\https:\\user:secret@host\\db")).toBe("C:\\tmp\\https:\\user:********@host\\db");
   });
 
   it("masks a userinfo that has no password", () => {

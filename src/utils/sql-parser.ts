@@ -421,12 +421,21 @@ function getAllScanners(dialect?: ConnectorType): TokenScanner[] {
   return [getScanner(dialect), ...((dialect && alternateScanners[dialect]) || [])];
 }
 
+// DuckDB treats these Unicode spaces as separators. Normalize before scanning
+// so an identifier cannot swallow the start of a dollar quote or E-string.
+// Offsets still refer to the original SQL, including inside quoted names.
+function scanText(sql: string, dialect?: ConnectorType): string {
+  return dialect === "duckdb"
+    ? sql.replace(/[\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/g, " ")
+    : sql;
+}
+
 /**
  * Replace comments, string literals, and dialect-specific quoted blocks with a single space each.
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
 export function stripCommentsAndStrings(sql: string, dialect?: ConnectorType): string {
-  return stripWith(sql, getScanner(dialect));
+  return stripWith(scanText(sql, dialect), getScanner(dialect));
 }
 
 /**
@@ -435,7 +444,8 @@ export function stripCommentsAndStrings(sql: string, dialect?: ConnectorType): s
  * read-only checks: a keyword counts if it is plain text in any reading.
  */
 export function stripCommentsAndStringsVariants(sql: string, dialect?: ConnectorType): string[] {
-  return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(sql, scanToken)))];
+  const text = scanText(sql, dialect);
+  return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
 }
 
 function stripWith(sql: string, scanToken: TokenScanner): string {
@@ -475,6 +485,7 @@ function stripWith(sql: string, scanToken: TokenScanner): string {
  * a match) should use this instead.
  */
 export function blankCommentsAndStrings(sql: string, dialect?: ConnectorType): string {
+  sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
   let result = "";
   let i = 0;
@@ -502,6 +513,7 @@ export function quotedRanges(
   sql: string,
   dialect?: ConnectorType
 ): { start: number; end: number; quote: string }[] {
+  sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
   const ranges: { start: number; end: number; quote: string }[] = [];
   let i = 0;
@@ -637,6 +649,7 @@ function hasCompoundBodies(dialect?: ConnectorType): dialect is "sqlite" | "post
 }
 
 function splitWith(sql: string, scanToken: TokenScanner, dialect?: ConnectorType): string[] {
+  const text = scanText(sql, dialect);
   const statements: string[] = [];
   const body = hasCompoundBodies(dialect) ? newCompoundBody() : undefined;
   let stmtStart = 0;
@@ -656,7 +669,7 @@ function splitWith(sql: string, scanToken: TokenScanner, dialect?: ConnectorType
       continue;
     }
 
-    const token = scanToken(sql, i);
+    const token = scanToken(text, i);
     if (body && dialect) { observeToken(body, sql, i, token, dialect); }
     i = token.end;
   }

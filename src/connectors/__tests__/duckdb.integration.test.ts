@@ -283,6 +283,13 @@ describe("DuckDB Connector Integration Tests", () => {
       expect((error as Error).cause).toBeUndefined();
     });
 
+    it("masks userinfo when resolving a relative path collapses URL slashes", async () => {
+      const error = await open("duckdb:///./https://user:s3cret@host/db.duckdb", undefined, true)
+        .catch((e: Error) => e);
+      expect(String(error)).toMatch(/does not exist/);
+      expect(String(error)).not.toContain("s3cret");
+    });
+
     it("masks local paths in creation warnings and native open errors, without a raw cause", async () => {
       const file = tempDbPath() + ";password=s3cret";
       files.push(file);
@@ -397,6 +404,7 @@ describe("DuckDB Connector Integration Tests", () => {
       `, {});
       for (const sql of [
         "FROM peek()",
+        "SELECT\u00a0$$x $$, content FROM peek()",
         'EXPLAIN SELECT * FROM main."Peek"()',
         "SELECT get_content()",
         'TABLE other.main."file""view"',
@@ -410,6 +418,22 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(writable.resultSets[0].rows).toEqual([{ content: "fixture" }]);
       await c.executeSQL("DROP VIEW wrapped; CREATE TEMP TABLE wrapped AS SELECT 1 AS x", {});
       expect((await c.executeSQL("FROM wrapped", readonly)).resultSets[0].rows).toEqual([{ x: 1 }]);
+    });
+
+    it("keeps the original text and statement boundaries around Unicode whitespace", async () => {
+      const c = await open("duckdb:///:memory:");
+      const result = await c.executeSQL("SELECT\u00a0$$a;\u00a0b$$ AS x; SELECT 2 AS y", { readonly: true });
+      expect(result.resultSets.map((set) => set.rows)).toEqual([[{ x: "a;\u00a0b" }], [{ y: 2 }]]);
+    });
+
+    it("distinguishes SQL keywords from quoted and qualified view names", async () => {
+      const c = await open("duckdb:///:memory:", 'CREATE VIEW "select" AS SELECT 1; CREATE VIEW "from" AS SELECT 2');
+      const readonly = { readonly: true };
+      const rows = await c.executeSQL("SELECT 1 AS x FROM range(1)", readonly);
+      expect(rows.resultSets[0].rows).toEqual([{ x: 1 }]);
+      for (const sql of ['FROM "select"', 'FROM "from"', "FROM main.select", "SELECT * FROM main. /* comment */ from"]) {
+        await expect(c.executeSQL(sql, readonly)).rejects.toThrow(/not allowed in read-only mode/);
+      }
     });
 
     it("allows local views and macros when the engine disables external access", async () => {

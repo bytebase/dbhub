@@ -53,7 +53,7 @@ import {
   parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../../utils/duckdb-dsn.js";
-import { isReadOnlyDuckdbSQL } from "../../utils/allowed-keywords.js";
+import { isReadOnlyDuckdbSQL, type DuckdbBlockedNames } from "../../utils/allowed-keywords.js";
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
@@ -722,14 +722,21 @@ export class DuckDBConnector implements Connector {
    * A writable call can change definitions between requests, so never cache
    * these names across transactions.
    */
-  private async readOnlyBlockedNames(): Promise<Set<string>> {
+  private async readOnlyBlockedNames(): Promise<DuckdbBlockedNames> {
     const rows = await this.query(
-      `SELECT view_name AS name FROM system.main.duckdb_views() WHERE NOT internal
-       UNION ALL
-       SELECT function_name FROM system.main.duckdb_functions()
-       WHERE NOT internal AND function_type IN ('macro', 'table_macro')`
+      `WITH objects AS (
+         SELECT view_name AS name FROM system.main.duckdb_views() WHERE NOT internal
+         UNION ALL
+         SELECT function_name FROM system.main.duckdb_functions()
+         WHERE NOT internal AND function_type IN ('macro', 'table_macro')
+       )
+       SELECT name, keyword_category FROM objects
+       LEFT JOIN system.main.duckdb_keywords() ON system.main.lower(name) = keyword_name`
     );
-    return new Set(rows.map((row) => String(row.name).toLowerCase()));
+    return new Map(rows.map((row) => [
+      String(row.name).toLowerCase(),
+      row.keyword_category === "reserved" ? "reserved" : "identifier",
+    ]));
   }
 
   private async executeSerialized(

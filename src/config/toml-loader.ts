@@ -17,6 +17,7 @@ import {
 } from "../utils/sqlite-dsn.js";
 import {
   DUCKDB_DSN_PREFIX,
+  DUCKDB_MEMORY_PATH,
   buildDuckdbDSN,
   isDuckdbRemoteTarget,
   normalizeDuckdbDsn,
@@ -418,19 +419,18 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
     conflict("type", source.type, info.type);
   }
 
-  // A DuckDB DSN names what is opened; a database field naming something else
-  // would be shown while the DSN is used. Compared (and reported) in their
-  // display form, so a credential in either target is never echoed.
   if (info?.type === "duckdb") {
-    if (source.database && info.database !== undefined) {
-      const display = (value: string) =>
-        redactDuckdbTarget(isDuckdbRemoteTarget(value) ? value : value.replace(/\\/g, "/"));
-      const field = display(source.database);
-      const database = display(info.database);
-      if (field !== database) {
-        conflict("database", field, database);
+    // Only an explicit field is an assertion about the target. A redacted
+    // display name cannot identify a database uniquely, so fill it in last.
+    if (source.database !== undefined) {
+      const target = parseDuckdbDsn(source.dsn!);
+      const database = target.kind === "file" ? duckdbFilePath(target.path)
+        : target.kind === "remote" ? target.target : DUCKDB_MEMORY_PATH;
+      if (source.database !== database) {
+        conflict("database", redactDuckdbTarget(source.database), redactDuckdbTarget(database));
       }
     }
+    source.database = info.database;
     return;
   }
 
@@ -1088,6 +1088,12 @@ function resolveSqliteDatabasePath(database: string, configPath: string): string
   return resolveSqliteFilePath(database, path.dirname(configPath)).replace(/\\/g, "/");
 }
 
+// Drive-letter paths follow Windows separator rules on every host, just as
+// in resolveSqliteFilePath. A backslash in a POSIX filename is literal.
+function duckdbFilePath(file: string): string {
+  return process.platform === "win32" || /^[a-z]:[\\/]/i.test(file) ? file.replace(/\\/g, "/") : file;
+}
+
 /**
  * Process source configurations (expand paths, populate fields from DSN)
  */
@@ -1128,7 +1134,7 @@ function processSourceConfigs(
     // A DuckDB DSN marks the source as DuckDB before `type` is inferred from it.
     const isDuckdb = processed.type === "duckdb" || !!processed.dsn?.startsWith(DUCKDB_DSN_PREFIX);
     if (isDuckdb && processed.database && !isDuckdbRemoteTarget(processed.database)) {
-      processed.database = resolveSqliteDatabasePath(processed.database, configPath);
+      processed.database = duckdbFilePath(resolveSqliteFilePath(processed.database, path.dirname(configPath)));
     }
     if (processed.type === "duckdb" && processed.database && !processed.dsn) {
       try {
@@ -1179,7 +1185,9 @@ function processSourceConfigs(
         if (processed.port === undefined && connectionInfo.port !== undefined) {
           processed.port = connectionInfo.port;
         }
-        if (!processed.database && connectionInfo.database) {
+        // DuckDB display names can be redacted. Defer them until the raw
+        // database field has been checked in validateDSNFieldConflicts.
+        if (!processed.database && connectionInfo.database && connectionInfo.type !== "duckdb") {
           processed.database = connectionInfo.database;
         }
         if (!processed.user && connectionInfo.user) {
