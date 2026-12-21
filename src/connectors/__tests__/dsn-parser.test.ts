@@ -633,7 +633,7 @@ describe('DSN Parser - missing database component', () => {
       const err = await parser.parse(dsn).catch((e: unknown) => e as Error);
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).message).toContain(`${label} DSN must name a database`);
-      expect((err as Error).message).toMatch(/https:\/\/dbhub\.ai\/config\/toml/);
+      expect((err as Error).message).toMatch(/https:\/\/dbhub\.ai\/docs\/config\/toml/);
     });
 
     it('does not leak the password in the error message', async () => {

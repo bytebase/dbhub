@@ -3,13 +3,13 @@ title: "Claude Code Plugin"
 description: "Install DBHub in Claude Code as a plugin — read-only MCP server plus setup and schema-exploration skills"
 ---
 
-The Claude Code plugin is the native install path for [Claude Code](https://code.claude.com): one install command registers the DBHub MCP server and adds two skills that teach Claude how to connect and how to explore schemas token-efficiently. Like the [MCP Bundle](/mcpb), it is **read-only by design**.
+The Claude Code plugin is the native install path for [Claude Code](https://code.claude.com): one install command registers the DBHub MCP server and adds two skills that teach Claude how to connect and how to explore schemas token-efficiently. Like the [MCP Bundle](/docs/mcpb), it is **read-only by design**.
 
 The plugin lives in the [`plugin/`](https://github.com/bytebase/dbhub/tree/main/plugin) directory of the DBHub repository and includes:
 
 - **MCP server** — runs `npx @bytebase/dbhub` (pinned to the plugin version) over stdio against a bundled read-only configuration.
 - **`/dbhub:setup`** — helps you build the connection string, troubleshoot connection failures, and graduate to a multi-database TOML config when you outgrow the plugin.
-- **`/dbhub:explore`** — teaches Claude the progressive-disclosure workflow for [`search_objects`](/tools/search-objects) (`names` → `summary` → `full`), keeping schema exploration cheap on large databases.
+- **`/dbhub:explore`** — teaches Claude the progressive-disclosure workflow for [`search_objects`](/docs/tools/search-objects) (`names` → `summary` → `full`), keeping schema exploration cheap on large databases.
 
 ## Install
 
@@ -30,14 +30,14 @@ Requires Node.js >= 22.5.0 on the machine running Claude Code — `npx` fetches 
 
 ## Read-only by design
 
-The plugin ships the same bundled read-only policy as the [MCP Bundle](/mcpb#read-only-by-design): `readonly = true` and `max_rows = 1000` on `execute_sql`, plus engine-level read-only enforcement. Still, connect with a least-privilege, read-only database account — defense in depth beats configuration alone. See [Read-Only Mode](/config/read-only-mode) for what the setting does and does not cover.
+The plugin ships the same bundled read-only policy as the [MCP Bundle](/docs/mcpb#read-only-by-design): `readonly = true` and `max_rows = 1000` on `execute_sql`, plus engine-level read-only enforcement. Still, connect with a least-privilege, read-only database account — defense in depth beats configuration alone. See [Read-Only Mode](/docs/config/read-only-mode) for what the setting does and does not cover.
 
 ## When to use the plugin vs. `claude mcp add`
 
-The plugin covers the common case: one database, read-only, zero config files. For write access, multiple databases, SSH tunnels, or [custom tools](/tools/custom-tools), register DBHub directly with your own [TOML configuration](/config/toml):
+The plugin covers the common case: one database, read-only, zero config files. For write access, multiple databases, SSH tunnels, or [custom tools](/docs/tools/custom-tools), register DBHub directly with your own [TOML configuration](/docs/config/toml):
 
 ```bash
 claude mcp add dbhub -- npx -y @bytebase/dbhub@latest --transport stdio --config /path/to/dbhub.toml
 ```
 
-Disable the plugin's MCP server afterwards (`/plugin` → **dbhub**) to avoid two overlapping DBHub instances. See the [Installation guide](/installation#claude-code) for all Claude Code registration options, including HTTP transport and project-scoped `.mcp.json`.
+Disable the plugin's MCP server afterwards (`/plugin` → **dbhub**) to avoid two overlapping DBHub instances. See the [Installation guide](/docs/installation#claude-code) for all Claude Code registration options, including HTTP transport and project-scoped `.mcp.json`.

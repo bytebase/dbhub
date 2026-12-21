@@ -2,8 +2,8 @@
   display: none;
 }
 
-#navigation-items > .sidebar-group:has(> li[id="/installation"]),
-#navigation-items > .sidebar-group:has(> li[id="/quickstart"]) {
+#navigation-items > .sidebar-group:has(> li[id="/docs/installation"]),
+#navigation-items > .sidebar-group:has(> li[id="/docs/quickstart"]) {
   margin-top: 1px;
 }
 
@@ -407,12 +407,15 @@
 
 .dbhub-databases {
   margin-top: 20px;
+  container-type: inline-size;
 }
 
 .dbhub-databases ul {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 20px 8px;
+  /* Columns fit their labels, so long names never run into each other. */
+  grid-template-columns: repeat(8, auto);
+  justify-content: space-between;
+  gap: 20px 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -427,6 +430,13 @@
   font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
+}
+
+/* Eight logos need about 520px in one row; narrower, they take two rows of four. */
+@container (max-width: 520px) {
+  .dbhub-databases ul {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .dbhub-database-logo {
@@ -468,18 +478,6 @@
     [data-component-part="code-block-root"]
     [data-component-part="scroll-area-viewport"] {
     padding-inline: 16px;
-  }
-
-  .dbhub-databases ul {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-  }
-
-  .dbhub-databases li {
-    grid-column: span 2;
-  }
-
-  .dbhub-databases li:nth-child(5) {
-    grid-column: 2 / span 2;
   }
 }
 

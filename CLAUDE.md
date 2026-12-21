@@ -128,7 +128,7 @@ DBHub supports three configuration methods:
   - First source is the default database
 - Usage in MCP tools: each source gets its own tool, suffixed with the normalized source id (e.g. `execute_sql_prod_pg(sql)`, `search_objects_staging_mysql(...)`)
 - See `dbhub.toml.example` for complete configuration reference
-- Documentation: https://dbhub.ai/config/toml
+- Documentation: https://dbhub.ai/docs/config/toml
 
 ### 2. Environment Variables (Single Database)
 - Copy `.env.example` to `.env` and configure for your database connection
@@ -149,7 +149,7 @@ DBHub supports three configuration methods:
 - `--demo`: Use bundled SQLite employee database
 - `--readonly` / `--max-rows` (and the `READONLY` / `MAX_ROWS` environment variables): removed. Using one exits at startup with a pointer to the TOML `[[tools]]` `readonly` / `max_rows` settings — see `rejectRemovedEnvVars` / `failRemovedSetting` in `src/config/env.ts`
 - SSH tunnel options: `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, `--ssh-key`, `--ssh-passphrase`, `--ssh-agent`
-- Documentation: https://dbhub.ai/config/command-line
+- Documentation: https://dbhub.ai/docs/config/command-line
 
 ### Configuration Priority Order
 

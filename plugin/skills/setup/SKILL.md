@@ -21,7 +21,7 @@ This plugin runs DBHub read-only and caps results at 1000 rows. Where the databa
    - ClickHouse: `clickhouse://user:password@localhost:8123/dbname` (the HTTP port; `8443` with `?sslmode=require` for ClickHouse Cloud)
    - SQLite: `sqlite:///absolute/path/to/database.db` (no credentials)
 
-   Append `?sslmode=require` for SSL (`sslmode=disable` for local databases). URL-encode special characters in the password. Recommend a least-privilege, read-only database account. Full DSN options (SQL Server named instances/NTLM, PostgreSQL cert verification): https://dbhub.ai/installation
+   Append `?sslmode=require` for SSL (`sslmode=disable` for local databases). URL-encode special characters in the password. Recommend a least-privilege, read-only database account. Full DSN options (SQL Server named instances/NTLM, PostgreSQL cert verification): https://dbhub.ai/docs/installation
 
 2. **Have the user set it themselves** — they should not paste the password into the chat:
    - **Claude Code:** run `/plugin`, open **dbhub** → configuration, and set the connection string there.
@@ -56,4 +56,4 @@ claude mcp add dbhub -- npx -y @bytebase/dbhub@latest --transport stdio --config
 codex mcp add dbhub -- npx -y @bytebase/dbhub@latest --transport stdio --config /path/to/dbhub.toml
 ```
 
-Offer to write that TOML for the user — format reference: https://dbhub.ai/config/toml. Suggest disabling this plugin afterwards to avoid two overlapping DBHub instances.
+Offer to write that TOML for the user — format reference: https://dbhub.ai/docs/config/toml. Suggest disabling this plugin afterwards to avoid two overlapping DBHub instances.

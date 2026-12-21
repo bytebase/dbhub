@@ -4,7 +4,7 @@
 #
 # Read-only by design; results capped at 1000 rows. For a different policy
 # (write access, multiple sources, custom tools), run DBHub with your own
-# config instead: https://dbhub.ai/config/toml
+# config instead: https://dbhub.ai/docs/config/toml
 #
 # The [[sources]]/[[tools]] body must stay identical to mcpb/dbhub.toml —
 # enforced by src/__tests__/plugin-consistency.test.ts.

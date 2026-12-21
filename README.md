@@ -66,7 +66,7 @@ Full tool definitions, not session usage. See the [November 2026 benchmark](http
 - **Multi-Database Consolidation**: Replace separate MCP servers for each database with a single DBHub process
 - **Production Troubleshooting**: Read-only diagnostics with guardrails against runaway queries
 
-> Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](https://dbhub.ai/config/read-only-mode).
+> Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](https://dbhub.ai/docs/config/read-only-mode).
 
 ## Supported Databases
 
@@ -76,15 +76,15 @@ PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite, and DuckDB.
 
 DBHub implements MCP tools for database operations:
 
-- **[execute_sql](https://dbhub.ai/tools/execute-sql)**: Execute SQL queries with transaction support and safety controls
-- **[search_objects](https://dbhub.ai/tools/search-objects)**: Search and explore database schemas, tables, columns, indexes, and procedures with progressive disclosure
-- **[explain_sql](https://dbhub.ai/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
-- **[health_check](https://dbhub.ai/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio
-- **[Custom Tools](https://dbhub.ai/tools/custom-tools)**: Define reusable, parameterized SQL operations in your `dbhub.toml` configuration file
+- **[execute_sql](https://dbhub.ai/docs/tools/execute-sql)**: Execute SQL queries with transaction support and safety controls
+- **[search_objects](https://dbhub.ai/docs/tools/search-objects)**: Search and explore database schemas, tables, columns, indexes, and procedures with progressive disclosure
+- **[explain_sql](https://dbhub.ai/docs/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
+- **[health_check](https://dbhub.ai/docs/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio
+- **[Custom Tools](https://dbhub.ai/docs/tools/custom-tools)**: Define reusable, parameterized SQL operations in your `dbhub.toml` configuration file
 
 ## Workbench
 
-DBHub includes a [built-in web interface](https://dbhub.ai/workbench/overview) for interacting with your database tools. It provides a visual way to execute queries, run custom tools, and view request traces without requiring an MCP client.
+DBHub includes a [built-in web interface](https://dbhub.ai/docs/workbench/overview) for interacting with your database tools. It provides a visual way to execute queries, run custom tools, and view request traces without requiring an MCP client.
 
 <table>
   <tr>
@@ -116,14 +116,14 @@ DBHub includes a [built-in web interface](https://dbhub.ai/workbench/overview) f
 npx @bytebase/dbhub@latest --transport http --port 8080 --dsn "postgres://user:password@localhost:5432/dbname?sslmode=disable"
 ```
 
-For Claude Code, install the [plugin](https://dbhub.ai/claude-code-plugin):
+For Claude Code, install the [plugin](https://dbhub.ai/docs/claude-code-plugin):
 
 ```
 /plugin marketplace add bytebase/dbhub
 /plugin install dbhub@dbhub
 ```
 
-For Codex, install the [plugin](https://dbhub.ai/codex-plugin) (reads the connection string from `DBHUB_DSN`):
+For Codex, install the [plugin](https://dbhub.ai/docs/codex-plugin) (reads the connection string from `DBHUB_DSN`):
 
 ```bash
 codex plugin marketplace add bytebase/dbhub
@@ -132,10 +132,10 @@ codex plugin add dbhub@dbhub
 
 Also available as:
 
-- [Docker image](https://dbhub.ai/installation#docker)
-- [MCP Bundle](https://dbhub.ai/mcpb) (one-click install, read-only)
+- [Docker image](https://dbhub.ai/docs/installation#docker)
+- [MCP Bundle](https://dbhub.ai/docs/mcpb) (one-click install, read-only)
 
-See the [Installation Guide](https://dbhub.ai/installation) for all options, [Command-Line Options](https://dbhub.ai/config/command-line) for parameters, and [Multi-Database Configuration](https://dbhub.ai/config/toml) for connecting several databases at once.
+See the [Installation Guide](https://dbhub.ai/docs/installation) for all options, [Command-Line Options](https://dbhub.ai/docs/config/command-line) for parameters, and [Multi-Database Configuration](https://dbhub.ai/docs/config/toml) for connecting several databases at once.
 
 ## Replacing `@modelcontextprotocol/server-postgres`
 
@@ -184,7 +184,7 @@ pnpm dev
 pnpm build && pnpm start --transport stdio --dsn "postgres://user:password@localhost:5432/dbname"
 ```
 
-See [Testing](.claude/skills/testing/SKILL.md) and [Debug](https://dbhub.ai/config/debug).
+See [Testing](.claude/skills/testing/SKILL.md) and [Debug](https://dbhub.ai/docs/config/debug).
 
 See the [branding guide](BRANDING.md) for logo assets, the Zinc color theme, and the asset sync workflow.
 

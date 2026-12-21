@@ -26,23 +26,23 @@ Preferred pairings for concrete tasks. Keep the same pairing wherever the topic 
 
 | Illustration | Use | Meaning |
 | --- | --- | --- |
-| [Sailboat](sailboat.svg) | [Quickstart](https://dbhub.ai/quickstart) | Starting the journey with a first connection. |
-| [Anchor](anchor.svg) | [Installation](https://dbhub.ai/installation) | Establishing a starting point. |
-| [Ship’s wheel](wheel.svg) | [Configuration](https://dbhub.ai/config/toml) | Controlling how DBHub runs. |
-| [Octopus](octopus.svg) | [MCP tools](https://dbhub.ai/tools/overview) | Several capabilities available through one server. |
-| [Diving goggles](diving-mask.svg) | [Schema exploration](https://dbhub.ai/tools/search-objects) | Looking closely at tables, columns, and indexes. |
-| [Current](current.svg) | [SQL execution](https://dbhub.ai/tools/execute-sql) | A request flowing through to its result. |
-| [Message in a bottle](bottle.svg) | [Custom tools](https://dbhub.ai/tools/custom-tools) | Packaging a reusable SQL operation. |
-| [Coral](coral.svg) | [Multiple sources](https://dbhub.ai/config/toml#configuration-structure) | Several database connections branching from one process. |
-| [Harbor](harbor.svg) | [Workbench](https://dbhub.ai/workbench/overview) | A place to run and inspect database tools. |
-| [Porthole](porthole.svg) | [Results inspection](https://dbhub.ai/workbench/tool-execution) | A window into a tool’s output. |
-| [Sea chart](chart.svg) | [Request traces](https://dbhub.ai/workbench/request-trace) | Following the path of a request. |
-| [Pressure gauge](pressure-gauge.svg) | [Health checks](https://dbhub.ai/tools/health-check) | Reading the current state of a connection. |
-| [Lifebuoy](lifebuoy.svg) | [Read-only guardrails](https://dbhub.ai/config/read-only-mode) | Protection around database access. |
-| [Buoy](buoy.svg) | [Query limits](https://dbhub.ai/config/toml#tool-options) | Marking boundaries such as row limits and timeouts. |
-| [Treasure chest](chest.svg) | [Credentials](https://dbhub.ai/config/toml#environment-variable-interpolation) | Sensitive information used to connect to a database. |
-| [Submarine](submarine.svg) | [SSH tunnels](https://dbhub.ai/config/toml#ssh-tunnel-options) | Reaching a database through an indirect route. |
-| [Pearl shell](pearl.svg) | [Curated data access](https://dbhub.ai/mcpb) | Making selected data available to a team. |
+| [Sailboat](sailboat.svg) | [Quickstart](https://dbhub.ai/docs/quickstart) | Starting the journey with a first connection. |
+| [Anchor](anchor.svg) | [Installation](https://dbhub.ai/docs/installation) | Establishing a starting point. |
+| [Ship’s wheel](wheel.svg) | [Configuration](https://dbhub.ai/docs/config/toml) | Controlling how DBHub runs. |
+| [Octopus](octopus.svg) | [MCP tools](https://dbhub.ai/docs/tools/overview) | Several capabilities available through one server. |
+| [Diving goggles](diving-mask.svg) | [Schema exploration](https://dbhub.ai/docs/tools/search-objects) | Looking closely at tables, columns, and indexes. |
+| [Current](current.svg) | [SQL execution](https://dbhub.ai/docs/tools/execute-sql) | A request flowing through to its result. |
+| [Message in a bottle](bottle.svg) | [Custom tools](https://dbhub.ai/docs/tools/custom-tools) | Packaging a reusable SQL operation. |
+| [Coral](coral.svg) | [Multiple sources](https://dbhub.ai/docs/config/toml#configuration-structure) | Several database connections branching from one process. |
+| [Harbor](harbor.svg) | [Workbench](https://dbhub.ai/docs/workbench/overview) | A place to run and inspect database tools. |
+| [Porthole](porthole.svg) | [Results inspection](https://dbhub.ai/docs/workbench/tool-execution) | A window into a tool’s output. |
+| [Sea chart](chart.svg) | [Request traces](https://dbhub.ai/docs/workbench/request-trace) | Following the path of a request. |
+| [Pressure gauge](pressure-gauge.svg) | [Health checks](https://dbhub.ai/docs/tools/health-check) | Reading the current state of a connection. |
+| [Lifebuoy](lifebuoy.svg) | [Read-only guardrails](https://dbhub.ai/docs/config/read-only-mode) | Protection around database access. |
+| [Buoy](buoy.svg) | [Query limits](https://dbhub.ai/docs/config/toml#tool-options) | Marking boundaries such as row limits and timeouts. |
+| [Treasure chest](chest.svg) | [Credentials](https://dbhub.ai/docs/config/toml#environment-variable-interpolation) | Sensitive information used to connect to a database. |
+| [Submarine](submarine.svg) | [SSH tunnels](https://dbhub.ai/docs/config/toml#ssh-tunnel-options) | Reaching a database through an indirect route. |
+| [Pearl shell](pearl.svg) | [Curated data access](https://dbhub.ai/docs/mcpb) | Making selected data available to a team. |
 
 ## Editorial metaphors
 
@@ -57,7 +57,7 @@ Use when the surrounding copy establishes the connection. These are not fixed fe
 | [Ship’s bell](ships-bell.svg) | Announcements | Drawing attention to release notes or important notices. |
 | [Dock cleat](dock-cleat.svg) | Holding a connection | Keeping a connection in place. |
 | [Lighthouse](lighthouse.svg) | Guidance | Helping readers find their way through a guide or troubleshooting article. |
-| [Clownfish](clownfish.svg) | [Demo experience](https://dbhub.ai/quickstart) | A friendly recurring character for sample data and first-run examples. |
+| [Clownfish](clownfish.svg) | [Demo experience](https://dbhub.ai/docs/quickstart) | A friendly recurring character for sample data and first-run examples. |
 
 ## Brand illustrations
 

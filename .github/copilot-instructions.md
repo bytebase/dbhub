@@ -27,4 +27,4 @@ source = "default"
 readonly = true
 ```
 
-See https://dbhub.ai/config/read-only-mode for how it is enforced on each database.
+See https://dbhub.ai/docs/config/read-only-mode for how it is enforced on each database.

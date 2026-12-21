@@ -108,9 +108,9 @@ Then point the server at it with `--config` in place of `--dsn`:
 
 In read-only mode DBHub checks every statement in a request against an allow-list (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`) before anything reaches the database, then runs the request inside a PostgreSQL `BEGIN READ ONLY` transaction. A batch such as `COMMIT; DROP SCHEMA public CASCADE;` is rejected by the first check because `COMMIT` and `DROP` are not on the list.
 
-Read-only mode is a guardrail, not a permission boundary. Connect with a least-privilege, read-only database user as well. [Read-Only Mode](/config/read-only-mode) describes exactly what it covers.
+Read-only mode is a guardrail, not a permission boundary. Connect with a least-privilege, read-only database user as well. [Read-Only Mode](/docs/config/read-only-mode) describes exactly what it covers.
 
-Three installs are read-only without a config file: the [MCP Bundle](/mcpb), the [Claude Code Plugin](/claude-code-plugin) and the [Codex Plugin](/codex-plugin).
+Three installs are read-only without a config file: the [MCP Bundle](/docs/mcpb), the [Claude Code Plugin](/docs/claude-code-plugin) and the [Codex Plugin](/docs/codex-plugin).
 
 ## Docker
 

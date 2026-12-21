@@ -9,119 +9,119 @@
         "subject": "Sailboat",
         "meaning": "Quickstart",
         "description": "Starting the journey with a first connection.",
-        "href": "/quickstart"
+        "href": "/docs/quickstart"
       },
       {
         "asset": "anchor.svg",
         "subject": "Anchor",
         "meaning": "Installation",
         "description": "Establishing a starting point.",
-        "href": "/installation"
+        "href": "/docs/installation"
       },
       {
         "asset": "wheel.svg",
         "subject": "Ship’s wheel",
         "meaning": "Configuration",
         "description": "Controlling how DBHub runs.",
-        "href": "/config/toml"
+        "href": "/docs/config/toml"
       },
       {
         "asset": "octopus.svg",
         "subject": "Octopus",
         "meaning": "MCP tools",
         "description": "Several capabilities available through one server.",
-        "href": "/tools/overview"
+        "href": "/docs/tools/overview"
       },
       {
         "asset": "diving-mask.svg",
         "subject": "Diving goggles",
         "meaning": "Schema exploration",
         "description": "Looking closely at tables, columns, and indexes.",
-        "href": "/tools/search-objects"
+        "href": "/docs/tools/search-objects"
       },
       {
         "asset": "current.svg",
         "subject": "Current",
         "meaning": "SQL execution",
         "description": "A request flowing through to its result.",
-        "href": "/tools/execute-sql"
+        "href": "/docs/tools/execute-sql"
       },
       {
         "asset": "bottle.svg",
         "subject": "Message in a bottle",
         "meaning": "Custom tools",
         "description": "Packaging a reusable SQL operation.",
-        "href": "/tools/custom-tools"
+        "href": "/docs/tools/custom-tools"
       },
       {
         "asset": "coral.svg",
         "subject": "Coral",
         "meaning": "Multiple sources",
         "description": "Several database connections branching from one process.",
-        "href": "/config/toml#configuration-structure"
+        "href": "/docs/config/toml#configuration-structure"
       },
       {
         "asset": "harbor.svg",
         "subject": "Harbor",
         "meaning": "Workbench",
         "description": "A place to run and inspect database tools.",
-        "href": "/workbench/overview"
+        "href": "/docs/workbench/overview"
       },
       {
         "asset": "porthole.svg",
         "subject": "Porthole",
         "meaning": "Results inspection",
         "description": "A window into a tool’s output.",
-        "href": "/workbench/tool-execution"
+        "href": "/docs/workbench/tool-execution"
       },
       {
         "asset": "chart.svg",
         "subject": "Sea chart",
         "meaning": "Request traces",
         "description": "Following the path of a request.",
-        "href": "/workbench/request-trace"
+        "href": "/docs/workbench/request-trace"
       },
       {
         "asset": "pressure-gauge.svg",
         "subject": "Pressure gauge",
         "meaning": "Health checks",
         "description": "Reading the current state of a connection.",
-        "href": "/tools/health-check"
+        "href": "/docs/tools/health-check"
       },
       {
         "asset": "lifebuoy.svg",
         "subject": "Lifebuoy",
         "meaning": "Read-only guardrails",
         "description": "Protection around database access.",
-        "href": "/config/read-only-mode"
+        "href": "/docs/config/read-only-mode"
       },
       {
         "asset": "buoy.svg",
         "subject": "Buoy",
         "meaning": "Query limits",
         "description": "Marking boundaries such as row limits and timeouts.",
-        "href": "/config/toml#tool-options"
+        "href": "/docs/config/toml#tool-options"
       },
       {
         "asset": "chest.svg",
         "subject": "Treasure chest",
         "meaning": "Credentials",
         "description": "Sensitive information used to connect to a database.",
-        "href": "/config/toml#environment-variable-interpolation"
+        "href": "/docs/config/toml#environment-variable-interpolation"
       },
       {
         "asset": "submarine.svg",
         "subject": "Submarine",
         "meaning": "SSH tunnels",
         "description": "Reaching a database through an indirect route.",
-        "href": "/config/toml#ssh-tunnel-options"
+        "href": "/docs/config/toml#ssh-tunnel-options"
       },
       {
         "asset": "pearl.svg",
         "subject": "Pearl shell",
         "meaning": "Curated data access",
         "description": "Making selected data available to a team.",
-        "href": "/mcpb"
+        "href": "/docs/mcpb"
       }
     ]
   },
@@ -184,7 +184,7 @@
         "subject": "Clownfish",
         "meaning": "Demo experience",
         "description": "A friendly recurring character for sample data and first-run examples.",
-        "href": "/quickstart"
+        "href": "/docs/quickstart"
       }
     ]
   },
