@@ -277,7 +277,8 @@ function parseJumpHostToken(jumpHostStr: string): { hop: JumpHost; hasExplicitPo
   }
 
   // An SSH URI uses the same user, host and port syntax, with an optional final slash.
-  if (/^ssh:\/\//i.test(remaining)) {
+  const isUri = /^ssh:\/\//i.test(remaining);
+  if (isUri) {
     remaining = remaining.slice('ssh://'.length).replace(/\/$/, '');
     if (/[/?#]/.test(remaining)) {
       throw new Error('Invalid ProxyJump URI: expected ssh://[user@]host[:port]');
@@ -291,7 +292,11 @@ function parseJumpHostToken(jumpHostStr: string): { hop: JumpHost; hasExplicitPo
     const extractedUsername = remaining.substring(0, atIndex).trim();
     // Only set username if non-empty (handles case like "@host" or " @host")
     if (extractedUsername) {
-      username = extractedUsername;
+      try {
+        username = isUri ? decodeURIComponent(extractedUsername) : extractedUsername;
+      } catch {
+        throw new Error('Invalid percent-encoding in ProxyJump URI username');
+      }
     }
     remaining = remaining.substring(atIndex + 1);
   }
