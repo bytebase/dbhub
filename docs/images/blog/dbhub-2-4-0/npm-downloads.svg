@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 486" width="880" height="486" role="img" aria-labelledby="title desc">
+  <title id="title">Trailing 30-day npm downloads, July to December 2026</title>
+  <desc id="desc">DBHub grew from 82,293 downloads in July to 2,260,826 in December, passing MCP Toolbox in November and Supabase MCP in December.</desc>
+  <rect width="880" height="486" rx="14" fill="#FAFAFC"/>
+  <g font-family="Arial, sans-serif" fill="#27272A">
+    <text x="32" y="45" font-size="26" font-weight="bold">Trailing 30-day npm downloads</text>
+    <g font-size="17" fill="#52525B" text-anchor="end">
+      <path stroke="#E0E0E6" d="M85 390H645"/><text x="72" y="396">0</text>
+      <path stroke="#E0E0E6" d="M85 325H645"/><text x="72" y="331">0.5M</text>
+      <path stroke="#E0E0E6" d="M85 260H645"/><text x="72" y="266">1.0M</text>
+      <path stroke="#E0E0E6" d="M85 195H645"/><text x="72" y="201">1.5M</text>
+      <path stroke="#E0E0E6" d="M85 130H645"/><text x="72" y="136">2.0M</text>
+    </g>
+    <g font-size="17" fill="#52525B" text-anchor="middle">
+      <text x="90" y="421">Jul</text>
+      <text x="200" y="421">Aug</text>
+      <text x="310" y="421">Sep</text>
+      <text x="420" y="421">Oct</text>
+      <text x="530" y="421">Nov</text>
+      <text x="640" y="421">Dec</text>
+    </g>
+    <g fill="#52525B">
+      <title>MCP Toolbox, July to December 2026: 57,697, 89,648, 317,753, 356,852, 205,589, 224,782</title>
+      <polyline fill="none" stroke="#52525B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 7" points="90,382.5 200,378.35 310,348.69 420,343.61 530,363.27 640,360.78"/>
+      <circle cx="90" cy="382.5" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="200" cy="378.35" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="310" cy="348.69" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="420" cy="343.61" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="530" cy="363.27" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="640" cy="360.78" r="6" stroke="#FAFAFC" stroke-width="1.5"/>
+      <text x="663" y="358" font-size="23" font-weight="bold">224,782</text>
+      <text x="663" y="380" font-size="18">MCP Toolbox</text>
+    </g>
+    <g fill="#00785E">
+      <title>Supabase MCP, July to December 2026: 395,322, 462,831, 521,468, 496,516, 898,580, 708,923</title>
+      <polyline fill="none" stroke="#00785E" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="12 7" points="90,338.61 200,329.83 310,322.21 420,325.45 530,273.18 640,297.84"/>
+      <circle cx="90" cy="338.61" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="200" cy="329.83" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="310" cy="322.21" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="420" cy="325.45" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="530" cy="273.18" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="640" cy="297.84" r="6" stroke="#FAFAFC" stroke-width="1.5"/>
+      <text x="663" y="295" font-size="23" font-weight="bold">708,923</text>
+      <text x="663" y="317" font-size="18">Supabase MCP</text>
+    </g>
+    <g fill="#7441DA">
+      <title>DBHub, July to December 2026: 82,293, 100,686, 134,158, 195,361, 363,897, 2,260,826</title>
+      <polyline fill="none" stroke="#7441DA" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" points="90,379.3 200,376.91 310,372.56 420,364.6 530,342.69 640,96.09"/>
+      <circle cx="90" cy="379.3" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="200" cy="376.91" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="310" cy="372.56" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="420" cy="364.6" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="530" cy="342.69" r="4.5" stroke="#FAFAFC" stroke-width="1.5"/>
+      <circle cx="640" cy="96.09" r="6" stroke="#FAFAFC" stroke-width="1.5"/>
+      <text x="663" y="93" font-size="23" font-weight="bold">2,260,826</text>
+      <text x="663" y="115" font-size="18">DBHub</text>
+    </g>
+    <text x="32" y="464" font-size="16" fill="#52525B">npm Downloads API  ·  Each period ends on the 20th of the month in 2026.</text>
+  </g>
+</svg>

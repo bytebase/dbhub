@@ -1,0 +1,84 @@
+---
+title: "DBHub 2.4.0 adds DuckDB"
+date: "2026-12-21"
+featured: true
+description: "DBHub 2.4.0 adds DuckDB with 263 tokens of tool definitions. Use it to compare DBHub’s 6.2× jump in npm downloads with MCP Toolbox and Supabase MCP."
+mode: "center"
+hideFooterPagination: true
+contextual:
+  options: []
+---
+
+*December 21, 2026*
+
+On January 6, @guillesd opened [issue #227](https://github.com/bytebase/dbhub/issues/227) asking us to add DuckDB support.
+
+Nearly a year later, **DBHub 2.4.0 adds DuckDB**, our eighth database engine. We put it to work on our own npm numbers. DBHub downloads grew **6.2× in a month**. How did that compare with Google's MCP Toolbox and Supabase MCP?
+
+## Why we changed our minds
+
+When the request came in, we were focused on transactional databases. DuckDB already had dedicated MCP servers, and we figured few people would need both in the same workflow.
+
+We still thought so in October, when @solutionsDigibull submitted a DuckDB connector in [PR #471](https://github.com/bytebase/dbhub/pull/471). We declined the PR but ended [our reply](https://github.com/bytebase/dbhub/pull/471#issuecomment-6117760329) with “never say never.”
+
+In November, [ClickHouse became our first analytical database](/blog/dbhub-2-0-0). It's easy to see the overlap once you start with a question.
+
+> Why does yesterday's revenue report disagree with the orders table?
+
+With [two sources configured](/docs/config/toml), an agent can check the orders in PostgreSQL, query the report's Parquet file with DuckDB, and compare hourly totals to find the first missing batch. One DBHub process handles both queries.
+
+We're seeing DuckDB show up in more places, too. [Hex uses DuckDB](https://learn.hex.tech/docs/explore-data/cells/sql-cells/sql-cells-introduction) to run SQL over CSVs and Pandas dataframes in notebooks. On December 1, [AWS announced a preview of Amazon Athena powered by DuckDB](https://www.aboutamazon.com/news/aws/amazon-athena-duckdb-faster-analytics-queries) for querying data in S3, with plans to bring DuckDB to Amazon EMR and Redshift.
+
+## Eight engines, two tools per source
+
+We're building a **universal database MCP server with minimal context overhead**. Whether you connect PostgreSQL or DuckDB, your agent gets the same two tools by default. It can use [`search_objects`](/docs/tools/search-objects) to find the tables and columns it needs, then [`execute_sql`](/docs/tools/execute-sql) to ask the database for the answer.
+
+For a single in-memory DuckDB source in 2.4.0, the two tool definitions together take **263 tokens**. We used the [same benchmark method](/blog/database-mcp-server-token-benchmark-2026) as in November, counting tool names, descriptions, and input schemas with `cl100k_base`. Query results and conversation history are separate.
+
+DBHub embeds DuckDB, so you can start in memory or open a local `.duckdb` file without running a separate database server. The [new connector](https://github.com/bytebase/dbhub/pull/604) also supports Quack servers, DuckLake catalogs, and read-only access to DuckDB files on S3 or over HTTPS.
+
+## From 364,000 to 2.26 million downloads in a month
+
+In July, DBHub had 82,293 downloads over 30 days. It passed MCP Toolbox in November and Supabase MCP in December. In the 30 days ending December 20, DBHub recorded **2,260,826 npm downloads**, up **521.3%** from the previous 30 days. That's more than twice the downloads of the other two packages combined.
+
+![DBHub's trailing 30-day npm downloads rose from 82,293 in July to 2,260,826 in December, passing MCP Toolbox in November and Supabase MCP in December.](/images/blog/dbhub-2-4-0/npm-downloads.svg)
+
+| MCP server | Oct 22 – Nov 20 | Nov 21 – Dec 20 | Month over month |
+| --- | ---: | ---: | ---: |
+| [DBHub](https://api.npmjs.org/downloads/range/2026-06-21:2026-12-20/@bytebase/dbhub) | 363,897 | **2,260,826** | **+521.3%** |
+| [Supabase MCP](https://api.npmjs.org/downloads/range/2026-06-21:2026-12-20/@supabase/mcp-server-supabase) | 898,580 | 708,923 | −21.1% |
+| [MCP Toolbox](https://api.npmjs.org/downloads/range/2026-06-21:2026-12-20/@toolbox-sdk/server) | 205,589 | 224,782 | +9.3% |
+
+As in our [2.0 post](/blog/dbhub-2-0-0), we compare the 30 days ending on the 20th of each month. The package links above open npm's daily counts.
+
+We expect automation and repeat installs to account for a substantial share of those downloads. We can't infer a user count from npm, but we can see DBHub adoption growing in the tools and guides developers use.
+
+- The [Claude Code docs](https://code.claude.com/docs/en/mcp#example-query-your-postgresql-database) use DBHub to show how to connect Claude to PostgreSQL.
+- The [Claude Agent SDK guide](https://code.claude.com/docs/en/agent-sdk/mcp#query-a-database) uses DBHub to build a read-only agent that discovers the schema and writes SQL.
+- [JetBrains Junie's SQL Engineer extension](https://github.com/JetBrains/junie-extensions/tree/main/extensions/sql-engineer) ships with a DBHub configuration. Its [SQL Patterns skill](https://github.com/JetBrains/junie-extensions/blob/main/extensions/sql-engineer/skills/sql-patterns/SKILL.md#dbhub-mcp) uses DBHub to check table sizes and inspect query plans before recommending indexes.
+
+## Ask Claude Code to reproduce the comparison
+
+In an empty directory, register DBHub with an in-memory DuckDB database and start Claude Code.
+
+```bash
+claude mcp add --transport stdio dbhub -- npx -y @bytebase/dbhub@2.4.0 \
+  --dsn "duckdb:///:memory:"
+claude
+```
+
+Give Claude the question and the data source.
+
+> Which of `@bytebase/dbhub`, `@toolbox-sdk/server`, and `@supabase/mcp-server-supabase` grew fastest on npm? Compare October 22–November 20 with November 21–December 20, 2026.
+>
+> Use curl to save each package’s daily counts from `https://api.npmjs.org/downloads/range/2026-10-22:2026-12-20/{package}` to a separate JSON file in this directory. Use DBHub’s `execute_sql` tool to inspect the file structure and calculate the totals in DuckDB. Show one row per package with both totals and the percentage change.
+
+Claude can use DuckDB’s `DESCRIBE` to inspect the JSON structure, then write a query that aggregates all 180 daily counts into the three rows in the table above. The raw files stay out of the agent’s context window.
+
+The jump in DBHub downloads raised a follow-up question.
+
+> Was that a one-day spike? Use DBHub to count how many days DBHub exceeded 100,000 downloads in each period.
+
+DBHub crossed that threshold on **10 of the 30 days** ending December 20, up from **zero** in the previous period. The agent can answer with a second query against the same files.
+
+Thanks to everyone who [made the case for DuckDB](https://github.com/bytebase/dbhub/issues/227). If there's a database you'd like to see next, [tell us what you'd use it for](https://github.com/bytebase/dbhub/issues/146).
