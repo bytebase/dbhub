@@ -1077,9 +1077,9 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(skipped > 2 ? true : undefined);
     });
 
-    it('should apply maxRows to a LIMIT count that is an expression', async () => {
+    it.each(['-1, 1 + 100', '-(1)', "'10'"])('should apply maxRows to LIMIT %s', async (count) => {
       const result = await sqliteTest.connector.executeSQL(
-        'SELECT name FROM users ORDER BY name LIMIT -1, 1 + 100',
+        `SELECT name FROM users ORDER BY name LIMIT ${count}`,
         { maxRows: 2 }
       );
 
