@@ -490,6 +490,9 @@ const duckdbFromClauseEnd = new Set([
  * operand directly: `SUMMARIZE 'data.csv'`, `DESCRIBE 'data.csv'`,
  * `PIVOT 'data.csv' ON x`. DuckDB replacement-scans a file there too.
  */
+const duckdbSetOperator = new Set(["union", "intersect", "except"]);
+/** Words after which a new query, and so a statement-level PIVOT or UNPIVOT, can start. */
+const duckdbQueryLead = new Set(["explain", "analyze", "summarize", "describe", "desc", ...duckdbSetOperator]);
 const duckdbStatementTableOperand = new Set([
   "summarize", "describe", "desc", "show", "table", "pivot", "unpivot", "pivot_wider", "pivot_longer",
 ]);
@@ -534,6 +537,8 @@ interface DuckdbClauseLevel {
   words: string[];
   /** The last token named a FROM item, so a `:` after it makes it a prefix alias (`a: 'x.csv'`). */
   tableItem: boolean;
+  /** A CTE's body just closed (`WITH a AS (...)`), so the next word starts the main query. */
+  cteEnd: boolean;
 }
 
 /**
@@ -562,6 +567,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     expectTable: false,
     words: [],
     tableItem: false,
+    cteEnd: false,
   });
   const levels: DuckdbClauseLevel[] = [newLevel(true)];
   const callFollows = (from: number): boolean => /^\s*\(/.test(blanked.substring(from));
@@ -601,7 +607,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
       level.expectTable = false;
       levels.push(
         tableGroup
-          ? { query: true, inFrom: true, expectTable: true, words: [], tableItem: false }
+          ? { query: true, inFrom: true, expectTable: true, words: [], tableItem: false, cteEnd: false }
           : newLevel(undefined)
       );
       i++;
@@ -624,6 +630,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
           parent.query = true;
         }
         parent.tableItem = false;
+        parent.cteEnd = parent.words[0] === "as" || parent.words[0] === "materialized";
       }
       i++;
       continue;
@@ -643,6 +650,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     }
     if (ch === ",") {
       level.tableItem = false;
+      level.cteEnd = false;
       level.expectTable = level.inFrom;
       i++;
       continue;
@@ -655,7 +663,15 @@ export function hasDuckdbFileReference(sql: string): boolean {
         return true;
       }
       const wasExpectingTable = level.expectTable;
-      const opening = level.words.length === 0 || /^(?:explain|analyze)$/.test(level.words[0]);
+      // Where a query can start: the level's first word, after EXPLAIN,
+      // SUMMARIZE or DESCRIBE, after a set operator, or after a CTE list.
+      const prev = level.words[0];
+      const opening =
+        level.words.length === 0 ||
+        level.cteEnd ||
+        duckdbQueryLead.has(prev) ||
+        ((prev === "all" || prev === "distinct") && duckdbSetOperator.has(level.words[1] ?? ""));
+      level.cteEnd = false;
       if (level.query === undefined) {
         level.query = duckdbQueryStart.has(lower);
       }
@@ -685,6 +701,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     }
     level.expectTable = false;
     level.tableItem = false;
+    level.cteEnd = false;
     level.query ??= false;
     i++;
   }

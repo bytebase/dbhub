@@ -262,6 +262,19 @@ describe("DuckDB Connector Integration Tests", () => {
       await expect(c.executeSQL("SELECT 1", {})).rejects.toThrow(/Not connected/);
     });
 
+    it("masks the SQL-escaped form of a remote target in errors", async () => {
+      const c = await open("duckdb:///:memory:");
+      (c as any).target = {
+        kind: "remote", target: "postgres:password='sentinel secret'", scheme: "postgres", alias: "remote", readOnlyOnly: true,
+      };
+      const error = await c
+        .executeSQL("SELECT error('ATTACH ''postgres:password=''''sentinel secret'''''' failed')", {})
+        .catch((e: Error) => e);
+      expect(String(error)).toMatch(/failed/);
+      expect(String(error)).not.toMatch(/sentinel/);
+      (c as any).target = { kind: "memory" };
+    });
+
     it("masks credentials in query errors on a remote source, without the original as cause", async () => {
       const c = await open("duckdb:///:memory:");
       // Stand in for an attached remote target whose URL a failing read echoes.

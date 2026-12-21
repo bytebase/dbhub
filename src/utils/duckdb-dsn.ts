@@ -233,7 +233,9 @@ export function duckdbDsnDatabase(dsn: string): string | undefined {
     }
   }
   try {
-    return parseSqliteDsnPath(SQLITE_DSN_PREFIX + body);
+    // A local path can still carry something credential-shaped
+    // (`duckdb:///https://user:secret@host/x`, read as a local path).
+    return redactDuckdbTarget(parseSqliteDsnPath(SQLITE_DSN_PREFIX + body));
   } catch {
     return undefined;
   }
@@ -328,6 +330,16 @@ export function obfuscateDuckdbDsn(dsn: string): string {
     } catch {
       // Undecodable: an encoded credential could hide in it, so show nothing.
       return `${DUCKDB_DSN_PREFIX}${MASK}`;
+    }
+    const redacted = redactDuckdbTarget(decoded);
+    safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;
+  } else if (head.startsWith(DUCKDB_DSN_PREFIX)) {
+    // A local or malformed body can still carry something credential-shaped.
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(body);
+    } catch {
+      decoded = body;
     }
     const redacted = redactDuckdbTarget(decoded);
     safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;

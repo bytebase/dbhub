@@ -98,6 +98,14 @@ export class ConnectorManager {
   }
 
   /**
+   * Wait for a lazy source's first connection if one is under way (its outcome
+   * is ignored), so a caller then sees whether the source connected.
+   */
+  async settleConnection(sourceId: string): Promise<void> {
+    await this.pendingConnections.get(sourceId)?.catch(() => undefined);
+  }
+
+  /**
    * Register a lazy source without establishing connection
    * Connection will be established on first use via ensureConnected()
    */

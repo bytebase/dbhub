@@ -174,11 +174,16 @@ function maskCredentials(message: string, target: DuckDBTarget | null): string {
   let masked = message;
   if (target?.kind === "remote") {
     const redacted = redactDuckdbTarget(target.target);
-    for (const form of new Set([target.target, encodeURI(target.target)])) {
+    // The target as written, URI-encoded, and as quoted into SQL ('' for ').
+    const sqlEscaped = (text: string): string => text.replace(/'/g, "''");
+    const forms = [target.target, encodeURI(target.target), sqlEscaped(target.target)];
+    for (const form of new Set(forms)) {
       masked = masked.split(form).join(redacted);
     }
     if (target.token) {
-      masked = masked.split(target.token).join("********");
+      for (const form of new Set([target.token, sqlEscaped(target.token)])) {
+        masked = masked.split(form).join("********");
+      }
     }
   }
   return redactDuckdbTarget(masked);

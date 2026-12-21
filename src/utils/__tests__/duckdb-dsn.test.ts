@@ -124,6 +124,11 @@ describe("DuckDB DSN credentials and escaping", () => {
     );
   });
 
+  it("masks credentials in a body read as a local path", () => {
+    expect(obfuscateDSNPassword("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
+    expect(duckdbDsnDatabase("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
+  });
+
   it("masks a userinfo that has no password", () => {
     expect(redactDuckdbTarget("https://TOKEN@host/db.duckdb")).toBe("https://********@host/db.duckdb");
   });
@@ -176,6 +181,8 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM (UNPIVOT t ON a, b INTO NAME k VALUE v)",
     "SELECT x::INT, '1'::INT FROM t",
     "SELECT * FROM t1 AS a JOIN t2 AS b ON a.id = b.id",
+    "WITH c AS (SELECT 1 AS x, 2 AS y) PIVOT c ON x USING sum(y)",
+    "SELECT * FROM t PIVOT (sum(y) FOR x IN ('a', 'b'))",
   ])("allows %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
   });
@@ -225,6 +232,13 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM t, f: '/etc/hosts'",
     "WITH a AS ((SELECT 1) UNION ALL SELECT * FROM 'data.csv') SELECT * FROM a",
     "SELECT * FROM ((SELECT 1) UNION ALL (FROM 'data.csv'))",
+    "WITH c AS (SELECT 1) PIVOT 'data.csv' ON x USING sum(y)",
+    "WITH c AS MATERIALIZED (SELECT 1), d AS (SELECT 2) UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
+    "SELECT 1 UNION ALL PIVOT 'data.csv' ON x USING sum(y)",
+    "SELECT 1 UNION PIVOT 'data.csv' ON x USING sum(y)",
+    "SELECT 1 EXCEPT DISTINCT UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
+    "SUMMARIZE PIVOT 'data.csv' ON x USING sum(y)",
+    "SELECT * FROM -- note\rread_text('/etc/hosts')",
   ])("refuses %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(false);
   });

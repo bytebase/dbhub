@@ -99,6 +99,23 @@ describe("applySourceDiff", () => {
     expect(rolledBack.size).toBe(0);
   });
 
+  it("waits for a lazy source's first connection before deciding it has no data", async () => {
+    const mem = { id: "m", type: "duckdb" as const, dsn: "duckdb:///:memory:" };
+    const marked = { ...mem, tools_read_only: true };
+    let pending = true;
+    const manager = createMockManager({
+      isLazyPending: vi.fn(() => pending),
+      settleConnection: vi.fn(async () => {
+        pending = false;
+      }),
+    });
+
+    const { sources: applied } = await applySourceDiff(manager, [mem], [marked]);
+
+    expect(manager.removeSource).not.toHaveBeenCalled();
+    expect(applied).toEqual([mem]);
+  });
+
   it("reconnects only a source whose config changed", async () => {
     const manager = createMockManager();
     const changedB = { ...dbB, query_timeout: 10 };

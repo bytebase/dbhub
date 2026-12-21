@@ -125,13 +125,15 @@ export async function applySourceDiff(
     if (!newSource) {
       console.error(`Config reload: removing source '${oldSource.id}'`);
       await connectorManager.removeSource(oldSource.id);
-    } else if (
-      sourceConfigEquals(oldSource, newSource, !connectorManager.isLazyPending?.(oldSource.id))
-    ) {
-      applied.set(oldSource.id, oldSource);
+    } else {
+      // A first connection under way may already hold data: let it finish
+      // before deciding whether the source has data to keep.
+      await connectorManager.settleConnection?.(oldSource.id);
+      if (sourceConfigEquals(oldSource, newSource, !connectorManager.isLazyPending?.(oldSource.id))) {
+        applied.set(oldSource.id, oldSource);
+      }
     }
   }
-
   for (const newSource of newSources) {
     if (applied.has(newSource.id)) {
       continue;
