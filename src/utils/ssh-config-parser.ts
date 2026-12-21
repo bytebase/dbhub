@@ -248,7 +248,7 @@ function validatePort(port: number, jumpHostStr: string): void {
 }
 
 /**
- * Parse a jump host string in the format [user@]host[:port]
+ * Parse a ProxyJump hop as [user@]host[:port] or ssh://[user@]host[:port].
  * Examples:
  *   - "bastion.example.com" -> { host: "bastion.example.com", port: 22 }
  *   - "admin@bastion.example.com" -> { host: "bastion.example.com", port: 22, username: "admin" }
@@ -260,15 +260,29 @@ function validatePort(port: number, jumpHostStr: string): void {
  * @throws Error if the input is empty or results in an empty/invalid host
  */
 export function parseJumpHost(jumpHostStr: string): JumpHost {
+  return parseJumpHostToken(jumpHostStr).hop;
+}
+
+// Alias resolution must distinguish an omitted port from an explicit :22.
+function parseJumpHostToken(jumpHostStr: string): { hop: JumpHost; hasExplicitPort: boolean } {
   let username: string | undefined;
   let host: string;
-  let port = 22;
+  let port: number | undefined;
 
   let remaining = jumpHostStr.trim();
 
   // Validate input is not empty
   if (!remaining) {
     throw new Error('Jump host string cannot be empty');
+  }
+
+  // An SSH URI uses the same user, host and port syntax, with an optional final slash.
+  const isUri = /^ssh:\/\//i.test(remaining);
+  if (isUri) {
+    remaining = remaining.slice('ssh://'.length).replace(/\/$/, '');
+    if (/[/?#]/.test(remaining)) {
+      throw new Error('Invalid ProxyJump URI: expected ssh://[user@]host[:port]');
+    }
   }
 
   // Extract username if present (user@...). Like OpenSSH, split at the last
@@ -278,7 +292,11 @@ export function parseJumpHost(jumpHostStr: string): JumpHost {
     const extractedUsername = remaining.substring(0, atIndex).trim();
     // Only set username if non-empty (handles case like "@host" or " @host")
     if (extractedUsername) {
-      username = extractedUsername;
+      try {
+        username = isUri ? decodeURIComponent(extractedUsername) : extractedUsername;
+      } catch {
+        throw new Error('Invalid percent-encoding in ProxyJump URI username');
+      }
     }
     remaining = remaining.substring(atIndex + 1);
   }
@@ -324,7 +342,7 @@ export function parseJumpHost(jumpHostStr: string): JumpHost {
     throw new Error(`Invalid jump host format: "${jumpHostStr}" - host cannot be empty`);
   }
 
-  return { host, port, username };
+  return { hop: { host, port: port ?? 22, username }, hasExplicitPort: port !== undefined };
 }
 
 /**
@@ -349,8 +367,8 @@ export function parseJumpHosts(proxyJump: string): JumpHost[] {
 /**
  * Resolve a ProxyJump string into a fully-resolved jump-host chain.
  *
- * Unlike {@link parseJumpHosts} (which treats every token as a literal
- * `[user@]host[:port]`), this resolves any hop that is a `~/.ssh/config` Host
+ * Unlike {@link parseJumpHosts} (which treats every hop literally),
+ * this resolves any hop that is a `~/.ssh/config` Host
  * alias through {@link parseSSHConfig}, so each hop carries its own real
  * HostName/User/Port/IdentityFile — matching how OpenSSH connects. Aliases whose
  * own stanza has a `ProxyJump` are expanded recursively and prepended, so a
@@ -375,11 +393,8 @@ export function resolveJumpHosts(
 
   const resolved: JumpHost[] = [];
 
-  // Iterate the raw tokens (not parseJumpHosts output) so we can tell an explicit
-  // `:port` from the normalized default of 22 — needed to let a token port override
-  // a config alias's Port.
   for (const token of proxyJump.split(',').map((s) => s.trim()).filter((s) => s.length > 0)) {
-    const hop = parseJumpHost(token);
+    const { hop, hasExplicitPort } = parseJumpHostToken(token);
 
     if (!looksLikeSSHAlias(hop.host)) {
       resolved.push(hop); // literal host — nothing to resolve
@@ -405,7 +420,7 @@ export function resolveJumpHosts(
     resolved.push({
       host: aliasConfig.host,
       // An explicit `:port` on the token wins; otherwise use the alias's Port (default 22).
-      port: tokenHasExplicitPort(token) ? hop.port : aliasConfig.port ?? 22,
+      port: hasExplicitPort ? hop.port : aliasConfig.port ?? 22,
       // An explicit `user@` on the token wins; otherwise the alias's User.
       username: hop.username ?? aliasConfig.username,
       privateKey: aliasConfig.privateKey,
@@ -414,14 +429,4 @@ export function resolveJumpHosts(
   }
 
   return resolved;
-}
-
-/**
- * Whether a ProxyJump token carries an explicit `:port` (vs. relying on the
- * default). Handles an optional `user@` prefix and bracketed IPv6 (`[host]:port`).
- */
-function tokenHasExplicitPort(token: string): boolean {
-  const atIndex = token.indexOf('@');
-  const hostPart = atIndex !== -1 ? token.slice(atIndex + 1) : token;
-  return hostPart.startsWith('[') ? /\]:\d+$/.test(hostPart) : /:\d+$/.test(hostPart);
 }

@@ -460,7 +460,7 @@ SSH tunnel configuration for connecting to databases through bastion/jump hosts.
 | `--ssh-key` | `SSH_KEY` | string | Path to SSH private key file, or a base64-encoded private key. Auto-detects `~/.ssh/id_rsa`, `~/.ssh/id_ed25519`, etc. if not specified |
 | `--ssh-passphrase` | `SSH_PASSPHRASE` | string | Passphrase for encrypted SSH key |
 | `--ssh-agent` | `SSH_AUTH_SOCK` | string | Path to an SSH agent socket (ssh-agent, 1Password, etc.). Makes `--ssh-password` / `--ssh-key` optional |
-| `--ssh-proxy-jump` | `SSH_PROXY_JUMP` | string | ProxyJump hosts for multi-hop SSH. Format: `[user@]host[:port]` (comma-separated for chains) |
+| `--ssh-proxy-jump` | `SSH_PROXY_JUMP` | string | Comma-separated ProxyJump hosts. Each hop accepts `[user@]host[:port]` or `ssh://[user@]host[:port]`. |
 | `--ssh-keepalive-interval` | `SSH_KEEPALIVE_INTERVAL` | number | Seconds between SSH keepalive packets (default: `0`, disabled). Set it when an idle tunnel is dropped by a firewall or NAT |
 | `--ssh-keepalive-count-max` | `SSH_KEEPALIVE_COUNT_MAX` | number | Missed keepalive responses tolerated before the tunnel is considered dead (default: `3`) |
 | `--ssh-host-key-fingerprint` | `SSH_HOST_KEY_FINGERPRINT` | string | Expected SHA256 fingerprint of the SSH server's host key, as printed by `ssh-keygen -lf` (comma-separated to allow several). The connection is refused unless the server presents a matching key. Default: not verified |

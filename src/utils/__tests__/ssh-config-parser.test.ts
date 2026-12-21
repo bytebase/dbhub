@@ -284,6 +284,13 @@ describe('parseJumpHost', () => {
     ['admin@bastion.example.com', 'bastion.example.com', 22, 'admin'],
     ['admin@bastion.example.com:2222', 'bastion.example.com', 2222, 'admin'],
     ['admin@[2001:db8::1]:2222', '2001:db8::1', 2222, 'admin'],
+    ['ssh://bastion.example.com', 'bastion.example.com', 22, undefined],
+    ['ssh://admin@bastion.example.com:2222', 'bastion.example.com', 2222, 'admin'],
+    ['SSH://admin@[2001:db8::1]:2222/', '2001:db8::1', 2222, 'admin'],
+    // Decode URI usernames exactly once and leave plain usernames literal.
+    ['ssh://alice%40corp.example@bastion:2222', 'bastion', 2222, 'alice@corp.example'],
+    ['ssh://alice%2540corp.example@bastion', 'bastion', 22, 'alice%40corp.example'],
+    ['alice%40corp.example@bastion', 'bastion', 22, 'alice%40corp.example'],
     // Surrounding whitespace is trimmed
     ['  admin@bastion.example.com:2222  ', 'bastion.example.com', 2222, 'admin'],
     // A leading @ without a username is treated as part of the host form, not a user
@@ -310,6 +317,10 @@ describe('parseJumpHost', () => {
     ['[2001:db8::1]:99999', /Invalid port number.*port must be between 1 and 65535/],
     ['[::1', /missing closing bracket/],
     ['user@[2001:db8::1', /missing closing bracket/],
+    ['ssh://', /host cannot be empty/],
+    ['ssh://bastion:65536/', /Invalid port number/],
+    ['ssh://bastion/path', /Invalid ProxyJump URI/],
+    ['ssh://alice%ZZ@bastion', /Invalid percent-encoding in ProxyJump URI username/],
   ])('should throw for %j', (input, message) => {
     expect(() => parseJumpHost(input)).toThrow(message);
   });
@@ -445,5 +456,25 @@ User ubuntu
     const hops = resolveJumpHosts('admin@mybastion', configPath);
     expect(hops[0].host).toBe('bastion.example.com');
     expect(hops[0].username).toBe('admin');
+  });
+
+  it('resolves URI aliases in a mixed chain and respects an explicit :22/', () => {
+    writeFileSync(configPath, `
+Host bastion
+  HostName jump.example.com
+  User ubuntu
+  Port 2200
+Host target
+  User db
+  ProxyJump gateway.example.com,ssh://admin@bastion:22/
+`);
+    expect(resolveJumpHosts('target', configPath)).toEqual([
+      { host: 'gateway.example.com', port: 22 },
+      { host: 'jump.example.com', username: 'admin', port: 22 },
+      { host: 'target', username: 'db', port: 22 },
+    ]);
+    expect(resolveJumpHosts('ssh://bastion', configPath)).toEqual([
+      { host: 'jump.example.com', username: 'ubuntu', port: 2200 },
+    ]);
   });
 });
