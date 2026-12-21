@@ -1,7 +1,8 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { pathToFileURL } from "url";
 import { DuckDBConnector, parseIndexExpressions } from "../duckdb/index.js";
 import {
   IntegrationTestBase,
@@ -274,6 +275,34 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it.each([true, false])("masks a malformed remote URL in local path errors (readonly=%s)", async (readonly) => {
+      const error = await open("duckdb:///https://user:s3cret@host/db.duckdb", undefined, readonly)
+        .catch((e: Error) => e);
+      expect(String(error)).toMatch(/does not exist/);
+      expect(String(error)).not.toContain("s3cret");
+      expect((error as Error).cause).toBeUndefined();
+    });
+
+    it("masks local paths in creation warnings and native open errors, without a raw cause", async () => {
+      const file = tempDbPath() + ";password=s3cret";
+      files.push(file);
+      const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const c = await open(`duckdb://${file}`);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("created a new"));
+        expect(warn.mock.calls.flat().join(" ")).not.toContain("s3cret");
+        await c.disconnect();
+        opened.pop();
+      } finally {
+        warn.mockRestore();
+      }
+      fs.writeFileSync(file, "invalid database");
+      const error = await open(`duckdb://${file}`).catch((e: Error) => e);
+      expect(String(error)).toMatch(/Unable to open DuckDB database file/);
+      expect(String(error)).not.toContain("s3cret");
+      expect((error as Error).cause).toBeUndefined();
+    });
+
     it("masks credentials in errors on a local source too", async () => {
       const c = await open("duckdb:///:memory:");
       const error = await c
@@ -353,6 +382,41 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(message).toMatch(/sig=\*{8}/);
     });
 
+    it("checks for views and macros before binding read-only queries on a mixed source", async () => {
+      const file = tempDbPath();
+      files.push(file);
+      fs.writeFileSync(file, "fixture");
+      const c = await open("duckdb:///:memory:", "ATTACH ':memory:' AS other");
+      const readonly = { readonly: true };
+      await c.executeSQL("SELECT 1", readonly);
+      await c.executeSQL(`
+        CREATE MACRO peek() AS TABLE SELECT * FROM read_text('${file}');
+        CREATE TEMP MACRO get_content() AS (SELECT content FROM peek());
+        CREATE VIEW other.main."File""View" AS SELECT * FROM read_text('${file}');
+        CREATE TEMP VIEW wrapped AS SELECT * FROM peek()
+      `, {});
+      for (const sql of [
+        "FROM peek()",
+        'EXPLAIN SELECT * FROM main."Peek"()',
+        "SELECT get_content()",
+        'TABLE other.main."file""view"',
+        "SELECT * FROM (FROM wrapped)",
+      ]) {
+        await expect(c.executeSQL(sql, readonly)).rejects.toThrow(/not allowed in read-only mode/);
+      }
+      const allowed = await c.executeSQL("SELECT 'peek' AS label FROM range(1) -- wrapped", readonly);
+      expect(allowed.resultSets[0].rows).toEqual([{ label: "peek" }]);
+      const writable = await c.executeSQL("SELECT content FROM peek()", {});
+      expect(writable.resultSets[0].rows).toEqual([{ content: "fixture" }]);
+      await c.executeSQL("DROP VIEW wrapped; CREATE TEMP TABLE wrapped AS SELECT 1 AS x", {});
+      expect((await c.executeSQL("FROM wrapped", readonly)).resultSets[0].rows).toEqual([{ x: 1 }]);
+    });
+
+    it("allows local views and macros when the engine disables external access", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE MACRO f() AS 42; CREATE VIEW v AS SELECT f() AS x", true);
+      expect((await c.executeSQL("FROM v", { readonly: true })).resultSets[0].rows).toEqual([{ x: 42 }]);
+    });
+
     it("locks down an in-memory source whose tools are all read-only", async () => {
       const c = await open(
         "duckdb:///:memory:",
@@ -393,22 +457,23 @@ describe("DuckDB Connector Integration Tests", () => {
       // same code that serves quack:, s3:// and ducklake: targets.
       const file = tempDbPath();
       files.push(file);
-      const writer = await open(`duckdb://${file}`, "CREATE TABLE remote_t AS SELECT 42 AS answer");
+      const writer = await open(
+        `duckdb://${file}`,
+        "CREATE TABLE remote_t AS SELECT 42 AS answer; CREATE VIEW remote_v AS SELECT * FROM remote_t"
+      );
       await writer.disconnect();
       opened.pop();
 
-      const c = new DuckDBConnector();
-      // Reach the private attach step directly with a target whose scheme is
-      // DuckDB's own file attach syntax.
-      await c.connect("duckdb:///:memory:");
-      opened.push(c);
-      await (c as any).attachRemote(
-        { kind: "remote", target: file, scheme: "file", alias: "remote", readOnlyOnly: true },
-        false
+      const c = await open(
+        `duckdb://${pathToFileURL(file)}`,
+        "CREATE TEMP MACRO peek() AS TABLE SELECT * FROM read_text('unavailable.txt')",
+        true
       );
       expect(await c.getTables()).toEqual(["remote_t"]);
-      const rows = await c.executeSQL("SELECT answer FROM remote_t", {});
+      const rows = await c.executeSQL("SELECT answer FROM remote_t", { readonly: true });
       expect(rows.resultSets[0].rows).toEqual([{ answer: 42 }]);
+      await expect(c.executeSQL("FROM remote_v", { readonly: true })).rejects.toThrow(/not allowed in read-only mode/);
+      await expect(c.executeSQL("FROM peek()", { readonly: true })).rejects.toThrow(/not allowed in read-only mode/);
       await expect(c.executeSQL("INSERT INTO remote_t VALUES (1)", {})).rejects.toThrow(/read-only/);
     });
   });

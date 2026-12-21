@@ -25,17 +25,8 @@ export function sourceConfigEquals(
   b: SourceConfig,
   keepsData = true
 ): boolean {
-  if (keepsData && isDuckdbMemorySource(a) && isDuckdbMemorySource(b)) {
-    if (a.tools_read_only !== b.tools_read_only) {
-      console.error(
-        `Config reload: source '${b.id}' is an in-memory DuckDB database; its read-only lockdown ` +
-          `stays ${a.tools_read_only ? "on" : "off"} until restart, so its data is kept.`
-      );
-    }
-    return (
-      stableStringify({ ...a, tools_read_only: undefined }) ===
-      stableStringify({ ...b, tools_read_only: undefined })
-    );
+  if (keepsData && a.tools_read_only !== b.tools_read_only && isDuckdbMemorySource(a)) {
+    return stableStringify({ ...a, tools_read_only: b.tools_read_only }) === stableStringify(b);
   }
   return stableStringify(a) === stableStringify(b);
 }
@@ -125,20 +116,28 @@ export async function applySourceDiff(
     if (!newSource) {
       console.error(`Config reload: removing source '${oldSource.id}'`);
       await connectorManager.removeSource(oldSource.id);
-    } else {
-      // A first connection under way may already hold data: let it finish
-      // before deciding whether the source has data to keep.
-      await connectorManager.settleConnection?.(oldSource.id);
-      if (sourceConfigEquals(oldSource, newSource, !connectorManager.isLazyPending?.(oldSource.id))) {
-        applied.set(oldSource.id, oldSource);
-      }
     }
   }
   for (const newSource of newSources) {
-    if (applied.has(newSource.id)) {
-      continue;
-    }
     const oldSource = oldById.get(newSource.id);
+    if (oldSource && sourceConfigEquals(oldSource, newSource)) {
+      if (oldSource.tools_read_only === newSource.tools_read_only) {
+        applied.set(newSource.id, oldSource);
+        continue;
+      }
+      // Only an in-memory DuckDB marker change compares equal above. Check
+      // immediately before removal: a lazy database may have acquired data
+      // while another source was being processed.
+      await connectorManager.settleConnection(newSource.id);
+      if (!connectorManager.isLazyPending(newSource.id)) {
+        console.error(
+          `Config reload: source '${newSource.id}' is an in-memory DuckDB database; its read-only lockdown ` +
+            `stays ${oldSource.tools_read_only ? "on" : "off"} until restart, so its data is kept.`
+        );
+        applied.set(newSource.id, oldSource);
+        continue;
+      }
+    }
     if (oldSource) {
       console.error(`Config reload: reconnecting changed source '${newSource.id}'`);
       await connectorManager.removeSource(newSource.id);

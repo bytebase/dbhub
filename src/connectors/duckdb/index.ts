@@ -53,7 +53,7 @@ import {
   parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../../utils/duckdb-dsn.js";
-import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
+import { isReadOnlyDuckdbSQL } from "../../utils/allowed-keywords.js";
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
@@ -172,6 +172,16 @@ export function sanitizeRemoteError(error: unknown, target: Extract<DuckDBTarget
  */
 function maskCredentials(message: string, target: DuckDBTarget | null): string {
   let masked = message;
+  if (target?.kind === "file") {
+    // The driver can normalize repeated slashes in a mistyped URL, losing
+    // the // that identifies userinfo to the redactor.
+    const safePath = redactDuckdbTarget(target.path);
+    if (safePath !== target.path) {
+      for (const form of new Set([target.path, path.normalize(target.path)])) {
+        masked = masked.split(form).join(safePath);
+      }
+    }
+  }
   if (target?.kind === "remote") {
     const redacted = redactDuckdbTarget(target.target);
     // The target as written, URI-encoded, and as quoted into SQL ('' for ').
@@ -218,6 +228,7 @@ export class DuckDBConnector implements Connector {
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private target: DuckDBTarget | null = null;
+  private externalAccessDisabled = false;
   private queryTimeoutMs: number | undefined;
   private duckdb: DuckDBModule | null = null;
 
@@ -281,18 +292,19 @@ export class DuckDBConnector implements Connector {
     this.queryTimeoutMs =
       config?.queryTimeoutSeconds !== undefined ? config.queryTimeoutSeconds * 1000 : undefined;
 
+    const displayPath = target.kind === "file" ? redactDuckdbTarget(target.path) : undefined;
     const existed = target.kind !== "file" || fs.existsSync(target.path);
     if (target.kind === "file") {
-      const exists = existed;
-      if (!exists && (readonly || config?.requireExistingFile)) {
+      if (!existed && (readonly || config?.requireExistingFile)) {
         throw new Error(
-          `Unable to open DuckDB database file '${target.path}': the file does not exist. ` +
+          `Unable to open DuckDB database file '${displayPath}': the file does not exist. ` +
             "It was not created because no tool on this source can write to it."
         );
       }
-      if (!exists && !fs.existsSync(path.dirname(target.path))) {
+      const directory = path.dirname(target.path);
+      if (!existed && !fs.existsSync(directory)) {
         throw new Error(
-          `Unable to open DuckDB database file '${target.path}': directory '${path.dirname(target.path)}' does not exist. ` +
+          `Unable to open DuckDB database file '${displayPath}': directory '${redactDuckdbTarget(directory)}' does not exist. ` +
             "A DuckDB DSN path is absolute after three slashes (duckdb:///path/to/db.duckdb); " +
             "write duckdb:///./db.duckdb for a relative path."
         );
@@ -352,6 +364,7 @@ export class DuckDBConnector implements Connector {
           // This also stops a macro from the init script reading files on a
           // read-only tool's behalf.
           await this.connection.run("SET enable_external_access = false");
+          this.externalAccessDisabled = true;
         }
         await this.connection.run("SET lock_configuration = true");
       }
@@ -366,18 +379,17 @@ export class DuckDBConnector implements Connector {
         // and without the original as its cause.
         throw new Error(sanitizeRemoteError(error, target));
       }
-      if (target.kind === "file" && !opened) {
-        throw new Error(
-          `Unable to open DuckDB database file '${target.path}': ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
-        );
-      }
-      throw error;
+      const message = maskCredentials(error instanceof Error ? error.message : String(error), target);
+      throw new SanitizedError(
+        target.kind === "file" && !opened
+          ? `Unable to open DuckDB database file '${displayPath}': ${message}`
+          : message
+      );
     }
 
     if (target.kind === "file" && !existed) {
       console.error(
-        `Warning: DuckDB database file '${target.path}' did not exist; created a new, empty database.`
+        `Warning: DuckDB database file '${displayPath}' did not exist; created a new, empty database.`
       );
     }
   }
@@ -481,6 +493,7 @@ export class DuckDBConnector implements Connector {
     }
     this.connection = null;
     this.instance = null;
+    this.externalAccessDisabled = false;
   }
 
   /** The schema an unqualified name resolves to (DuckDB's current schema, normally `main`). */
@@ -702,6 +715,23 @@ export class DuckDBConnector implements Connector {
     return this.serialize(() => this.executeSerialized(sql, options, parameters));
   }
 
+  /**
+   * A view or macro can expand to a file read during binding. When the engine
+   * cannot prevent that, disallow their names before prepare. Check every
+   * catalog (including temp) in the same transaction as the user's SQL.
+   * A writable call can change definitions between requests, so never cache
+   * these names across transactions.
+   */
+  private async readOnlyBlockedNames(): Promise<Set<string>> {
+    const rows = await this.query(
+      `SELECT view_name AS name FROM system.main.duckdb_views() WHERE NOT internal
+       UNION ALL
+       SELECT function_name FROM system.main.duckdb_functions()
+       WHERE NOT internal AND function_type IN ('macro', 'table_macro')`
+    );
+    return new Set(rows.map((row) => String(row.name).toLowerCase()));
+  }
+
   private async executeSerialized(
     sql: string,
     options: ExecuteOptions,
@@ -728,15 +758,18 @@ export class DuckDBConnector implements Connector {
     }
     let controlsTransaction = false;
     try {
+      const blockedNames = options.readonly && !this.externalAccessDisabled
+        ? await this.readOnlyBlockedNames()
+        : undefined;
       const resultSets: SQLResultSet[] = [];
       for (const statement of statements) {
         // Classified before prepare: binding alone can open the files or
         // URLs a statement names, and the type DuckDB reports for an EXPLAIN
         // says nothing about the statement it wraps.
-        if (options.readonly && !isReadOnlySQL(statement, "duckdb")) {
+        if (options.readonly && !isReadOnlyDuckdbSQL(statement, blockedNames)) {
           throw new Error(
-            "Statement is not allowed in read-only mode: it writes, or reads files or other systems " +
-              "outside the database. Only SELECT and EXPLAIN statements on database tables are allowed."
+            "Statement is not allowed in read-only mode. Only SELECT and EXPLAIN on database tables " +
+              "are allowed. When external access is enabled, user-defined view and macro names are blocked."
           );
         }
         // Binding and planning happen here, remote metadata access included,

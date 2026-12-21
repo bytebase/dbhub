@@ -242,7 +242,7 @@ const postgresIdentifierRegex = /[A-Za-z_\u0080-￿][\w$\u0080-￿]*/y;
  * dollar quote. Reading it as one would hide the SQL up to the next `$$` from
  * the statement splitter, while the server still runs it.
  */
-function scanPostgresIdentifier(sql: string, i: number): SQLToken | null {
+export function scanPostgresIdentifier(sql: string, i: number): SQLToken | null {
   postgresIdentifierRegex.lastIndex = i;
   return postgresIdentifierRegex.test(sql)
     ? { type: TokenType.Plain, end: postgresIdentifierRegex.lastIndex }

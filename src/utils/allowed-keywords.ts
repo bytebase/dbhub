@@ -1,6 +1,11 @@
 import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
 import { ConnectorType } from "../connectors/interface.js";
-import { blankCommentsAndStrings, quotedRanges, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import {
+  blankCommentsAndStrings,
+  quotedRanges,
+  scanPostgresIdentifier,
+  stripCommentsAndStringsVariants,
+} from "./sql-parser.js";
 
 /**
  * List of allowed keywords for SQL queries
@@ -469,7 +474,15 @@ function statementExecutedByExplain(afterExplain: string): string | null {
  */
 export function isReadOnlySQL(sql: string, connectorType: ConnectorType | string): boolean {
   if (connectorType === "postgres") return classifyPostgresSQL(sql) === "read";
-  if (connectorType === "duckdb" && hasDuckdbFileReference(sql)) return false;
+  if (connectorType === "duckdb") return isReadOnlyDuckdbSQL(sql);
+  return checkReadOnlyKeywords(sql, connectorType);
+}
+
+export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: ReadonlySet<string>): boolean {
+  return !hasDuckdbFileReference(sql, blockedNames) && checkReadOnlyKeywords(sql, "duckdb");
+}
+
+function checkReadOnlyKeywords(sql: string, connectorType: ConnectorType | string): boolean {
   return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every((cleaned) =>
     checkReadOnly(cleaned.trim().toLowerCase(), connectorType)
   );
@@ -533,7 +546,7 @@ interface DuckdbClauseLevel {
   query: boolean | undefined;
   inFrom: boolean;
   expectTable: boolean;
-  /** The last two words seen at this level, most recent first. */
+  /** Up to four words, most recent first, for UNION [ALL | DISTINCT] BY NAME. */
   words: string[];
   /** The last token named a FROM item, so a `:` after it makes it a prefix alias (`a: 'x.csv'`). */
   tableItem: boolean;
@@ -550,7 +563,10 @@ interface DuckdbClauseLevel {
  *   only when it looks like one, since `"my table"` is an ordinary identifier;
  * - a call to a file- or network-reading function, under its own name or a
  *   quoted one (`"read_text"('/etc/hosts')`), which the keyword check loses
- *   once quoted names are stripped.
+ *   once quoted names are stripped;
+ * - a name the connector has identified as a user-defined view or macro.
+ *   Reject matching identifiers regardless of qualification or position:
+ *   resolving the name through DuckDB could itself trigger the file access.
  *
  * Walks the comment/string-blanked text, tracking per parenthesis level
  * whether it holds a query and whether the next item of a FROM clause is
@@ -558,8 +574,12 @@ interface DuckdbClauseLevel {
  * `EXTRACT(YEAR FROM '2024-01-01'::DATE)`) or follows `IS DISTINCT FROM` does
  * not count.
  */
-export function hasDuckdbFileReference(sql: string): boolean {
-  const blanked = blankCommentsAndStrings(sql, "duckdb");
+export function hasDuckdbFileReference(sql: string, blockedNames?: ReadonlySet<string>): boolean {
+  // DuckDB treats these Unicode spaces as separators even within what
+  // PostgreSQL's scanner would otherwise consume as one identifier.
+  const blanked = blankCommentsAndStrings(sql, "duckdb").replace(
+    /[\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/g, " "
+  );
   const quoted = new Map(quotedRanges(sql, "duckdb").map((r) => [r.start, r]));
   const newLevel = (query: boolean | undefined): DuckdbClauseLevel => ({
     query,
@@ -578,14 +598,14 @@ export function hasDuckdbFileReference(sql: string): boolean {
     const range = quoted.get(i);
     if (range) {
       const body = sql.substring(range.start + 1, range.end - 1);
-      if (range.quote === '"' && callFollows(range.end)) {
-        if (isDuckdbExternalFunction(body.replace(/""/g, '"').toLowerCase())) {
-          return true;
-        }
+      if (range.quote === '"') {
+        const name = body.replace(/""/g, '"').toLowerCase();
+        if (blockedNames?.has(name)) return true;
+        if (callFollows(range.end)) {
+          if (isDuckdbExternalFunction(name)) return true;
+        } else if (level.expectTable && duckdbFileLikeIdentifier.test(body)) return true;
       } else if (level.expectTable) {
-        if (range.quote === "'" || range.quote === "$" || duckdbFileLikeIdentifier.test(body)) {
-          return true;
-        }
+        return true;
       }
       level.tableItem = level.expectTable && range.quote === '"';
       level.expectTable = false;
@@ -655,22 +675,25 @@ export function hasDuckdbFileReference(sql: string): boolean {
       i++;
       continue;
     }
-    const word = /^[a-z_][a-z0-9_$]*/i.exec(blanked.substring(i))?.[0];
+    const word = scanPostgresIdentifier(blanked, i);
     if (word) {
-      const lower = word.toLowerCase();
-      i += word.length;
-      if (callFollows(i) && isDuckdbExternalFunction(lower)) {
+      const lower = blanked.substring(i, word.end).toLowerCase();
+      i = word.end;
+      if (blockedNames?.has(lower) || (callFollows(i) && isDuckdbExternalFunction(lower))) {
         return true;
       }
       const wasExpectingTable = level.expectTable;
       // Where a query can start: the level's first word, after EXPLAIN,
       // SUMMARIZE or DESCRIBE, after a set operator, or after a CTE list.
-      const prev = level.words[0];
+      const [prev, before, modifier, operator] = level.words;
+      const byName = prev === "name" && before === "by" &&
+        (modifier === "union" || ((modifier === "all" || modifier === "distinct") && operator === "union"));
       const opening =
         level.words.length === 0 ||
         level.cteEnd ||
+        byName ||
         duckdbQueryLead.has(prev) ||
-        ((prev === "all" || prev === "distinct") && duckdbSetOperator.has(level.words[1] ?? ""));
+        ((prev === "all" || prev === "distinct") && duckdbSetOperator.has(before));
       level.cteEnd = false;
       if (level.query === undefined) {
         level.query = duckdbQueryStart.has(lower);
@@ -696,7 +719,8 @@ export function hasDuckdbFileReference(sql: string): boolean {
         level.expectTable = false;
       }
       level.tableItem = wasExpectingTable && !level.expectTable;
-      level.words = [lower, level.words[0]].filter((w): w is string => w !== undefined);
+      level.words.unshift(lower);
+      if (level.words.length > 4) level.words.pop();
       continue;
     }
     level.expectTable = false;

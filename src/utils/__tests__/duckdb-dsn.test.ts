@@ -188,6 +188,8 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM t1 AS a JOIN t2 AS b ON a.id = b.id",
     "WITH c AS (SELECT 1 AS x, 2 AS y) PIVOT c ON x USING sum(y)",
     "SELECT * FROM t PIVOT (sum(y) FOR x IN ('a', 'b'))",
+    "SELECT * FROM café: t",
+    "SELECT 1 UNION ALL BY NAME PIVOT t ON x USING sum(y)",
   ])("allows %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
   });
@@ -233,6 +235,9 @@ describe("DuckDB read-only classification", () => {
     "SELECT 1 UNION ALL TABLE 'data.csv'",
     "SUMMARIZE TABLE 'data.csv'",
     "SELECT * FROM file_alias: 'data.csv'",
+    "SELECT * FROM é: '/tmp/report.csv'",
+    "SELECT * FROM t, 表名: 'data.csv'",
+    "SELECT * FROM\u00a0é: 'data.csv'",
     `SELECT * FROM "file alias": 'data.csv'`,
     "SELECT * FROM t, f: '/etc/hosts'",
     "WITH a AS ((SELECT 1) UNION ALL SELECT * FROM 'data.csv') SELECT * FROM a",
@@ -241,6 +246,9 @@ describe("DuckDB read-only classification", () => {
     "WITH c AS MATERIALIZED (SELECT 1), d AS (SELECT 2) UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
     "SELECT 1 UNION ALL PIVOT 'data.csv' ON x USING sum(y)",
     "SELECT 1 UNION PIVOT 'data.csv' ON x USING sum(y)",
+    "SELECT 1 UNION BY NAME PIVOT 'data.csv' ON x USING sum(y)",
+    "SELECT 1 UNION ALL BY NAME UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
+    "SELECT 1 UNION DISTINCT BY /* comment */ NAME PIVOT 'data.csv' ON x USING sum(y)",
     "SELECT 1 EXCEPT DISTINCT UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
     "SUMMARIZE PIVOT 'data.csv' ON x USING sum(y)",
     "EXPLAIN ANALYSE SUMMARIZE 'data.csv'",

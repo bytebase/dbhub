@@ -423,11 +423,12 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
   // display form, so a credential in either target is never echoed.
   if (info?.type === "duckdb") {
     if (source.database && info.database !== undefined) {
-      const field = isDuckdbRemoteTarget(source.database)
-        ? redactDuckdbTarget(source.database)
-        : source.database;
-      if (field !== info.database) {
-        conflict("database", field, info.database);
+      const display = (value: string) =>
+        redactDuckdbTarget(isDuckdbRemoteTarget(value) ? value : value.replace(/\\/g, "/"));
+      const field = display(source.database);
+      const database = display(info.database);
+      if (field !== database) {
+        conflict("database", field, database);
       }
     }
     return;
