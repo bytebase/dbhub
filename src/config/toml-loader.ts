@@ -20,6 +20,7 @@ import {
   buildDuckdbDSN,
   isDuckdbRemoteTarget,
   normalizeDuckdbDsn,
+  redactDuckdbTarget,
 } from "../utils/duckdb-dsn.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
@@ -416,9 +417,24 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
     conflict("type", source.type, info.type);
   }
 
-  // A SQLite or DuckDB DSN only carries a database path or target — no
-  // host/credentials or query-string fields to cross-check.
-  if (info?.type === "sqlite" || info?.type === "duckdb") {
+  // A DuckDB DSN names what is opened; a database field naming something else
+  // would be shown while the DSN is used. Compared (and reported) in their
+  // display form, so a credential in either target is never echoed.
+  if (info?.type === "duckdb") {
+    if (source.database && info.database !== undefined) {
+      const field = isDuckdbRemoteTarget(source.database)
+        ? redactDuckdbTarget(source.database)
+        : source.database;
+      if (field !== info.database) {
+        conflict("database", field, info.database);
+      }
+    }
+    return;
+  }
+
+  // A SQLite DSN only carries a database path — no host/credentials or
+  // query-string fields to cross-check.
+  if (info?.type === "sqlite") {
     return;
   }
 

@@ -50,7 +50,9 @@ import {
   DuckDBTarget,
   isDuckdbRemoteTarget,
   parseDuckdbDsn,
+  redactDuckdbTarget,
 } from "../../utils/duckdb-dsn.js";
+import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
@@ -154,6 +156,22 @@ export function parseIndexExpressions(expressions: string | null): string[] {
   });
 }
 
+/**
+ * An error raised while attaching a remote target, with credentials masked:
+ * the target as written and anything credential-shaped in the message.
+ */
+export function sanitizeRemoteError(error: unknown, target: Extract<DuckDBTarget, { kind: "remote" }>): string {
+  let message = error instanceof Error ? error.message : String(error);
+  const redacted = redactDuckdbTarget(target.target);
+  for (const form of new Set([target.target, encodeURI(target.target)])) {
+    message = message.split(form).join(redacted);
+  }
+  if (target.token) {
+    message = message.split(target.token).join("********");
+  }
+  return `Unable to attach DuckDB target '${redacted}': ${redactDuckdbTarget(message)}`;
+}
+
 export class DuckDBConnector implements Connector {
   id: ConnectorType = "duckdb";
   name = "DuckDB";
@@ -230,9 +248,16 @@ export class DuckDBConnector implements Connector {
     try {
       this.duckdb = await import("@duckdb/node-api");
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const missing =
+        (error as NodeJS.ErrnoException)?.code === "ERR_MODULE_NOT_FOUND" &&
+        /@duckdb\/node-api['"]/.test(message);
       throw new Error(
-        "The DuckDB driver (@duckdb/node-api) is not installed. Install it next to DBHub " +
-          "(npm install @duckdb/node-api); the MCP Bundle does not include it.",
+        missing
+          ? "The DuckDB driver (@duckdb/node-api) is not installed. Install it next to DBHub " +
+              "(npm install @duckdb/node-api); the MCP Bundle does not include it."
+          : `The DuckDB driver (@duckdb/node-api) is installed but failed to load: ${message}. ` +
+              "Its native binary may not match this platform or Node.js version; reinstall it on this machine.",
         { cause: error }
       );
     }
@@ -246,6 +271,7 @@ export class DuckDBConnector implements Connector {
       options.motherduck_token = target.token;
     }
 
+    let opened = false;
     try {
       this.instance = await this.duckdb.DuckDBInstance.create(
         target.kind === "file" ? target.path : ":memory:",
@@ -253,6 +279,7 @@ export class DuckDBConnector implements Connector {
       );
       this.connection = await this.instance.connect();
       this.target = target;
+      opened = true;
 
       // For a remote target the init script runs first: it is where the
       // credentials the ATTACH needs are created (`CREATE SECRET (TYPE s3,
@@ -260,11 +287,11 @@ export class DuckDBConnector implements Connector {
       // duckdb:///:memory: source whose init script runs the ATTACH itself.
       if (target.kind === "remote") {
         if (initScript) {
-          await this.connection.run(initScript);
+          await this.runInitScript(initScript);
         }
         await this.attachRemote(target, readonly);
       } else if (initScript) {
-        await this.connection.run(initScript);
+        await this.runInitScript(initScript);
       }
 
       if (readonly) {
@@ -279,7 +306,13 @@ export class DuckDBConnector implements Connector {
       }
     } catch (error) {
       await this.disconnect();
-      if (target.kind === "file") {
+      if (target.kind === "remote") {
+        // An extension's error can echo the target it failed on (a signed
+        // URL, a connection string), so it is rebuilt with credentials masked
+        // and without the original as its cause.
+        throw new Error(sanitizeRemoteError(error, target));
+      }
+      if (target.kind === "file" && !opened) {
         throw new Error(
           `Unable to open DuckDB database file '${target.path}': ${error instanceof Error ? error.message : String(error)}`,
           { cause: error }
@@ -291,6 +324,21 @@ export class DuckDBConnector implements Connector {
     if (target.kind === "file" && !existed) {
       console.error(
         `Warning: DuckDB database file '${target.path}' did not exist; created a new, empty database.`
+      );
+    }
+  }
+
+  /**
+   * Run the source's init script. It may not leave a transaction open: the
+   * connection is shared by every client, and each call expects to start
+   * outside one.
+   */
+  private async runInitScript(initScript: string): Promise<void> {
+    await this.requireConnection().run(initScript);
+    if (await this.endOwnTransaction()) {
+      throw new Error(
+        "The init_script left a transaction open, so it was rolled back. " +
+          "COMMIT (or drop) every transaction the init_script begins."
       );
     }
   }
@@ -611,7 +659,18 @@ export class DuckDBConnector implements Connector {
     try {
       const resultSets: SQLResultSet[] = [];
       for (const statement of statements) {
-        const prepared = await connection.prepare(statement);
+        // Classified before prepare: binding alone can open the files or
+        // URLs a statement names, and the type DuckDB reports for an EXPLAIN
+        // says nothing about the statement it wraps.
+        if (options.readonly && !isReadOnlySQL(statement, "duckdb")) {
+          throw new Error(
+            "Statement is not allowed in read-only mode: it writes, or reads files or other systems " +
+              "outside the database. Only SELECT and EXPLAIN statements on database tables are allowed."
+          );
+        }
+        // Binding and planning happen here, remote metadata access included,
+        // so the query timeout covers it too.
+        const prepared = await this.runWithTimeout(() => connection.prepare(statement));
         try {
           const type = duckdb.StatementType[prepared.statementType];
           if (options.readonly && !READ_ONLY_STATEMENT_TYPES.has(type)) {

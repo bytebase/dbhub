@@ -216,6 +216,16 @@ dsn = "sqlite://"
         expect(load('dsn = "duckdb://md:shop"').tools_read_only).toBe(true);
         expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBe(true);
       });
+
+      it('should reject a database field naming another target than the DSN, without echoing credentials', () => {
+        const load = (connection: string) => () => loadToml(`\n[[sources]]\nid = "db"\n${connection}\n`);
+        expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:other:9494"')).toThrow(/conflicting database/);
+        expect(load('dsn = "duckdb:///:memory:"\ndatabase = "./shop.duckdb"')).toThrow(/conflicting database/);
+        const secret = load('dsn = "duckdb://https://h/a.duckdb%3Fsig=s3cret"\ndatabase = "https://h/b.duckdb?sig=s3cret"');
+        expect(secret).toThrow(/conflicting database/);
+        expect(secret).not.toThrow(/s3cret/);
+        expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:h:9494"')).not.toThrow();
+      });
     });
 
     describe('tools_read_only marker', () => {

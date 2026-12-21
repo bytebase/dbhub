@@ -108,6 +108,26 @@ describe("DuckDB DSN credentials and escaping", () => {
     ).toEqual({ type: "duckdb", database: "https://h/x.duckdb?sig=********" });
   });
 
+  it("masks userinfo through the last @ and whole connection-string values", () => {
+    expect(redactDuckdbTarget("https://u:p@secret@h/a@b.duckdb")).toBe("https://u:********@h/a@b.duckdb");
+    expect(redactDuckdbTarget("ducklake:postgres:dbname=x password='it\\'s a secret' host=h")).toBe(
+      "ducklake:postgres:dbname=x password=******** host=h"
+    );
+    expect(redactDuckdbTarget("ducklake:postgres:password=a&b;c host=h")).toBe(
+      "ducklake:postgres:password=******** host=h"
+    );
+  });
+
+  it("shows nothing of a target it cannot decode", () => {
+    expect(obfuscateDSNPassword("duckdb://md:db%3Fmotherduck_token=SECRET%Q")).toBe("duckdb://********");
+    expect(duckdbDsnDatabase("duckdb://md:db%3Fmotherduck_token=SECRET%Q")).toBe("********");
+    expect(obfuscateDSNPassword("duckdb:https://user:pass@host/db")).toBe("<redacted DSN>");
+  });
+
+  it("keeps a literal + in a token", () => {
+    expect(parseDuckdbDsn("duckdb://quack:h:9494?token=ab+c/d=")).toMatchObject({ token: "ab+c/d=" });
+  });
+
   it("decodes parameter names before masking", () => {
     expect(obfuscateDSNPassword("duckdb://md:db?to%6ben=example-secret")).toBe("duckdb://md:db?to%6ben=********");
     expect(obfuscateDSNPassword("duckdb://https:%2F%2Fu:p@h%2Fx.duckdb")).toBe(
@@ -136,6 +156,10 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM t WHERE a IS NOT DISTINCT FROM 'x'",
     "SELECT * FROM t PIVOT (sum(x) FOR y IN ('a', 'b'))",
     "SELECT tags[1:2] FROM t",
+    "SELECT * FROM t1 JOIN t2 ON ['a', 'b'] = ['a', 'b']",
+    "SELECT * FROM t1 JOIN t2 ON {'k': 'a', 'v': 'b'} = t2.s",
+    "SELECT * FROM (SELECT 'x' AS a) s",
+    "TABLE t",
   ])("allows %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
   });
@@ -173,6 +197,13 @@ describe("DuckDB read-only classification", () => {
     "UNPIVOT 'data.csv' ON a, b INTO NAME k VALUE v",
     "SELECT * FROM (SUMMARIZE 'data.csv')",
     "SELECT 1; SUMMARIZE 'data.csv'",
+    "SELECT json_execute_serialized_sql('{}')",
+    `SELECT "json_execute_serialized_sql"('{}')`,
+    `SELECT * FROM "postgres_scan_pushdown"('dbname=x', 'public', 't')`,
+    "SELECT * FROM (t CROSS JOIN 'data.csv')",
+    "SELECT * FROM (t JOIN (u CROSS JOIN 'data.csv') ON true)",
+    "SELECT 1 UNION ALL TABLE 'data.csv'",
+    "SUMMARIZE TABLE 'data.csv'",
   ])("refuses %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(false);
   });

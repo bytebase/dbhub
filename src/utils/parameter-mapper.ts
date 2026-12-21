@@ -36,9 +36,9 @@ function blankBracketGroups(sql: string): string {
   const chars = sql.split("");
   const opened: number[] = [];
   for (let i = 0; i < sql.length; i++) {
-    if (sql[i] === "[") {
+    if (sql[i] === "[" || sql[i] === "{") {
       opened.push(i);
-    } else if (sql[i] === "]" && opened.length > 0) {
+    } else if ((sql[i] === "]" || sql[i] === "}") && opened.length > 0) {
       const start = opened.pop()!;
       if (opened.length === 0) {
         chars.fill(" ", start, i + 1);
@@ -51,8 +51,9 @@ function blankBracketGroups(sql: string): string {
 /**
  * The text to search for Oracle-style `:N` placeholders. In PostgreSQL and
  * DuckDB a `:N` inside brackets is a list/array slice bound (`tags[1:2]`,
- * `tags[:3]`), never a bind placeholder, so bracketed text is blanked for
- * those connectors.
+ * `tags[:3]`), and in DuckDB one inside braces a struct or map entry
+ * (`{'n': 1}`), never a bind placeholder, so that text is blanked for those
+ * connectors.
  */
 function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType): string {
   return connectorType === "postgres" || connectorType === "duckdb"

@@ -143,9 +143,10 @@ export function obfuscateDSNPassword(dsn: string): string {
       return dsn;
     }
 
-    // DuckDB carries credentials only as query parameters (`token`)
+    // DuckDB: credentials in query parameters and inside a remote target.
+    // A malformed form (`duckdb:https://...`) has no target to redact safely.
     if (type === 'duckdb') {
-      return obfuscateDuckdbDsn(dsn);
+      return dsn.startsWith('duckdb://') ? obfuscateDuckdbDsn(dsn) : REDACTED_DSN;
     }
 
     // Parse DSN using SafeURL

@@ -41,6 +41,8 @@ describe("sourceConfigEquals", () => {
     expect(sourceConfigEquals(memory, { ...memory, tools_read_only: true })).toBe(true);
     const file: SourceConfig = { id: "f", type: "duckdb", dsn: "duckdb:///tmp/x.duckdb" };
     expect(sourceConfigEquals(file, { ...file, tools_read_only: true })).toBe(false);
+    // A lazy source that never connected has no data to keep.
+    expect(sourceConfigEquals(memory, { ...memory, tools_read_only: true }, false)).toBe(false);
   });
 
   it("ignores key order and undefined fields", () => {

@@ -15,12 +15,17 @@ interface ConfigWatcherOptions {
 /**
  * Stable, key-order-independent comparison of two source configs.
  *
- * The tools_read_only marker is left out for an in-memory DuckDB source:
- * reconnecting would discard its data, so its engine lockdown stays as it was
- * when it connected until the server restarts.
+ * With `keepsData`, the tools_read_only marker is left out for an in-memory
+ * DuckDB source: reconnecting would discard its data, so its engine lockdown
+ * stays as it was when it connected until the server restarts. A source not
+ * yet connected (lazy) has no data to lose and takes the new marker.
  */
-export function sourceConfigEquals(a: SourceConfig, b: SourceConfig): boolean {
-  if (isDuckdbMemorySource(a) && isDuckdbMemorySource(b)) {
+export function sourceConfigEquals(
+  a: SourceConfig,
+  b: SourceConfig,
+  keepsData = true
+): boolean {
+  if (keepsData && isDuckdbMemorySource(a) && isDuckdbMemorySource(b)) {
     if (a.tools_read_only !== b.tools_read_only) {
       console.error(
         `Config reload: source '${b.id}' is an in-memory DuckDB database; its read-only lockdown ` +
@@ -120,7 +125,9 @@ export async function applySourceDiff(
     if (!newSource) {
       console.error(`Config reload: removing source '${oldSource.id}'`);
       await connectorManager.removeSource(oldSource.id);
-    } else if (sourceConfigEquals(oldSource, newSource)) {
+    } else if (
+      sourceConfigEquals(oldSource, newSource, !connectorManager.isLazyPending?.(oldSource.id))
+    ) {
       applied.set(oldSource.id, oldSource);
     }
   }

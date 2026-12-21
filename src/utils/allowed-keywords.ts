@@ -271,6 +271,7 @@ export const escapeHatchFunctionKeywords: Partial<Record<ConnectorType, readonly
     "query",
     "query_table",
     "getenv",
+    "json_execute_serialized_sql",
   ],
 };
 
@@ -502,7 +503,17 @@ const duckdbQueryStart = new Set([
  * against every name in call position, quoted (`"read_text"(...)`) or not.
  */
 const duckdbExternalFunction =
-  /^(?:read_[a-z0-9_]+|[a-z0-9_]+_scan|[a-z0-9_]+_query|[a-z0-9_]+_execute|[a-z0-9_]+_attach|st_read[a-z0-9_]*|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|delta_[a-z0-9_]+|sniff_csv|glob|getenv|query|query_table|load_aws_credentials)$/;
+  /^(?:read_[a-z0-9_]+|[a-z0-9_]+_scan|[a-z0-9_]+_scan_[a-z0-9_]+|[a-z0-9_]+_query|[a-z0-9_]*execute[a-z0-9_]*|[a-z0-9_]+_attach|st_read[a-z0-9_]*|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|delta_[a-z0-9_]+|sniff_csv|glob|getenv|query|query_table|load_aws_credentials)$/;
+
+const duckdbEscapeHatchFunctions: ReadonlySet<string> = new Set(escapeHatchFunctionKeywords.duckdb ?? []);
+
+/**
+ * Whether a function name (unquoted, lowercased) reaches files, other systems
+ * or dynamic SQL: by pattern, or by its entry in the DuckDB escape-hatch list.
+ */
+function isDuckdbExternalFunction(name: string): boolean {
+  return duckdbExternalFunction.test(name) || duckdbEscapeHatchFunctions.has(name);
+}
 
 /**
  * A double-quoted name that reads as a file rather than a table: a path
@@ -556,7 +567,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     if (range) {
       const body = sql.substring(range.start + 1, range.end - 1);
       if (range.quote === '"' && callFollows(range.end)) {
-        if (duckdbExternalFunction.test(body.replace(/""/g, '"').toLowerCase())) {
+        if (isDuckdbExternalFunction(body.replace(/""/g, '"').toLowerCase())) {
           return true;
         }
       } else if (level.expectTable) {
@@ -576,13 +587,25 @@ export function hasDuckdbFileReference(sql: string): boolean {
     }
     if (ch === "(") {
       // A subquery or a function's arguments: its own clause context, a
-      // query only if its first word opens one.
+      // query only if its first word opens one. A parenthesis in table
+      // position is a subquery or a table group (`FROM (a JOIN 'x.csv')`):
+      // it starts expecting a table, and a SELECT inside ends that as usual.
+      const tableGroup = level.expectTable;
       level.expectTable = false;
-      levels.push(newLevel(undefined));
+      levels.push(
+        tableGroup ? { query: true, inFrom: true, expectTable: true, words: [] } : newLevel(undefined)
+      );
       i++;
       continue;
     }
-    if (ch === ")") {
+    if (ch === "[" || ch === "{") {
+      // A list or struct literal: its commas separate values, not FROM items.
+      level.expectTable = false;
+      levels.push(newLevel(false));
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
       if (levels.length > 1) levels.pop();
       i++;
       continue;
@@ -602,7 +625,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     if (word) {
       const lower = word.toLowerCase();
       i += word.length;
-      if (callFollows(i) && duckdbExternalFunction.test(lower)) {
+      if (callFollows(i) && isDuckdbExternalFunction(lower)) {
         return true;
       }
       const opening = level.words.length === 0 || /^(?:explain|analyze)$/.test(level.words[0]);
@@ -615,6 +638,11 @@ export function hasDuckdbFileReference(sql: string): boolean {
         level.inFrom = true;
         level.expectTable = true;
       } else if (level.query && lower === "join") {
+        level.inFrom = true;
+        level.expectTable = true;
+      } else if (level.query && lower === "table") {
+        // TABLE <name> is a query on its own wherever it appears
+        // (`... UNION ALL TABLE 'x.csv'`, `SUMMARIZE TABLE 'x.csv'`).
         level.inFrom = true;
         level.expectTable = true;
       } else if (level.query && opening && duckdbStatementTableOperand.has(lower)) {

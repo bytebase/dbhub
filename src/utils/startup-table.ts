@@ -1,5 +1,6 @@
 import type { SourceConfig } from "../types/config.js";
 import { parseConnectionInfoFromDSN, getDefaultPortForType } from "./dsn-obfuscate.js";
+import { redactDuckdbTarget } from "./duckdb-dsn.js";
 
 /**
  * Information about a source and its tools for display
@@ -57,7 +58,9 @@ function parseHostAndDatabase(source: SourceConfig): { host: string; database: s
       ? `${source.host}:${source.port}`
       : source.host
     : "";
-  const database = source.database || "";
+  // A DuckDB remote target can carry credentials of its own.
+  const database =
+    source.type === "duckdb" && source.database ? redactDuckdbTarget(source.database) : source.database || "";
 
   return { host, database };
 }

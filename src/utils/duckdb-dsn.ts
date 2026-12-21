@@ -95,7 +95,8 @@ function splitDsn(dsn: string): { body: string; params: URLSearchParams; rawQuer
   const queryStart = rest.indexOf("?");
   const body = queryStart === -1 ? rest : rest.substring(0, queryStart);
   const rawQuery = queryStart === -1 ? "" : rest.substring(queryStart + 1);
-  return { body, params: new URLSearchParams(rawQuery), rawQuery };
+  // URLSearchParams reads `+` as a space; a literal `+` (base64 tokens) is kept.
+  return { body, params: new URLSearchParams(rawQuery.replace(/\+/g, "%2B")), rawQuery };
 }
 
 /** Whether a DSN body (what follows `duckdb://`) names a remote target. */
@@ -220,7 +221,8 @@ export function duckdbDsnDatabase(dsn: string): string | undefined {
     try {
       return redactDuckdbTarget(decodeURIComponent(body));
     } catch {
-      return redactDuckdbTarget(body);
+      // Undecodable: an encoded credential could hide in it, so show nothing.
+      return MASK;
     }
   }
   try {
@@ -235,10 +237,10 @@ const SECRET_PARAM = /token|password|passwd|pwd|secret|signature|credential|key|
 
 const MASK = "********";
 
-/** Decode a query parameter name the way URLSearchParams does, or keep it as written. */
+/** Decode a query parameter name the way the DSN parser does, or keep it as written. */
 function decodeParamName(name: string): string {
   try {
-    return decodeURIComponent(name.replace(/\+/g, " "));
+    return decodeURIComponent(name);
   } catch {
     return name;
   }
@@ -266,15 +268,38 @@ function maskQuery(query: string): string {
  * shaped like a credential is masked.
  */
 export function redactDuckdbTarget(target: string): string {
-  let redacted = target.replace(/(\/\/[^/@\s]*?:)[^/@\s]*@/g, `$1${MASK}@`);
+  let redacted = maskUserinfo(target);
   const queryStart = redacted.indexOf("?");
   if (queryStart !== -1) {
     redacted = `${redacted.substring(0, queryStart)}?${maskQuery(redacted.substring(queryStart + 1))}`;
   }
+  // libpq-style `key=value` settings: a value is quoted (with `\'` escapes)
+  // or runs to the next whitespace, `&` and `;` included.
   return redacted.replace(
-    /(^|[\s;:])([a-z_]*(?:password|passwd|pwd|token|secret|key|credential)[a-z_]*\s*=\s*)('[^']*'|"[^"]*"|[^\s;&]+)/gi,
+    /(^|[\s;:?&])([a-z_]*(?:password|passwd|pwd|token|secret|key|credential)[a-z_]*\s*=\s*)('(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?|(?:\\.|\S)+)/gi,
     `$1$2${MASK}`
   );
+}
+
+/**
+ * Mask the password of every URL authority (`scheme://user:pass@host`). The
+ * authority ends at the first `/`, `?` or `#`, and its userinfo at the last
+ * `@` before that, so a password holding `@` is masked whole and an `@` in
+ * the path is left alone.
+ */
+function maskUserinfo(text: string): string {
+  return text.replace(/\/\/([^/?#\s]*)/g, (whole, authority: string) => {
+    const at = authority.lastIndexOf("@");
+    if (at === -1) {
+      return whole;
+    }
+    const userinfo = authority.substring(0, at);
+    const colon = userinfo.indexOf(":");
+    if (colon === -1) {
+      return whole;
+    }
+    return `//${userinfo.substring(0, colon + 1)}${MASK}${authority.substring(at)}`;
+  });
 }
 
 /**
@@ -288,11 +313,12 @@ export function obfuscateDuckdbDsn(dsn: string): string {
   const body = head.substring(DUCKDB_DSN_PREFIX.length);
   let safeHead = head;
   if (head.startsWith(DUCKDB_DSN_PREFIX) && remoteScheme(body)) {
-    let decoded = body;
+    let decoded: string;
     try {
       decoded = decodeURIComponent(body);
     } catch {
-      // keep it as written
+      // Undecodable: an encoded credential could hide in it, so show nothing.
+      return `${DUCKDB_DSN_PREFIX}${MASK}`;
     }
     const redacted = redactDuckdbTarget(decoded);
     safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;

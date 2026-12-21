@@ -241,6 +241,47 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(Number(count.resultSets[0].rows[0].n)).toBe(1);
     });
 
+    it("refuses an init_script that leaves a transaction open", async () => {
+      await expect(open("duckdb:///:memory:", "BEGIN; CREATE TABLE t(x INT)")).rejects.toThrow(
+        /init_script left a transaction open/
+      );
+    });
+
+    it("reports an init_script error as such on a file source, not as a failure to open it", async () => {
+      const file = tempDbPath();
+      files.push(file);
+      const error = await open(`duckdb://${file}`, "SELEC 1").catch((e: Error) => e);
+      expect(String(error)).toMatch(/syntax error/i);
+      expect(String(error)).not.toMatch(/Unable to open DuckDB database file/);
+    });
+
+    it("classifies read-only calls before DuckDB binds them, EXPLAIN included", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE t(x INT)");
+      for (const sql of ["EXPLAIN SELECT * FROM read_text('/etc/hosts')", "EXPLAIN SELECT * FROM '/etc/hosts'"]) {
+        await expect(c.executeSQL(sql, { readonly: true })).rejects.toThrow(/not allowed in read-only mode/);
+      }
+      const plan = await c.executeSQL("EXPLAIN SELECT * FROM t", { readonly: true });
+      expect(plan.resultSets[0].rows.length).toBeGreaterThan(0);
+    });
+
+    it("masks credentials in an attach error", async () => {
+      const c = await open("duckdb:///:memory:");
+      const error = await (c as any)
+        .attachRemote(
+          { kind: "remote", target: "/nonexistent/dir/x.duckdb?sig=s3cret", scheme: "file", alias: "remote", readOnlyOnly: true },
+          false
+        )
+        .catch((e: Error) => e);
+      // attachRemote itself rethrows; connect() is what sanitizes, so sanitize as it does.
+      expect(String(error)).toMatch(/s3cret/);
+      const { sanitizeRemoteError } = await import("../duckdb/index.js");
+      const message = sanitizeRemoteError(error, {
+        kind: "remote", target: "/nonexistent/dir/x.duckdb?sig=s3cret", scheme: "file", alias: "remote", readOnlyOnly: true,
+      });
+      expect(message).not.toMatch(/s3cret/);
+      expect(message).toMatch(/sig=\*{8}/);
+    });
+
     it("locks down an in-memory source whose tools are all read-only", async () => {
       const c = await open(
         "duckdb:///:memory:",

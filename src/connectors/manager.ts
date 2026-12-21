@@ -92,6 +92,11 @@ export class ConnectorManager {
     }
   }
 
+  /** Whether a source is registered lazily and has not connected yet. */
+  isLazyPending(sourceId: string): boolean {
+    return this.lazySources.has(sourceId);
+  }
+
   /**
    * Register a lazy source without establishing connection
    * Connection will be established on first use via ensureConnected()
