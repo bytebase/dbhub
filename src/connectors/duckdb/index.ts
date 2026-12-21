@@ -44,7 +44,7 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
-import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { quotedRanges, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
 import {
   DUCKDB_DSN_PREFIX,
@@ -189,9 +189,19 @@ function maskCredentials(message: string, target: DuckDBTarget | null): string {
   return redactDuckdbTarget(masked);
 }
 
-/** Every SQL string literal masked: an init_script's literals are where its secrets are. */
+/**
+ * Every SQL literal masked, in all of DuckDB's forms ('', E'', $$ and
+ * unterminated ones): an init_script's literals are where its secrets are.
+ */
 function maskSqlLiterals(message: string): string {
-  return message.replace(/'(?:[^']|'')*'/g, "'********'");
+  let masked = "";
+  let at = 0;
+  for (const range of quotedRanges(message, "duckdb")) {
+    if (range.quote === '"') continue;
+    masked += message.substring(at, range.start) + "'********'";
+    at = range.end;
+  }
+  return masked + message.substring(at);
 }
 
 /**
@@ -238,12 +248,13 @@ export class DuckDBConnector implements Connector {
   }
 
   /**
-   * On a remote source, an extension's error can echo the target it was
-   * reading (a signed URL, a connection string): rebuild it with credentials
+   * An extension's error can echo the target it was reading (a signed URL, a connection string): rebuild it with credentials
    * masked and without the original as its cause.
    */
   private sanitizeRuntimeError(error: unknown): unknown {
-    if (this.target?.kind !== "remote" || error instanceof SanitizedError) {
+    // Any source can reach a remote system (an init_script can ATTACH one),
+    // so errors are masked whatever the DSN names.
+    if (error instanceof SanitizedError) {
       return error;
     }
     const message = error instanceof Error ? error.message : String(error);

@@ -262,6 +262,28 @@ describe("DuckDB Connector Integration Tests", () => {
       await expect(c.executeSQL("SELECT 1", {})).rejects.toThrow(/Not connected/);
     });
 
+    it("masks dollar-quoted, E'' and unterminated literals of a failed init_script", async () => {
+      for (const script of [
+        "CREATE SECRET s (TYPE s3, SECRET $$sup3rs3cret$$, BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET E'sup3rs3cret', BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET 'sup3rs3cret",
+      ]) {
+        const error = await open("duckdb:///:memory:", script).catch((e: Error) => e);
+        expect(String(error)).toMatch(/init_script failed/);
+        expect(String(error)).not.toMatch(/sup3rs3cret/);
+      }
+    });
+
+    it("masks credentials in errors on a local source too", async () => {
+      const c = await open("duckdb:///:memory:");
+      const error = await c
+        .executeSQL("SELECT error('GET https://user:s3cret@h/x.duckdb failed')", {})
+        .catch((e: Error) => e);
+      expect(String(error)).toMatch(/failed/);
+      expect(String(error)).not.toMatch(/s3cret/);
+      expect((error as Error).cause).toBeUndefined();
+    });
+
     it("masks the SQL-escaped form of a remote target in errors", async () => {
       const c = await open("duckdb:///:memory:");
       (c as any).target = {

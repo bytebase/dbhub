@@ -838,3 +838,13 @@ describe("ConnectorManager IAM refresh racing with removeSource", () => {
     expect(instances[3].connect.mock.calls[0][0]).toContain("other.abc123");
   });
 });
+
+describe("ConnectorManager lazy-pending state", () => {
+  it("does not count a source as never-connected while its first connection is under way", () => {
+    const manager = new ConnectorManager() as any;
+    manager.lazySources.set("m", { id: "m", dsn: "duckdb:///:memory:" });
+    expect(manager.isLazyPending("m")).toBe(true);
+    manager.pendingConnections.set("m", new Promise(() => undefined));
+    expect(manager.isLazyPending("m")).toBe(false);
+  });
+});

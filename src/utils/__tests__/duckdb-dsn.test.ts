@@ -82,6 +82,11 @@ describe("parseDuckdbDsn", () => {
 });
 
 describe("DuckDB DSN credentials and escaping", () => {
+  it("rejects an empty token", () => {
+    expect(() => parseDuckdbDsn("duckdb://quack:h:9494?token=")).toThrow(/'token' is empty/);
+    expect(() => parseDuckdbDsn("duckdb://quack:h:9494?token")).toThrow(/'token' is empty/);
+  });
+
   it("rejects MotherDuck targets", () => {
     expect(() => parseDuckdbDsn("duckdb://md:my_db")).toThrow(/MotherDuck \(md:\) targets are not supported/);
     expect(() => parseDuckdbDsn("duckdb://MD:my_db")).toThrow(/not supported/);
@@ -238,6 +243,7 @@ describe("DuckDB read-only classification", () => {
     "SELECT 1 UNION PIVOT 'data.csv' ON x USING sum(y)",
     "SELECT 1 EXCEPT DISTINCT UNPIVOT 'data.csv' ON a INTO NAME k VALUE v",
     "SUMMARIZE PIVOT 'data.csv' ON x USING sum(y)",
+    "EXPLAIN ANALYSE SUMMARIZE 'data.csv'",
     "SELECT * FROM -- note\rread_text('/etc/hosts')",
   ])("refuses %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(false);

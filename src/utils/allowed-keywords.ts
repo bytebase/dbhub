@@ -492,14 +492,14 @@ const duckdbFromClauseEnd = new Set([
  */
 const duckdbSetOperator = new Set(["union", "intersect", "except"]);
 /** Words after which a new query, and so a statement-level PIVOT or UNPIVOT, can start. */
-const duckdbQueryLead = new Set(["explain", "analyze", "summarize", "describe", "desc", ...duckdbSetOperator]);
+const duckdbQueryLead = new Set(["explain", "analyze", "analyse", "summarize", "describe", "desc", ...duckdbSetOperator]);
 const duckdbStatementTableOperand = new Set([
   "summarize", "describe", "desc", "show", "table", "pivot", "unpivot", "pivot_wider", "pivot_longer",
 ]);
 
 /** Words that open a query, so a parenthesis starting with one holds a query, not function arguments. */
 const duckdbQueryStart = new Set([
-  "select", "with", "from", "values", "explain", "analyze", ...duckdbStatementTableOperand,
+  "select", "with", "from", "values", "explain", "analyze", "analyse", ...duckdbStatementTableOperand,
 ]);
 
 /**

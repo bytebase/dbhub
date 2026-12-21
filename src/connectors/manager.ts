@@ -94,7 +94,8 @@ export class ConnectorManager {
 
   /** Whether a source is registered lazily and has not connected yet. */
   isLazyPending(sourceId: string): boolean {
-    return this.lazySources.has(sourceId);
+    // A first connection under way counts as connected: it may already hold data.
+    return this.lazySources.has(sourceId) && !this.pendingConnections.has(sourceId);
   }
 
   /**

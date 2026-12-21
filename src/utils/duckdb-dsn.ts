@@ -136,6 +136,10 @@ export function parseDuckdbDsn(dsn: string, baseDir: string = process.cwd()): Du
     }
   }
   const token = params.get("token") ?? undefined;
+  if (token === "") {
+    // Most likely an unset ${VAR}: connecting without the secret would fail later and less clearly.
+    throw new Error("the DuckDB DSN parameter 'token' is empty");
+  }
   const aliasParam = params.get("alias") ?? undefined;
 
   const scheme = remoteScheme(body);
