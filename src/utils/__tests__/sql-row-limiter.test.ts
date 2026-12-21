@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SQLRowLimiter } from "../sql-row-limiter.js";
+import type { ConnectorType } from "../../connectors/interface.js";
 
 /**
  * One statement through a plain entry point and its truncation-probe twin, both
@@ -755,5 +756,233 @@ describe("SQLRowLimiter", () => {
       SQLRowLimiter.flagTruncation(resultSet, maxRows, probeApplied);
       expect(resultSet).toEqual({ rows: [{ id: 1 }, { id: 2 }, { id: 3 }], rowCount: 3 });
     });
+  });
+
+  describe("applyMaxRows - non-literal row limits", () => {
+    // A row-limiting clause the scanner cannot tighten in place (SQL-standard
+    // FETCH FIRST/NEXT, or a LIMIT count that is not a plain number) must be
+    // wrapped: appending a second LIMIT is a syntax error on a working query.
+    it.each<CapAndProbeCase>([
+      [
+        "wraps FETCH FIRST n ROWS ONLY",
+        "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps OFFSET n ROWS FETCH NEXT m ROWS ONLY",
+        "SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY;",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY\n) AS subq LIMIT 100;",
+        "SELECT * FROM (SELECT * FROM users ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY\n) AS subq LIMIT 101;",
+      ],
+      [
+        "wraps LIMIT ALL",
+        "SELECT * FROM users LIMIT ALL",
+        "SELECT * FROM (SELECT * FROM users LIMIT ALL\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT ALL\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a parenthesised LIMIT count",
+        "SELECT * FROM users LIMIT (5)",
+        "SELECT * FROM (SELECT * FROM users LIMIT (5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT (5)\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT count that is a scalar subquery",
+        "SELECT * FROM users LIMIT (SELECT 5)",
+        "SELECT * FROM (SELECT * FROM users LIMIT (SELECT 5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT (SELECT 5)\n) AS subq LIMIT 101",
+      ],
+      // Extra whitespace before a plain number must not read as a non-literal count.
+      [
+        "tightens a literal LIMIT written with extra whitespace",
+        "SELECT * FROM users LIMIT  \n 200",
+        "SELECT * FROM users LIMIT  \n 100",
+        "SELECT * FROM users LIMIT  \n 101",
+      ],
+      [
+        "wraps a SQLite named-parameter LIMIT",
+        "SELECT * FROM users LIMIT :n",
+        "SELECT * FROM (SELECT * FROM users LIMIT :n\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM users LIMIT :n\n) AS subq LIMIT 101",
+      ],
+      // A parenthesised count in a subquery must not throw off the scan's
+      // parenthesis depth: the outer FETCH FIRST is still the statement's own.
+      [
+        "wraps for a top-level FETCH FIRST after a subquery with LIMIT (5)",
+        "SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY",
+        "SELECT * FROM (SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT * FROM (SELECT * FROM t LIMIT (5)) a ORDER BY id FETCH FIRST 3 ROWS ONLY\n) AS subq LIMIT 101",
+      ],
+      [
+        "tightens a top-level literal LIMIT after a subquery with LIMIT ALL",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 200",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 100",
+        "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT 101",
+      ],
+      // The FETCH is the CTE's own; the statement still needs its own cap.
+      [
+        "appends its own LIMIT instead of wrapping for a CTE's FETCH FIRST",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x\nLIMIT 100",
+        "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x\nLIMIT 101",
+      ],
+    ])("non-literal row limit: %s", (_name, sql, capped, probed) => {
+      expect(SQLRowLimiter.applyMaxRows(sql, 100)).toBe(capped);
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100)).toEqual(probeResult(sql, probed));
+    });
+  });
+  describe("applyMaxRows - LIMIT lookalikes that are not the clause", () => {
+    // `limit` after a qualifier dot or a parameter prefix is a column or a
+    // placeholder name, not the LIMIT keyword. Such a statement keeps its
+    // pre-wrapping behaviour: the cap is tightened or appended in place.
+    type DialectCase = [name: string, dialect: ConnectorType, sql: string, capped: string, probed: string | null];
+
+    it.each<DialectCase>([
+      [
+        "tightens LIMIT after a qualified a.limit column (MySQL, duplicate id names)",
+        "mysql",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id LIMIT 500",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id LIMIT 100",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id LIMIT 101",
+      ],
+      [
+        "appends LIMIT to a query with a.limit and no LIMIT of its own (MySQL)",
+        "mysql",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id\nLIMIT 100",
+        "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id\nLIMIT 101",
+      ],
+      [
+        "appends LIMIT to a query with a.limit (PostgreSQL)",
+        "postgres",
+        "SELECT a.limit FROM a",
+        "SELECT a.limit FROM a\nLIMIT 100",
+        "SELECT a.limit FROM a\nLIMIT 101",
+      ],
+      [
+        "reads a dot with whitespace around it as a qualifier",
+        "mariadb",
+        "SELECT t . limit, t\n.\nlimit FROM t",
+        "SELECT t . limit, t\n.\nlimit FROM t\nLIMIT 100",
+        "SELECT t . limit, t\n.\nlimit FROM t\nLIMIT 101",
+      ],
+      [
+        "does not read a :limit named parameter as LIMIT (SQLite)",
+        "sqlite",
+        "SELECT :limit AS n, 2 AS n",
+        "SELECT :limit AS n, 2 AS n\nLIMIT 100",
+        "SELECT :limit AS n, 2 AS n\nLIMIT 101",
+      ],
+      [
+        "does not read an @limit parameter as LIMIT (MySQL)",
+        "mysql",
+        "SELECT @limit AS n, 2 AS n",
+        "SELECT @limit AS n, 2 AS n\nLIMIT 100",
+        "SELECT @limit AS n, 2 AS n\nLIMIT 101",
+      ],
+      [
+        "does not read a $limit parameter as LIMIT (SQLite)",
+        "sqlite",
+        "SELECT $limit AS n, 2 AS n",
+        "SELECT $limit AS n, 2 AS n\nLIMIT 100",
+        "SELECT $limit AS n, 2 AS n\nLIMIT 101",
+      ],
+      [
+        "reads a digit-ending qualifier (t1.limit) as a column",
+        "sqlite",
+        "SELECT t1.limit FROM t1",
+        "SELECT t1.limit FROM t1\nLIMIT 100",
+        "SELECT t1.limit FROM t1\nLIMIT 101",
+      ],
+      [
+        "reads a quoted qualifier (\"t\".limit) as a column",
+        "postgres",
+        'SELECT "t".limit FROM "t"',
+        'SELECT "t".limit FROM "t"\nLIMIT 100',
+        'SELECT "t".limit FROM "t"\nLIMIT 101',
+      ],
+      [
+        "reads a backtick-quoted qualifier as a column",
+        "mysql",
+        "SELECT `t`.limit FROM `t`",
+        "SELECT `t`.limit FROM `t`\nLIMIT 100",
+        "SELECT `t`.limit FROM `t`\nLIMIT 101",
+      ],
+      // A dot that ends a numeric literal (`1.`) is not a qualifier: the LIMIT
+      // after it is the clause, and a second LIMIT would be a syntax error.
+      [
+        "wraps a LIMIT (5) that follows a numeric literal ending in a dot",
+        "sqlite",
+        "SELECT 1. LIMIT (5)",
+        "SELECT * FROM (SELECT 1. LIMIT (5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1. LIMIT (5)\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT :n that follows a numeric literal ending in a dot",
+        "sqlite",
+        "SELECT 1. LIMIT :n",
+        "SELECT * FROM (SELECT 1. LIMIT :n\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1. LIMIT :n\n) AS subq LIMIT 101",
+      ],
+      [
+        "wraps a LIMIT ALL on the next line after a numeric literal ending in a dot",
+        "postgres",
+        "SELECT 1.\nLIMIT ALL",
+        "SELECT * FROM (SELECT 1.\nLIMIT ALL\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT 1.\nLIMIT ALL\n) AS subq LIMIT 101",
+      ],
+      [
+        "still wraps LIMIT ALL after a qualified limit column",
+        "postgres",
+        "SELECT a.limit FROM a LIMIT ALL",
+        "SELECT * FROM (SELECT a.limit FROM a LIMIT ALL\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT a.limit FROM a LIMIT ALL\n) AS subq LIMIT 101",
+      ],
+      [
+        "still wraps a parenthesised LIMIT count after a qualified limit column",
+        "mysql",
+        "SELECT a.limit FROM a LIMIT (5)",
+        "SELECT * FROM (SELECT a.limit FROM a LIMIT (5)\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT a.limit FROM a LIMIT (5)\n) AS subq LIMIT 101",
+      ],
+      [
+        "still wraps LIMIT :n when the query also selects :limit",
+        "sqlite",
+        "SELECT :limit AS m FROM t LIMIT :n",
+        "SELECT * FROM (SELECT :limit AS m FROM t LIMIT :n\n) AS subq LIMIT 100",
+        "SELECT * FROM (SELECT :limit AS m FROM t LIMIT :n\n) AS subq LIMIT 101",
+      ],
+    ])("%s", (_name, dialect, sql, capped, probed) => {
+      expect(SQLRowLimiter.applyMaxRows(sql, 100, dialect)).toBe(capped);
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, dialect)).toEqual(
+        probeResult(sql, probed)
+      );
+    });
+  });
+
+  describe("applyMaxRows - FETCH FIRST is recognised only where the dialect has it", () => {
+    // MySQL and SQLite have no FETCH FIRST clause, so `fetch first` there is a
+    // column named fetch with an alias first. PostgreSQL and MariaDB (10.6+)
+    // do have it, and a dialect-less call keeps recognising it.
+    const fetchColumn = "SELECT fetch first, first FROM t LIMIT 200";
+
+    it.each<[ConnectorType, string, string]>([
+      ["sqlite", fetchColumn, "SELECT fetch first, first FROM t LIMIT 100"],
+      ["mysql", fetchColumn, "SELECT fetch first, first FROM t LIMIT 100"],
+      ["mysql", "SELECT fetch first FROM t", "SELECT fetch first FROM t\nLIMIT 100"],
+    ])("treats fetch first as a column on %s: %s", (dialect, sql, capped) => {
+      expect(SQLRowLimiter.applyMaxRows(sql, 100, dialect)).toBe(capped);
+    });
+
+    it.each<[ConnectorType | undefined]>([["postgres"], ["mariadb"], [undefined]])(
+      "wraps FETCH FIRST n ROWS ONLY (dialect: %s)",
+      (dialect) => {
+        const sql = "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY";
+        expect(SQLRowLimiter.applyMaxRows(sql, 100, dialect)).toBe(
+          "SELECT * FROM (SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY\n) AS subq LIMIT 100"
+        );
+      }
+    );
   });
 });
