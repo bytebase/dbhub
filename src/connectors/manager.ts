@@ -178,6 +178,14 @@ export class ConnectorManager {
     // Setup SSH tunnel if needed
     let actualDSN = dsn;
     let tunnel: SSHTunnel | undefined;
+    if (source.ssh_host && dsn.startsWith("duckdb://")) {
+      // DuckDB is embedded: there is no host:port to forward, and a remote
+      // target (quack:, md:, s3://, ...) is dialed by DuckDB's own extension.
+      throw new Error(
+        `Source '${sourceId}': SSH tunnels are not supported for DuckDB sources. ` +
+          "Remove the SSH settings; reach a remote DuckDB target directly by its scheme."
+      );
+    }
     if (source.ssh_host) {
       const sshConfigPath = getDefaultSSHConfigPath();
       // If ssh_host looks like an SSH config alias, resolve from ~/.ssh/config

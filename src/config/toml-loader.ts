@@ -20,7 +20,6 @@ import {
   buildDuckdbDSN,
   isDuckdbRemoteTarget,
   normalizeDuckdbDsn,
-  parseDuckdbDsn,
 } from "../utils/duckdb-dsn.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
@@ -82,12 +81,11 @@ export function loadTomlConfig(): { sources: SourceConfig[]; tools?: TomlConfig[
         source.tools_read_only = true;
       }
       // DuckDB also uses the marker to open (or attach) the database READ_ONLY
-      // and lock the engine down (see DuckDBConnector).
-      if (
-        source.type === "duckdb" &&
-        parseDuckdbDsn(buildDSNFromSource(source)).kind !== "memory" &&
-        toolsAreReadOnly(source.id, parsedToml.tools)
-      ) {
+      // and lock the engine down (see DuckDBConnector). An in-memory source
+      // gets it too, so a macro from its init_script cannot read files for a
+      // read-only tool; a reload ignores the marker on such a source rather
+      // than reconnect and drop its data (see sourceConfigEquals).
+      if (source.type === "duckdb" && toolsAreReadOnly(source.id, parsedToml.tools)) {
         source.tools_read_only = true;
       }
     }

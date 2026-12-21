@@ -49,13 +49,15 @@ function blankBracketGroups(sql: string): string {
 }
 
 /**
- * The text to search for Oracle-style `:N` placeholders. In PostgreSQL a `:N`
- * inside brackets is an array slice bound (`tags[1:2]`, `tags[:3]`), never a
- * bind placeholder (PostgreSQL's own are `$N`), so bracketed text is blanked
- * for that connector.
+ * The text to search for Oracle-style `:N` placeholders. In PostgreSQL and
+ * DuckDB a `:N` inside brackets is a list/array slice bound (`tags[1:2]`,
+ * `tags[:3]`), never a bind placeholder, so bracketed text is blanked for
+ * those connectors.
  */
 function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType): string {
-  return connectorType === "postgres" ? blankBracketGroups(cleanedSQL) : cleanedSQL;
+  return connectorType === "postgres" || connectorType === "duckdb"
+    ? blankBracketGroups(cleanedSQL)
+    : cleanedSQL;
 }
 
 /**

@@ -351,9 +351,20 @@ This page covers command-line flags and environment variables. For TOML configur
       | `alias` | remote targets | Catalog name the target is attached under. Default `remote` (`md:` targets keep their database name). |
 
       Other schemes take credentials from DuckDB secrets, created in the
-      source's `init_script` (e.g. `CREATE SECRET (TYPE s3, PROVIDER credential_chain)`).
-      Unknown parameters are rejected. Encode a `?` inside the target as `%3F`.
-      `sslmode` does not apply: the transport follows the target's scheme.
+      source's `init_script` (e.g. `CREATE SECRET (TYPE s3, PROVIDER credential_chain)`),
+      which runs before the target is attached; `token` is rejected for them.
+      Unknown parameters are rejected. Encode a `?` or `%` inside the target as
+      `%3F` / `%25` (a TOML `database` field is escaped for you). Credentials
+      inside a target (URL userinfo, a signed URL's query, a connection
+      string's `password=`) are masked in logs and the API.
+      `sslmode` and SSH tunnels do not apply: the transport follows the target's scheme.
+
+      Each call starts and ends outside a transaction: the source has one
+      connection, shared by every client, so a `BEGIN` must be committed or
+      rolled back in the same call, or DBHub rolls it back and reports an error.
+
+      The MCP Bundle (`.mcpb`) does not include the DuckDB driver, whose native
+      binary is platform-specific; use the npm package (`npx @bytebase/dbhub`).
     </Tab>
   </Tabs>
 

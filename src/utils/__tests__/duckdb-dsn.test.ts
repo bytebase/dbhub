@@ -6,6 +6,7 @@ import {
   isDuckdbRemoteTarget,
   normalizeDuckdbDsn,
   parseDuckdbDsn,
+  redactDuckdbTarget,
 } from "../duckdb-dsn.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../dsn-obfuscate.js";
 import { hasDuckdbFileReference, isReadOnlySQL } from "../allowed-keywords.js";
@@ -80,6 +81,41 @@ describe("parseDuckdbDsn", () => {
   });
 });
 
+describe("DuckDB DSN credentials and escaping", () => {
+  it("rejects a token on a scheme that does not use one", () => {
+    expect(() => parseDuckdbDsn("duckdb://https://h/db.duckdb?token=abc")).toThrow(/not used by https/);
+    expect(parseDuckdbDsn("duckdb://quack:h:9494?token=abc")).toMatchObject({ token: "abc" });
+  });
+
+  it("escapes a TOML remote target so it reaches ATTACH as written", () => {
+    const signed = "https://h/db.duckdb?X-Amz-Signature=abc%2Fdef&x=1";
+    expect(parseDuckdbDsn(buildDuckdbDSN(signed))).toMatchObject({ kind: "remote", target: signed });
+    expect(parseDuckdbDsn(buildDuckdbDSN("s3://b/100%.duckdb"))).toMatchObject({ target: "s3://b/100%.duckdb" });
+    expect(() => parseDuckdbDsn("duckdb://s3://b/100%.duckdb")).toThrow(/percent escape/);
+  });
+
+  it("masks credentials inside a remote target", () => {
+    expect(redactDuckdbTarget("https://user:pw@h/db.duckdb")).toBe("https://user:********@h/db.duckdb");
+    expect(redactDuckdbTarget("https://h/db.duckdb?X-Amz-Signature=abc&x=1")).toBe(
+      "https://h/db.duckdb?X-Amz-Signature=********&x=1"
+    );
+    expect(redactDuckdbTarget("ducklake:postgres:dbname=lake password=hunter2 host=h")).toBe(
+      "ducklake:postgres:dbname=lake password=******** host=h"
+    );
+    expect(redactDuckdbTarget("md:my_db?motherduck_token=t")).toBe("md:my_db?motherduck_token=********");
+    expect(
+      parseConnectionInfoFromDSN("duckdb://https://h/x.duckdb%3Fsig=s3cret")
+    ).toEqual({ type: "duckdb", database: "https://h/x.duckdb?sig=********" });
+  });
+
+  it("decodes parameter names before masking", () => {
+    expect(obfuscateDSNPassword("duckdb://md:db?to%6ben=example-secret")).toBe("duckdb://md:db?to%6ben=********");
+    expect(obfuscateDSNPassword("duckdb://https:%2F%2Fu:p@h%2Fx.duckdb")).toBe(
+      "duckdb://https://u:********@h/x.duckdb"
+    );
+  });
+});
+
 describe("DuckDB read-only classification", () => {
   it.each([
     "SELECT 1",
@@ -94,6 +130,12 @@ describe("DuckDB read-only classification", () => {
     "SELECT 'a', 'b' FROM t WHERE x = 'y'",
     'SELECT * FROM "my table"',
     "SELECT * FROM t1 JOIN t2 ON t1.a = 'x'",
+    "SELECT EXTRACT(YEAR FROM '2024-01-01'::DATE)",
+    "SELECT substring('abc' FROM 2), trim(BOTH 'x' FROM 'xax')",
+    "SELECT * FROM t WHERE a IS DISTINCT FROM 'x'",
+    "SELECT * FROM t WHERE a IS NOT DISTINCT FROM 'x'",
+    "SELECT * FROM t PIVOT (sum(x) FOR y IN ('a', 'b'))",
+    "SELECT tags[1:2] FROM t",
   ])("allows %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
   });
@@ -117,6 +159,20 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM t JOIN 's3://bucket/x.parquet' USING (id)",
     'SELECT * FROM "data.csv"',
     'SELECT * FROM "/etc/hosts"',
+    "SELECT * FROM read_avro('x.avro')",
+    "SELECT * FROM st_readosm('x.osm.pbf')",
+    "SELECT * FROM bigquery_scan('p.d.t')",
+    `SELECT * FROM "read_text"('/etc/hosts')`,
+    `SELECT * FROM main."READ_TEXT"('/etc/hosts')`,
+    "SELECT * FROM t1 JOIN t2 ON true, 'data.csv'",
+    "SELECT * FROM t1 JOIN t2 USING (id), 'data.csv'",
+    "SELECT * FROM t PIVOT (sum(x) FOR y IN ('a')), 'data.csv'",
+    "SUMMARIZE 'data.csv'",
+    "DESCRIBE 'data.csv'",
+    "PIVOT 'data.csv' ON x USING sum(y)",
+    "UNPIVOT 'data.csv' ON a, b INTO NAME k VALUE v",
+    "SELECT * FROM (SUMMARIZE 'data.csv')",
+    "SELECT 1; SUMMARIZE 'data.csv'",
   ])("refuses %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(false);
   });

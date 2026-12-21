@@ -34,8 +34,13 @@ const CLOUD_AUTH_PACKAGES = new Set([
   "@aws-sdk/rds-signer",
   "@azure/identity",
 ]);
+// Native drivers whose prebuilt binary is installed for the build machine's
+// platform only. The bundle is staged once on Linux but declares macOS and
+// Windows too, so such a driver would fail to load on two of its three
+// platforms; it is left out, and its connector reports the missing driver.
+const PLATFORM_NATIVE_PACKAGES = new Set(["@duckdb/node-api"]);
 const drivers = Object.keys(rootPkg.optionalDependencies ?? {}).filter(
-  (pkg) => !CLOUD_AUTH_PACKAGES.has(pkg)
+  (pkg) => !CLOUD_AUTH_PACKAGES.has(pkg) && !PLATFORM_NATIVE_PACKAGES.has(pkg)
 );
 
 function run(command, args, opts = {}) {

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { ConnectorManager } from "../connectors/manager.js";
 import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
+import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
 import { getToolsForSource } from "../utils/tool-metadata.js";
 import type { SourceConfig } from "../types/config.js";
 import type { components } from "./openapi.js";
@@ -45,7 +46,12 @@ function transformSourceConfig(source: SourceConfig): DataSource {
     dataSource.port = source.port;
   }
   if (source.database) {
-    dataSource.database = source.database;
+    // A DuckDB remote target can carry credentials of its own (a signed URL,
+    // a connection string's password).
+    dataSource.database =
+      source.type === "duckdb" || source.dsn?.startsWith(DUCKDB_DSN_PREFIX)
+        ? redactDuckdbTarget(source.database)
+        : source.database;
   }
   if (source.user) {
     dataSource.user = source.user;

@@ -3,6 +3,7 @@ import { loadTomlConfig, resolveTomlConfigPath } from "../config/toml-loader.js"
 import { ConnectorManager } from "../connectors/manager.js";
 import { initializeToolRegistry, ToolRegistry } from "../tools/registry.js";
 import type { SourceConfig, ToolConfig } from "../types/config.js";
+import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "./duckdb-dsn.js";
 
 const DEBOUNCE_MS = 500;
 
@@ -11,9 +12,39 @@ interface ConfigWatcherOptions {
   initialTools?: ToolConfig[];
 }
 
-/** Stable, key-order-independent comparison of two source configs. */
+/**
+ * Stable, key-order-independent comparison of two source configs.
+ *
+ * The tools_read_only marker is left out for an in-memory DuckDB source:
+ * reconnecting would discard its data, so its engine lockdown stays as it was
+ * when it connected until the server restarts.
+ */
 export function sourceConfigEquals(a: SourceConfig, b: SourceConfig): boolean {
+  if (isDuckdbMemorySource(a) && isDuckdbMemorySource(b)) {
+    if (a.tools_read_only !== b.tools_read_only) {
+      console.error(
+        `Config reload: source '${b.id}' is an in-memory DuckDB database; its read-only lockdown ` +
+          `stays ${a.tools_read_only ? "on" : "off"} until restart, so its data is kept.`
+      );
+    }
+    return (
+      stableStringify({ ...a, tools_read_only: undefined }) ===
+      stableStringify({ ...b, tools_read_only: undefined })
+    );
+  }
   return stableStringify(a) === stableStringify(b);
+}
+
+function isDuckdbMemorySource(source: SourceConfig): boolean {
+  if (source.type !== "duckdb" && !source.dsn?.startsWith(DUCKDB_DSN_PREFIX)) {
+    return false;
+  }
+  try {
+    const dsn = source.dsn ?? buildDuckdbDSN(source.database ?? "");
+    return parseDuckdbDsn(dsn).kind === "memory";
+  } catch {
+    return false;
+  }
 }
 
 function stableStringify(value: unknown): string {

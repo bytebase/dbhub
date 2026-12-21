@@ -26,7 +26,7 @@ import path from "path";
 import type {
   DuckDBConnection,
   DuckDBInstance,
-  DuckDBResultReader,
+  DuckDBPreparedStatement,
   DuckDBValue,
 } from "@duckdb/node-api";
 import {
@@ -43,10 +43,14 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
-import { DUCKDB_DSN_PREFIX, DuckDBTarget, parseDuckdbDsn } from "../../utils/duckdb-dsn.js";
+import {
+  DUCKDB_DSN_PREFIX,
+  DuckDBTarget,
+  isDuckdbRemoteTarget,
+  parseDuckdbDsn,
+} from "../../utils/duckdb-dsn.js";
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
@@ -192,8 +196,10 @@ export class DuckDBConnector implements Connector {
     return this.connection;
   }
 
+  /** Run an introspection query; `query_timeout` interrupts it like any other. */
   private async query(sql: string, values?: DuckDBValue[]): Promise<Record<string, unknown>[]> {
-    const reader = await this.requireConnection().runAndReadAll(sql, values);
+    const connection = this.requireConnection();
+    const reader = await this.runWithTimeout(() => connection.runAndReadAll(sql, values));
     return objectRows(reader.columnNames(), reader.getRowsJson());
   }
 
@@ -221,7 +227,15 @@ export class DuckDBConnector implements Connector {
       }
     }
 
-    this.duckdb = await import("@duckdb/node-api");
+    try {
+      this.duckdb = await import("@duckdb/node-api");
+    } catch (error) {
+      throw new Error(
+        "The DuckDB driver (@duckdb/node-api) is not installed. Install it next to DBHub " +
+          "(npm install @duckdb/node-api); the MCP Bundle does not include it.",
+        { cause: error }
+      );
+    }
     const options: Record<string, string> = {};
     if (readonly && target.kind === "file") {
       // An in-memory database cannot be opened READ_ONLY; a remote target is
@@ -240,18 +254,25 @@ export class DuckDBConnector implements Connector {
       this.connection = await this.instance.connect();
       this.target = target;
 
+      // For a remote target the init script runs first: it is where the
+      // credentials the ATTACH needs are created (`CREATE SECRET (TYPE s3,
+      // ...)`). SQL that needs the attached database belongs on a
+      // duckdb:///:memory: source whose init script runs the ATTACH itself.
       if (target.kind === "remote") {
+        if (initScript) {
+          await this.connection.run(initScript);
+        }
         await this.attachRemote(target, readonly);
-      }
-
-      if (initScript) {
+      } else if (initScript) {
         await this.connection.run(initScript);
       }
 
       if (readonly) {
-        if (target.kind !== "remote") {
+        if (!(await this.reachesRemoteDatabase())) {
           // Irreversible for the life of the instance: no file read, write or
-          // ATTACH outside the database itself, and no extension download.
+          // ATTACH outside the attached databases, and no extension download.
+          // This also stops a macro from the init script reading files on a
+          // read-only tool's behalf.
           await this.connection.run("SET enable_external_access = false");
         }
         await this.connection.run("SET lock_configuration = true");
@@ -272,6 +293,25 @@ export class DuckDBConnector implements Connector {
         `Warning: DuckDB database file '${target.path}' did not exist; created a new, empty database.`
       );
     }
+  }
+
+  /**
+   * Whether any attached database lives outside the local filesystem (the DSN
+   * target, or one the init script attached), so its queries need the network
+   * and external access cannot be switched off.
+   */
+  private async reachesRemoteDatabase(): Promise<boolean> {
+    if (this.target?.kind === "remote") {
+      return true;
+    }
+    const rows = await this.query(
+      "SELECT path, type FROM duckdb_databases() WHERE NOT internal AND path IS NOT NULL"
+    );
+    return rows.some(
+      (row) =>
+        (row.type !== null && row.type !== "duckdb") ||
+        isDuckdbRemoteTarget(String(row.path))
+    );
   }
 
   /**
@@ -514,8 +554,8 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  /** Run one prepared statement, interrupting it past the query timeout. */
-  private async runWithTimeout(run: () => Promise<DuckDBResultReader>): Promise<DuckDBResultReader> {
+  /** Run one statement, interrupting it past the query timeout. */
+  private async runWithTimeout<T>(run: () => Promise<T>): Promise<T> {
     if (this.queryTimeoutMs === undefined) {
       return run();
     }
@@ -560,56 +600,49 @@ export class DuckDBConnector implements Connector {
       throw new Error("Parameters are not supported for multi-statement queries in DuckDB");
     }
 
+    // Every call starts and ends outside a transaction (see
+    // endOwnTransaction), so a transaction open during this call is this
+    // call's own: one client's BEGIN can never take in another client's
+    // statements on this shared connection.
     if (options.readonly) {
       await connection.run("BEGIN TRANSACTION READ ONLY");
     }
+    let controlsTransaction = false;
     try {
       const resultSets: SQLResultSet[] = [];
       for (const statement of statements) {
-        const { sql: processed, probeApplied } = SQLRowLimiter.applyMaxRowsWithTruncationProbe(
-          statement,
-          options.maxRows,
-          "duckdb"
-        );
-        const prepared = await connection.prepare(processed);
+        const prepared = await connection.prepare(statement);
         try {
-          if (options.readonly) {
-            const type = duckdb.StatementType[prepared.statementType];
-            if (!READ_ONLY_STATEMENT_TYPES.has(type)) {
-              throw new Error(
-                `Statement type ${type} is not allowed in read-only mode. Only SELECT and EXPLAIN statements are allowed.`
-              );
-            }
+          const type = duckdb.StatementType[prepared.statementType];
+          if (options.readonly && !READ_ONLY_STATEMENT_TYPES.has(type)) {
+            throw new Error(
+              `Statement type ${type} is not allowed in read-only mode. Only SELECT and EXPLAIN statements are allowed.`
+            );
+          }
+          if (type === "TRANSACTION") {
+            controlsTransaction = true;
           }
           if (parameters && parameters.length > 0) {
             prepared.bind(parameters as DuckDBValue[]);
           }
-          const reader = await this.runWithTimeout(() => prepared.runAndReadAll());
-          const isQuery = reader.returnType === duckdb.ResultReturnType.QUERY_RESULT;
-          const rows = isQuery ? objectRows(reader.columnNames(), reader.getRowsJson()) : [];
-          const resultSet: SQLResultSet = {
-            sql: statement,
-            rows,
-            rowCount: isQuery ? rows.length : reader.rowsChanged,
-          };
-          SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
-          resultSets.push(resultSet);
+          resultSets.push(await this.runStatement(prepared, statement, options.maxRows));
         } finally {
           prepared.destroySync();
         }
       }
+      if (!options.readonly && controlsTransaction && (await this.endOwnTransaction())) {
+        throw new Error(
+          "The statements left a transaction open, so DBHub rolled it back and nothing was kept. " +
+            "This DuckDB connection is shared by every client of the source: COMMIT or ROLLBACK " +
+            "every transaction in the same call that begins it."
+        );
+      }
       return { resultSets };
     } catch (error) {
       // A failed statement leaves DuckDB's transaction aborted, refusing every
-      // later statement on this shared connection until a ROLLBACK. Roll back
-      // a transaction this batch opened itself; one a caller opened in an
-      // earlier call is theirs to end.
-      if (!options.readonly && statements.some((s) => /^\s*begin\b/i.test(stripCommentsAndStrings(s, "duckdb")))) {
-        try {
-          await connection.run("ROLLBACK");
-        } catch {
-          // no transaction was open
-        }
+      // later statement until a ROLLBACK. Only this call can have opened it.
+      if (!options.readonly && controlsTransaction) {
+        await this.endOwnTransaction();
       }
       throw error;
     } finally {
@@ -620,6 +653,64 @@ export class DuckDBConnector implements Connector {
           // A failed statement may already have ended the transaction.
         }
       }
+    }
+  }
+
+  /**
+   * Roll back the transaction open on the connection, if any. Returns whether
+   * one was open. DuckDB has no "in transaction" flag, but refuses a BEGIN
+   * inside one, which answers the question; a BEGIN that succeeds is rolled
+   * straight back.
+   */
+  private async endOwnTransaction(): Promise<boolean> {
+    const connection = this.requireConnection();
+    let open = false;
+    try {
+      await connection.run("BEGIN TRANSACTION");
+    } catch (error) {
+      open = /within a transaction/i.test(String((error as Error)?.message));
+    }
+    try {
+      await connection.run("ROLLBACK");
+    } catch {
+      // nothing to roll back
+    }
+    return open;
+  }
+
+  /**
+   * Run one prepared statement. A query result is streamed and read only as
+   * far as max_rows + 1 rows, so every query form (SELECT, FROM-first, TABLE,
+   * VALUES, SUMMARIZE, PIVOT, ...) is capped without materializing the rest;
+   * the extra row tells a capped result from one with exactly max_rows rows.
+   */
+  private async runStatement(
+    prepared: DuckDBPreparedStatement,
+    statement: string,
+    maxRows: number | undefined
+  ): Promise<SQLResultSet> {
+    const duckdb = this.duckdb!;
+    if (!maxRows) {
+      const reader = await this.runWithTimeout(() => prepared.runAndReadAll());
+      const isQuery = reader.returnType === duckdb.ResultReturnType.QUERY_RESULT;
+      const rows = isQuery ? objectRows(reader.columnNames(), reader.getRowsJson()) : [];
+      return { sql: statement, rows, rowCount: isQuery ? rows.length : reader.rowsChanged };
+    }
+
+    const reader = await this.runWithTimeout(() => prepared.streamAndReadUntil(maxRows + 1));
+    try {
+      if (reader.returnType !== duckdb.ResultReturnType.QUERY_RESULT) {
+        return { sql: statement, rows: [], rowCount: reader.rowsChanged };
+      }
+      const all = reader.getRowsJson();
+      const rows = objectRows(reader.columnNames(), all.slice(0, maxRows));
+      const resultSet: SQLResultSet = { sql: statement, rows, rowCount: rows.length };
+      if (all.length > maxRows) {
+        resultSet.truncated = true;
+      }
+      return resultSet;
+    } finally {
+      reader.closeSync();
     }
   }
 }

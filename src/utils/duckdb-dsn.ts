@@ -24,8 +24,14 @@
  * Query parameters (both forms):
  *   token  credential for the remote target: the MotherDuck token for `md:`,
  *          the Quack server token (a `TYPE quack` secret scoped to the
- *          endpoint) for `quack:`. Other schemes take their credentials from
- *          DuckDB secrets created in the source's init_script.
+ *          endpoint) for `quack:`. Rejected for other schemes, which take
+ *          their credentials from DuckDB secrets created in the source's
+ *          init_script (it runs before the ATTACH).
+ *
+ * The target itself is percent-decoded, so a `?` or `%` that belongs to it
+ * (a signed URL's own query string) is written `%3F` / `%25`; a TOML
+ * `database` field or DB_NAME holds the target as DuckDB reads it and is
+ * escaped by buildDuckdbDSN.
  *   alias  catalog name the remote target is attached under (default `remote`;
  *          for `md:` targets, the MotherDuck database name).
  *
@@ -60,6 +66,9 @@ const REMOTE_TARGET = /^([a-z][a-z0-9+.-]+):/i;
  * HTTP(S) or from object storage cannot be written in place.
  */
 const READ_ONLY_SCHEMES = new Set(["http", "https", "s3", "s3a", "s3n", "gcs", "gs", "r2", "az", "azure", "abfss", "hf"]);
+
+/** Schemes whose extension DBHub hands the `token` parameter to. */
+const TOKEN_SCHEMES = new Set(["md", "quack"]);
 
 /** A plain identifier, usable unquoted as a catalog alias. */
 const ALIAS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -119,7 +128,19 @@ export function parseDuckdbDsn(dsn: string, baseDir: string = process.cwd()): Du
 
   const scheme = remoteScheme(body);
   if (scheme) {
-    const target = decodeURIComponent(body);
+    if (token !== undefined && !TOKEN_SCHEMES.has(scheme)) {
+      throw new Error(
+        `'token' is not used by ${scheme}: targets (only md: and quack:). ` +
+          "Create the credentials as a DuckDB secret in the source's init_script, " +
+          "e.g. CREATE SECRET (TYPE s3, KEY_ID '...', SECRET '...')"
+      );
+    }
+    let target: string;
+    try {
+      target = decodeURIComponent(body);
+    } catch {
+      throw new Error("the remote target has an invalid percent escape (write a literal % as %25)");
+    }
     if (target.length <= scheme.length + 1 && scheme !== "md" && scheme !== "quack") {
       throw new Error(`the DSN names no ${scheme}: target`);
     }
@@ -182,16 +203,25 @@ export function isDuckdbRemoteTarget(database: string): boolean {
  */
 export function buildDuckdbDSN(database: string): string {
   if (isDuckdbRemoteTarget(database)) {
-    return DUCKDB_DSN_PREFIX + database;
+    // The DSN parser splits at `?` and percent-decodes the target, so escape
+    // both for the target to reach ATTACH exactly as written.
+    return DUCKDB_DSN_PREFIX + database.replace(/%/g, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23");
   }
   return DUCKDB_DSN_PREFIX + buildSqliteDSN(database).substring(SQLITE_DSN_PREFIX.length);
 }
 
-/** The database a DuckDB DSN names, as written, for display: a path, `:memory:` or the remote target. */
+/**
+ * The database a DuckDB DSN names, for display: a path, `:memory:` or the
+ * remote target with any credential in it masked (see redactDuckdbTarget).
+ */
 export function duckdbDsnDatabase(dsn: string): string | undefined {
   const { body } = splitDsn(dsn);
   if (remoteScheme(body)) {
-    return decodeURIComponent(body);
+    try {
+      return redactDuckdbTarget(decodeURIComponent(body));
+    } catch {
+      return redactDuckdbTarget(body);
+    }
   }
   try {
     return parseSqliteDsnPath(SQLITE_DSN_PREFIX + body);
@@ -200,25 +230,72 @@ export function duckdbDsnDatabase(dsn: string): string | undefined {
   }
 }
 
-/** Query parameters of a DuckDB DSN whose value is a credential. */
-const SECRET_PARAM = /token|password|secret/i;
+/** Parameter names whose value is a credential. */
+const SECRET_PARAM = /token|password|passwd|pwd|secret|signature|credential|key|auth|sig$/i;
 
-/** Mask credential-bearing query parameters of a DuckDB DSN, leaving the rest as written. */
-export function obfuscateDuckdbDsn(dsn: string): string {
-  const queryStart = dsn.indexOf("?");
-  if (queryStart === -1) {
-    return dsn;
+const MASK = "********";
+
+/** Decode a query parameter name the way URLSearchParams does, or keep it as written. */
+function decodeParamName(name: string): string {
+  try {
+    return decodeURIComponent(name.replace(/\+/g, " "));
+  } catch {
+    return name;
   }
-  const masked = dsn
-    .substring(queryStart + 1)
+}
+
+/** Mask the values of credential-bearing `name=value` pairs of a query string. */
+function maskQuery(query: string): string {
+  return query
     .split("&")
     .map((pair) => {
       const eq = pair.indexOf("=");
-      if (eq === -1 || !SECRET_PARAM.test(pair.substring(0, eq))) {
+      if (eq === -1 || !SECRET_PARAM.test(decodeParamName(pair.substring(0, eq)))) {
         return pair;
       }
-      return `${pair.substring(0, eq)}=********`;
+      return `${pair.substring(0, eq)}=${MASK}`;
     })
     .join("&");
-  return `${dsn.substring(0, queryStart)}?${masked}`;
+}
+
+/**
+ * Mask credentials a remote ATTACH target can carry itself: URL userinfo
+ * (`https://user:pass@host`), a query string of its own (a signed URL), and
+ * `key=value` settings in a connection string (`ducklake:postgres:dbname=x
+ * password=y`). The format of a target is up to its extension, so anything
+ * shaped like a credential is masked.
+ */
+export function redactDuckdbTarget(target: string): string {
+  let redacted = target.replace(/(\/\/[^/@\s]*?:)[^/@\s]*@/g, `$1${MASK}@`);
+  const queryStart = redacted.indexOf("?");
+  if (queryStart !== -1) {
+    redacted = `${redacted.substring(0, queryStart)}?${maskQuery(redacted.substring(queryStart + 1))}`;
+  }
+  return redacted.replace(
+    /(^|[\s;:])([a-z_]*(?:password|passwd|pwd|token|secret|key|credential)[a-z_]*\s*=\s*)('[^']*'|"[^"]*"|[^\s;&]+)/gi,
+    `$1$2${MASK}`
+  );
+}
+
+/**
+ * Mask credentials in a DuckDB DSN for logging: credential-bearing query
+ * parameters (names decoded as the parser decodes them) and any credential
+ * inside a remote target.
+ */
+export function obfuscateDuckdbDsn(dsn: string): string {
+  const queryStart = dsn.indexOf("?");
+  const head = queryStart === -1 ? dsn : dsn.substring(0, queryStart);
+  const body = head.substring(DUCKDB_DSN_PREFIX.length);
+  let safeHead = head;
+  if (head.startsWith(DUCKDB_DSN_PREFIX) && remoteScheme(body)) {
+    let decoded = body;
+    try {
+      decoded = decodeURIComponent(body);
+    } catch {
+      // keep it as written
+    }
+    const redacted = redactDuckdbTarget(decoded);
+    safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;
+  }
+  return queryStart === -1 ? safeHead : `${safeHead}?${maskQuery(dsn.substring(queryStart + 1))}`;
 }

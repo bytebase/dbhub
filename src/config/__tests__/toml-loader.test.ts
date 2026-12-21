@@ -208,13 +208,13 @@ dsn = "sqlite://"
         );
       });
 
-      it('should mark a DuckDB file or remote source whose tools are all read-only, but not :memory:', () => {
+      it('should mark a DuckDB source whose tools are all read-only, :memory: included', () => {
         const tools = '[[tools]]\nname = "execute_sql"\nsource = "db"\nreadonly = true';
         const load = (connection: string): SourceConfig =>
           loadToml(`\n[[sources]]\nid = "db"\n${connection}\n\n${tools}\n`)!.sources[0];
         expect(load('dsn = "duckdb:///./shop.duckdb"').tools_read_only).toBe(true);
         expect(load('dsn = "duckdb://md:shop"').tools_read_only).toBe(true);
-        expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBeUndefined();
+        expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBe(true);
       });
     });
 

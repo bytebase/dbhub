@@ -198,6 +198,59 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(await c.getTables("s2")).toEqual(["inner_t"]);
     });
 
+    it("caps every query form at max_rows without materializing the rest", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE t AS FROM range(10)");
+      for (const sql of ["FROM range(100000000)", "TABLE t", "VALUES (1), (2), (3)", "SELECT * FROM t"]) {
+        const result = await c.executeSQL(sql, { maxRows: 2 });
+        expect(result.resultSets[0].rows).toHaveLength(2);
+        expect(result.resultSets[0].truncated).toBe(true);
+      }
+      const exact = await c.executeSQL("FROM range(2)", { maxRows: 2 });
+      expect(exact.resultSets[0].rows).toHaveLength(2);
+      expect(exact.resultSets[0].truncated).toBeUndefined();
+      const write = await c.executeSQL("INSERT INTO t FROM range(5)", { maxRows: 2 });
+      expect(write.resultSets[0].rowCount).toBe(5);
+    });
+
+    it("never leaves a transaction open between calls", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE t(x INT)");
+      // Client A opens a transaction and leaves it open.
+      await expect(c.executeSQL("BEGIN TRANSACTION; INSERT INTO t VALUES (1)", {})).rejects.toThrow(
+        /left a transaction open/
+      );
+      await expect(c.executeSQL("START TRANSACTION; INSERT INTO t VALUES (2)", {})).rejects.toThrow(
+        /left a transaction open/
+      );
+      // Client B's write is its own, and survives a later ROLLBACK by A.
+      await c.executeSQL("INSERT INTO t VALUES (3)", {});
+      await expect(c.executeSQL("ROLLBACK", {})).rejects.toThrow(/no transaction is active/);
+      const rows = await c.executeSQL("SELECT x FROM t", { readonly: true });
+      expect(rows.resultSets[0].rows).toEqual([{ x: 3 }]);
+      // A complete transaction in one call commits.
+      await c.executeSQL("BEGIN; INSERT INTO t VALUES (4); COMMIT", {});
+      const count = await c.executeSQL("SELECT count(*) AS n FROM t", {});
+      expect(Number(count.resultSets[0].rows[0].n)).toBe(2);
+    });
+
+    it("rolls back a failed START TRANSACTION batch", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE t(id INT PRIMARY KEY); INSERT INTO t VALUES (1)");
+      await expect(
+        c.executeSQL("START TRANSACTION; INSERT INTO t VALUES (2); INSERT INTO t VALUES (1); COMMIT;", {})
+      ).rejects.toThrow(/Duplicate key/);
+      const count = await c.executeSQL("SELECT count(*) AS n FROM t", {});
+      expect(Number(count.resultSets[0].rows[0].n)).toBe(1);
+    });
+
+    it("locks down an in-memory source whose tools are all read-only", async () => {
+      const c = await open(
+        "duckdb:///:memory:",
+        "CREATE MACRO peek() AS TABLE SELECT * FROM read_text('/etc/hosts')",
+        true
+      );
+      await expect(c.executeSQL("FROM peek()", { readonly: true })).rejects.toThrow(/disabled by configuration/);
+      await expect(c.executeSQL("SET threads = 1", {})).rejects.toThrow(/locked/);
+    });
+
     describe("source-wide read-only (ConnectorConfig.readonly)", () => {
       it("opens the file READ_ONLY and cuts off filesystem access", async () => {
         const file = tempDbPath();
