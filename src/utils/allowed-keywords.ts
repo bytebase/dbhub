@@ -35,9 +35,12 @@ export const allowedKeywords: Record<ConnectorType, string[]> = {
     "explain",
     "show",
     "describe",
+    "desc",
     "summarize",
     "pivot",
+    "pivot_wider",
     "unpivot",
+    "pivot_longer",
   ],
 };
 
@@ -529,6 +532,8 @@ interface DuckdbClauseLevel {
   expectTable: boolean;
   /** The last two words seen at this level, most recent first. */
   words: string[];
+  /** The last token named a FROM item, so a `:` after it makes it a prefix alias (`a: 'x.csv'`). */
+  tableItem: boolean;
 }
 
 /**
@@ -556,6 +561,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
     inFrom: false,
     expectTable: false,
     words: [],
+    tableItem: false,
   });
   const levels: DuckdbClauseLevel[] = [newLevel(true)];
   const callFollows = (from: number): boolean => /^\s*\(/.test(blanked.substring(from));
@@ -575,6 +581,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
           return true;
         }
       }
+      level.tableItem = level.expectTable && range.quote === '"';
       level.expectTable = false;
       level.query ??= false;
       i = range.end;
@@ -593,7 +600,9 @@ export function hasDuckdbFileReference(sql: string): boolean {
       const tableGroup = level.expectTable;
       level.expectTable = false;
       levels.push(
-        tableGroup ? { query: true, inFrom: true, expectTable: true, words: [] } : newLevel(undefined)
+        tableGroup
+          ? { query: true, inFrom: true, expectTable: true, words: [], tableItem: false }
+          : newLevel(undefined)
       );
       i++;
       continue;
@@ -606,7 +615,23 @@ export function hasDuckdbFileReference(sql: string): boolean {
       continue;
     }
     if (ch === ")" || ch === "]" || ch === "}") {
-      if (levels.length > 1) levels.pop();
+      if (levels.length > 1) {
+        const child = levels.pop()!;
+        // `((SELECT 1) UNION ALL SELECT * FROM 'x.csv')`: a level that opens
+        // with a parenthesized query is a query itself.
+        const parent = levels[levels.length - 1];
+        if (parent.query === undefined && child.query) {
+          parent.query = true;
+        }
+        parent.tableItem = false;
+      }
+      i++;
+      continue;
+    }
+    if (ch === ":" && blanked[i + 1] !== ":" && blanked[i - 1] !== ":" && level.tableItem) {
+      // DuckDB's prefix alias: `FROM alias: 'data.csv'` still names a table.
+      level.tableItem = false;
+      level.expectTable = true;
       i++;
       continue;
     }
@@ -617,6 +642,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
       continue;
     }
     if (ch === ",") {
+      level.tableItem = false;
       level.expectTable = level.inFrom;
       i++;
       continue;
@@ -628,6 +654,7 @@ export function hasDuckdbFileReference(sql: string): boolean {
       if (callFollows(i) && isDuckdbExternalFunction(lower)) {
         return true;
       }
+      const wasExpectingTable = level.expectTable;
       const opening = level.words.length === 0 || /^(?:explain|analyze)$/.test(level.words[0]);
       if (level.query === undefined) {
         level.query = duckdbQueryStart.has(lower);
@@ -652,10 +679,12 @@ export function hasDuckdbFileReference(sql: string): boolean {
         if (duckdbFromClauseEnd.has(lower)) level.inFrom = false;
         level.expectTable = false;
       }
+      level.tableItem = wasExpectingTable && !level.expectTable;
       level.words = [lower, level.words[0]].filter((w): w is string => w !== undefined);
       continue;
     }
     level.expectTable = false;
+    level.tableItem = false;
     level.query ??= false;
     i++;
   }
@@ -716,8 +745,13 @@ function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType | string
     }
   }
 
-  // SELECT/WITH ... INTO writes data (creates tables or writes to files)
-  if ((firstWord === "select" || firstWord === "with") && selectIntoPattern.test(cleanedSQL)) {
+  // SELECT/WITH ... INTO writes data (creates tables or writes to files).
+  // DuckDB has no SELECT INTO; its INTO is UNPIVOT's `INTO NAME k VALUE v`.
+  if (
+    connectorType !== "duckdb" &&
+    (firstWord === "select" || firstWord === "with") &&
+    selectIntoPattern.test(cleanedSQL)
+  ) {
     return false;
   }
 

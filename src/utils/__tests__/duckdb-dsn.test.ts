@@ -124,6 +124,10 @@ describe("DuckDB DSN credentials and escaping", () => {
     );
   });
 
+  it("masks a userinfo that has no password", () => {
+    expect(redactDuckdbTarget("https://TOKEN@host/db.duckdb")).toBe("https://********@host/db.duckdb");
+  });
+
   it("shows nothing of a target it cannot decode", () => {
     expect(obfuscateDSNPassword("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("duckdb://********");
     expect(duckdbDsnDatabase("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("********");
@@ -166,6 +170,12 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM t1 JOIN t2 ON {'k': 'a', 'v': 'b'} = t2.s",
     "SELECT * FROM (SELECT 'x' AS a) s",
     "TABLE t",
+    "DESC t",
+    "PIVOT_WIDER t ON x",
+    "PIVOT_LONGER t ON a, b INTO NAME k VALUE v",
+    "SELECT * FROM (UNPIVOT t ON a, b INTO NAME k VALUE v)",
+    "SELECT x::INT, '1'::INT FROM t",
+    "SELECT * FROM t1 AS a JOIN t2 AS b ON a.id = b.id",
   ])("allows %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
   });
@@ -210,6 +220,11 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM (t JOIN (u CROSS JOIN 'data.csv') ON true)",
     "SELECT 1 UNION ALL TABLE 'data.csv'",
     "SUMMARIZE TABLE 'data.csv'",
+    "SELECT * FROM file_alias: 'data.csv'",
+    `SELECT * FROM "file alias": 'data.csv'`,
+    "SELECT * FROM t, f: '/etc/hosts'",
+    "WITH a AS ((SELECT 1) UNION ALL SELECT * FROM 'data.csv') SELECT * FROM a",
+    "SELECT * FROM ((SELECT 1) UNION ALL (FROM 'data.csv'))",
   ])("refuses %s", (sql) => {
     expect(isReadOnlySQL(sql, "duckdb")).toBe(false);
   });

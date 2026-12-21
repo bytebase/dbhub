@@ -220,6 +220,10 @@ dsn = "sqlite://"
         expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBe(true);
       });
 
+      it('should accept a dsn and a relative database field naming the same file, with no type', () => {
+        expect(() => loadToml('\n[[sources]]\nid = "db"\ndsn = "duckdb:///./app.duckdb"\ndatabase = "./app.duckdb"\n')).not.toThrow();
+      });
+
       it('should reject a database field naming another target than the DSN, without echoing credentials', () => {
         const load = (connection: string) => () => loadToml(`\n[[sources]]\nid = "db"\n${connection}\n`);
         expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:other:9494"')).toThrow(/conflicting database/);

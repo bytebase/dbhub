@@ -289,7 +289,8 @@ export function redactDuckdbTarget(target: string): string {
 }
 
 /**
- * Mask the password of every URL authority (`scheme://user:pass@host`). The
+ * Mask the password of every URL authority (`scheme://user:pass@host`), or
+ * the whole userinfo when it has no password (`scheme://TOKEN@host`). The
  * authority ends at the first `/`, `?` or `#`, and its userinfo at the last
  * `@` before that, so a password holding `@` is masked whole and an `@` in
  * the path is left alone.
@@ -303,7 +304,8 @@ function maskUserinfo(text: string): string {
     const userinfo = authority.substring(0, at);
     const colon = userinfo.indexOf(":");
     if (colon === -1) {
-      return whole;
+      // The whole userinfo can be the credential (`https://TOKEN@host`).
+      return `//${MASK}${authority.substring(at)}`;
     }
     return `//${userinfo.substring(0, colon + 1)}${MASK}${authority.substring(at)}`;
   });

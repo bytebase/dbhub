@@ -162,16 +162,38 @@ export function parseIndexExpressions(expressions: string | null): string[] {
  * the target as written and anything credential-shaped in the message.
  */
 export function sanitizeRemoteError(error: unknown, target: Extract<DuckDBTarget, { kind: "remote" }>): string {
-  let message = error instanceof Error ? error.message : String(error);
-  const redacted = redactDuckdbTarget(target.target);
-  for (const form of new Set([target.target, encodeURI(target.target)])) {
-    message = message.split(form).join(redacted);
-  }
-  if (target.token) {
-    message = message.split(target.token).join("********");
-  }
-  return `Unable to attach DuckDB target '${redacted}': ${redactDuckdbTarget(message)}`;
+  const message = error instanceof Error ? error.message : String(error);
+  return `Unable to attach DuckDB target '${redactDuckdbTarget(target.target)}': ${maskCredentials(message, target)}`;
 }
+
+/**
+ * Mask what can carry a credential in an error message: the remote target as
+ * written (and URI-encoded), its token, and anything credential-shaped.
+ */
+function maskCredentials(message: string, target: DuckDBTarget | null): string {
+  let masked = message;
+  if (target?.kind === "remote") {
+    const redacted = redactDuckdbTarget(target.target);
+    for (const form of new Set([target.target, encodeURI(target.target)])) {
+      masked = masked.split(form).join(redacted);
+    }
+    if (target.token) {
+      masked = masked.split(target.token).join("********");
+    }
+  }
+  return redactDuckdbTarget(masked);
+}
+
+/** Every SQL string literal masked: an init_script's literals are where its secrets are. */
+function maskSqlLiterals(message: string): string {
+  return message.replace(/'(?:[^']|'')*'/g, "'********'");
+}
+
+/**
+ * An error whose message has already been stripped of credentials. It carries
+ * no cause, so the original message cannot leak through it.
+ */
+class SanitizedError extends Error {}
 
 export class DuckDBConnector implements Connector {
   id: ConnectorType = "duckdb";
@@ -205,7 +227,22 @@ export class DuckDBConnector implements Connector {
   private serialize<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => undefined);
-    return run;
+    return run.catch((error: unknown) => {
+      throw this.sanitizeRuntimeError(error);
+    });
+  }
+
+  /**
+   * On a remote source, an extension's error can echo the target it was
+   * reading (a signed URL, a connection string): rebuild it with credentials
+   * masked and without the original as its cause.
+   */
+  private sanitizeRuntimeError(error: unknown): unknown {
+    if (this.target?.kind !== "remote" || error instanceof SanitizedError) {
+      return error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return new SanitizedError(maskCredentials(message, this.target));
   }
 
   private requireConnection(): DuckDBConnection {
@@ -303,7 +340,10 @@ export class DuckDBConnector implements Connector {
         await this.connection.run("SET lock_configuration = true");
       }
     } catch (error) {
-      await this.disconnect();
+      this.closeNow();
+      if (error instanceof SanitizedError) {
+        throw error;
+      }
       if (target.kind === "remote") {
         // An extension's error can echo the target it failed on (a signed
         // URL, a connection string), so it is rebuilt with credentials masked
@@ -332,9 +372,18 @@ export class DuckDBConnector implements Connector {
    * outside one.
    */
   private async runInitScript(initScript: string): Promise<void> {
-    await this.requireConnection().run(initScript);
+    try {
+      await this.requireConnection().run(initScript);
+    } catch (error) {
+      // DuckDB can quote the failing SQL back, and an init_script is where
+      // secrets are created (`CREATE SECRET (... SECRET '...')`).
+      const message = error instanceof Error ? error.message : String(error);
+      throw new SanitizedError(
+        `The init_script failed: ${maskSqlLiterals(maskCredentials(message, this.target))}`
+      );
+    }
     if (await this.endOwnTransaction()) {
-      throw new Error(
+      throw new SanitizedError(
         "The init_script left a transaction open, so it was rolled back. " +
           "COMMIT (or drop) every transaction the init_script begins."
       );
@@ -395,7 +444,15 @@ export class DuckDBConnector implements Connector {
     await connection.run(`USE ${sqlIdentifier(target.alias)}`);
   }
 
+  /**
+   * Close the connection once every call queued before has finished, so a
+   * config reload never closes it under a running batch.
+   */
   async disconnect(): Promise<void> {
+    await this.serialize(async () => this.closeNow());
+  }
+
+  private closeNow(): void {
     try {
       this.connection?.closeSync();
     } catch (error) {

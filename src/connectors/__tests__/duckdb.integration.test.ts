@@ -241,6 +241,42 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(Number(count.resultSets[0].rows[0].n)).toBe(1);
     });
 
+    it("masks the SQL literals of a failed init_script", async () => {
+      const error = await open(
+        "duckdb:///:memory:",
+        "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'sup3rs3cret', BOGUS 'x')"
+      ).catch((e: Error) => e);
+      expect(String(error)).toMatch(/init_script failed/);
+      expect(String(error)).not.toMatch(/sup3rs3cret|AKIAEXAMPLE/);
+      expect((error as Error).cause).toBeUndefined();
+    });
+
+    it("lets a running call finish before disconnect closes the connection", async () => {
+      const c = new DuckDBConnector();
+      await c.connect("duckdb:///:memory:");
+      const query = c.executeSQL("SELECT count(*) AS n FROM range(20000000) a", {});
+      const closed = c.disconnect();
+      const result = await query;
+      await closed;
+      expect(Number(result.resultSets[0].rows[0].n)).toBe(20000000);
+      await expect(c.executeSQL("SELECT 1", {})).rejects.toThrow(/Not connected/);
+    });
+
+    it("masks credentials in query errors on a remote source, without the original as cause", async () => {
+      const c = await open("duckdb:///:memory:");
+      // Stand in for an attached remote target whose URL a failing read echoes.
+      (c as any).target = {
+        kind: "remote", target: "https://h/x.duckdb?sig=s3cret", scheme: "https", alias: "remote", readOnlyOnly: true,
+      };
+      const error = await c
+        .executeSQL("SELECT error('GET https://h/x.duckdb?sig=s3cret failed')", {})
+        .catch((e: Error) => e);
+      expect(String(error)).toMatch(/sig=\*{8}/);
+      expect(String(error)).not.toMatch(/s3cret/);
+      expect((error as Error).cause).toBeUndefined();
+      (c as any).target = { kind: "memory" };
+    });
+
     it("refuses an init_script that leaves a transaction open", async () => {
       await expect(open("duckdb:///:memory:", "BEGIN; CREATE TABLE t(x INT)")).rejects.toThrow(
         /init_script left a transaction open/

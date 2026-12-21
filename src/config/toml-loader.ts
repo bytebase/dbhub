@@ -1123,8 +1123,10 @@ function processSourceConfigs(
       processed.database = resolveSqliteDatabasePath(processed.database, configPath);
     }
 
-    // Same for a local DuckDB database path; a remote target is left as written
-    if (processed.type === "duckdb" && processed.database && !isDuckdbRemoteTarget(processed.database)) {
+    // Same for a local DuckDB database path; a remote target is left as written.
+    // A DuckDB DSN marks the source as DuckDB before `type` is inferred from it.
+    const isDuckdb = processed.type === "duckdb" || !!processed.dsn?.startsWith(DUCKDB_DSN_PREFIX);
+    if (isDuckdb && processed.database && !isDuckdbRemoteTarget(processed.database)) {
       processed.database = resolveSqliteDatabasePath(processed.database, configPath);
     }
     if (processed.type === "duckdb" && processed.database && !processed.dsn) {
