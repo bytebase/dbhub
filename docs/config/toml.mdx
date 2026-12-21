@@ -747,7 +747,7 @@ Sources define database connections. Each source represents a database that DBHu
   ssh_key = "~/.ssh/id_rsa"  # File path or base64-encoded key
   ssh_passphrase = "my_key_passphrase"  # Optional
   # ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"  # SSH agent socket (instead of ssh_key)
-  ssh_proxy_jump = "jump1.example.com,admin@jump2.internal:2222"
+  ssh_proxy_jump = "jump1.example.com,ssh://admin@jump2.internal:2222"
   # ssh_keepalive_interval = 30   # Seconds between keepalive packets (default: 0 = disabled)
   # ssh_keepalive_count_max = 3   # Missed responses before the tunnel is dropped (default: 3)
   ssh_host_key_fingerprint = "SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE"  # Optional: pin the bastion's host key
