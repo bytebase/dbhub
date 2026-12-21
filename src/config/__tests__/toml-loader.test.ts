@@ -224,6 +224,38 @@ dsn = "sqlite://"
         expect(() => loadToml('\n[[sources]]\nid = "db"\ndsn = "duckdb:///./app.duckdb"\ndatabase = "./app.duckdb"\n')).not.toThrow();
       });
 
+      it('compares local DuckDB paths with consistent separators and redaction', () => {
+        const load = (dsn: string, database: string) =>
+          loadToml(`\n[[sources]]\nid = "db"\ndsn = '${dsn}'\ndatabase = '${database}'\n`);
+        expect(() => load('duckdb:///C:\\data\\db.duckdb', 'C:/data/db.duckdb')).not.toThrow();
+        const local = '/https://user:s3cret@host/db.duckdb';
+        expect(() => load(`duckdb://${local}`, local)).not.toThrow();
+        const conflict = () => load(`duckdb://${local}`, '/https://user:otherpass@host/other.duckdb');
+        expect(conflict).toThrow(/conflicting database/);
+        expect(conflict).not.toThrow(/s3cret|otherpass/);
+      });
+
+      it('compares explicit DuckDB targets before redacting their display values', () => {
+        const config = "\n[[sources]]\nid = 'db'\ndsn = 'duckdb:///tmp/db;password=firstSecret'\n";
+        expect(loadToml(config)!.sources[0].database).toBe('/tmp/db;password=********');
+        expect(() => loadToml(config + "database = '/tmp/db;password=firstSecret'")).not.toThrow();
+        const conflict = () => loadToml(config + "database = '/tmp/db;password=secondSecret'");
+        expect(conflict).toThrow(/conflicting database/);
+        expect(conflict).not.toThrow(/firstSecret|secondSecret/);
+      });
+
+      it.skipIf(process.platform === 'win32')('preserves literal backslashes in POSIX DuckDB paths', () => {
+        const config = "\n[[sources]]\nid = 'db'\ndsn = 'duckdb:///tmp/a\\b.duckdb'\n";
+        expect(() => loadToml(config + "database = '/tmp/a/b.duckdb'")).toThrow(/conflicting database/);
+        expect(() => loadToml(config + "database = '/tmp/a\\b.duckdb'")).not.toThrow();
+      });
+
+      it('masks credentials after resolving a relative DuckDB path', () => {
+        const conflict = () => loadToml("\n[[sources]]\nid = 'db'\ndsn = 'duckdb:///./https://user:s3cret@host/db'\ndatabase = 'other'\n");
+        expect(conflict).toThrow(/conflicting database/);
+        expect(conflict).not.toThrow(/s3cret/);
+      });
+
       it('should reject a database field naming another target than the DSN, without echoing credentials', () => {
         const load = (connection: string) => () => loadToml(`\n[[sources]]\nid = "db"\n${connection}\n`);
         expect(load('dsn = "duckdb://quack:h:9494"\ndatabase = "quack:other:9494"')).toThrow(/conflicting database/);

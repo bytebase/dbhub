@@ -299,10 +299,14 @@ export function redactDuckdbTarget(target: string): string {
  * the whole userinfo when it has no password (`scheme://TOKEN@host`). The
  * authority ends at the first `/`, `?` or `#`, and its userinfo at the last
  * `@` before that, so a password holding `@` is masked whole and an `@` in
- * the path is left alone.
+ * the path is left alone. Resolving a mistyped URL as a relative file path
+ * can collapse :// to :/ on POSIX or :\ on Windows.
  */
 function maskUserinfo(text: string): string {
-  return text.replace(/\/\/([^/?#\s]*)/g, (whole, authority: string) => {
+  // Require at least two scheme characters before a single separator so
+  // a drive prefix such as C:\ does not consume an embedded URL.
+  const authorityPattern = /(\/\/|(?<=[a-z0-9+.-]{2}):[/\\]{1,2})([^/?#\s]*)/gi;
+  return text.replace(authorityPattern, (whole, prefix: string, authority: string) => {
     const at = authority.lastIndexOf("@");
     if (at === -1) {
       return whole;
@@ -311,9 +315,9 @@ function maskUserinfo(text: string): string {
     const colon = userinfo.indexOf(":");
     if (colon === -1) {
       // The whole userinfo can be the credential (`https://TOKEN@host`).
-      return `//${MASK}${authority.substring(at)}`;
+      return `${prefix}${MASK}${authority.substring(at)}`;
     }
-    return `//${userinfo.substring(0, colon + 1)}${MASK}${authority.substring(at)}`;
+    return `${prefix}${userinfo.substring(0, colon + 1)}${MASK}${authority.substring(at)}`;
   });
 }
 
