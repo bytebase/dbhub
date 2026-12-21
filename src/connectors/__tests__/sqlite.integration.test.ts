@@ -1103,8 +1103,10 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
-    it('should keep repeated column names under LIMIT -1 with maxRows', async () => {
-      const sql = 'SELECT 1 AS n, 2 AS n LIMIT -1';
+    it.each([
+      'SELECT 1 AS n, 2 AS n LIMIT -1',
+      'SELECT 1 AS limit$1, 2 AS n, 3 AS n',
+    ])('should keep repeated column names with maxRows for %s', async (sql) => {
       const plain = await sqliteTest.connector.executeSQL(sql, {});
       const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 5 });
 

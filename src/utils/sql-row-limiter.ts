@@ -148,7 +148,8 @@ export class SQLRowLimiter {
    */
   private static findTopLevelLimit(sql: string, dialect?: ConnectorType): TopLevelClause | null {
     const blanked = blankCommentsAndStrings(sql, dialect);
-    const keywords = /\(|\)|(?<![:@$])\b(?:limit|fetch\s+(?:first|next))\b/gi;
+    // SQL identifiers can include $ and non-ASCII characters that JS \b treats as delimiters.
+    const keywords = /\(|\)|(?<![\w$:@\u0080-\uFFFF])(?:limit|fetch\s+(?:first|next))(?![\w$\u0080-\uFFFF])/gi;
     // In MySQL and MariaDB, 1_000 can be a table name. SQLite and
     // PostgreSQL accept underscores between digits in numeric literals.
     const numericDot = dialect === "mysql" || dialect === "mariadb"
