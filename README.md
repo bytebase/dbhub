@@ -1,25 +1,53 @@
-> [!NOTE]  
-> If you need an enterprise-level database MCP server with built-in guardrails like approval flow, access control, data masking, and audit logging beyond what DBHub offers, check out [Bytebase](https://www.bytebase.com/).
-
-<p align="center">
-<a href="https://code.claude.com/docs/en/mcp#example-query-your-postgresql-database"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/featured-by-claude-code-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/featured-by-claude-code-light.svg" /><img alt="Featured in the official Claude Code docs — read the DBHub example" src="docs/images/featured-by-claude-code-light.svg" width="280" height="64" /></picture></a>
-</p>
-
 <p align="center">
 <a href="https://dbhub.ai/" target="_blank">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-dark.svg" width="75%">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg" width="75%">
-  <img src="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg" width="75%" alt="DBHub Logo">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg">
+  <img src="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg" width="224" alt="DBHub">
 </picture>
 </a>
+</p>
+
+# Connect your coding agent to SQL databases
+
+Explore schemas, debug data, and validate SQL. DBHub gives your agent two MCP tools by default, `search_objects` and `execute_sql`.
+
+## Try it without a database
+
+Run this in your project directory to connect [Claude Code](https://code.claude.com/docs/en/overview) to DBHub’s sample SQLite database. Requires Node.js 22.5+.
+
+```bash
+claude mcp add dbhub -- npx -y @bytebase/dbhub@latest --demo
+```
+
+Start Claude Code in the same directory and try this prompt.
+
+> Why does joining `employee` and `salary` give 9,488 rows for 1,000 employees? Show me only current salaries.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/employee-demo.png">
+  <img src="docs/images/employee-demo.gif" width="100%" alt="Scripted DBHub demo showing how filtering salary history by to_date = '9999-01-01' returns 802 current salaries.">
+</picture>
+
+The join includes each employee’s salary history. Filtering for `salary.to_date = '9999-01-01'` leaves **802 current salaries**.
+
+## Connect your own database
+
+If you ran the demo, remove it first with `claude mcp remove dbhub -s local` in the same directory.
+
+**[Claude Code](https://dbhub.ai/claude-code-plugin)** · **[Codex](https://dbhub.ai/codex-plugin)** · **[Cursor](https://dbhub.ai/installation#cursor)** · **[VS Code](https://dbhub.ai/installation#vs-code)** · [Other options](#installation)
+
+<p align="center">
+<a href="https://code.claude.com/docs/en/mcp#example-query-your-postgresql-database"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/featured-by-claude-code-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/featured-by-claude-code-light.svg" /><img alt="Featured in the official Claude Code docs — read the DBHub example" src="docs/images/featured-by-claude-code-light.svg" width="290" height="44" /></picture></a>
 </p>
 
 <p align="center">
 <a href="https://glama.ai/mcp/servers/bytebase/dbhub"><img src="https://glama.ai/mcp/servers/bytebase/dbhub/badges/score.svg" alt="bytebase/dbhub MCP server on Glama" /></a>
 </p>
 
-```bash
+## How DBHub works
+
+```text
             +------------------+    +--------------+    +------------------+
             |                  |    |              |    |                  |
             |  Claude Desktop  +--->+              +--->+    PostgreSQL    |
@@ -39,8 +67,6 @@
             +------------------+    +--------------+    +------------------+
                  MCP Clients           MCP Server             Databases
 ```
-
-DBHub is a minimal MCP server: token-efficient, zero-dependency, and just two tools by default with opt-in extras. This lightweight gateway allows MCP-compatible clients to connect to and explore different databases:
 
 - **Minimal**: Zero dependency, token efficient with a minimal set of MCP tools to maximize context window
 - **Multi-Database**: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite through a single interface
@@ -72,6 +98,9 @@ Full tool definitions, not session usage. See the [November 2026 benchmark](http
 - **Production Troubleshooting**: Read-only diagnostics with guardrails against runaway queries
 
 > Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](https://dbhub.ai/config/read-only-mode).
+
+> [!NOTE]
+> For approval workflows, access control, data masking, and audit logging, see [Bytebase](https://www.bytebase.com/).
 
 ## Supported Databases
 
