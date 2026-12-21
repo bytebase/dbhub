@@ -1087,6 +1087,15 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(true);
     });
 
+    it('should recognize a standalone BOM before LIMIT with maxRows', async () => {
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name \uFEFFLIMIT 5',
+        { maxRows: 2 }
+      );
+      expect(result.resultSets[0].rows).toHaveLength(2);
+      expect(result.resultSets[0].truncated).toBe(true);
+    });
+
     it('should not read a LIMIT expression that starts with a negative number as no limit', async () => {
       const result = await sqliteTest.connector.executeSQL(
         'SELECT name FROM users ORDER BY name LIMIT -1 = -1',

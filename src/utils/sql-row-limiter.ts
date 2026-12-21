@@ -149,7 +149,9 @@ export class SQLRowLimiter {
   private static findTopLevelLimit(sql: string, dialect?: ConnectorType): TopLevelClause | null {
     const blanked = blankCommentsAndStrings(sql, dialect);
     // SQL identifiers can include $ and non-ASCII characters that JS \b treats as delimiters.
-    const keywords = /\(|\)|(?<![\w$:@\u0080-\uFFFF])(?:limit|fetch\s+(?:first|next))(?![\w$\u0080-\uFFFF])/gi;
+    // SQLite also skips a BOM at the start of a token. Match it only after
+    // the identifier boundary so x\uFEFFlimit stays a single identifier.
+    const keywords = /\(|\)|(?<![\w$:@\u0080-\uFFFF])(\uFEFF*)(limit|fetch\s+(?:first|next))(?![\w$\u0080-\uFFFF])/gi;
     // In MySQL and MariaDB, 1_000 can be a table name. SQLite and
     // PostgreSQL accept underscores between digits in numeric literals.
     const numericDot = dialect === "mysql" || dialect === "mariadb"
@@ -157,7 +159,9 @@ export class SQLRowLimiter {
       : /(?<![\w$])\d+(?:_\d+)*\.$/;
     let limit: TopLevelClause | null = null;
     this.scanTopLevel(blanked, keywords, (match) => {
-      const isLimit = match[0].toLowerCase() === "limit";
+      const [, bom, keyword] = match;
+      if (bom && dialect !== "sqlite") return;
+      const isLimit = keyword.toLowerCase() === "limit";
       // MySQL and SQLite can read "fetch first" as a column and its alias.
       if (!isLimit && (dialect === "mysql" || dialect === "sqlite")) return;
 
