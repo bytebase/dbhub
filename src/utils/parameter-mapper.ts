@@ -18,6 +18,7 @@ export const PARAMETER_STYLES = {
   sqlite: "positional", // ?, ?, ?
   oracle: "colon", // :1, :2, :3
   clickhouse: "braced", // {p1:String}, {p2:UInt32}
+  duckdb: "positional", // ?, ?, ? (DuckDB also reads $1, but one style per connector)
 } as const;
 
 /**

@@ -177,6 +177,47 @@ dsn = "sqlite://"
 `)).toThrow(/source 'empty' has an invalid SQLite DSN/);
     });
 
+    describe('DuckDB sources', () => {
+      it('should resolve a relative duckdb database and dsn against the config file directory', () => {
+        const { confDir, source } = loadFromConfDir('type = "duckdb"\ndatabase = "data/app.duckdb"');
+        expect(source.database).toBe(path.join(confDir, 'data', 'app.duckdb').replace(/\\/g, '/'));
+        expect(buildDSNFromSource(source)).toBe(`duckdb://${path.join(confDir, 'data', 'app.duckdb').replace(/\\/g, '/')}`);
+      });
+
+      it('should resolve the relative path in a duckdb dsn against the config file directory', () => {
+        const { confDir, source } = loadFromConfDir('dsn = "duckdb:///./data/app.duckdb"');
+        expect(source.type).toBe('duckdb');
+        expect(source.dsn).toBe(`duckdb://${path.join(confDir, 'data', 'app.duckdb')}`);
+      });
+
+      it('should keep a remote target as written, in the database field and the dsn', () => {
+        const fromField = loadToml('\n[[sources]]\nid = "md"\ntype = "duckdb"\ndatabase = "md:my_db"\n')!.sources[0];
+        expect(buildDSNFromSource(fromField)).toBe('duckdb://md:my_db');
+
+        const fromDsn = loadToml('\n[[sources]]\nid = "q"\ndsn = "duckdb://quack:localhost:9494?token=t"\n')!.sources[0];
+        expect(fromDsn.dsn).toBe('duckdb://quack:localhost:9494?token=t');
+        expect(fromDsn.database).toBe('quack:localhost:9494');
+      });
+
+      it('should reject sslmode and an invalid dsn', () => {
+        expect(() =>
+          loadToml('\n[[sources]]\nid = "d"\ntype = "duckdb"\ndatabase = "x.duckdb"\nsslmode = "require"\n')
+        ).toThrow(/DuckDB does not use it/);
+        expect(() => loadToml('\n[[sources]]\nid = "d"\ndsn = "duckdb://md:db?tokn=x"\n')).toThrow(
+          /invalid DuckDB DSN: unknown DuckDB DSN parameter 'tokn'/
+        );
+      });
+
+      it('should mark a DuckDB file or remote source whose tools are all read-only, but not :memory:', () => {
+        const tools = '[[tools]]\nname = "execute_sql"\nsource = "db"\nreadonly = true';
+        const load = (connection: string): SourceConfig =>
+          loadToml(`\n[[sources]]\nid = "db"\n${connection}\n\n${tools}\n`)!.sources[0];
+        expect(load('dsn = "duckdb:///./shop.duckdb"').tools_read_only).toBe(true);
+        expect(load('dsn = "duckdb://md:shop"').tools_read_only).toBe(true);
+        expect(load('dsn = "duckdb:///:memory:"').tools_read_only).toBeUndefined();
+      });
+    });
+
     describe('tools_read_only marker', () => {
       const writableTool = '[[tools]]\nname = "execute_sql"\nsource = "db"';
       const readOnlyTool = `${writableTool}\nreadonly = true`;

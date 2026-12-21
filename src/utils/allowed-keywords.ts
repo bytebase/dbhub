@@ -1,6 +1,6 @@
 import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
 import { ConnectorType } from "../connectors/interface.js";
-import { stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { blankCommentsAndStrings, quotedRanges, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 /**
  * List of allowed keywords for SQL queries
@@ -23,6 +23,22 @@ export const allowedKeywords: Record<ConnectorType, string[]> = {
   // EXPLAIN never executes the statement on ClickHouse (there is no ANALYZE
   // form); EXISTS is its "does this table exist" statement.
   clickhouse: ["select", "with", "explain", "show", "describe", "desc", "exists"],
+  // DuckDB: FROM-first queries (`FROM t`), TABLE, VALUES, SHOW / DESCRIBE /
+  // SUMMARIZE, and PIVOT / UNPIVOT are all queries. EXPLAIN ANALYZE executes
+  // its statement, which is then checked like any other (see checkReadOnly).
+  duckdb: [
+    "select",
+    "with",
+    "from",
+    "values",
+    "table",
+    "explain",
+    "show",
+    "describe",
+    "summarize",
+    "pivot",
+    "unpivot",
+  ],
 };
 
 /**
@@ -202,6 +218,54 @@ export const escapeHatchFunctionKeywords: Partial<Record<ConnectorType, readonly
     "iceberg",
     "hudi",
   ],
+  // DuckDB functions that read files or reach other systems from a plain
+  // SELECT: a READ ONLY transaction stops writes to the database, not reads
+  // of the server's filesystem or the network. A source whose every tool is
+  // read-only also has external access switched off in the engine (see
+  // DuckDBConnector); this covers sources shared with a writable tool. Reading
+  // a file by naming it as a table (`FROM 'data.csv'`) is caught separately,
+  // see hasDuckdbFileReference.
+  duckdb: [
+    "read_csv",
+    "read_csv_auto",
+    "sniff_csv",
+    "read_parquet",
+    "parquet_scan",
+    "parquet_metadata",
+    "parquet_schema",
+    "parquet_file_metadata",
+    "parquet_kv_metadata",
+    "read_json",
+    "read_json_auto",
+    "read_json_objects",
+    "read_json_objects_auto",
+    "read_ndjson",
+    "read_ndjson_auto",
+    "read_ndjson_objects",
+    "read_text",
+    "read_blob",
+    "read_xlsx",
+    "read_duckdb",
+    "glob",
+    "sqlite_scan",
+    "sqlite_attach",
+    "postgres_scan",
+    "postgres_scan_pushdown",
+    "postgres_query",
+    "postgres_execute",
+    "postgres_attach",
+    "mysql_query",
+    "mysql_execute",
+    "iceberg_scan",
+    "iceberg_metadata",
+    "iceberg_snapshots",
+    "delta_scan",
+    "st_read",
+    "st_read_meta",
+    "query",
+    "query_table",
+    "getenv",
+  ],
 };
 
 /**
@@ -255,6 +319,7 @@ const mutatingPatterns: Partial<Record<ConnectorType, RegExp>> = {
   sqlserver: mutatingPatternSqlServer,
   oracle: mutatingPattern,
   clickhouse: mutatingPattern,
+  duckdb: mutatingPattern,
 };
 
 /**
@@ -394,9 +459,96 @@ function statementExecutedByExplain(afterExplain: string): string | null {
  */
 export function isReadOnlySQL(sql: string, connectorType: ConnectorType | string): boolean {
   if (connectorType === "postgres") return classifyPostgresSQL(sql) === "read";
+  if (connectorType === "duckdb" && hasDuckdbFileReference(sql)) return false;
   return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every((cleaned) =>
     checkReadOnly(cleaned.trim().toLowerCase(), connectorType)
   );
+}
+
+/** Words that end a FROM clause (or open a nested query) in DuckDB. */
+const duckdbFromClauseEnd = new Set([
+  "select", "where", "group", "order", "having", "limit", "offset", "qualify", "window",
+  "union", "intersect", "except", "on", "using", "returning", "set", "values", "pivot",
+  "unpivot", "sample",
+]);
+
+/**
+ * A double-quoted name that reads as a file rather than a table: a path
+ * separator, a URL scheme, or a file extension DuckDB scans by name.
+ */
+const duckdbFileLikeIdentifier =
+  /[\/\\]|^[a-z][a-z0-9+.-]+:|\.(?:csv|tsv|txt|parquet|json|jsonl|ndjson|xlsx|arrow|db|duckdb|sqlite|ddb|gz|zst)$/i;
+
+/**
+ * Whether DuckDB SQL names a file in table position: `FROM 'data.csv'`,
+ * `JOIN 's3://bucket/x.parquet'`, `FROM t, '/etc/hosts'`. DuckDB's replacement
+ * scans read such a name as a file, so it is a filesystem or network read
+ * that no function name reveals. A string literal there is always a file; a
+ * double-quoted name only when it looks like one, since `"my table"` is an
+ * ordinary identifier.
+ *
+ * Walks the comment/string-blanked text, tracking per parenthesis level
+ * whether the next item of a FROM clause is expected, so a string passed to a
+ * function in a FROM clause (`FROM range(1, 'x')`) does not count.
+ */
+export function hasDuckdbFileReference(sql: string): boolean {
+  const blanked = blankCommentsAndStrings(sql, "duckdb");
+  const quoted = new Map(quotedRanges(sql, "duckdb").map((r) => [r.start, r]));
+  const levels: { inFrom: boolean; expectTable: boolean }[] = [{ inFrom: false, expectTable: false }];
+  let i = 0;
+  while (i < sql.length) {
+    const level = levels[levels.length - 1];
+    const range = quoted.get(i);
+    if (range) {
+      if (level.expectTable) {
+        const body = sql.substring(range.start + 1, range.end - 1);
+        if (range.quote === "'" || range.quote === "$" || duckdbFileLikeIdentifier.test(body)) {
+          return true;
+        }
+      }
+      level.expectTable = false;
+      i = range.end;
+      continue;
+    }
+    const ch = blanked[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === "(") {
+      // A subquery or a function's arguments: its own clause context.
+      level.expectTable = false;
+      levels.push({ inFrom: false, expectTable: false });
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      if (levels.length > 1) levels.pop();
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      level.expectTable = level.inFrom;
+      i++;
+      continue;
+    }
+    const word = /^[a-z_][a-z0-9_$]*/i.exec(blanked.substring(i))?.[0];
+    if (word) {
+      const lower = word.toLowerCase();
+      if (lower === "from" || lower === "join") {
+        level.inFrom = true;
+        level.expectTable = true;
+      } else {
+        if (duckdbFromClauseEnd.has(lower)) level.inFrom = false;
+        level.expectTable = false;
+      }
+      i += word.length;
+      continue;
+    }
+    level.expectTable = false;
+    i++;
+  }
+  return false;
 }
 
 function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType | string): boolean {

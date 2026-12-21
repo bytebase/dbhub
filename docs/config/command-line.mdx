@@ -316,6 +316,45 @@ This page covers command-line flags and environment variables. For TOML configur
       file cannot be opened at all, startup fails with an error naming the
       path and what is missing.
     </Tab>
+
+    <Tab title="DuckDB">
+      ```bash
+      # Local file (same path rules as SQLite) or in-memory
+      duckdb:///var/lib/data/analytics.duckdb
+      duckdb:///./analytics.duckdb
+      duckdb:///:memory:
+
+      # MotherDuck
+      duckdb://md:my_db?token=YOUR_MOTHERDUCK_TOKEN
+
+      # A DuckDB server over the Quack protocol (default port 9494)
+      duckdb://quack:analytics.internal:9494?token=YOUR_QUACK_TOKEN
+
+      # A database file in object storage or over HTTPS (read-only)
+      duckdb://s3://my-bucket/warehouse.duckdb
+      duckdb://https://example.com/data/warehouse.duckdb
+
+      # A DuckLake catalog
+      duckdb://ducklake:metadata.ducklake
+      ```
+
+      DBHub embeds the DuckDB engine. A local path is opened directly;
+      anything after `duckdb://` that starts with a scheme is opened with
+      DuckDB's own `ATTACH '<scheme>:...'`, by the DuckDB extension that owns
+      that scheme (autoloaded on first use), and becomes the current database.
+      Any target DuckDB itself can attach therefore works without DBHub
+      changes.
+
+      | Parameter | Applies to | Description |
+      | --------- | ---------- | ----------- |
+      | `token` | `md:`, `quack:` | MotherDuck token, or the Quack server token (stored as a `TYPE quack` secret scoped to the endpoint). Masked in logs. |
+      | `alias` | remote targets | Catalog name the target is attached under. Default `remote` (`md:` targets keep their database name). |
+
+      Other schemes take credentials from DuckDB secrets, created in the
+      source's `init_script` (e.g. `CREATE SECRET (TYPE s3, PROVIDER credential_chain)`).
+      Unknown parameters are rejected. Encode a `?` inside the target as `%3F`.
+      `sslmode` does not apply: the transport follows the target's scheme.
+    </Tab>
   </Tabs>
 
   **DSN Query Parameters:**
@@ -377,7 +416,7 @@ This page covers command-line flags and environment variables. For TOML configur
 
   | Variable | Type | Description |
   |----------|------|-------------|
-  | `DB_TYPE` | string | Database type: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite` |
+  | `DB_TYPE` | string | Database type: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (SQLite and DuckDB need only `DB_NAME`) |
   | `DB_HOST` | string | Database server hostname (not needed for SQLite) |
   | `DB_PORT` | number | Database server port. Default: PostgreSQL (`5432`), MySQL/MariaDB (`3306`), SQL Server (`1433`), Oracle (`1521`), ClickHouse (`8123`, its HTTP port) |
   | `DB_USER` | string | Database username (not needed for SQLite) |

@@ -1,0 +1,628 @@
+/**
+ * DuckDB Connector Implementation
+ *
+ * DBHub embeds the DuckDB engine through @duckdb/node-api and reaches every
+ * target through it. A local file or `:memory:` is opened directly; anything
+ * else is attached with DuckDB's own `ATTACH '<scheme>:...'`, so the connector
+ * speaks every protocol a DuckDB extension provides — MotherDuck (`md:`), the
+ * Quack client-server protocol (`quack:`), database files in object storage or
+ * over HTTP(S) (`s3://`, `https://`), DuckLake catalogs (`ducklake:`) — with no
+ * protocol code of its own. The DSN forms live in utils/duckdb-dsn.ts.
+ *
+ * Read-only enforcement, in layers:
+ * - The keyword classifier (allowed-keywords.ts) refuses writes, COPY / SET /
+ *   ATTACH / INSTALL / LOAD, and file- or network-reading table functions.
+ * - Every read-only call runs in `BEGIN TRANSACTION READ ONLY` and checks the
+ *   type DuckDB's own parser gives each statement before running it.
+ * - When no tool on the source can write (ConnectorConfig.readonly), the
+ *   database is opened (or attached) READ_ONLY, and the configuration is
+ *   locked after the init script. A local source also loses access to the
+ *   filesystem and network outside its database (`enable_external_access`);
+ *   a remote one keeps it, since its queries travel over it.
+ */
+
+import fs from "fs";
+import path from "path";
+import type {
+  DuckDBConnection,
+  DuckDBInstance,
+  DuckDBResultReader,
+  DuckDBValue,
+} from "@duckdb/node-api";
+import {
+  Connector,
+  ConnectorType,
+  ConnectorRegistry,
+  DSNParser,
+  SQLResult,
+  SQLResultSet,
+  TableColumn,
+  TableIndex,
+  StoredProcedure,
+  ExecuteOptions,
+  ConnectorConfig,
+} from "../interface.js";
+import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { objectRows } from "../../utils/result-columns.js";
+import { DUCKDB_DSN_PREFIX, DuckDBTarget, parseDuckdbDsn } from "../../utils/duckdb-dsn.js";
+
+type DuckDBModule = typeof import("@duckdb/node-api");
+
+/**
+ * Statement types a read-only call may run, as DuckDB's parser reports them.
+ * SELECT covers SHOW, DESCRIBE, SUMMARIZE, PIVOT and FROM-first queries;
+ * EXPLAIN covers EXPLAIN ANALYZE, which the READ ONLY transaction contains.
+ */
+const READ_ONLY_STATEMENT_TYPES = new Set(["SELECT", "EXPLAIN"]);
+
+class DuckDBDSNParser implements DSNParser {
+  async parse(dsn: string, _config?: ConnectorConfig): Promise<DuckDBTarget> {
+    if (!this.isValidDSN(dsn)) {
+      throw new Error(
+        `Invalid DuckDB DSN format.\nProvided: ${obfuscateDSNPassword(dsn)}\nExpected: ${this.getSampleDSN()}`
+      );
+    }
+    try {
+      return parseDuckdbDsn(dsn);
+    } catch (error) {
+      throw new Error(
+        `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  getSampleDSN(): string {
+    return "duckdb:///path/to/database.duckdb";
+  }
+
+  isValidDSN(dsn: string): boolean {
+    return typeof dsn === "string" && dsn.startsWith(DUCKDB_DSN_PREFIX);
+  }
+}
+
+/** A SQL string literal. */
+function sqlString(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** A double-quoted SQL identifier. */
+function sqlIdentifier(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+/**
+ * The key columns of an index from duckdb_indexes().expressions, which DuckDB
+ * renders as a list literal: `[a, "b c", lower(d)]`. Split on top-level commas
+ * so an expression key keeps its own commas, and unquote plain quoted names.
+ */
+export function parseIndexExpressions(expressions: string | null): string[] {
+  if (!expressions) {
+    return [];
+  }
+  const inner = expressions.trim().replace(/^\[/, "").replace(/\]$/, "");
+  const keys: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let current = "";
+  for (const ch of inner) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "(") {
+      depth++;
+      current += ch;
+    } else if (ch === ")") {
+      depth--;
+      current += ch;
+    } else if (ch === "," && depth === 0) {
+      keys.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) {
+    keys.push(current.trim());
+  }
+  return keys.map((key) => {
+    // A quoted column name: "b c"
+    const identifier = /^"((?:[^"]|"")*)"$/.exec(key);
+    if (identifier) {
+      return identifier[1].replace(/""/g, '"');
+    }
+    // An expression key, rendered as a string of its parenthesized text:
+    // '(lower(email))' -> lower(email)
+    const expression = /^'((?:[^']|'')*)'$/.exec(key);
+    if (expression) {
+      const text = expression[1].replace(/''/g, "'");
+      const name = /^"((?:[^"]|"")*)"$/.exec(text);
+      if (name) {
+        return name[1].replace(/""/g, '"');
+      }
+      return /^\(.*\)$/.test(text) ? text.slice(1, -1) : text;
+    }
+    return key;
+  });
+}
+
+export class DuckDBConnector implements Connector {
+  id: ConnectorType = "duckdb";
+  name = "DuckDB";
+  dsnParser = new DuckDBDSNParser();
+
+  private instance: DuckDBInstance | null = null;
+  private connection: DuckDBConnection | null = null;
+  private target: DuckDBTarget | null = null;
+  private queryTimeoutMs: number | undefined;
+  private duckdb: DuckDBModule | null = null;
+
+  /**
+   * One connection serves the source, and DuckDB keeps transaction state on
+   * it, so calls are run one at a time: a read-only call's READ ONLY
+   * transaction must never wrap another call's statements.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private sourceId = "default";
+
+  getId(): string {
+    return this.sourceId;
+  }
+
+  clone(): Connector {
+    return new DuckDBConnector();
+  }
+
+  /** Run `task` after every call queued before it has settled. */
+  private serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private requireConnection(): DuckDBConnection {
+    if (!this.connection) {
+      throw new Error("Not connected to DuckDB database");
+    }
+    return this.connection;
+  }
+
+  private async query(sql: string, values?: DuckDBValue[]): Promise<Record<string, unknown>[]> {
+    const reader = await this.requireConnection().runAndReadAll(sql, values);
+    return objectRows(reader.columnNames(), reader.getRowsJson());
+  }
+
+  async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
+    const target = await this.dsnParser.parse(dsn, config);
+    const readonly = config?.readonly === true;
+    this.queryTimeoutMs =
+      config?.queryTimeoutSeconds !== undefined ? config.queryTimeoutSeconds * 1000 : undefined;
+
+    const existed = target.kind !== "file" || fs.existsSync(target.path);
+    if (target.kind === "file") {
+      const exists = existed;
+      if (!exists && (readonly || config?.requireExistingFile)) {
+        throw new Error(
+          `Unable to open DuckDB database file '${target.path}': the file does not exist. ` +
+            "It was not created because no tool on this source can write to it."
+        );
+      }
+      if (!exists && !fs.existsSync(path.dirname(target.path))) {
+        throw new Error(
+          `Unable to open DuckDB database file '${target.path}': directory '${path.dirname(target.path)}' does not exist. ` +
+            "A DuckDB DSN path is absolute after three slashes (duckdb:///path/to/db.duckdb); " +
+            "write duckdb:///./db.duckdb for a relative path."
+        );
+      }
+    }
+
+    this.duckdb = await import("@duckdb/node-api");
+    const options: Record<string, string> = {};
+    if (readonly && target.kind === "file") {
+      // An in-memory database cannot be opened READ_ONLY; a remote target is
+      // attached READ_ONLY below instead.
+      options.access_mode = "READ_ONLY";
+    }
+    if (target.kind === "remote" && target.scheme === "md" && target.token) {
+      options.motherduck_token = target.token;
+    }
+
+    try {
+      this.instance = await this.duckdb.DuckDBInstance.create(
+        target.kind === "file" ? target.path : ":memory:",
+        options
+      );
+      this.connection = await this.instance.connect();
+      this.target = target;
+
+      if (target.kind === "remote") {
+        await this.attachRemote(target, readonly);
+      }
+
+      if (initScript) {
+        await this.connection.run(initScript);
+      }
+
+      if (readonly) {
+        if (target.kind !== "remote") {
+          // Irreversible for the life of the instance: no file read, write or
+          // ATTACH outside the database itself, and no extension download.
+          await this.connection.run("SET enable_external_access = false");
+        }
+        await this.connection.run("SET lock_configuration = true");
+      }
+    } catch (error) {
+      await this.disconnect();
+      if (target.kind === "file") {
+        throw new Error(
+          `Unable to open DuckDB database file '${target.path}': ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        );
+      }
+      throw error;
+    }
+
+    if (target.kind === "file" && !existed) {
+      console.error(
+        `Warning: DuckDB database file '${target.path}' did not exist; created a new, empty database.`
+      );
+    }
+  }
+
+  /**
+   * Attach a remote target through DuckDB's own ATTACH and make it the
+   * default catalog, so unqualified names and introspection resolve there.
+   * The owning extension (motherduck, quack, httpfs, ducklake, ...) is
+   * autoloaded by DuckDB on first use of its scheme.
+   */
+  private async attachRemote(
+    target: Extract<DuckDBTarget, { kind: "remote" }>,
+    readonly: boolean
+  ): Promise<void> {
+    const connection = this.requireConnection();
+    const attachOptions: string[] = [];
+
+    if (target.scheme === "quack") {
+      if (target.token) {
+        // Quack reads its token from a secret; scope it to this endpoint so a
+        // second Quack source with another token is not shadowed.
+        await connection.run(
+          `CREATE OR REPLACE SECRET ${sqlIdentifier(`dbhub_${target.alias}_quack`)} ` +
+            `(TYPE quack, TOKEN ${sqlString(target.token)}, SCOPE ${sqlString(target.target)})`
+        );
+      }
+      attachOptions.push("TYPE quack");
+    }
+    if (readonly || target.readOnlyOnly) {
+      attachOptions.push("READ_ONLY");
+    }
+
+    const optionList = attachOptions.length ? ` (${attachOptions.join(", ")})` : "";
+    await connection.run(
+      `ATTACH ${sqlString(target.target)} AS ${sqlIdentifier(target.alias)}${optionList}`
+    );
+    await connection.run(`USE ${sqlIdentifier(target.alias)}`);
+  }
+
+  async disconnect(): Promise<void> {
+    try {
+      this.connection?.closeSync();
+    } catch (error) {
+      console.error("Error closing DuckDB connection:", error);
+    }
+    try {
+      this.instance?.closeSync();
+    } catch (error) {
+      console.error("Error closing DuckDB instance:", error);
+    }
+    this.connection = null;
+    this.instance = null;
+  }
+
+  /** The schema an unqualified name resolves to (DuckDB's current schema, normally `main`). */
+  async getDefaultSchema(): Promise<string | null> {
+    return this.serialize(async () => {
+      const rows = await this.query("SELECT current_schema() AS schema");
+      return (rows[0]?.schema as string | undefined) ?? null;
+    });
+  }
+
+  private async resolveSchema(schema?: string): Promise<string> {
+    if (schema) {
+      return schema;
+    }
+    const rows = await this.query("SELECT current_schema() AS schema");
+    return (rows[0]?.schema as string | undefined) ?? "main";
+  }
+
+  /**
+   * Schemas of the current database (the file, or the attached remote target).
+   * Other attached catalogs are reachable by qualified name in execute_sql.
+   */
+  async getSchemas(): Promise<string[]> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT schema_name FROM duckdb_schemas()
+         WHERE database_name = current_database()
+           AND schema_name NOT IN ('information_schema', 'pg_catalog')
+         ORDER BY schema_name`
+      );
+      return rows.map((row) => String(row.schema_name));
+    });
+  }
+
+  async getTables(schema?: string): Promise<string[]> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT table_name FROM duckdb_tables()
+         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+         ORDER BY table_name`,
+        [await this.resolveSchema(schema)]
+      );
+      return rows.map((row) => String(row.table_name));
+    });
+  }
+
+  async getViews(schema?: string): Promise<string[]> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT view_name FROM duckdb_views()
+         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+         ORDER BY view_name`,
+        [await this.resolveSchema(schema)]
+      );
+      return rows.map((row) => String(row.view_name));
+    });
+  }
+
+  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT column_name, data_type, is_nullable, column_default, comment
+         FROM duckdb_columns()
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         ORDER BY column_index`,
+        [await this.resolveSchema(schema), tableName]
+      );
+      return rows.map((row) => ({
+        column_name: String(row.column_name),
+        data_type: String(row.data_type),
+        is_nullable: row.is_nullable ? "YES" : "NO",
+        column_default: (row.column_default as string | null) ?? null,
+        description: (row.comment as string | null) || null,
+      }));
+    });
+  }
+
+  /**
+   * Indexes of a table: those made with CREATE INDEX (duckdb_indexes), plus
+   * the PRIMARY KEY and UNIQUE constraints, which DuckDB backs with ART
+   * indexes it does not list there.
+   */
+  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
+    return this.serialize(async () => {
+      const resolvedSchema = await this.resolveSchema(schema);
+      const constraints = await this.query(
+        `SELECT constraint_type, constraint_name, constraint_column_names
+         FROM duckdb_constraints()
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+           AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+         ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`,
+        [resolvedSchema, tableName]
+      );
+      const indexes = await this.query(
+        `SELECT index_name, is_unique, is_primary, expressions
+         FROM duckdb_indexes()
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         ORDER BY index_name`,
+        [resolvedSchema, tableName]
+      );
+
+      const results: TableIndex[] = constraints.map((row) => ({
+        index_name: String(row.constraint_name),
+        column_names: (row.constraint_column_names as string[] | null) ?? [],
+        is_unique: true,
+        is_primary: row.constraint_type === "PRIMARY KEY",
+      }));
+      for (const row of indexes) {
+        results.push({
+          index_name: String(row.index_name),
+          column_names: parseIndexExpressions(row.expressions as string | null),
+          is_unique: Boolean(row.is_unique),
+          is_primary: Boolean(row.is_primary),
+        });
+      }
+      return results;
+    });
+  }
+
+  async getTableComment(tableName: string, schema?: string): Promise<string | null> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT comment FROM duckdb_tables()
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2`,
+        [await this.resolveSchema(schema), tableName]
+      );
+      return (rows[0]?.comment as string | null) || null;
+    });
+  }
+
+  /** Estimated row count from DuckDB's table statistics (no scan). */
+  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT estimated_size FROM duckdb_tables()
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2`,
+        [await this.resolveSchema(schema), tableName]
+      );
+      const size = rows[0]?.estimated_size;
+      return size === undefined || size === null ? null : Number(size);
+    });
+  }
+
+  /**
+   * DuckDB has no stored procedures. Its user-defined routines are macros
+   * (CREATE MACRO / CREATE FUNCTION, scalar or table), reported as functions.
+   */
+  async getStoredProcedures(
+    schema?: string,
+    routineType?: "procedure" | "function"
+  ): Promise<string[]> {
+    if (routineType === "procedure") {
+      return [];
+    }
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT DISTINCT function_name FROM duckdb_functions()
+         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+           AND function_type IN ('macro', 'table_macro')
+         ORDER BY function_name`,
+        [await this.resolveSchema(schema)]
+      );
+      return rows.map((row) => String(row.function_name));
+    });
+  }
+
+  async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT function_type, parameters, macro_definition, return_type
+         FROM duckdb_functions()
+         WHERE database_name = current_database() AND schema_name = $1 AND function_name = $2
+           AND NOT internal AND function_type IN ('macro', 'table_macro')`,
+        [await this.resolveSchema(schema), procedureName]
+      );
+      if (rows.length === 0) {
+        throw new Error(
+          `Macro '${procedureName}' not found. DuckDB has no stored procedures; its routines are macros.`
+        );
+      }
+      const row = rows[0];
+      return {
+        procedure_name: procedureName,
+        procedure_type: "function",
+        language: "sql",
+        parameter_list: ((row.parameters as string[] | null) ?? []).join(", "),
+        return_type: row.function_type === "table_macro" ? "TABLE" : ((row.return_type as string | null) ?? undefined),
+        definition: (row.macro_definition as string | null) ?? undefined,
+      };
+    });
+  }
+
+  /** Run one prepared statement, interrupting it past the query timeout. */
+  private async runWithTimeout(run: () => Promise<DuckDBResultReader>): Promise<DuckDBResultReader> {
+    if (this.queryTimeoutMs === undefined) {
+      return run();
+    }
+    const connection = this.requireConnection();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      connection.interrupt();
+    }, this.queryTimeoutMs);
+    try {
+      return await run();
+    } catch (error) {
+      if (timedOut) {
+        throw new Error(`Query timed out after ${this.queryTimeoutMs / 1000}s and was interrupted`, {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
+    return this.serialize(() => this.executeSerialized(sql, options, parameters));
+  }
+
+  private async executeSerialized(
+    sql: string,
+    options: ExecuteOptions,
+    parameters?: any[]
+  ): Promise<SQLResult> {
+    const connection = this.requireConnection();
+    const duckdb = this.duckdb!;
+
+    const allStatements = splitSQLStatements(sql, "duckdb");
+    const withSql = allStatements.filter(
+      (statement) => stripCommentsAndStrings(statement, "duckdb").trim().length > 0
+    );
+    const statements = withSql.length > 0 ? withSql : allStatements;
+    if (statements.length > 1 && parameters && parameters.length > 0) {
+      throw new Error("Parameters are not supported for multi-statement queries in DuckDB");
+    }
+
+    if (options.readonly) {
+      await connection.run("BEGIN TRANSACTION READ ONLY");
+    }
+    try {
+      const resultSets: SQLResultSet[] = [];
+      for (const statement of statements) {
+        const { sql: processed, probeApplied } = SQLRowLimiter.applyMaxRowsWithTruncationProbe(
+          statement,
+          options.maxRows,
+          "duckdb"
+        );
+        const prepared = await connection.prepare(processed);
+        try {
+          if (options.readonly) {
+            const type = duckdb.StatementType[prepared.statementType];
+            if (!READ_ONLY_STATEMENT_TYPES.has(type)) {
+              throw new Error(
+                `Statement type ${type} is not allowed in read-only mode. Only SELECT and EXPLAIN statements are allowed.`
+              );
+            }
+          }
+          if (parameters && parameters.length > 0) {
+            prepared.bind(parameters as DuckDBValue[]);
+          }
+          const reader = await this.runWithTimeout(() => prepared.runAndReadAll());
+          const isQuery = reader.returnType === duckdb.ResultReturnType.QUERY_RESULT;
+          const rows = isQuery ? objectRows(reader.columnNames(), reader.getRowsJson()) : [];
+          const resultSet: SQLResultSet = {
+            sql: statement,
+            rows,
+            rowCount: isQuery ? rows.length : reader.rowsChanged,
+          };
+          SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+          resultSets.push(resultSet);
+        } finally {
+          prepared.destroySync();
+        }
+      }
+      return { resultSets };
+    } catch (error) {
+      // A failed statement leaves DuckDB's transaction aborted, refusing every
+      // later statement on this shared connection until a ROLLBACK. Roll back
+      // a transaction this batch opened itself; one a caller opened in an
+      // earlier call is theirs to end.
+      if (!options.readonly && statements.some((s) => /^\s*begin\b/i.test(stripCommentsAndStrings(s, "duckdb")))) {
+        try {
+          await connection.run("ROLLBACK");
+        } catch {
+          // no transaction was open
+        }
+      }
+      throw error;
+    } finally {
+      if (options.readonly) {
+        try {
+          await connection.run("ROLLBACK");
+        } catch {
+          // A failed statement may already have ended the transaction.
+        }
+      }
+    }
+  }
+}
+
+const duckdbConnector = new DuckDBConnector();
+ConnectorRegistry.register(duckdbConnector);

@@ -895,6 +895,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   | MySQL | `?`, `?`, `?` | `WHERE id = ? AND status = ?` |
   | MariaDB | `?`, `?`, `?` | `WHERE id = ? AND status = ?` |
   | SQLite | `?`, `?`, `?` | `WHERE id = ? AND status = ?` |
+  | DuckDB | `?`, `?`, `?` | `WHERE id = ? AND status = ?` |
   | SQL Server | `@p1`, `@p2`, `@p3` | `WHERE id = @p1 AND status = @p2` |
   | Oracle | `:1`, `:2`, `:3` | `WHERE id = :1 AND status = :2` |
   | ClickHouse | `{p1:Type}`, `{p2:Type}` | `WHERE id = {p1:UInt64} AND status = {p2:String}` |
@@ -1030,7 +1031,7 @@ default = 10
 | `id` | string | ✅ | Unique source identifier |
 | `description` | string | ❌ | Human-readable description of the data source |
 | `dsn` | string | ✅* | Database connection string (*or the individual parameters below) |
-| `type` | string | ❌ | Database type when not using `dsn`: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite` |
+| `type` | string | ❌ | Database type when not using `dsn`: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (with `database` set to a path, `:memory:` or a target such as `md:my_db`) |
 | `host` | string | ❌ | Database host (with `type`) |
 | `port` | number | ❌ | Database port (default: the standard port for `type`) |
 | `database` | string | ❌ | Database name, Oracle service name, or SQLite file path |

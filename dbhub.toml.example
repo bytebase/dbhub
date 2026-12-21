@@ -298,6 +298,41 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # dsn = "sqlite:///:memory:"
 
 # ============================================================================
+# DUCKDB (embedded engine: local file, in-memory, or any target DuckDB attaches)
+# ============================================================================
+
+# Local DuckDB file; paths follow the SQLite rules above (./ is relative to
+# this config file, three slashes alone mean an absolute path).
+# [[sources]]
+# id = "local_duckdb"
+# dsn = "duckdb:///./data/analytics.duckdb"
+
+# Anything after duckdb:// that starts with a scheme is opened with DuckDB's
+# own ATTACH, by the extension that owns the scheme (autoloaded on first use):
+# MotherDuck (token from `token`, or the MOTHERDUCK_TOKEN environment variable)
+# [[sources]]
+# id = "motherduck"
+# dsn = "duckdb://md:my_db?token=${MOTHERDUCK_TOKEN}"
+#
+# A DuckDB server over the Quack client-server protocol (default port 9494)
+# [[sources]]
+# id = "quack"
+# dsn = "duckdb://quack:analytics.internal:9494?token=${QUACK_TOKEN}"
+#
+# A database file in object storage or over HTTPS (always attached read-only).
+# Credentials come from a DuckDB secret created in init_script.
+# [[sources]]
+# id = "s3_duckdb"
+# dsn = "duckdb://s3://my-bucket/warehouse.duckdb"
+# init_script = "CREATE SECRET (TYPE s3, PROVIDER credential_chain)"
+
+# DuckDB - Individual parameters (`database` is a path, ":memory:" or a target)
+# [[sources]]
+# id = "local_duckdb"
+# type = "duckdb"
+# database = "./data/analytics.duckdb"
+
+# ============================================================================
 # TOOL CONFIGURATION (Optional)
 # ============================================================================
 #
@@ -448,6 +483,8 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #   Oracle:      oracle://user:pass@host:1521/service_name  (or ?sid=ORCL)
 #   ClickHouse:  clickhouse://user:pass@host:8123/database  (HTTP interface; 8443 with sslmode=require)
 #   SQLite:      sqlite:///path/to/file.db (absolute), sqlite:///./file.db (relative)  or  sqlite:///:memory:
+#   DuckDB:      duckdb:///path/to/file.duckdb, duckdb:///:memory:, or duckdb://<scheme>:<target>
+#                (md:my_db, quack:host:9494, s3://bucket/db.duckdb, https://..., ducklake:...)
 #
 # Default Ports:
 #   PostgreSQL: 5432 | MySQL/MariaDB: 3306 | SQL Server: 1433 | Oracle: 1521 | ClickHouse: 8123 (8443 with TLS)
@@ -492,3 +529,4 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #   Oracle:         :1, :2, :3
 #   ClickHouse:     {p1:String}, {p2:UInt32}
 #   SQLite:         ?, ?, ?
+#   DuckDB:         ?, ?, ?

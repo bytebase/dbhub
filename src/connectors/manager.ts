@@ -317,6 +317,11 @@ export class ConnectorManager {
       // A SQLite file that no tool can write to must already exist.
       if (source.tools_read_only) {
         config.requireExistingFile = true;
+        // DuckDB: opens (or attaches) the database READ_ONLY and locks the
+        // engine down. Safe here because no tool on the source can write.
+        if (connector.id === "duckdb") {
+          config.readonly = true;
+        }
       }
       // Pass search_path for PostgreSQL
       if (source.search_path) {
