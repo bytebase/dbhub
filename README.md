@@ -192,6 +192,10 @@ See the [branding guide](BRANDING.md) for logo assets, the Zinc color theme, and
   <img src="https://contrib.rocks/image?repo=bytebase/dbhub" />
 </a>
 
+<p align="left">
+<a href="https://glama.ai/mcp/servers/bytebase/dbhub"><img src="https://glama.ai/mcp/servers/bytebase/dbhub/badges/score.svg" alt="bytebase/dbhub MCP server on Glama" /></a>
+</p>
+
 ## Star History
 
 <a href="https://www.star-history.com/?repos=bytebase%2Fdbhub&type=date&legend=top-left">
@@ -201,7 +205,3 @@ See the [branding guide](BRANDING.md) for logo assets, the Zinc color theme, and
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=bytebase/dbhub&type=date&legend=top-left" />
  </picture>
 </a>
-
-<p align="center">
-<a href="https://glama.ai/mcp/servers/bytebase/dbhub"><img src="https://glama.ai/mcp/servers/bytebase/dbhub/badges/score.svg" alt="bytebase/dbhub MCP server on Glama" /></a>
-</p>
