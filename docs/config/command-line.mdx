@@ -324,9 +324,6 @@ This page covers command-line flags and environment variables. For TOML configur
       duckdb:///./analytics.duckdb
       duckdb:///:memory:
 
-      # MotherDuck
-      duckdb://md:my_db?token=YOUR_MOTHERDUCK_TOKEN
-
       # A DuckDB server over the Quack protocol (default port 9494)
       duckdb://quack:analytics.internal:9494?token=YOUR_QUACK_TOKEN
 
@@ -347,8 +344,11 @@ This page covers command-line flags and environment variables. For TOML configur
 
       | Parameter | Applies to | Description |
       | --------- | ---------- | ----------- |
-      | `token` | `md:`, `quack:` | MotherDuck token, or the Quack server token (stored as a `TYPE quack` secret scoped to the endpoint). Masked in logs. |
-      | `alias` | remote targets | Catalog name the target is attached under. Default `remote` (`md:` targets keep their database name). |
+      | `token` | `quack:` | The Quack server token (stored as a `TYPE quack` secret scoped to the endpoint). Masked in logs. |
+      | `alias` | remote targets | Catalog name the target is attached under. Default `remote`. |
+
+      MotherDuck (`md:`) targets are not supported: without a token, MotherDuck's
+      extension starts an interactive browser sign-in that blocks the connection.
 
       Other schemes take credentials from DuckDB secrets, created in the
       source's `init_script` (e.g. `CREATE SECRET (TYPE s3, PROVIDER credential_chain)`),

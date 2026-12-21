@@ -1031,7 +1031,7 @@ default = 10
 | `id` | string | ✅ | Unique source identifier |
 | `description` | string | ❌ | Human-readable description of the data source |
 | `dsn` | string | ✅* | Database connection string (*or the individual parameters below) |
-| `type` | string | ❌ | Database type when not using `dsn`: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (with `database` set to a path, `:memory:` or a target such as `md:my_db`) |
+| `type` | string | ❌ | Database type when not using `dsn`: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (with `database` set to a path, `:memory:` or a target such as `quack:host:9494`) |
 | `host` | string | ❌ | Database host (with `type`) |
 | `port` | number | ❌ | Database port (default: the standard port for `type`) |
 | `database` | string | ❌ | Database name, Oracle service name, or SQLite file path |

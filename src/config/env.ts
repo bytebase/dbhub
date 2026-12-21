@@ -209,7 +209,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   }
 
   // DuckDB: DB_NAME is a local path (relative to the working directory unless
-  // absolute), ":memory:", or a remote target such as "md:my_db".
+  // absolute), ":memory:", or a remote target such as "quack:host:9494".
   if (dbType.toLowerCase() === 'duckdb') {
     const database = dbName as string;
     return {

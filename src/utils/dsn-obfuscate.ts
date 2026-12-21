@@ -43,7 +43,7 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
       }
     }
 
-    // DuckDB names a file, `:memory:` or a remote target (md:, quack:, s3://, ...)
+    // DuckDB names a file, `:memory:` or a remote target (quack:, s3://, ducklake:, ...)
     if (type === 'duckdb') {
       const database = duckdbDsnDatabase(dsn);
       return database ? { type, database } : { type };

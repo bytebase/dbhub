@@ -4,10 +4,11 @@
  * DBHub embeds the DuckDB engine through @duckdb/node-api and reaches every
  * target through it. A local file or `:memory:` is opened directly; anything
  * else is attached with DuckDB's own `ATTACH '<scheme>:...'`, so the connector
- * speaks every protocol a DuckDB extension provides — MotherDuck (`md:`), the
- * Quack client-server protocol (`quack:`), database files in object storage or
- * over HTTP(S) (`s3://`, `https://`), DuckLake catalogs (`ducklake:`) — with no
- * protocol code of its own. The DSN forms live in utils/duckdb-dsn.ts.
+ * speaks every protocol a DuckDB extension provides — the Quack client-server
+ * protocol (`quack:`), database files in object storage or over HTTP(S)
+ * (`s3://`, `https://`), DuckLake catalogs (`ducklake:`) — with no protocol
+ * code of its own. MotherDuck (`md:`) is refused by the DSN parser. The DSN
+ * forms live in utils/duckdb-dsn.ts.
  *
  * Read-only enforcement, in layers:
  * - The keyword classifier (allowed-keywords.ts) refuses writes, COPY / SET /
@@ -267,9 +268,6 @@ export class DuckDBConnector implements Connector {
       // attached READ_ONLY below instead.
       options.access_mode = "READ_ONLY";
     }
-    if (target.kind === "remote" && target.scheme === "md" && target.token) {
-      options.motherduck_token = target.token;
-    }
 
     let opened = false;
     try {
@@ -365,7 +363,7 @@ export class DuckDBConnector implements Connector {
   /**
    * Attach a remote target through DuckDB's own ATTACH and make it the
    * default catalog, so unqualified names and introspection resolve there.
-   * The owning extension (motherduck, quack, httpfs, ducklake, ...) is
+   * The owning extension (quack, httpfs, ducklake, ...) is
    * autoloaded by DuckDB on first use of its scheme.
    */
   private async attachRemote(

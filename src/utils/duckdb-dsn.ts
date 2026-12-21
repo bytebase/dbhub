@@ -12,7 +12,6 @@
  *
  *   duckdb://<scheme>:<target>         anything DuckDB's own ATTACH can open,
  *                                      by the extension that owns <scheme>:
- *     duckdb://md:my_db                  MotherDuck
  *     duckdb://quack:host:9494           a DuckDB server over the Quack protocol
  *     duckdb://s3://bucket/db.duckdb     a database file in object storage
  *     duckdb://https://host/db.duckdb    a database file over HTTP(S)
@@ -22,18 +21,20 @@
  * the two connectors share the parser by swapping the scheme.
  *
  * Query parameters (both forms):
- *   token  credential for the remote target: the MotherDuck token for `md:`,
- *          the Quack server token (a `TYPE quack` secret scoped to the
- *          endpoint) for `quack:`. Rejected for other schemes, which take
- *          their credentials from DuckDB secrets created in the source's
+ *   token  the Quack server token, for `quack:` only (stored as a `TYPE quack`
+ *          secret scoped to the endpoint). Other schemes take their
+ *          credentials from DuckDB secrets created in the source's
  *          init_script (it runs before the ATTACH).
+ *   alias  catalog name the remote target is attached under (default `remote`).
+ *
+ * MotherDuck (`md:`) is not supported: without a token its extension starts
+ * an interactive browser sign-in and blocks the connection, which a server
+ * cannot complete.
  *
  * The target itself is percent-decoded, so a `?` or `%` that belongs to it
  * (a signed URL's own query string) is written `%3F` / `%25`; a TOML
  * `database` field or DB_NAME holds the target as DuckDB reads it and is
  * escaped by buildDuckdbDSN.
- *   alias  catalog name the remote target is attached under (default `remote`;
- *          for `md:` targets, the MotherDuck database name).
  *
  * Unknown parameters are rejected rather than ignored, so a typo in `token`
  * cannot silently connect without credentials.
@@ -68,7 +69,17 @@ const REMOTE_TARGET = /^([a-z][a-z0-9+.-]+):/i;
 const READ_ONLY_SCHEMES = new Set(["http", "https", "s3", "s3a", "s3n", "gcs", "gs", "r2", "az", "azure", "abfss", "hf"]);
 
 /** Schemes whose extension DBHub hands the `token` parameter to. */
-const TOKEN_SCHEMES = new Set(["md", "quack"]);
+const TOKEN_SCHEMES = new Set(["quack"]);
+
+/** Schemes DBHub refuses to attach, with the reason given to the user. */
+const UNSUPPORTED_SCHEMES: Record<string, string> = {
+  md:
+    "MotherDuck (md:) targets are not supported: without a token MotherDuck starts an " +
+    "interactive browser sign-in that blocks the connection",
+  motherduck:
+    "MotherDuck (motherduck:) targets are not supported: without a token MotherDuck starts an " +
+    "interactive browser sign-in that blocks the connection",
+};
 
 /** A plain identifier, usable unquoted as a catalog alias. */
 const ALIAS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -78,7 +89,7 @@ export type DuckDBTarget =
   | { kind: "file"; path: string }
   | {
       kind: "remote";
-      /** The ATTACH path, as DuckDB reads it (`md:my_db`, `quack:host:9494`, `s3://...`) */
+      /** The ATTACH path, as DuckDB reads it (`quack:host:9494`, `s3://...`, `ducklake:...`) */
       target: string;
       /** Lowercased scheme (`md`, `quack`, `s3`, ...) */
       scheme: string;
@@ -128,10 +139,13 @@ export function parseDuckdbDsn(dsn: string, baseDir: string = process.cwd()): Du
   const aliasParam = params.get("alias") ?? undefined;
 
   const scheme = remoteScheme(body);
+  if (scheme && UNSUPPORTED_SCHEMES[scheme]) {
+    throw new Error(UNSUPPORTED_SCHEMES[scheme]);
+  }
   if (scheme) {
     if (token !== undefined && !TOKEN_SCHEMES.has(scheme)) {
       throw new Error(
-        `'token' is not used by ${scheme}: targets (only md: and quack:). ` +
+        `'token' is not used by ${scheme}: targets (only quack:). ` +
           "Create the credentials as a DuckDB secret in the source's init_script, " +
           "e.g. CREATE SECRET (TYPE s3, KEY_ID '...', SECRET '...')"
       );
@@ -142,17 +156,10 @@ export function parseDuckdbDsn(dsn: string, baseDir: string = process.cwd()): Du
     } catch {
       throw new Error("the remote target has an invalid percent escape (write a literal % as %25)");
     }
-    if (target.length <= scheme.length + 1 && scheme !== "md" && scheme !== "quack") {
+    if (target.length <= scheme.length + 1 && scheme !== "quack") {
       throw new Error(`the DSN names no ${scheme}: target`);
     }
-    let alias = aliasParam ?? DUCKDB_DEFAULT_REMOTE_ALIAS;
-    if (!aliasParam && scheme === "md") {
-      // MotherDuck attaches a database under its own name; keep that.
-      const name = target.substring(3).split(/[?/]/)[0];
-      if (name && ALIAS_PATTERN.test(name)) {
-        alias = name;
-      }
-    }
+    const alias = aliasParam ?? DUCKDB_DEFAULT_REMOTE_ALIAS;
     if (!ALIAS_PATTERN.test(alias)) {
       throw new Error(`alias '${alias}' must be a plain identifier (letters, digits, underscore)`);
     }
@@ -191,7 +198,7 @@ export function normalizeDuckdbDsn(dsn: string, baseDir: string = process.cwd())
 }
 
 /**
- * Whether a TOML `database` value names a remote target (`md:my_db`,
+ * Whether a TOML `database` value names a remote target (`ducklake:x`,
  * `quack:host:9494`, `s3://...`) rather than a local path.
  */
 export function isDuckdbRemoteTarget(database: string): boolean {

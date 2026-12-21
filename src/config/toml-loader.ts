@@ -20,6 +20,7 @@ import {
   buildDuckdbDSN,
   isDuckdbRemoteTarget,
   normalizeDuckdbDsn,
+  parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../utils/duckdb-dsn.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
@@ -590,7 +591,7 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
         `  - 'dsn' field (e.g., dsn = "postgres://user:pass@host:5432/dbname")\n` +
         `  - OR connection parameters (type, host, database, user, password)\n` +
         `  - For SQLite: type = "sqlite" and database path\n` +
-        `  - For DuckDB: type = "duckdb" and database (a path, ":memory:", or a target such as "md:my_db")`
+        `  - For DuckDB: type = "duckdb" and database (a path, ":memory:", or a target such as "quack:host:9494")`
     );
   }
 
@@ -1126,6 +1127,16 @@ function processSourceConfigs(
     if (processed.type === "duckdb" && processed.database && !isDuckdbRemoteTarget(processed.database)) {
       processed.database = resolveSqliteDatabasePath(processed.database, configPath);
     }
+    if (processed.type === "duckdb" && processed.database && !processed.dsn) {
+      try {
+        parseDuckdbDsn(buildDuckdbDSN(processed.database));
+      } catch (error) {
+        throw new Error(
+          `Configuration file ${configPath}: source '${source.id}' has an invalid DuckDB database: ` +
+            `${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
     if (processed.dsn && processed.dsn.startsWith(DUCKDB_DSN_PREFIX)) {
       try {
         processed.dsn = normalizeDuckdbDsn(processed.dsn, path.dirname(configPath));
@@ -1415,7 +1426,7 @@ export function buildDSNFromSource(source: SourceConfig): string {
     return buildSqliteDSN(source.database);
   }
 
-  // Handle DuckDB: a local path, ":memory:", or a remote target (md:..., quack:...)
+  // Handle DuckDB: a local path, ":memory:", or a remote target (quack:..., s3://..., ...)
   if (source.type === "duckdb") {
     if (!source.database) {
       throw new Error(

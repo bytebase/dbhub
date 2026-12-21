@@ -63,7 +63,6 @@
     "clickhouse",
     "sqlite",
     "duckdb",
-    "motherduck",
     "claude",
     "cursor",
     "codex",

@@ -23,13 +23,13 @@ describe("parseDuckdbDsn", () => {
   });
 
   it("reads any scheme after duckdb:// as a target for DuckDB's ATTACH", () => {
-    expect(parseDuckdbDsn("duckdb://md:my_db?token=abc")).toEqual({
+    expect(parseDuckdbDsn("duckdb://ducklake:my_lake.ducklake?alias=lake")).toEqual({
       kind: "remote",
-      target: "md:my_db",
-      scheme: "md",
-      alias: "my_db",
+      target: "ducklake:my_lake.ducklake",
+      scheme: "ducklake",
+      alias: "lake",
       readOnlyOnly: false,
-      token: "abc",
+      token: undefined,
     });
     expect(parseDuckdbDsn("duckdb://quack:localhost:9494?token=t")).toMatchObject({
       target: "quack:localhost:9494",
@@ -49,7 +49,7 @@ describe("parseDuckdbDsn", () => {
   });
 
   it("rejects unknown parameters, parameters on a local file, and odd aliases", () => {
-    expect(() => parseDuckdbDsn("duckdb://md:db?tokn=x")).toThrow(/unknown DuckDB DSN parameter 'tokn'/);
+    expect(() => parseDuckdbDsn("duckdb://quack:h?tokn=x")).toThrow(/unknown DuckDB DSN parameter 'tokn'/);
     expect(() => parseDuckdbDsn("duckdb:///app.duckdb?token=x")).toThrow(/only apply to a remote target/);
     expect(() => parseDuckdbDsn("duckdb://quack:h?alias=a-b")).toThrow(/plain identifier/);
     expect(() => parseDuckdbDsn("sqlite:///x.db")).toThrow(/not a DuckDB DSN/);
@@ -59,19 +59,19 @@ describe("parseDuckdbDsn", () => {
     expect(normalizeDuckdbDsn("duckdb:///./x.duckdb", "/base")).toBe(
       buildDuckdbDSN(path.resolve("/base", "x.duckdb"))
     );
-    expect(normalizeDuckdbDsn("duckdb://md:db?token=x")).toBe("duckdb://md:db?token=x");
+    expect(normalizeDuckdbDsn("duckdb://quack:h:9494?token=x")).toBe("duckdb://quack:h:9494?token=x");
   });
 
   it("builds DSNs from a TOML database value", () => {
     expect(buildDuckdbDSN("/data/x.duckdb")).toBe("duckdb:///data/x.duckdb");
     expect(buildDuckdbDSN(":memory:")).toBe("duckdb:///:memory:");
-    expect(buildDuckdbDSN("md:my_db")).toBe("duckdb://md:my_db");
+    expect(buildDuckdbDSN("quack:h:9494")).toBe("duckdb://quack:h:9494");
     expect(isDuckdbRemoteTarget("C:/x.duckdb")).toBe(false);
     expect(isDuckdbRemoteTarget("quack:host:9494")).toBe(true);
   });
 
   it("masks the token and reports the database for display", () => {
-    expect(obfuscateDSNPassword("duckdb://md:my_db?token=supersecret")).toBe("duckdb://md:my_db?token=********");
+    expect(obfuscateDSNPassword("duckdb://quack:h:9494?token=supersecret")).toBe("duckdb://quack:h:9494?token=********");
     expect(obfuscateDSNPassword("duckdb:///x.duckdb")).toBe("duckdb:///x.duckdb");
     expect(parseConnectionInfoFromDSN("duckdb://quack:h:9494?token=t")).toEqual({
       type: "duckdb",
@@ -82,6 +82,12 @@ describe("parseDuckdbDsn", () => {
 });
 
 describe("DuckDB DSN credentials and escaping", () => {
+  it("rejects MotherDuck targets", () => {
+    expect(() => parseDuckdbDsn("duckdb://md:my_db")).toThrow(/MotherDuck \(md:\) targets are not supported/);
+    expect(() => parseDuckdbDsn("duckdb://MD:my_db")).toThrow(/not supported/);
+    expect(() => parseDuckdbDsn("duckdb://motherduck:my_db")).toThrow(/not supported/);
+  });
+
   it("rejects a token on a scheme that does not use one", () => {
     expect(() => parseDuckdbDsn("duckdb://https://h/db.duckdb?token=abc")).toThrow(/not used by https/);
     expect(parseDuckdbDsn("duckdb://quack:h:9494?token=abc")).toMatchObject({ token: "abc" });
@@ -102,7 +108,7 @@ describe("DuckDB DSN credentials and escaping", () => {
     expect(redactDuckdbTarget("ducklake:postgres:dbname=lake password=hunter2 host=h")).toBe(
       "ducklake:postgres:dbname=lake password=******** host=h"
     );
-    expect(redactDuckdbTarget("md:my_db?motherduck_token=t")).toBe("md:my_db?motherduck_token=********");
+    expect(redactDuckdbTarget("s3://b/x.duckdb?session_token=t")).toBe("s3://b/x.duckdb?session_token=********");
     expect(
       parseConnectionInfoFromDSN("duckdb://https://h/x.duckdb%3Fsig=s3cret")
     ).toEqual({ type: "duckdb", database: "https://h/x.duckdb?sig=********" });
@@ -119,8 +125,8 @@ describe("DuckDB DSN credentials and escaping", () => {
   });
 
   it("shows nothing of a target it cannot decode", () => {
-    expect(obfuscateDSNPassword("duckdb://md:db%3Fmotherduck_token=SECRET%Q")).toBe("duckdb://********");
-    expect(duckdbDsnDatabase("duckdb://md:db%3Fmotherduck_token=SECRET%Q")).toBe("********");
+    expect(obfuscateDSNPassword("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("duckdb://********");
+    expect(duckdbDsnDatabase("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("********");
     expect(obfuscateDSNPassword("duckdb:https://user:pass@host/db")).toBe("<redacted DSN>");
   });
 
@@ -129,7 +135,7 @@ describe("DuckDB DSN credentials and escaping", () => {
   });
 
   it("decodes parameter names before masking", () => {
-    expect(obfuscateDSNPassword("duckdb://md:db?to%6ben=example-secret")).toBe("duckdb://md:db?to%6ben=********");
+    expect(obfuscateDSNPassword("duckdb://quack:h?to%6ben=example-secret")).toBe("duckdb://quack:h?to%6ben=********");
     expect(obfuscateDSNPassword("duckdb://https:%2F%2Fu:p@h%2Fx.duckdb")).toBe(
       "duckdb://https://u:********@h/x.duckdb"
     );

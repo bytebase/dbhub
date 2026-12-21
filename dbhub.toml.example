@@ -309,10 +309,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 
 # Anything after duckdb:// that starts with a scheme is opened with DuckDB's
 # own ATTACH, by the extension that owns the scheme (autoloaded on first use):
-# MotherDuck (token from `token`, or the MOTHERDUCK_TOKEN environment variable)
-# [[sources]]
-# id = "motherduck"
-# dsn = "duckdb://md:my_db?token=${MOTHERDUCK_TOKEN}"
+# (MotherDuck `md:` targets are not supported.)
 #
 # A DuckDB server over the Quack client-server protocol (default port 9494)
 # [[sources]]
@@ -484,7 +481,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #   ClickHouse:  clickhouse://user:pass@host:8123/database  (HTTP interface; 8443 with sslmode=require)
 #   SQLite:      sqlite:///path/to/file.db (absolute), sqlite:///./file.db (relative)  or  sqlite:///:memory:
 #   DuckDB:      duckdb:///path/to/file.duckdb, duckdb:///:memory:, or duckdb://<scheme>:<target>
-#                (md:my_db, quack:host:9494, s3://bucket/db.duckdb, https://..., ducklake:...)
+#                (quack:host:9494, s3://bucket/db.duckdb, https://..., ducklake:...)
 #
 # Default Ports:
 #   PostgreSQL: 5432 | MySQL/MariaDB: 3306 | SQL Server: 1433 | Oracle: 1521 | ClickHouse: 8123 (8443 with TLS)

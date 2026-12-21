@@ -319,7 +319,7 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("attaches a remote-style target through DuckDB's ATTACH and makes it current", async () => {
       // A local file stands in for a remote target: the attach path is the
-      // same code that serves md:, quack: and s3:// targets.
+      // same code that serves quack:, s3:// and ducklake: targets.
       const file = tempDbPath();
       files.push(file);
       const writer = await open(`duckdb://${file}`, "CREATE TABLE remote_t AS SELECT 42 AS answer");
