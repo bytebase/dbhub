@@ -79,80 +79,25 @@ export class SQLRowLimiter {
   }
 
   /**
-   * Extract the statement's own LIMIT row count. Null when it has no LIMIT of
-   * its own, or when that count is not a literal (see hasParameterizedLimit).
-   */
-  private static extractLimitValue(sql: string, dialect?: ConnectorType): number | null {
-    return this.findTopLevelLimit(sql, dialect)?.value ?? null;
-  }
-
-  /**
    * Extract the statement's own TOP value (SQL Server), or null when it has none.
    */
   private static extractTopValue(sql: string): number | null {
     return this.findTopLevelTop(sql)?.value ?? null;
   }
 
-  /**
-   * Check if the statement's own LIMIT clause has a row count that is not a
-   * literal number: a parameter placeholder ($1, ?, @p1), or an unrecognized
-   * count in the `LIMIT offset, count` form. A row limit the scanner cannot
-   * tighten in place at all (see hasUnparsedRowLimit) counts as well.
-   */
-  private static hasParameterizedLimit(sql: string, dialect?: ConnectorType): boolean {
-    const limit = this.findTopLevelLimit(sql, dialect);
-    return (limit !== null && limit.value === null) || this.hasUnparsedRowLimit(sql, dialect);
-  }
-
-  /**
-   * Check if the statement's own row-limiting clause is one the scanner cannot
-   * tighten in place: the SQL-standard `FETCH FIRST|NEXT n ROWS ONLY`
-   * (PostgreSQL, MariaDB 10.6+), or a LIMIT whose count is not a plain number
-   * or placeholder (`LIMIT ALL`, `LIMIT (5)`, `LIMIT (SELECT ...)`,
-   * `LIMIT :n`). Appending a second LIMIT to such a statement is a syntax
-   * error, so it is wrapped like a parameterized LIMIT.
-   *
-   * Only the keyword counts: `limit` after a qualifier dot (`a.limit`) or a
-   * parameter prefix (`:limit`, `@limit`, `$limit`) is a column or placeholder
-   * name (a dot ending a numeric literal, as in `1. LIMIT 5`, is no qualifier).
-   * MySQL and SQLite have no FETCH FIRST, so there `fetch first` is an
-   * ordinary column and alias; a dialect-less call keeps recognising it.
-   */
-  private static hasUnparsedRowLimit(sql: string, dialect?: ConnectorType): boolean {
-    const hasFetchClause = dialect !== "mysql" && dialect !== "sqlite";
-    const fetch = hasFetchClause ? "\\bfetch\\s+(?:first|next)\\b|" : "";
-    // `(?<!\.\s*)` skips a qualifier dot (`a.limit`, `t1.limit`; a quoted
-    // qualifier is blanked to spaces). A dot that ends a numeric literal
-    // (`SELECT 1. LIMIT (5)`, digits only before it) is not a qualifier.
-    const regex = new RegExp(
-      `\\(|\\)|${fetch}(?:(?<!\\.\\s*)|(?<=(?<![\\w$])\\d+\\.\\s*))(?<![:@$])\\blimit\\b(?!\\s*(?:\\d|\\$\\d|\\?|@p\\d|-))(?=\\s*\\S)`,
-      "gi"
-    );
-    return this.findTopLevelMatch(sql, regex, "first", dialect) !== null;
-  }
-
-  /**
-   * Add or tighten the LIMIT clause of a SQL statement
-   */
-  private static applyLimitToQuery(sql: string, maxRows: number, dialect?: ConnectorType): string {
-    const limit = this.findTopLevelLimit(sql, dialect);
-
+  /** Tighten a literal count, wrap a non-literal count, or append a missing LIMIT. */
+  private static applyLimitToQuery(sql: string, maxRows: number, limit: TopLevelClause | null): string {
     if (limit !== null && limit.value !== null) {
-      // Splice at the clause's own position rather than replacing the first
-      // LIMIT found textually, which on a CTE would rewrite the CTE's cap and
-      // leave the statement itself uncapped. Only the count is replaced, so
-      // the offset of `LIMIT offset, count` is preserved.
+      // Replace only the count, preserving any offset and nested limits.
       const effectiveLimit = Math.min(limit.value, maxRows);
       return `${sql.slice(0, limit.index)}${effectiveLimit}${sql.slice(limit.index + limit.length)}`;
     }
 
-    // Add LIMIT clause to the end of the query
-    // Handle semicolon at the end
-    const { sql: sqlWithoutSemicolon, semicolon } = trimSemicolon(sql);
-
-    // Append on a new line: if the query ends in a `--` line comment, a
-    // same-line LIMIT would land inside the comment and be inert.
-    return `${sqlWithoutSemicolon}\nLIMIT ${maxRows}${semicolon}`;
+    // Start the suffix on a new line so a trailing -- comment cannot swallow it.
+    const { sql: body, semicolon } = trimSemicolon(sql);
+    return limit === null
+      ? `${body}\nLIMIT ${maxRows}${semicolon}`
+      : `SELECT * FROM (${body}\n) AS subq LIMIT ${maxRows}${semicolon}`;
   }
 
   /**
@@ -198,49 +143,62 @@ export class SQLRowLimiter {
   }
 
   /**
-   * The statement's own LIMIT clause, in either form: `LIMIT count` or the
-   * MySQL/MariaDB/SQLite `LIMIT offset, count`, where the first operand is the
-   * offset and must never be read (or rewritten) as the row count.
-   *
-   * `value` is the literal row count, or null when the count is not a literal:
-   * a parameter placeholder ($1, ?, @p1), an expression (`LIMIT 1 + 100`, where
-   * the count is not 1), or, after a comma, anything else (`LIMIT 5, :n`).
-   * A negative count is no upper bound in SQLite (`LIMIT -1 OFFSET n` is how it
-   * skips rows without capping them), so there its value is Infinity and it is
-   * tightened in place like any other literal (`-0` is still zero rows).
-   * Other databases reject a negative count, so elsewhere it is null and the
-   * statement is wrapped.
-   * `index`/`length` span a literal count only, so it can be tightened in place
-   * while an offset before it stays exactly as written.
+   * Find the outer row limit independently of its operand. A missing clause
+   * permits appending LIMIT. FETCH and unrecognized counts need an outer cap.
    */
   private static findTopLevelLimit(sql: string, dialect?: ConnectorType): TopLevelClause | null {
-    // A number is the count only when the clause can end right after it.
-    // Anything else (`1 + 100`, `-1 = -1`, `5 IS 5`) is an expression.
-    const whole = String.raw`(?=\s*(?:$|[;),]|(?:offset|for|into|lock|rows)\b))`;
-    const match = this.findTopLevelMatch(
-      sql,
-      new RegExp(
-        String.raw`\(|\)|\blimit\s+(?:(\d+)${whole}|(-\s*\d+)${whole}|-?\s*\d+|\$\d+|\?|@p\d+)` +
-          String.raw`(\s*,\s*(?:(\d+)${whole}|(-\s*\d+)${whole})?)?`,
-        "gi"
-      ),
-      "last",
-      dialect
-    );
-    if (match === null) {
-      return null;
+    const blanked = blankCommentsAndStrings(sql, dialect);
+    // SQL identifiers can include $ and non-ASCII characters that JS \b treats as delimiters.
+    // SQLite also skips a BOM at the start of a token. Match it only after
+    // the identifier boundary so x\uFEFFlimit stays a single identifier.
+    const keywords = /\(|\)|(?<![\w$:@\u0080-\uFFFF])(\uFEFF*)(limit|fetch\s+(?:first|next))(?![\w$\u0080-\uFFFF])/gi;
+    // In MySQL and MariaDB, 1_000 can be a table name. SQLite and
+    // PostgreSQL accept underscores between digits in numeric literals.
+    const numericDot = dialect === "mysql" || dialect === "mariadb"
+      ? /(?<![\w$])\d+\.$/
+      : /(?<![\w$])\d+(?:_\d+)*\.$/;
+    let limit: TopLevelClause | null = null;
+    this.scanTopLevel(blanked, keywords, (match) => {
+      const [, bom, keyword] = match;
+      if (bom && dialect !== "sqlite") return;
+      const isLimit = keyword.toLowerCase() === "limit";
+      // MySQL and SQLite can read "fetch first" as a column and its alias.
+      if (!isLimit && (dialect === "mysql" || dialect === "sqlite")) return;
+
+      // Skip qualified names like t1.limit and "t".limit. A dot ending a
+      // numeric literal (SELECT 1. LIMIT ...) belongs to the number.
+      const prefix = blanked.slice(0, match.index).trimEnd();
+      if (prefix.endsWith(".") && !numericDot.test(prefix)) return;
+
+      const end = match.index + match[0].length;
+      // A trailing alias (SELECT 1 AS limit) has no operand. Check the
+      // original text because a quoted count is blanked out as well.
+      const tail = sql.slice(end).trim();
+      if (!tail || tail === ";") return;
+      limit = isLimit
+        ? this.parseLimitCount(blanked, end, dialect)
+        : { index: end, length: 0, value: null };
+    });
+    return limit;
+  }
+
+  /** Parse a whole integer count, skipping the offset in LIMIT offset, count. */
+  private static parseLimitCount(blanked: string, start: number, dialect?: ConnectorType): TopLevelClause {
+    // Require the count to end at a clause boundary. LIMIT 1 + 100 is an
+    // expression, and LIMIT 1, :n has a parameterized count.
+    const integer = String.raw`(?:-\s*)?\d+`;
+    const offset = String.raw`(?:(?:${integer}|\$\d+|\?|@p\d+)\s*,\s*)?`;
+    const boundary = String.raw`(?=\s*(?:$|[;)]|(?:offset|for|into|lock|rows)\b))`;
+    const literal = new RegExp(String.raw`\s+${offset}(${integer})${boundary}`, "iy");
+    literal.lastIndex = start;
+    const count = literal.exec(blanked)?.[1];
+    if (count === undefined || (count.startsWith("-") && dialect !== "sqlite")) {
+      return { index: start, length: 0, value: null };
     }
-    const hasOffset = match[3] !== undefined;
-    const count: string | undefined = hasOffset ? (match[4] ?? match[5]) : (match[1] ?? match[2]);
-    const end = match.index + match[0].length;
-    const negative = count?.startsWith("-") ?? false;
-    if (count === undefined || (negative && dialect !== "sqlite")) {
-      return { index: end, length: 0, value: null };
-    }
+    // SQLite treats a negative count as unlimited, except -0 is still zero.
     const number = parseInt(count.replace(/\s+/g, ""), 10);
-    // A literal count is always the last thing the pattern matched.
     return {
-      index: end - count.length,
+      index: literal.lastIndex - count.length,
       length: count.length,
       value: number < 0 ? Number.POSITIVE_INFINITY : Math.abs(number),
     };
@@ -514,8 +472,7 @@ export class SQLRowLimiter {
    * This method is used by PostgreSQL, MySQL, MariaDB, and SQLite connectors which all support
    * the LIMIT clause syntax. SQL Server uses applyMaxRowsForSQLServer() instead with TOP syntax.
    *
-   * For parameterized LIMIT clauses (e.g., LIMIT $1 or LIMIT ?), we wrap the query in a subquery
-   * to enforce max_rows as a hard cap, since the parameter value is not known until runtime.
+   * FETCH and non-literal LIMIT counts are capped in a subquery.
    *
    * `dialect` selects the connector's comment/string scanner (see isSelectQuery).
    */
@@ -524,20 +481,7 @@ export class SQLRowLimiter {
       return sql;
     }
 
-    // If query has a parameterized LIMIT, wrap it in a subquery with maxRows
-    // This ensures max_rows is respected even when user provides a large parameter value
-    if (this.hasParameterizedLimit(sql, dialect)) {
-      // Wrap the query: SELECT * FROM (original_query) AS subq LIMIT max_rows
-      // Note: Subquery wrapping is safe for PostgreSQL, MySQL, MariaDB, and SQLite
-      const { sql: sqlWithoutSemicolon, semicolon } = trimSemicolon(sql);
-      // Close the subquery on a new line: if the inner query ends in a `--`
-      // line comment, a same-line `)` would be swallowed by the comment and
-      // the wrapped statement would be syntactically broken.
-      return `SELECT * FROM (${sqlWithoutSemicolon}\n) AS subq LIMIT ${maxRows}${semicolon}`;
-    }
-
-    // For literal LIMIT values, apply the minimum logic
-    return this.applyLimitToQuery(sql, maxRows, dialect);
+    return this.applyLimitToQuery(sql, maxRows, this.findTopLevelLimit(sql, dialect));
   }
 
   /**
@@ -618,13 +562,11 @@ export class SQLRowLimiter {
     if (!maxRows || !this.isSelectQuery(sql, dialect)) {
       return { sql, probeApplied: false };
     }
-    if (!this.hasParameterizedLimit(sql, dialect)) {
-      const existingLimit = this.extractLimitValue(sql, dialect);
-      if (existingLimit !== null && existingLimit <= maxRows) {
-        return { sql, probeApplied: false };
-      }
+    const limit = this.findTopLevelLimit(sql, dialect);
+    if (limit !== null && limit.value !== null && limit.value <= maxRows) {
+      return { sql, probeApplied: false };
     }
-    return { sql: this.applyMaxRows(sql, maxRows + 1, dialect), probeApplied: true };
+    return { sql: this.applyLimitToQuery(sql, maxRows + 1, limit), probeApplied: true };
   }
 
   /**

@@ -1077,12 +1077,21 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(skipped > 2 ? true : undefined);
     });
 
-    it('should apply maxRows to a LIMIT count that is an expression', async () => {
+    it.each(['-1, 1 + 100', '-(1)', "'10'"])('should apply maxRows to LIMIT %s', async (count) => {
       const result = await sqliteTest.connector.executeSQL(
-        'SELECT name FROM users ORDER BY name LIMIT -1, 1 + 100',
+        `SELECT name FROM users ORDER BY name LIMIT ${count}`,
         { maxRows: 2 }
       );
 
+      expect(result.resultSets[0].rows).toHaveLength(2);
+      expect(result.resultSets[0].truncated).toBe(true);
+    });
+
+    it('should recognize a standalone BOM before LIMIT with maxRows', async () => {
+      const result = await sqliteTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name \uFEFFLIMIT 5',
+        { maxRows: 2 }
+      );
       expect(result.resultSets[0].rows).toHaveLength(2);
       expect(result.resultSets[0].truncated).toBe(true);
     });
@@ -1103,8 +1112,10 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
-    it('should keep repeated column names under LIMIT -1 with maxRows', async () => {
-      const sql = 'SELECT 1 AS n, 2 AS n LIMIT -1';
+    it.each([
+      'SELECT 1 AS n, 2 AS n LIMIT -1',
+      'SELECT 1 AS limit$1, 2 AS n, 3 AS n',
+    ])('should keep repeated column names with maxRows for %s', async (sql) => {
       const plain = await sqliteTest.connector.executeSQL(sql, {});
       const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 5 });
 
