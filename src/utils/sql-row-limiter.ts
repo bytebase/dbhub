@@ -149,6 +149,11 @@ export class SQLRowLimiter {
   private static findTopLevelLimit(sql: string, dialect?: ConnectorType): TopLevelClause | null {
     const blanked = blankCommentsAndStrings(sql, dialect);
     const keywords = /\(|\)|(?<![:@$])\b(?:limit|fetch\s+(?:first|next))\b/gi;
+    // In MySQL and MariaDB, 1_000 can be a table name. SQLite and
+    // PostgreSQL accept underscores between digits in numeric literals.
+    const numericDot = dialect === "mysql" || dialect === "mariadb"
+      ? /(?<![\w$])\d+\.$/
+      : /(?<![\w$])\d+(?:_\d+)*\.$/;
     let limit: TopLevelClause | null = null;
     this.scanTopLevel(blanked, keywords, (match) => {
       const isLimit = match[0].toLowerCase() === "limit";
@@ -158,7 +163,7 @@ export class SQLRowLimiter {
       // Skip qualified names like t1.limit and "t".limit. A dot ending a
       // numeric literal (SELECT 1. LIMIT ...) belongs to the number.
       const prefix = blanked.slice(0, match.index).trimEnd();
-      if (prefix.endsWith(".") && !/(?<![\w$])\d+\.$/.test(prefix)) return;
+      if (prefix.endsWith(".") && !numericDot.test(prefix)) return;
 
       const end = match.index + match[0].length;
       // A trailing alias (SELECT 1 AS limit) has no operand. Check the
