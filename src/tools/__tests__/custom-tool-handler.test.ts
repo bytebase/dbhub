@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { z } from "zod";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
 } from "../custom-tool-handler.js";
 import { ConnectorManager } from "../../connectors/manager.js";
+import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
 import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
 
@@ -123,6 +124,51 @@ describe("Custom Tool Handler", () => {
         },
         [7]
       );
+    });
+  });
+
+  describe("createCustomToolHandler integer parameters on SQLite", () => {
+    let connector: SQLiteConnector;
+
+    beforeEach(async () => {
+      connector = new SQLiteConnector();
+      await connector.connect("sqlite:///:memory:", "CREATE TABLE items (code TEXT)");
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
+    });
+
+    afterEach(async () => {
+      await connector.disconnect();
+      vi.clearAllMocks();
+    });
+
+    const run = async (statement: string, type: ParameterConfig["type"], value: unknown) => {
+      const res: any = await createCustomToolHandler({
+        name: "items",
+        source: "local",
+        description: "Items",
+        statement,
+        parameters: [param("value", type)],
+      })({ value }, {});
+      return JSON.parse(res.content[0].text);
+    };
+
+    it("stores and finds an integer in a TEXT column as written", async () => {
+      await run("INSERT INTO items (code) VALUES (?)", "integer", 42);
+
+      const found = await run("SELECT code FROM items WHERE code = ?", "integer", 42);
+      expect(found.data.statements[0].rows).toEqual([{ code: "42" }]);
+    });
+
+    it("keeps a whole number of a float parameter a REAL", async () => {
+      const result = await run("SELECT 7 / ? AS ratio", "float", 2);
+      expect(result.data.statements[0].rows).toEqual([{ ratio: 3.5 }]);
+    });
+
+    it("lists the integer in the error text", async () => {
+      const result = await run("SELECT * FROM missing WHERE id = ?", "integer", 42);
+      expect(result.error).toContain("no such table: missing");
+      expect(result.error).toContain("Parameters: [42]");
     });
   });
 

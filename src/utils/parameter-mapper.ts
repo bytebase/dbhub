@@ -239,15 +239,28 @@ export function validateParameters(
 }
 
 /**
+ * node:sqlite binds every JS number as REAL, so an integer would be stored in,
+ * or compared with, a TEXT column as '42.0'. Only a BigInt is bound as INTEGER.
+ * The declared type decides, because a `float` of 2 must stay a REAL.
+ */
+function toDriverValue(param: ParameterConfig, value: any, connectorType?: ConnectorType): any {
+  return connectorType === "sqlite" && param.type === "integer" && Number.isSafeInteger(value)
+    ? BigInt(value)
+    : value;
+}
+
+/**
  * Map user-provided arguments to an array suitable for connector execution
  * Handles default values and validates required parameters
  * @param parameters Parameter definitions
  * @param args User-provided arguments
+ * @param connectorType Database connector type
  * @returns Array of parameter values in order
  */
 export function mapArgumentsToArray(
   parameters: ParameterConfig[] | undefined,
-  args: Record<string, any>
+  args: Record<string, any>,
+  connectorType?: ConnectorType
 ): any[] {
   if (!parameters || parameters.length === 0) {
     return [];
@@ -258,12 +271,12 @@ export function mapArgumentsToArray(
 
     // Use provided value if available
     if (value !== undefined) {
-      return value;
+      return toDriverValue(param, value, connectorType);
     }
 
     // Use default value if parameter is optional
     if (param.default !== undefined) {
-      return param.default;
+      return toDriverValue(param, param.default, connectorType);
     }
 
     // This should be caught by Zod validation, but add a safety check

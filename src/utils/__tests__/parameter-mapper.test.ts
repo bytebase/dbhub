@@ -271,5 +271,16 @@ describe("Parameter Mapper", () => {
       const params: ParameterConfig[] = [idParam, { ...statusParam, required: false }];
       expect(mapArgumentsToArray(params, { id: 123 })).toEqual([123, null]);
     });
+
+    it("should bind a declared integer as BigInt for sqlite only", () => {
+      const params: ParameterConfig[] = [
+        idParam,
+        { name: "limit", type: "integer", description: "Limit", default: 10 },
+        { name: "ratio", type: "float", description: "Ratio" },
+      ];
+      const args = { id: 123, ratio: 2 };
+      expect(mapArgumentsToArray(params, args, "sqlite")).toEqual([123n, 10n, 2]);
+      expect(mapArgumentsToArray(params, args, "duckdb")).toEqual([123, 10, 2]);
+    });
   });
 });

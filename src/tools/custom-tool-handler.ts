@@ -6,6 +6,7 @@
 import { z } from "zod";
 import type { CustomToolConfig, ParameterConfig } from "../types/config.js";
 import { mapArgumentsToArray } from "../utils/parameter-mapper.js";
+import { bigIntReplacer } from "../utils/response-formatter.js";
 import {
   createReadonlyViolationMessage,
   runToolRequest,
@@ -121,7 +122,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
             error instanceof z.ZodError
               ? `Parameter validation failed: ${error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`
               : // Add SQL context to execution errors for debugging
-                `${(error as Error).message}\n\nSQL: ${toolConfig.statement}\nParameters: ${JSON.stringify(paramValues)}`;
+                `${(error as Error).message}\n\nSQL: ${toolConfig.statement}\nParameters: ${JSON.stringify(paramValues, bigIntReplacer)}`;
           return { message, code: "EXECUTION_ERROR", tracked: message };
         },
       },
@@ -156,7 +157,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
         }
 
         // 5. Map parameters to array format for SQL execution
-        paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs);
+        paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs, connector.id);
 
         // 6. Execute SQL with parameters
         const result = await connector.executeSQL(toolConfig.statement, executeOptions, paramValues);
