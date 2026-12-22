@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
 } from "../custom-tool-handler.js";
 import { ConnectorManager } from "../../connectors/manager.js";
+import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
 import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
 
@@ -123,6 +124,99 @@ describe("Custom Tool Handler", () => {
         },
         [7]
       );
+    });
+  });
+
+  describe("createCustomToolHandler parameter types on SQLite", () => {
+    const connector = new SQLiteConnector();
+
+    beforeAll(async () => {
+      await connector.connect("sqlite:///:memory:");
+      await connector.executeSQL(
+        `CREATE TABLE users (id INTEGER PRIMARY KEY, zip TEXT, active BOOLEAN, age INTEGER);
+         INSERT INTO users VALUES (1, '60601', 1, 34), (2, '72712', 0, 37), (3, '60601', 1, 52)`,
+        {}
+      );
+    });
+
+    afterEach(() => {
+      vi.clearAllMocks();
+    });
+
+    afterAll(async () => {
+      await connector.disconnect();
+    });
+
+    it.each<[string, string, ParameterConfig, unknown, unknown[]]>([
+      [
+        "an integer against a TEXT column",
+        "SELECT id FROM users WHERE zip = ? ORDER BY id",
+        param("zip", "integer"),
+        60601,
+        [{ id: 1 }, { id: 3 }],
+      ],
+      [
+        "an integer in an integer division",
+        "SELECT id, age / ? AS bucket FROM users ORDER BY id",
+        param("size", "integer", { default: 10 }),
+        undefined,
+        [
+          { id: 1, bucket: 3 },
+          { id: 2, bucket: 3 },
+          { id: 3, bucket: 5 },
+        ],
+      ],
+      [
+        "a whole number for a float parameter",
+        "SELECT id, age / ? AS ratio FROM users WHERE id = 1",
+        param("divisor", "float"),
+        5,
+        [{ id: 1, ratio: 6.8 }],
+      ],
+      [
+        "true",
+        "SELECT id FROM users WHERE active = ? ORDER BY id",
+        param("active", "boolean"),
+        true,
+        [{ id: 1 }, { id: 3 }],
+      ],
+      [
+        "false",
+        "SELECT id FROM users WHERE active = ? ORDER BY id",
+        param("active", "boolean"),
+        false,
+        [{ id: 2 }],
+      ],
+    ])("binds %s as declared", async (_, statement, parameter, value, rows) => {
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
+
+      const res: any = await createCustomToolHandler({
+        name: "typed_tool",
+        source: "app",
+        description: "Typed parameter",
+        statement,
+        parameters: [parameter],
+      })({ [parameter.name]: value }, {});
+
+      const payload = JSON.parse(res.content[0].text);
+      expect(payload.error).toBeUndefined();
+      expect(payload.data.statements[0].rows).toEqual(rows);
+    });
+
+    it("still reports the parameters of a failed statement", async () => {
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
+
+      const res: any = await createCustomToolHandler({
+        name: "typed_tool",
+        source: "app",
+        description: "Typed parameter",
+        statement: "SELECT * FROM missing WHERE id = ?",
+        parameters: [param("id", "integer")],
+      })({ id: 7 }, {});
+
+      expect(JSON.parse(res.content[0].text).error).toMatch(/no such table: missing[^]*Parameters: \[7\]/);
     });
   });
 

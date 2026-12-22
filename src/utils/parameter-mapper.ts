@@ -277,3 +277,29 @@ export function mapArgumentsToArray(
     return null;
   });
 }
+
+/**
+ * Convert mapped values to the form the connector's driver needs to bind them
+ * as the type the parameter declares.
+ *
+ * Only SQLite needs this. node:sqlite binds every JavaScript number as REAL, so
+ * an integer 5 becomes 5.0: `7 / ?` is not an integer division, and the value
+ * reads '5.0' as text. On Node 22 it also rejects booleans. SQLite stores both
+ * types as INTEGER, which node:sqlite binds from a BigInt. A float parameter
+ * stays a number, whole or not.
+ */
+export function toDriverValues(
+  parameters: ParameterConfig[] | undefined,
+  values: any[],
+  connectorType: ConnectorType
+): any[] {
+  if (connectorType !== "sqlite") {
+    return values;
+  }
+  return values.map((value, i) => {
+    const type = parameters?.[i]?.type;
+    const isInteger = type === "integer" && Number.isSafeInteger(value);
+    const isBoolean = type === "boolean" && typeof value === "boolean";
+    return isInteger || isBoolean ? BigInt(value) : value;
+  });
+}

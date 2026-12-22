@@ -5,6 +5,7 @@ import {
   countParameters,
   validateParameters,
   mapArgumentsToArray,
+  toDriverValues,
 } from "../parameter-mapper.js";
 import type { ParameterConfig } from "../../types/config.js";
 import type { ConnectorType } from "../../connectors/interface.js";
@@ -271,5 +272,34 @@ describe("Parameter Mapper", () => {
       const params: ParameterConfig[] = [idParam, { ...statusParam, required: false }];
       expect(mapArgumentsToArray(params, { id: 123 })).toEqual([123, null]);
     });
+  });
+
+  describe("toDriverValues", () => {
+    const params: ParameterConfig[] = [
+      idParam,
+      { name: "ratio", type: "float", description: "Ratio" },
+      { name: "active", type: "boolean", description: "Active" },
+      { ...statusParam, required: false },
+    ];
+
+    it("should bind only integer and boolean parameters as BigInt for sqlite", () => {
+      expect(toDriverValues(params, [5, 5, true, "5"], "sqlite")).toEqual([5n, 5, 1n, "5"]);
+      expect(toDriverValues(params, [0, 0.5, false, null], "sqlite")).toEqual([0n, 0.5, 0n, null]);
+      expect(toDriverValues(params, [null, null, null, null], "sqlite")).toEqual([
+        null,
+        null,
+        null,
+        null,
+      ]);
+      expect(toDriverValues(undefined, [], "sqlite")).toEqual([]);
+    });
+
+    it.each(["postgres", "mysql", "mariadb", "sqlserver", "oracle", "clickhouse", "duckdb"] as const)(
+      "should leave values unchanged for %s",
+      (connectorType) => {
+        const values = [5, 5, true, "5"];
+        expect(toDriverValues(params, values, connectorType)).toBe(values);
+      }
+    );
   });
 });
