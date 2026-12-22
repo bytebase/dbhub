@@ -435,6 +435,34 @@ describe('ClickHouseConnector', () => {
       expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged.*should not be changed/));
     });
 
+    it.each([
+      ["Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
+      ['Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
+    ])('goes untagged when the server refuses log_comment with %j', async (body, reason) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect();
+      await connector.executeSQL('SELECT 1', { sqlComment });
+
+      expect(fake.statements[0].params.has('log_comment')).toBe(false);
+      expect(note).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith(expect.stringMatching(reason));
+    });
+
+    // The server did answer, but not about the setting: tagging must not be
+    // switched off until the next reconnect by a busy moment at connect.
+    it.each([
+      ['MEMORY_LIMIT_EXCEEDED', 'Code: 241. DB::Exception: Memory limit (total) exceeded: would use 1.00 GiB. (MEMORY_LIMIT_EXCEEDED)'],
+      ['TOO_MANY_SIMULTANEOUS_QUERIES', 'Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES)'],
+      ['TIMEOUT_EXCEEDED', 'Code: 159. DB::Exception: Timeout exceeded: elapsed 5 seconds. (TIMEOUT_EXCEEDED)'],
+    ])('fails the connection, rather than go untagged, on %s while asking', async (type, body) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(connect()).rejects.toMatchObject({ type });
+      expect(note).not.toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting/));
+    });
+
     it('fails the connection when asking fails for another reason', async () => {
       fake.respond = ({ params }) => (params.has('log_comment') ? { status: 503, body: 'upstream unavailable' } : {});
       await expect(connect()).rejects.toThrow();

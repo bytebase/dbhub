@@ -150,6 +150,14 @@ const NO_REQUEST_TIMEOUT_MS = 2_147_483_647;
  */
 const EXCEPTION_IN_FORMAT_SETTING = "http_write_exception_in_output_format";
 
+/**
+ * The errors by which a server says the user may not send `log_comment`, by
+ * code (the client reports it as a string): 164 READONLY, for a user whose
+ * profile forbids changing settings; 452 SETTING_CONSTRAINT_VIOLATION, where a
+ * constraint pins the setting; 115 UNKNOWN_SETTING, from a server older than it.
+ */
+const LOG_COMMENT_REFUSALS: ReadonlySet<string> = new Set(["164", "452", "115"]);
+
 /** Engines whose rows come from a stored SELECT rather than stored data. */
 const VIEW_ENGINES = "('View', 'MaterializedView', 'LiveView', 'WindowView')";
 
@@ -578,14 +586,16 @@ export class ClickHouseConnector implements Connector {
    * Whether the server takes `log_comment` from this user. A settings
    * constraint can pin it, and the refusal would otherwise fail every tagged
    * statement, so it is asked once here and the tag dropped if the answer is no.
-   * Any other failure is a failed connection.
+   * Any other failure is a failed connection: an error that is not about the
+   * setting (memory, too many queries) must not turn tagging off until the
+   * next reconnect.
    */
   private async acceptsLogComment(): Promise<boolean> {
     try {
       await this.catalog("SELECT 1", {}, `application='${APPLICATION_NAME}'`);
       return true;
     } catch (error) {
-      if (!(error instanceof ClickHouseError)) {
+      if (!(error instanceof ClickHouseError && LOG_COMMENT_REFUSALS.has(error.code))) {
         throw error;
       }
       console.error(
