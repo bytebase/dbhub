@@ -726,7 +726,7 @@ export class SQLServerConnector implements Connector {
       const { analyze, query } = parseExplainPrefix(
         afterNoise.slice("explain".length).trim()
       );
-      const sqlComment = taggableSqlComment(splitSQLStatements(query, "sqlserver"), options.sqlComment);
+      const sqlComment = taggableSqlComment(query, splitSQLStatements(query, "sqlserver"), options.sqlComment);
       return analyze
         ? explainAnalyzeQuery(this.config, query, options, parameters, sqlComment)
         : explainQuery(this.config, query, options.readonly, parameters, sqlComment);
@@ -738,7 +738,7 @@ export class SQLServerConnector implements Connector {
       const statements = splitSQLStatements(sqlQuery, "sqlserver");
       const isSingleStatement = statements.length === 1;
 
-      const sqlComment = taggableSqlComment(statements, options.sqlComment);
+      const sqlComment = taggableSqlComment(sqlQuery, statements, options.sqlComment);
 
       // Apply maxRows limit (with a truncation probe row) to every row-returning
       // statement of the batch, so a SELECT after the leading statement is capped

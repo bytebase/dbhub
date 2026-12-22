@@ -1,6 +1,6 @@
 import type { ConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
-import { stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
+import { splitSQLStatementAppendReadings, stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
 
 /** What a statement tag says about the tool call it belongs to. */
 export interface SqlCommentFields {
@@ -125,6 +125,36 @@ const END_MARKER = "dbhub_end_of_statement";
 export function endsUnterminated(statement: string, dialect?: ConnectorType): boolean {
   return stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect).some(
     (text) => !text.endsWith(END_MARKER)
+  );
+}
+
+/**
+ * Whether every reading of the dialect finds the same statements in the call.
+ * Tagging means appending to each statement, and where a connector sends the
+ * call as one text, rebuilding that text from the statements the default
+ * reading found. A server that reads the text another way (sql_mode on MySQL
+ * and MariaDB, the kind of comment it takes `/*!` for, nesting on SQL Server)
+ * would get a different call: a line comment that hid a semicolon ends at the
+ * tag's line break, and what it hid starts to run.
+ */
+export function splitsOneWay(sql: string, dialect?: ConnectorType): boolean {
+  const [first, ...others] = splitSQLStatementAppendReadings(sql, dialect);
+  return others.every(
+    (statements) =>
+      statements.length === first.length && statements.every((statement, index) => statement === first[index])
+  );
+}
+
+/**
+ * Whether a call can carry the tag: every reading splits it into the same
+ * statements, none of which defines stored code or ends inside something it
+ * left open. Otherwise the call is sent exactly as it would be without a tag.
+ * `statements` is the call as splitSQLStatements divides it.
+ */
+export function isTaggable(sql: string, statements: string[], dialect?: ConnectorType): boolean {
+  return (
+    splitsOneWay(sql, dialect) &&
+    !statements.some((statement) => definesStoredCode(statement, dialect) || endsUnterminated(statement, dialect))
   );
 }
 

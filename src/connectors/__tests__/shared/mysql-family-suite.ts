@@ -365,6 +365,31 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
+      it('sends a batch whose statement boundaries depend on sql_mode as written', async () => {
+        // With NO_BACKSLASH_ESCAPES the string ends at the backslash, and the
+        // line comment after it hides the semicolon: one statement, or with the
+        // second example a statement and a comment. Tagged statement by
+        // statement, as the default reading splits them, the comment would end
+        // at the tag's line break and what it hid would run.
+        await this.withConnector(undefined, async (connector) => {
+          await connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
+          await connector.executeSQL('CREATE TABLE attribution_victim (a INT)', {});
+          try {
+            const mode = "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'";
+            for (const options of [{}, { sqlComment }]) {
+              const one = await connector.executeSQL(`${mode}; SELECT 'a\\' -- '; x\n FROM dual`, options);
+              expect(one.resultSets[one.resultSets.length - 1].rows).toEqual([{ 'a\\': 'a\\' }]);
+
+              await connector.executeSQL(`${mode}; SELECT "a\\" -- "; DROP TABLE attribution_victim\n`, options);
+              const survived = await connector.executeSQL('SELECT COUNT(*) AS n FROM attribution_victim', {});
+              expect(Number(survived.resultSets[0].rows[0].n)).toBe(0);
+            }
+          } finally {
+            await connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
+          }
+        });
+      });
+
       // The server keeps the text of a routine or trigger as it was sent, a
       // trailing comment included, so a definition the detection misses would
       // carry the tag for good.

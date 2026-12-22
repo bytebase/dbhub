@@ -4,8 +4,11 @@ import {
   buildSqlComment,
   definesStoredCode,
   endsUnterminated,
+  isTaggable,
   removeSqlComment,
+  splitsOneWay,
 } from "../sql-comment.js";
+import { splitSQLStatements } from "../sql-parser.js";
 
 describe("buildSqlComment", () => {
   it("serializes sorted key='value' pairs", () => {
@@ -229,6 +232,54 @@ describe("endsUnterminated", () => {
   it("is true when any reading of a MySQL string leaves it open", () => {
     // Closed with backslash escapes off, still open with them on (the default).
     expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);
+  });
+});
+
+describe("splitsOneWay", () => {
+  it.each([
+    ["SELECT 1; SELECT 2", "mysql"],
+    ["SELECT 'a;b', \"c;d\", `e;f` -- g;h\n; SELECT 2 /* ; */ # ;", "mysql"],
+    ["/*!40101 SET NAMES utf8mb4 */; SELECT 1", "mariadb"],
+    ["SELECT 1 /* a */ ; SELECT [x;y], 'z;'", "sqlserver"],
+    ["SELECT 'a\\' -- '; x", "sqlite"],
+  ] as const)("is true for %j (%s)", (sql, dialect) => {
+    expect(splitsOneWay(sql, dialect)).toBe(true);
+  });
+
+  it.each([
+    // NO_BACKSLASH_ESCAPES ends the string at the backslash.
+    ["SELECT 'a\\' -- '; x\n FROM dual", "mysql"],
+    ['SELECT "a\\" -- "; DROP TABLE victim\n', "mariadb"],
+    // An executable comment that is not run hides the semicolon.
+    ["SELECT 1 /*M! ; SELECT 2 */", "mysql"],
+    ["SELECT 1 /*!99999 /* x */ ; SELECT 2 */", "mysql"],
+    // Nested on SQL Server, ended at the first terminator by the splitter.
+    ["SELECT 1 /* a /* b */ ; SELECT 2 */", "sqlserver"],
+    // standard_conforming_strings off.
+    ["SELECT 'a\\' -- '; x", "postgres"],
+  ] as const)("is false for %j (%s)", (sql, dialect) => {
+    expect(splitsOneWay(sql, dialect)).toBe(false);
+  });
+});
+
+describe("isTaggable", () => {
+  const taggable = (sql: string, dialect: "mysql" | "sqlserver" | "postgres") =>
+    isTaggable(sql, splitSQLStatements(sql, dialect), dialect);
+
+  it("is true for plain statements", () => {
+    expect(taggable("SELECT 1; UPDATE t SET a = 'x;y' WHERE id = 1;", "mysql")).toBe(true);
+    expect(taggable("SELECT 1", "sqlserver")).toBe(true);
+    expect(taggable("SELECT $$a;b$$; SELECT 2", "postgres")).toBe(true);
+  });
+
+  it.each([
+    ["SELECT 1; CREATE PROCEDURE p() SELECT 1", "mysql"],
+    ["SELECT 1; SELECT 'open", "mysql"],
+    ["SELECT 'a\\' -- '; x\n FROM dual", "mysql"],
+    ["SELECT 1 /* a /* b */", "sqlserver"],
+    ["SELECT 'open", "postgres"],
+  ] as const)("is false for %j (%s)", (sql, dialect) => {
+    expect(taggable(sql, dialect)).toBe(false);
   });
 });
 

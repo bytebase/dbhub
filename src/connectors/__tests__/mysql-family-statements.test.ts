@@ -67,6 +67,13 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(await sentFor('SELECT * FROM t', { maxRows: 5, sqlComment })).toBe(`${limited}${tag}`);
   });
 
+  it('tags a batch that every sql_mode splits the same way', async () => {
+    const batch = `SELECT 'it''s', "a;b" -- one; two\n; SELECT \`x;y\` /* ; */ FROM t # three\n`;
+    expect(await sentFor(batch, { sqlComment })).toBe(
+      `SELECT 'it''s', "a;b" -- one; two${tag}; SELECT \`x;y\` /* ; */ FROM t # three${tag}`
+    );
+  });
+
   it.each([
     'CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END',
     'DROP PROCEDURE IF EXISTS p;   CREATE PROCEDURE p() SELECT 1',
@@ -78,6 +85,16 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     'SELECT a FROM big /*M!',
     'SELECT 1 /*M!999999 + 1',
     'SELECT 1 /*!50000',
+    // Statement boundaries that depend on sql_mode. With NO_BACKSLASH_ESCAPES
+    // the first string ends at the backslash and the line comment after it
+    // runs to the end of the line, semicolon included. Tagging statement by
+    // statement would put a line break in that comment and so end it.
+    "SELECT 'a\\' -- '; x\n FROM dual",
+    'SELECT "a\\" -- "; DROP TABLE victim\n',
+    // With ANSI_QUOTES the double-quoted name ends at its second quote.
+    'SELECT "a\\" -- \\"; DROP TABLE victim\n" FROM t',
+    // Where a comment ends: at the first terminator, or with the comment it holds.
+    'SELECT 1 /*!99999 /* x */ ; SELECT 2 */',
     // Open only when the call is read whole, with NO_BACKSLASH_ESCAPES: the
     // first string ends at the backslash, the line comment after it hides the
     // semicolon and the second statement's opening quote, and the last quote

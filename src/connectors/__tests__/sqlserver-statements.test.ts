@@ -113,6 +113,13 @@ describe('SQLServerConnector: what reaches the driver', () => {
     'SELECT 1 /* left open',
     "SELECT 1; SELECT 'left open",
     'SELECT 1 AS [left open',
+    // Block comments nest on SQL Server: this one is still open, and the
+    // statements the splitter finds after it are inside it.
+    'SELECT 1 /* outer /* inner */',
+    'SELECT 1 /* outer /* inner */ ; DROP TABLE t -- */\n; SELECT 2',
+    'SELECT 1 /* outer /* inner */ ; DROP TABLE t */',
+    // A view created by the statement that creates its schema.
+    'CREATE SCHEMA s AUTHORIZATION dbo CREATE TABLE t (id int) CREATE VIEW v AS SELECT 1',
     '',
   ])('sends %j exactly as it would without a tag', async (statement) => {
     expect(await sentFor(statement, { sqlComment })).toBe(statement);

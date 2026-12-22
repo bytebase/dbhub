@@ -20,7 +20,7 @@ import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { splitSQLStatements } from "../../utils/sql-parser.js";
-import { appendSqlComment, definesStoredCode, endsUnterminated } from "../../utils/sql-comment.js";
+import { appendSqlComment, isTaggable } from "../../utils/sql-comment.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
@@ -786,18 +786,14 @@ export class PostgresConnector implements Connector {
       // setval()). Defense in depth, not a parser.
       const inTransaction = !isSingleStatement || options.readonly === true;
 
-      // A call that creates stored code goes untagged (see definesStoredCode).
-      // So does one with a statement that leaves a comment, string or quoted
+      // A call that creates stored code goes untagged (see isTaggable). So
+      // does one with a statement that leaves a comment, string or quoted
       // name open. A tag cannot make such a statement run here: block comments
       // nest, so the tag's own cannot close an open one, and it holds an even
       // number of quotes and no `"` or `$`, so whatever is open stays open.
       // But its first quote would end an open string early, and the server
       // would report a syntax error inside the tag rather than the string.
-      const sqlComment = statements.some(
-        (statement) => definesStoredCode(statement, "postgres") || endsUnterminated(statement, "postgres")
-      )
-        ? undefined
-        : options.sqlComment;
+      const sqlComment = isTaggable(sql, statements, "postgres") ? options.sqlComment : undefined;
 
       // Each statement keeps its rows/rowCount as its own result set rather
       // than being merged into one - a caller needs to tell "SELECT 1 AS a" and

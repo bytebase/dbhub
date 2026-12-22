@@ -624,6 +624,14 @@ export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType):
 }
 
 /**
+ * splitSQLStatements under every reading a server of the dialect might apply
+ * (see getAppendScanners), the default reading first.
+ */
+export function splitSQLStatementAppendReadings(sql: string, dialect?: ConnectorType): string[][] {
+  return getAppendScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
+}
+
+/**
  * Where a statement is inside a compound body: a block of statements of its
  * own, each ended by `;`, that runs from one `BEGIN` to its `END`. Only the
  * two forms that reach a driver as one statement are tracked: a SQLite trigger

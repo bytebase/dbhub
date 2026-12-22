@@ -14,7 +14,7 @@ import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
-import { appendSqlComment, definesStoredCode, endsUnterminated } from "../utils/sql-comment.js";
+import { appendSqlComment, isTaggable } from "../utils/sql-comment.js";
 import { splitSQLStatements } from "../utils/sql-parser.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
 
@@ -114,15 +114,10 @@ export abstract class MySQLFamilyConnector implements Connector {
     // A call that creates stored code is sent exactly as it would be without a
     // tag: the server stores a routine's text, and the call's statements are
     // not told apart reliably enough to tag only the others. So is one that
-    // leaves a comment or string open, which the tag could otherwise close.
-    // That is checked on the call as a whole too: a server that reads a
-    // comment where the splitter read SQL does not see the same statements.
-    const isTaggable =
-      !endsUnterminated(sql, this.id) &&
-      !statements.some(
-        (statement) => definesStoredCode(statement, this.id) || endsUnterminated(statement, this.id)
-      );
-    const sqlComment = isTaggable ? options.sqlComment : undefined;
+    // leaves a comment or string open, which the tag could otherwise close,
+    // and one whose statements a server in another sql_mode would divide
+    // differently: the tagged text is rebuilt from these.
+    const sqlComment = isTaggable(sql, statements, this.id) ? options.sqlComment : undefined;
     let processedSQL = sql;
     // Per-statement truncation-probe flags, index-aligned with `statements`.
     // Left empty without maxRows, so nothing is flagged below.
