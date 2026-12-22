@@ -1,16 +1,21 @@
 import { describe, it, expect } from 'vitest';
 import { MariaDbContainer, type StartedMariaDbContainer } from '@testcontainers/mariadb';
 import { MariaDBConnector } from '../mariadb/index.js';
-import { MySQLFamilyIntegrationTest } from './shared/mysql-family-suite.js';
+import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import type { Connector } from '../interface.js';
 
 class MariaDBIntegrationTest extends MySQLFamilyIntegrationTest<StartedMariaDbContainer> {
+  constructor(private readonly serverOptions: string[] = []) {
+    super();
+  }
+
   createContainer(): Promise<StartedMariaDbContainer> {
     return new MariaDbContainer('mariadb:10.11')
       .withDatabase('testdb')
       .withRootPassword('rootpass')
+      .withCommand(this.serverOptions)
       .start();
   }
 
@@ -61,5 +66,16 @@ describe('MariaDB Connector Integration Tests', () => {
         expect(Number(after.resultSets[0].rows[0].ok)).toBe(1);
       });
     }, 20_000);
+  });
+});
+
+describe('MariaDB connection identity', () => {
+  // Connect attributes are kept in performance_schema, which MariaDB leaves
+  // off by default (the shared container above included).
+  const instrumentedTest = new MariaDBIntegrationTest(['--performance-schema=ON']);
+  instrumentedTest.registerLifecycle();
+
+  it('identifies the connection as dbhub with its version', async () => {
+    await expectProgramNameAttribute(instrumentedTest);
   });
 });

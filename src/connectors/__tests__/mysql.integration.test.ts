@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { MySqlContainer, type StartedMySqlContainer } from '@testcontainers/mysql';
 import mysql from 'mysql2/promise';
 import { MySQLConnector, applyOnEveryConnection } from '../mysql/index.js';
-import { MySQLFamilyIntegrationTest } from './shared/mysql-family-suite.js';
+import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import type { Connector } from '../interface.js';
@@ -34,6 +34,12 @@ describe('MySQL Connector Integration Tests', () => {
       clientTimeoutCode: 'PROTOCOL_SEQUENCE_TIMEOUT',
       poolOfOne: true,
     },
+  });
+
+  describe('connection identity', () => {
+    it('identifies the connection as dbhub with its version', async () => {
+      await expectProgramNameAttribute(mysqlTest);
+    });
   });
 
   describe('timezone configuration', () => {

@@ -1,6 +1,6 @@
 import type { ConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
-import { stripCommentsAndStrings } from "./sql-parser.js";
+import { stripCommentsAndStrings, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 /** What a statement tag says about the tool call it belongs to. */
 export interface SqlCommentFields {
@@ -86,4 +86,21 @@ const STORED_CODE =
  */
 export function definesStoredCode(statement: string, dialect?: ConnectorType): boolean {
   return STORED_CODE.test(stripCommentsAndStrings(statement, dialect));
+}
+
+// Plain SQL text that survives stripping only if nothing before it is still open.
+const END_MARKER = "dbhub_end_of_statement";
+
+/**
+ * Whether the statement ends inside a comment, string or quoted name that it
+ * never closes, under any reading of the dialect. The server rejects such a
+ * statement, and a tag must not change that: where block comments do not nest
+ * (MySQL, MariaDB), the tag's own terminator would close the open comment and
+ * let the statement run, with anything appended before the tag (a row limit)
+ * left inside the comment. A call containing one is sent untagged.
+ */
+export function endsUnterminated(statement: string, dialect?: ConnectorType): boolean {
+  return stripCommentsAndStringsVariants(`${statement}\n${END_MARKER}`, dialect).some(
+    (text) => !text.endsWith(END_MARKER)
+  );
 }

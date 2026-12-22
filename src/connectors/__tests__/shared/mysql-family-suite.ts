@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { IntegrationTestBase, type TestContainer } from './integration-test-base.js';
 import { settle, waitFor } from './query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../../utils/query-timeout.js';
+import { setApplicationVersion } from '../../../utils/app-identity.js';
 import type { Connector } from '../../interface.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
@@ -26,6 +27,32 @@ export interface MySQLFamilyTraits {
      */
     poolOfOne?: boolean;
   };
+}
+
+/**
+ * Asserts that connections from `test`'s connector carry DBHub's name, with
+ * its version, as the `program_name` connect attribute. Needs a server with
+ * performance_schema on, which is where connect attributes are kept.
+ */
+export async function expectProgramNameAttribute(
+  test: IntegrationTestBase<TestContainer>
+): Promise<void> {
+  const show =
+    'SELECT attr_value AS v FROM performance_schema.session_account_connect_attrs ' +
+    "WHERE processlist_id = CONNECTION_ID() AND attr_name = 'program_name'";
+  // The version is only set by the server entry point, never under test.
+  const unversioned = await test.connector.executeSQL(show, {});
+  expect(unversioned.resultSets[0].rows).toEqual([{ v: 'dbhub' }]);
+
+  setApplicationVersion('9.8.7');
+  try {
+    await test.withConnector(undefined, async (connector) => {
+      const result = await connector.executeSQL(show, {});
+      expect(result.resultSets[0].rows).toEqual([{ v: 'dbhub/9.8.7' }]);
+    });
+  } finally {
+    setApplicationVersion(undefined);
+  }
 }
 
 /**
@@ -170,6 +197,92 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[0].rows).toHaveLength(0);
         expect(result.resultSets[1].rows).toHaveLength(1);
         expect(Number(result.resultSets[1].rows[0].last_id)).toBeGreaterThan(0);
+      });
+    });
+
+    describe('statement attribution', () => {
+      const sqlComment = "action='execute_sql',application='dbhub',client='vitest'";
+      // The statement this session is running, as the server holds it.
+      const SELF = 'SELECT info AS q FROM information_schema.processlist WHERE id = CONNECTION_ID()';
+
+      it('appends the tag to the statement the server sees', async () => {
+        const result = await this.connector.executeSQL(SELF, { sqlComment });
+        expect(result.resultSets[0].rows).toEqual([{ q: `${SELF}\n/*${sqlComment}*/` }]);
+        expect(result.resultSets[0].sql).toBe(SELF);
+        expect(result.resultSets[0].truncated).toBeUndefined();
+      });
+
+      it('keeps the terminating semicolon after the tag', async () => {
+        const result = await this.connector.executeSQL(`${SELF};`, { sqlComment });
+        expect(result.resultSets[0].rows).toEqual([{ q: `${SELF}\n/*${sqlComment}*/` }]);
+      });
+
+      it('sends the statement as written without a tag', async () => {
+        const result = await this.connector.executeSQL(`${SELF};`, {});
+        expect(result.resultSets[0].rows).toEqual([{ q: SELF }]);
+      });
+
+      it('tags each statement of a batch', async () => {
+        const result = await this.connector.executeSQL(`${SELF}; ${SELF}`, { sqlComment });
+        expect(result.resultSets.map((set) => set.sql)).toEqual([SELF, SELF]);
+        for (const resultSet of result.resultSets) {
+          expect(resultSet.rows).toEqual([{ q: `${SELF}\n/*${sqlComment}*/` }]);
+          expect(resultSet.truncated).toBeUndefined();
+        }
+      });
+
+      it('tags each statement of a read-only batch, after the row limit', async () => {
+        const limited = 'SELECT name FROM users ORDER BY id';
+        const result = await this.connector.executeSQL(
+          `${limited}; ${SELF};`,
+          { sqlComment, maxRows: 2, readonly: true }
+        );
+        expect(result.resultSets.map((set) => set.sql)).toEqual([limited, SELF]);
+        expect(result.resultSets[0].rows).toHaveLength(2);
+        expect(result.resultSets[0].truncated).toBe(true);
+        expect(result.resultSets[1].truncated).toBeUndefined();
+        const seen: string = result.resultSets[1].rows[0].q;
+        expect(seen.startsWith(SELF)).toBe(true);
+        expect(seen.endsWith(`\n/*${sqlComment}*/`)).toBe(true);
+      });
+
+      it('works with bound parameters and a trailing line comment', async () => {
+        const result = await this.connector.executeSQL(
+          `SELECT ? AS n, info AS q FROM information_schema.processlist WHERE id = CONNECTION_ID() -- note`,
+          { sqlComment },
+          [7]
+        );
+        expect(Number(result.resultSets[0].rows[0].n)).toBe(7);
+        expect(result.resultSets[0].rows[0].q).toMatch(/-- note\n\/\*action='execute_sql'.*\*\/$/);
+      });
+
+      it('does not let the tag close a comment the statement left open', async () => {
+        // MySQL comments do not nest, so the tag's own terminator would end the
+        // statement's comment: a syntax error would start to run, and with the
+        // row limit swallowed by the comment at that.
+        for (const sql of ['SELECT name FROM users /* open', 'SELECT name FROM users /*+ open']) {
+          for (const options of [{}, { maxRows: 1 }, { readonly: true }]) {
+            await expect(this.connector.executeSQL(sql, options)).rejects.toThrow(/syntax/i);
+            await expect(this.connector.executeSQL(sql, { ...options, sqlComment })).rejects.toThrow(/syntax/i);
+          }
+        }
+      });
+
+      it('sends a call that defines stored code as written, untagged', async () => {
+        const define = 'CREATE PROCEDURE attribution_probe() SELECT 1';
+        await this.connector.executeSQL('DROP PROCEDURE IF EXISTS attribution_probe', {});
+        try {
+          // The statement after the definition goes untagged too: the whole call does.
+          const result = await this.connector.executeSQL(`${define};  ${SELF}`, { sqlComment });
+          expect(result.resultSets[1].rows).toEqual([{ q: SELF }]);
+
+          const stored = await this.connector.executeSQL('SHOW CREATE PROCEDURE attribution_probe', {});
+          const definition = JSON.stringify(stored.resultSets[0].rows[0]);
+          expect(definition).toContain('attribution_probe');
+          expect(definition).not.toContain('application=');
+        } finally {
+          await this.connector.executeSQL('DROP PROCEDURE IF EXISTS attribution_probe', {});
+        }
       });
     });
 

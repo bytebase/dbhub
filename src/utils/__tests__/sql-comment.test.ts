@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendSqlComment, buildSqlComment, definesStoredCode } from "../sql-comment.js";
+import { appendSqlComment, buildSqlComment, definesStoredCode, endsUnterminated } from "../sql-comment.js";
 
 describe("buildSqlComment", () => {
   it("serializes sorted key='value' pairs", () => {
@@ -82,5 +82,42 @@ describe("definesStoredCode", () => {
     "ALTER TABLE t ADD c int",
   ])("ignores %j", (sql) => {
     expect(definesStoredCode(sql)).toBe(false);
+  });
+});
+
+describe("endsUnterminated", () => {
+  it.each([
+    ["SELECT 1 /* open", "mysql"],
+    ["SELECT 1 /*+ open", "mysql"],
+    ["SELECT 1 /* closed */ /* open", "mariadb"],
+    ["SELECT 'open", "mysql"],
+    ["SELECT `open", "mysql"],
+    ['SELECT "open', "mysql"],
+    ["SELECT 'open", "postgres"],
+    ["SELECT $$open", "postgres"],
+    ["SELECT 1 /* outer /* inner */", "postgres"],
+    ["SELECT [open", "sqlserver"],
+  ] as const)("is true for %s (%s)", (sql, dialect) => {
+    expect(endsUnterminated(sql, dialect)).toBe(true);
+  });
+
+  it.each([
+    ["SELECT 1", "mysql"],
+    ["SELECT 1;", "mysql"],
+    ["SELECT 1 -- note", "mysql"],
+    ["SELECT 1 # note", "mysql"],
+    ["SELECT 1 /* closed */", "mysql"],
+    ["SELECT 'closed', `name`", "mysql"],
+    ["SELECT 'it''s'", "postgres"],
+    ["SELECT $$closed$$", "postgres"],
+    ["SELECT 1 /* outer /* inner */ */", "postgres"],
+    ["", "mysql"],
+  ] as const)("is false for %s (%s)", (sql, dialect) => {
+    expect(endsUnterminated(sql, dialect)).toBe(false);
+  });
+
+  it("is true when any reading of a MySQL string leaves it open", () => {
+    // Closed with backslash escapes off, still open with them on (the default).
+    expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);
   });
 });

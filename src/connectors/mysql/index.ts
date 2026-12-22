@@ -29,6 +29,7 @@ import {
   isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
+import { getApplicationName } from "../../utils/app-identity.js";
 
 /**
  * mysql2 `ssl` option for an sslmode. mysql2 verifies the certificate chain by
@@ -340,6 +341,9 @@ export class MySQLConnector extends MySQLFamilyConnector {
       this.clientQueryTimeoutMs =
         queryTimeoutMs !== undefined ? clientQueryTimeoutMs(queryTimeoutMs) : undefined;
 
+      // Identifies DBHub in performance_schema.session_connect_attrs; mysql2
+      // sends it alongside its own _client_name and _client_version.
+      connectionOptions.connectAttributes = { program_name: getApplicationName() };
       this.pool = mysql.createPool(connectionOptions);
       this.connectionTimeoutMs =
         config?.connectionTimeoutSeconds !== undefined
