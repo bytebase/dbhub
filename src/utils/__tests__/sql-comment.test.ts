@@ -86,8 +86,61 @@ describe("definesStoredCode", () => {
     "INSERT INTO t VALUES ('create procedure')",
     "DROP PROCEDURE p",
     "ALTER TABLE t ADD c int",
+    "CREATE INDEX i ON t (event)",
+    "SELECT create_time, event FROM t",
+    "UPDATE t SET trigger = 1",
   ])("ignores %j", (sql) => {
     expect(definesStoredCode(sql)).toBe(false);
+    expect(definesStoredCode(sql, "mysql")).toBe(false);
+    expect(definesStoredCode(sql, "sqlserver")).toBe(false);
+  });
+
+  it.each([
+    // mysqldump writes its definitions inside executable comments.
+    "/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`%`*/ /*!50003 TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1 */",
+    "/*!50106 CREATE*/ /*!50117 DEFINER=`root`@`%`*/ /*!50106 EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1 */",
+    "CREATE /*!50017 DEFINER=`root`@`localhost`*/ PROCEDURE p() SELECT 1",
+    "CREATE /*M!100103 OR REPLACE */ FUNCTION f() RETURNS INT RETURN 1",
+    "CREATE DEFINER=CURRENT_USER ( ) FUNCTION f() RETURNS INT RETURN 1",
+    "CREATE DEFINER = CURRENT_USER(\n) TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1",
+    "CREATE OR REPLACE ALGORITHM = MERGE DEFINER = 'root'@'localhost' SQL SECURITY INVOKER VIEW v AS SELECT 1",
+    "CREATE OR REPLACE DEFINER = `root`@`localhost` AGGREGATE FUNCTION IF NOT EXISTS f(x INT) RETURNS INT RETURN 1",
+    "SET STATEMENT max_statement_time = 1 FOR CREATE PROCEDURE p() SELECT 1",
+    // Hidden in a string by default, a definition with NO_BACKSLASH_ESCAPES.
+    'CREATE DEFINER="a\\"@"b" PROCEDURE p() SELECT 1 -- "',
+  ])("detects %j (mysql, mariadb)", (sql) => {
+    expect(definesStoredCode(sql, "mysql")).toBe(true);
+    expect(definesStoredCode(sql, "mariadb")).toBe(true);
+  });
+
+  it.each([
+    // The schema's views are created by the same statement.
+    "CREATE SCHEMA s AUTHORIZATION dbo CREATE TABLE t (id int) CREATE VIEW v AS SELECT 1",
+    "CREATE SCHEMA s CREATE TABLE t (id int, n int) GRANT SELECT ON t TO u CREATE VIEW v (a, b) AS SELECT id, n FROM t",
+    "CREATE OR ALTER FUNCTION dbo.f (@a int) RETURNS int AS BEGIN RETURN @a END",
+    "ALTER PROC [dbo].[p] @a int AS SELECT @a",
+    "CREATE TRIGGER t ON DATABASE FOR CREATE_TABLE AS PRINT 1",
+  ])("detects %j (sqlserver)", (sql) => {
+    expect(definesStoredCode(sql, "sqlserver")).toBe(true);
+  });
+
+  it.each([
+    "CREATE SCHEMA s CREATE TABLE t (id int) CREATE VIEW v AS SELECT 1",
+    "CREATE CONSTRAINT TRIGGER t AFTER INSERT ON x FOR EACH ROW EXECUTE FUNCTION f()",
+    "CREATE OR REPLACE TEMP RECURSIVE VIEW v (n) AS SELECT 1",
+    "CREATE EVENT TRIGGER t ON ddl_command_start EXECUTE FUNCTION f()",
+  ])("detects %j (postgres)", (sql) => {
+    expect(definesStoredCode(sql, "postgres")).toBe(true);
+  });
+
+  // The rule errs towards true: these define nothing, and only lose their tag.
+  it.each([
+    "CREATE TABLE t AS SELECT event FROM log",
+    "ALTER TABLE t ADD event int",
+    "GRANT CREATE VIEW ON db.* TO u",
+    "SHOW CREATE PROCEDURE p",
+  ])("also takes %j for one", (sql) => {
+    expect(definesStoredCode(sql, "mysql")).toBe(true);
   });
 });
 

@@ -12,6 +12,9 @@ class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContai
     return new MySqlContainer('mysql:8.0')
       .withDatabase('testdb')
       .withRootPassword('rootpass')
+      // The binary log is on by default, and with it only SUPER may create a
+      // trigger or function; the suite's user is an ordinary one.
+      .withCommand(['--log-bin-trust-function-creators=1'])
       .start();
   }
 

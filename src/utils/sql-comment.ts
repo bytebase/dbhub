@@ -1,6 +1,6 @@
 import type { ConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
-import { stripCommentsAndStrings, stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
+import { stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
 
 /** What a statement tag says about the tool call it belongs to. */
 export interface SqlCommentFields {
@@ -71,21 +71,39 @@ export function appendSqlComment(statement: string, comment: string | undefined)
   return `${body}\n/*${comment}*/${terminated ? ";" : ""}`;
 }
 
-// The words skipped between CREATE/ALTER and the object kind (OR REPLACE,
-// DEFINER = user@host, MATERIALIZED, ...) cannot open a parenthesis, so the
-// match never reaches into a column list: `CREATE TABLE t (id int, event text)`.
-// An empty `()` is allowed for `DEFINER = CURRENT_USER()`.
-const STORED_CODE =
-  /^\s*(?:create|alter)\s+(?:(?:[^\s(]|\(\))+\s+){0,6}?(?:proc|procedure|function|trigger|view|event|package)\b/i;
+// CREATE or ALTER, then the kind of object before any parenthesis opens. What
+// stands between the two varies too much to list (OR REPLACE, DEFINER = user,
+// ALGORITHM = MERGE, SQL SECURITY INVOKER, MATERIALIZED, ...) but it never
+// opens a parenthesis that holds anything, so the match does not reach into a
+// column list: `CREATE TABLE t (id int, event text)`. It is not tied to the
+// start of the statement: `CREATE SCHEMA ... CREATE VIEW ...` is one statement,
+// and MariaDB runs one after `SET STATEMENT ... FOR`.
+const STORED_CODE = /\b(?:create|alter)\b[^(]*?\b(?:proc|procedure|function|trigger|view|event|package)\b/i;
+// `DEFINER = CURRENT_USER()`, with any white space the server accepts in it.
+const EMPTY_PARENTHESES = /\(\s*\)/g;
+// What opens and closes a MySQL/MariaDB executable comment: `/*!50003`, `/*M!100100`, `*/`.
+const EXECUTABLE_COMMENT_MARKS = /\/\*M?!\d*|\*\//g;
 
 /**
  * Whether the statement creates or alters stored code. Such a statement is
- * never tagged: SQL Server (and MySQL for routines) stores the text it was
- * sent, comment included, as the object's definition. Erring towards true is
- * harmless — the statement just goes untagged.
+ * never tagged: SQL Server (and MySQL and MariaDB for routines, triggers and
+ * events) stores the text it was sent, comment included, as the object's
+ * definition. Erring towards true is harmless (the statement just goes
+ * untagged), so the rule does: it is true for any CREATE or ALTER that names
+ * one of the kinds before its first parenthesis, under any reading of the
+ * dialect, which also takes in `ALTER TABLE t ADD event int` and
+ * `SHOW CREATE VIEW v`.
+ *
+ * On MySQL and MariaDB the text of an executable comment is read as SQL, since
+ * mysqldump writes its definitions that way: `/*!50003 CREATE*\/ /*!50017
+ * DEFINER=...*\/ /*!50003 TRIGGER ... *\/`.
  */
 export function definesStoredCode(statement: string, dialect?: ConnectorType): boolean {
-  return STORED_CODE.test(stripCommentsAndStrings(statement, dialect));
+  const executableComments = dialect === "mysql" || dialect === "mariadb";
+  return stripCommentsAndStringsAppendReadings(statement, dialect).some((stripped) => {
+    const text = executableComments ? stripped.replace(EXECUTABLE_COMMENT_MARKS, " ") : stripped;
+    return STORED_CODE.test(text.replace(EMPTY_PARENTHESES, " "));
+  });
 }
 
 // Plain SQL text that survives stripping only if nothing before it is still open.

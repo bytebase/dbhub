@@ -364,6 +364,36 @@ export abstract class MySQLFamilyIntegrationTest<
           await this.connector.executeSQL('DROP PROCEDURE IF EXISTS attribution_probe', {});
         }
       });
+
+      // The server keeps the text of a routine or trigger as it was sent, a
+      // trailing comment included, so a definition the detection misses would
+      // carry the tag for good.
+      it.each([
+        [
+          'a trigger written the way mysqldump writes it',
+          '/*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER attribution_probe BEFORE INSERT ON products FOR EACH ROW SET NEW.price = NEW.price */',
+          'SHOW CREATE TRIGGER attribution_probe',
+          'DROP TRIGGER IF EXISTS attribution_probe',
+        ],
+        [
+          'a function whose definer has a space before its parentheses',
+          'CREATE DEFINER=CURRENT_USER ( ) FUNCTION attribution_probe() RETURNS INT DETERMINISTIC RETURN 1',
+          'SHOW CREATE FUNCTION attribution_probe',
+          'DROP FUNCTION IF EXISTS attribution_probe',
+        ],
+      ])('stores %s without the tag', async (_, define, show, drop) => {
+        await this.connector.executeSQL(drop, {});
+        try {
+          await this.connector.executeSQL(define, { sqlComment });
+
+          const stored = await this.connector.executeSQL(show, {});
+          const definition = JSON.stringify(stored.resultSets[0].rows[0]);
+          expect(definition).toContain('attribution_probe');
+          expect(definition).not.toContain('application=');
+        } finally {
+          await this.connector.executeSQL(drop, {});
+        }
+      });
     });
 
     describe('charset / collation configuration', () => {
