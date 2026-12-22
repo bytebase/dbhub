@@ -12,7 +12,7 @@ import { classifyConnectionError } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { normalizeSourceId } from "./normalize-id.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
-import { buildSqlComment } from "./sql-comment.js";
+import { buildSqlComment, removeSqlComment } from "./sql-comment.js";
 
 /**
  * Request metadata for tracking
@@ -175,6 +175,28 @@ export class ToolError extends Error {
 }
 
 /**
+ * The error with the call's statement tag taken out of its message (see
+ * removeSqlComment), so that neither the response nor the request trace, nor
+ * anything a tool derives from the message, shows text the caller did not send.
+ */
+function withoutSqlComment(error: unknown, sqlComment: string): unknown {
+  if (!(error instanceof Error)) {
+    return error;
+  }
+  const message = removeSqlComment(error.message, sqlComment);
+  if (message === error.message) {
+    return error;
+  }
+  try {
+    error.message = message;
+    return error;
+  } catch {
+    // A frozen error, or one whose message is read-only: same error, new message.
+    return Object.create(error, { message: { value: message } });
+  }
+}
+
+/**
  * What every tool handler returns: the JSON envelope as text content, flagged
  * `isError` when the call failed.
  */
@@ -246,7 +268,9 @@ export async function runToolRequest<T>(
       attribution
     );
     return createToolSuccessResponse(data);
-  } catch (error) {
+  } catch (thrown) {
+    // Drivers echo the SQL they were sent, tag included.
+    const error = withoutSqlComment(thrown, attribution.sqlComment);
     success = false;
     errorMessage = (error as Error).message;
 

@@ -5,6 +5,7 @@ import {
   createCustomToolHandler,
 } from "../custom-tool-handler.js";
 import { ConnectorManager } from "../../connectors/manager.js";
+import { requestStore } from "../../requests/index.js";
 import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
 
 // Auto-mock the connector manager so we control connection/execution behavior
@@ -122,6 +123,40 @@ describe("Custom Tool Handler", () => {
         },
         [7]
       );
+    });
+  });
+
+  describe("createCustomToolHandler error text", () => {
+    afterEach(() => {
+      vi.clearAllMocks();
+    });
+
+    it("keeps the statement tag a driver echoes out of the error and the request trace", async () => {
+      // Drivers echo the SQL they were sent, tag included.
+      const executeSQL = vi.fn(async (_sql: string, options: { sqlComment?: string }) => {
+        throw new Error(`syntax error near 'FORM users\n/*${options.sqlComment}*/' at line 2`);
+      });
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue({
+        id: "mysql",
+        getId: () => "prod",
+        executeSQL,
+      } as any);
+      const addSpy = vi.spyOn(requestStore, "add").mockClear();
+
+      const toolConfig: CustomToolConfig = {
+        name: "list_users",
+        source: "prod",
+        description: "List users",
+        statement: "SELECT * FORM users",
+      };
+      const res: any = await createCustomToolHandler(toolConfig)({}, {});
+
+      const expected = "syntax error near 'FORM users' at line 2\n\nSQL: SELECT * FORM users\nParameters: []";
+      expect(res.isError).toBe(true);
+      expect(JSON.parse(res.content[0].text).error).toBe(expected);
+      expect(res.content[0].text).not.toMatch(/application=|\/\*action=/);
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
     });
   });
 

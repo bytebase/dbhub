@@ -91,11 +91,31 @@ export async function explainQuery(
 
       // The plan is returned as the single column of the first row.
       const planRow = planResult.recordset?.[0];
-      return planRow ? Object.values(planRow)[0] : null;
+      return planRow ? withoutSqlComment(Object.values(planRow)[0], sqlComment) : null;
     });
   } catch (error) {
     throw new Error(`Failed to explain query: ${(error as Error).message}`);
   }
+}
+
+const XML_NEWLINE = String.raw`(?:\r?\n|(?:&#[xX]0*[dD];|&#0*13;)?(?:&#[xX]0*[aA];|&#0*10;))`;
+const XML_APOSTROPHE = String.raw`(?:'|&apos;|&#0*39;|&#[xX]0*27;)`;
+
+/**
+ * The plan document without the attribution tag. A plan quotes the text of
+ * the statement it is for (`StatementText`), and the tag was appended to that
+ * statement; the caller must get back the plan of what it sent. The tag is
+ * matched by its exact text, with its newline and quotes as an XML attribute
+ * may encode them.
+ */
+function withoutSqlComment(plan: unknown, sqlComment: string | undefined): unknown {
+  if (typeof plan !== "string" || !sqlComment) {
+    return plan;
+  }
+  const tag = `/*${sqlComment}*/`
+    .replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+    .replace(/'/g, XML_APOSTROPHE);
+  return plan.replace(new RegExp(`${XML_NEWLINE}${tag}`, "g"), "");
 }
 
 /**
@@ -274,7 +294,7 @@ export async function explainAnalyzeQuery(
         ? await runRolledBack(explainPool, runBatch)
         : await runBatch(explainPool.request());
 
-      return extractPlanXml(planResult);
+      return withoutSqlComment(extractPlanXml(planResult), sqlComment);
     });
   } catch (error) {
     // Named apart from the plain EXPLAIN path: this one ran the statement, so

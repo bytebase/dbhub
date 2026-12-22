@@ -109,3 +109,57 @@ export function endsUnterminated(statement: string, dialect?: ConnectorType): bo
     (text) => !text.endsWith(END_MARKER)
   );
 }
+
+// Where a driver or server stops echoing a statement it has cut short: the end
+// of the message, the closing quote of MySQL's and MariaDB's "near '...' at
+// line N", or the ellipsis the MariaDB driver puts after its "sql: ..." echo.
+const ECHO_END = /^(?:$|' at line \d|\.\.\.)/;
+const ECHO_END_LENGTH = 16;
+
+/**
+ * Removes this call's tag from text a driver or server produced, so that an
+ * error reads as it would have without the tag: drivers echo the statement
+ * they were sent ("near '...'", "sql: ..."), and the echo goes to the client
+ * and into the request trace.
+ *
+ * What is removed is only what appendSqlComment added, recognised by its exact
+ * text: the newline and the whole tag, wherever they occur, and a tag that the
+ * echo cuts short, which is the newline, `/*` and as much of the tag as fits,
+ * directly followed by the end of the echo (see ECHO_END). A comment of the
+ * user's own is left alone unless it reads exactly like the tag up to that
+ * point. Two traces of the tag stay: line numbers are not corrected, so an
+ * error at the end of a statement may be reported one line down, on the line
+ * of the tag; and the ellipsis MariaDB puts after a quote it cut short is
+ * kept, though the text it cut was the tag.
+ */
+export function removeSqlComment(text: string, comment: string | undefined): string {
+  if (!comment) {
+    return text;
+  }
+  const appended = `\n/*${comment}*/`;
+  const whole = text.split(appended).join("");
+
+  const opener = appended.slice(0, 3);
+  let result = "";
+  let kept = 0;
+  for (let at = whole.indexOf(opener); at !== -1; at = whole.indexOf(opener, at + 1)) {
+    if (at < kept) {
+      continue;
+    }
+    let matched = opener.length;
+    while (matched < appended.length && whole[at + matched] === appended[matched]) {
+      matched++;
+    }
+    // The cut can fall just before a character the echo's own ending starts
+    // with (a quote), so every length that matches is tried, longest first.
+    for (let length = matched; length >= opener.length; length--) {
+      const end = at + length;
+      if (ECHO_END.test(whole.slice(end, end + ECHO_END_LENGTH))) {
+        result += whole.slice(kept, at);
+        kept = end;
+        break;
+      }
+    }
+  }
+  return result + whole.slice(kept);
+}

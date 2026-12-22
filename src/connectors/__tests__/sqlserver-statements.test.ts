@@ -137,6 +137,28 @@ describe('SQLServerConnector: what reaches the driver', () => {
       expect(await sentFor(`${prefix} SELECT 1 AS n;`, { sqlComment, readonly: true })).toBe(`SELECT 1 AS n${tag};`);
     });
 
+    // A plan document quotes the statement it is for (StatementText), which
+    // would hand the tag back to the caller. The encodings are the ones an XML
+    // attribute can carry a newline and an apostrophe in; none is verified
+    // against a server here.
+    it.each([
+      ['EXPLAIN', '&#xA;', "'"],
+      ['EXPLAIN', '&#xD;&#xA;', '&apos;'],
+      ['EXPLAIN ANALYZE', '\n', "'"],
+      ['EXPLAIN ANALYZE', '&#x0A;', '&#39;'],
+    ])('%s keeps the tag out of the plan it returns (newline as %j, quote as %j)', async (prefix, newline, quote) => {
+      const planFor = (text: string) =>
+        `<ShowPlanXML><StmtSimple StatementText="${text}" StatementId="1" /></ShowPlanXML>`;
+      vi.mocked(sql.Request.prototype.batch).mockImplementation((async (text: string) => {
+        const echoed = text.replace(/\n/g, newline).replace(/'/g, quote);
+        return { recordsets: [[{ plan: planFor(echoed) }]], recordset: [{ plan: planFor(echoed) }], rowsAffected: [] };
+      }) as never);
+
+      const result = await connectedConnector().executeSQL(`${prefix} SELECT 1 AS n`, { sqlComment });
+
+      expect(result.resultSets[0].rows).toEqual([{ plan: planFor('SELECT 1 AS n') }]);
+    });
+
     it.each(['EXPLAIN', 'EXPLAIN ANALYZE'])('%s leaves a module definition untagged', async (prefix) => {
       // EXPLAIN ANALYZE really runs the statement, so the procedure is created.
       const define = 'CREATE PROCEDURE p AS SELECT 1';

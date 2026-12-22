@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { PostgresConnector } from '../postgres/index.js';
 import { IntegrationTestBase, type DatabaseTestConfig } from './shared/integration-test-base.js';
@@ -6,6 +6,8 @@ import { settle, waitFor } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import { setApplicationVersion } from '../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../interface.js';
+import { requestStore } from '../../requests/index.js';
+import { runToolRequest } from '../../utils/tool-handler-helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
   constructor() {
@@ -553,6 +555,32 @@ describe('PostgreSQL Connector Integration Tests', () => {
           expect(untagged, sql).toMatch(/unterminated/);
           expect(await failure(sql, { ...options, sqlComment }), sql).toBe(untagged);
         }
+      }
+    });
+
+    it('keeps the tag out of the tool error and the request trace', async () => {
+      // PostgreSQL quotes only the token an error is at, and a statement whose
+      // error would quote its whole tail goes untagged (see the test above),
+      // so no tag reaches the message to begin with. This holds that in place.
+      const addSpy = vi.spyOn(requestStore, 'add').mockClear();
+      try {
+        for (const sql of ['SELECT 1 /', 'SELECT 1 FROM users WHERE id = = 1', 'SELECT no_such_column FROM users', "SELECT 'open"]) {
+          const untagged = await postgresTest.connector.executeSQL(sql, {}).then(
+            () => 'no error',
+            (error: Error) => error.message
+          );
+          const response = await runToolRequest(
+            { sourceId: undefined, toolName: 'execute_sql', sql, extra: undefined },
+            (_connect, _sourceId, attribution) => postgresTest.connector.executeSQL(sql, { ...attribution })
+          );
+
+          expect(response.isError).toBe(true);
+          expect(response.content[0].text).not.toMatch(/application=|\/\*action=|execute_sql/);
+          expect(JSON.parse(response.content[0].text).error).toBe(untagged);
+          expect(addSpy.mock.lastCall?.[0]).toMatchObject({ success: false, error: untagged });
+        }
+      } finally {
+        addSpy.mockRestore();
       }
     });
 

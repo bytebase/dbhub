@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { appendSqlComment, buildSqlComment, definesStoredCode, endsUnterminated } from "../sql-comment.js";
+import {
+  appendSqlComment,
+  buildSqlComment,
+  definesStoredCode,
+  endsUnterminated,
+  removeSqlComment,
+} from "../sql-comment.js";
 
 describe("buildSqlComment", () => {
   it("serializes sorted key='value' pairs", () => {
@@ -170,5 +176,62 @@ describe("endsUnterminated", () => {
   it("is true when any reading of a MySQL string leaves it open", () => {
     // Closed with backslash escapes off, still open with them on (the default).
     expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);
+  });
+});
+
+describe("removeSqlComment", () => {
+  const comment = "action='execute_sql',application='dbhub',client='vitest'";
+  const tag = `\n/*${comment}*/`;
+
+  it("removes the tag from a statement echoed whole", () => {
+    expect(removeSqlComment(`syntax error near '/${tag}' at line 1`, comment)).toBe("syntax error near '/' at line 1");
+  });
+
+  it("removes every tag of an echoed batch", () => {
+    expect(removeSqlComment(`error\nsql: SET x = 1${tag}; SELECT 1 /${tag} - parameters:[]`, comment)).toBe(
+      "error\nsql: SET x = 1; SELECT 1 / - parameters:[]"
+    );
+  });
+
+  it("removes a tag cut to any length by MySQL's near '...'", () => {
+    // Including where the cut falls just before one of the tag's own quotes.
+    for (let length = 3; length < tag.length; length++) {
+      expect(removeSqlComment(`syntax to use near '= = 1${tag.slice(0, length)}' at line 1`, comment), `${length}`).toBe(
+        "syntax to use near '= = 1' at line 1"
+      );
+    }
+  });
+
+  it("removes a tag cut short by the MariaDB driver's sql echo, and by the end of the message", () => {
+    expect(removeSqlComment(`error\nsql: SELECT 1 /${tag.slice(0, 20)}... - parameters:[]`, comment)).toBe(
+      "error\nsql: SELECT 1 /... - parameters:[]"
+    );
+    expect(removeSqlComment(`error near SELECT 1 /${tag.slice(0, 20)}`, comment)).toBe("error near SELECT 1 /");
+  });
+
+  it("removes a cut tag and a whole one from the same message", () => {
+    expect(
+      removeSqlComment(`near 'x${tag.slice(0, 25)}' at line 2\nsql: SELECT 1${tag}; x${tag} - parameters:[]`, comment)
+    ).toBe("near 'x' at line 2\nsql: SELECT 1; x - parameters:[]");
+  });
+
+  it.each([
+    // The user's own comments, however close to the tag
+    "near 'SELECT 1\n/*action='other_tool',application='dbhub'*/' at line 1",
+    "near 'SELECT 1\n/*action='execute_sql',application='mine'*/ FROM t' at line 1",
+    "near 'SELECT 1\n/* note */ FROM' at line 1",
+    `near 'SELECT 1 /*${comment}*/ FROM' at line 1`,
+    // A prefix of the tag that the echo did not end at
+    "near 'SELECT 1\n/*action='execute_sql' FROM t' at line 1",
+    "near 'SELECT 1\n/*' FROM t",
+    "no tag here",
+    "",
+  ])("leaves %j alone", (message) => {
+    expect(removeSqlComment(message, comment)).toBe(message);
+  });
+
+  it("returns the text unchanged without a tag", () => {
+    expect(removeSqlComment(`near '/${tag}'`, undefined)).toBe(`near '/${tag}'`);
+    expect(removeSqlComment(`near '/${tag}'`, "")).toBe(`near '/${tag}'`);
   });
 });

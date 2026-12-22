@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { IntegrationTestBase, type TestContainer } from './integration-test-base.js';
 import { settle, waitFor } from './query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../../utils/query-timeout.js';
 import { setApplicationVersion } from '../../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../../interface.js';
+import { requestStore } from '../../../requests/index.js';
+import { runToolRequest } from '../../../utils/tool-handler-helpers.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
@@ -306,6 +308,43 @@ export abstract class MySQLFamilyIntegrationTest<
           }
         } finally {
           await this.connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
+        }
+      });
+
+      it.each([
+        ['whole', 'SELECT 1 FROM users /'],
+        // The server quotes 80 characters from the error on, which ends inside the tag.
+        ['cut short', `SELECT 1 FROM users WHERE id = = 1 AND name = '${'a'.repeat(40)}'`],
+      ])('keeps a tag the server echoes %s out of the tool error and the request trace', async (_, sql) => {
+        // The driver names the pooled connection in its message. MariaDB marks
+        // a quote it cut short with an ellipsis, which stays where the tag was.
+        const text = (message: string) =>
+          message.replace(/conn:-?\d+/, 'conn').replace("...' at line", "' at line");
+        const failure = (options: ExecuteOptions) =>
+          this.connector.executeSQL(sql, options).then(
+            () => 'no error',
+            (error: Error) => text(error.message)
+          );
+        const untagged = await failure({});
+        expect(untagged).toMatch(/syntax/i);
+        // What the driver reports for the tagged statement does carry the tag.
+        expect(await failure({ sqlComment: "action='execute_sql',application='dbhub'" })).toContain("/*action='");
+
+        const addSpy = vi.spyOn(requestStore, 'add').mockClear();
+        try {
+          const response = await runToolRequest(
+            { sourceId: undefined, toolName: 'execute_sql', sql, extra: undefined },
+            (_connect, _sourceId, attribution) => this.connector.executeSQL(sql, { ...attribution })
+          );
+
+          expect(response.isError).toBe(true);
+          expect(response.content[0].text).not.toMatch(/application=|\/\*action=/);
+          expect(text(JSON.parse(response.content[0].text).error)).toBe(untagged);
+          const traced = addSpy.mock.calls[0][0];
+          expect(traced.success).toBe(false);
+          expect(text(traced.error ?? '')).toBe(untagged);
+        } finally {
+          addSpy.mockRestore();
         }
       });
 
