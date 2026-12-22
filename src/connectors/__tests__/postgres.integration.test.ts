@@ -381,6 +381,25 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(indexes).toEqual([]);
     });
 
+    it('should list the parameters of a routine in order', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE FUNCTION monthly_sales(start_date date, end_date date, region text DEFAULT 'all')
+          RETURNS numeric LANGUAGE SQL AS 'SELECT 1::numeric';
+        CREATE PROCEDURE transfer(from_id integer, INOUT amount numeric)
+          LANGUAGE SQL AS 'SELECT amount';
+        CREATE FUNCTION add_unnamed(integer, integer)
+          RETURNS integer LANGUAGE SQL AS 'SELECT $1 + $2';
+      `, {});
+
+      const parameters = async (name: string) =>
+        (await connector.getStoredProcedureDetail(name)).parameter_list;
+      expect(await parameters('monthly_sales')).toBe('start_date IN date, end_date IN date, region IN text');
+      expect(await parameters('transfer')).toBe('from_id IN integer, amount INOUT numeric');
+      expect(await parameters('add_unnamed')).toBe('IN integer, IN integer');
+      expect(await parameters('get_user_count')).toBe('');
+    });
+
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
       const health = await postgresTest.connector.getHealthCheck!();
 

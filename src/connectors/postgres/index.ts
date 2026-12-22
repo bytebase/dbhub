@@ -648,31 +648,31 @@ export class PostgresConnector implements Connector {
       // Use the configured default schema (from search_path config, defaults to 'public')
       const schemaToUse = schema || this.defaultSchema;
 
-      // Get stored procedure details from PostgreSQL
+      // Get stored procedure details from PostgreSQL. A routine's parameters are
+      // keyed by specific_name (its name plus its OID), not by routine_name. An
+      // unnamed parameter has no parameter_name.
       const result = await client.query(
         `
         SELECT
-          routine_name as procedure_name,
-          routine_type,
-          CASE WHEN routine_type = 'PROCEDURE' THEN 'procedure' ELSE 'function' END as procedure_type,
-          external_language as language,
-          data_type as return_type,
-          routine_definition as definition,
+          r.routine_name as procedure_name,
+          r.routine_type,
+          CASE WHEN r.routine_type = 'PROCEDURE' THEN 'procedure' ELSE 'function' END as procedure_type,
+          r.external_language as language,
+          r.data_type as return_type,
+          r.routine_definition as definition,
           (
             SELECT string_agg(
-              parameter_name || ' ' ||
-              parameter_mode || ' ' ||
-              data_type,
+              concat_ws(' ', p.parameter_name, p.parameter_mode, p.data_type),
               ', '
+              ORDER BY p.ordinal_position
             )
-            FROM information_schema.parameters
-            WHERE specific_schema = $1
-            AND specific_name = $2
-            AND parameter_name IS NOT NULL
+            FROM information_schema.parameters p
+            WHERE p.specific_schema = r.specific_schema
+            AND p.specific_name = r.specific_name
           ) as parameter_list
-        FROM information_schema.routines
-        WHERE routine_schema = $1
-        AND routine_name = $2
+        FROM information_schema.routines r
+        WHERE r.routine_schema = $1
+        AND r.routine_name = $2
       `,
         [schemaToUse, procedureName]
       );
