@@ -188,6 +188,8 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
     return null;
   }
 
+  let watcher: fs.FSWatcher | undefined;
+  let fileReplaced = false;
   let debounceTimer: NodeJS.Timeout | null = null;
   let isReloading = false;
   let reloadPending = false;
@@ -201,7 +203,38 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
     if (debounceTimer) {
       clearTimeout(debounceTimer);
     }
-    debounceTimer = setTimeout(reload, DEBOUNCE_MS);
+    debounceTimer = setTimeout(() => {
+      if (fileReplaced) {
+        try {
+          watchFile();
+        } catch {
+          // The new file is not in place yet; keep the current config until it is.
+          scheduleReload();
+          return;
+        }
+      }
+      void reload();
+    }, DEBOUNCE_MS);
+    debounceTimer.unref();
+  };
+
+  // fs.watch follows the file it opened, not the path. An editor that saves by
+  // renaming a new file over the old one ("rename") leaves the watcher on the old
+  // file, so the path has to be watched again.
+  const watchFile = () => {
+    const next = fs.watch(configPath, (eventType) => {
+      if (eventType === "rename") {
+        fileReplaced = true;
+      }
+      scheduleReload();
+    });
+    next.unref?.();
+    next.on("error", (err) => {
+      console.error("Config file watcher error:", err);
+    });
+    watcher?.close();
+    watcher = next;
+    fileReplaced = false;
   };
 
   const reload = async () => {
@@ -282,15 +315,7 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
     }
   };
 
-  const watcher = fs.watch(configPath, (eventType) => {
-    if (eventType === "change") {
-      scheduleReload();
-    }
-  });
-  watcher.unref?.();
-  watcher.on("error", (err) => {
-    console.error("Config file watcher error:", err);
-  });
+  watchFile();
 
   console.error(`Watching ${configPath} for changes (hot reload enabled)`);
 
@@ -299,6 +324,6 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
     if (debounceTimer) {
       clearTimeout(debounceTimer);
     }
-    watcher.close();
+    watcher?.close();
   };
 }
