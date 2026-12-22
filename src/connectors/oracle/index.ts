@@ -30,11 +30,39 @@ import { resolveOracleThick } from "../../config/env.js";
 
 /**
  * End-to-end tracing attributes for V$SESSION / ASH: `module` is the DBHub
- * tool family that issued the call, `action` the connector method.
+ * tool family that issued the call, `action` the connector method — or, for
+ * statements run through executeSQL, the name of the tool that sent them (see
+ * actionFor). This is Oracle's channel for statement attribution; no comment
+ * is added to the SQL, whose text is what a cursor is shared by.
  */
 interface SessionTag {
   module: "connect" | "execute_sql" | "explain_sql" | "search_objects" | "health_check";
   action: string;
+}
+
+// What DBMS_APPLICATION_INFO documents for an action. Recent servers keep 64
+// bytes, but an older client library refuses a longer value outright.
+const MAX_ACTION_BYTES = 32;
+
+/**
+ * The session action for a tool's statements: the tool's name, cut to what
+ * the server keeps without splitting a character (a custom tool's name can be
+ * any text), or `fallback` for a caller that names no tool.
+ */
+function actionFor(toolName: string | undefined, fallback: string): string {
+  if (!toolName) {
+    return fallback;
+  }
+  let bytes = 0;
+  let end = 0;
+  for (const character of toolName) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > MAX_ACTION_BYTES) {
+      break;
+    }
+    end += character.length;
+  }
+  return toolName.slice(0, end);
 }
 
 /** What the DSN parser hands to the connector. */
@@ -817,12 +845,20 @@ export class OracleConnector implements Connector {
   async executeSQL(sqlQuery: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
     const afterNoise = sqlQuery.replace(LEADING_SQL_NOISE, "");
     if (/^explain\b/i.test(afterNoise)) {
-      return this.explainQuery(afterNoise.slice("explain".length), options.readonly, parameters);
+      return this.explainQuery(
+        afterNoise.slice("explain".length),
+        options.readonly,
+        parameters,
+        options.toolName
+      );
     }
 
     const statements = OracleConnector.splitStatements(afterNoise);
 
-    const connection = await this.acquire({ module: "execute_sql", action: "executeSQL" });
+    const connection = await this.acquire({
+      module: "execute_sql",
+      action: actionFor(options.toolName, "executeSQL"),
+    });
     try {
       // Engine-level read-only enforcement: a READ ONLY transaction makes the
       // server itself reject DML (ORA-01456). DDL is not covered by it (DDL
@@ -968,7 +1004,8 @@ export class OracleConnector implements Connector {
   private async explainQuery(
     afterExplain: string,
     readonly?: boolean,
-    parameters?: any[]
+    parameters?: any[],
+    toolName?: string
   ): Promise<SQLResult> {
     const innerQuery = afterExplain
       .replace(/^\s*plan\b(?:\s+set\s+statement_id\s*=\s*'[^']*')?\s+for\b/i, "")
@@ -988,7 +1025,7 @@ export class OracleConnector implements Connector {
 
     // STATEMENT_ID is VARCHAR2(30); this is well within it.
     const statementId = `dbhub_${Math.random().toString(36).slice(2, 14)}`;
-    const tag: SessionTag = { module: "explain_sql", action: "explainQuery" };
+    const tag: SessionTag = { module: "explain_sql", action: actionFor(toolName, "explainQuery") };
     return this.withConnection(tag, async (connection) => {
       try {
         await connection.execute(
