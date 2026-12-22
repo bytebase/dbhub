@@ -73,6 +73,16 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     'SELECT 1;  CREATE OR REPLACE VIEW v AS SELECT 1;',
     'SELECT 1 /* left open',
     "SELECT 1; SELECT 'left open",
+    // An executable comment is a plain one to a server that does not run it.
+    'SELECT 1 /*M! ; DROP TABLE victim',
+    'SELECT a FROM big /*M!',
+    'SELECT 1 /*M!999999 + 1',
+    'SELECT 1 /*!50000',
+    // Open only when the call is read whole, with NO_BACKSLASH_ESCAPES: the
+    // first string ends at the backslash, the line comment after it hides the
+    // semicolon and the second statement's opening quote, and the last quote
+    // is left open. Each piece of the default split is complete on its own.
+    "SELECT 'a\\' -- '; SELECT ' y\n z'",
   ])('sends %j exactly as it would without a tag', async (sql) => {
     expect(await sentFor(sql, { sqlComment })).toBe(sql);
     expect(await sentFor(sql, { sqlComment, maxRows: 5 })).toBe(await sentFor(sql, { maxRows: 5 }));

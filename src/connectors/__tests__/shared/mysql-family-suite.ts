@@ -3,7 +3,7 @@ import { IntegrationTestBase, type TestContainer } from './integration-test-base
 import { settle, waitFor } from './query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../../utils/query-timeout.js';
 import { setApplicationVersion } from '../../../utils/app-identity.js';
-import type { Connector } from '../../interface.js';
+import type { Connector, ExecuteOptions } from '../../interface.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
@@ -265,6 +265,47 @@ export abstract class MySQLFamilyIntegrationTest<
             await expect(this.connector.executeSQL(sql, options)).rejects.toThrow(/syntax/i);
             await expect(this.connector.executeSQL(sql, { ...options, sqlComment })).rejects.toThrow(/syntax/i);
           }
+        }
+      });
+
+      it('does not let the tag close an executable comment the statement left open', async () => {
+        // `/*M!` runs on MariaDB and `/*!` on both, but each is an ordinary
+        // comment to a server that does not run it (`/*M!` on MySQL, a version
+        // the server has not reached). The tag's terminator would close it.
+        const outcome = async (sql: string, options: ExecuteOptions) => {
+          await this.connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
+          await this.connector.executeSQL('CREATE TABLE attribution_victim (a INT)', {});
+          let result: string;
+          try {
+            const { resultSets } = await this.connector.executeSQL(sql, options);
+            result = `rows: ${resultSets.map((set) => set.rows.length).join(',')}`;
+          } catch (error) {
+            // The MariaDB driver names the pooled connection in its message.
+            result = `error: ${(error as Error).message.replace(/conn:-?\d+/, 'conn')}`;
+          }
+          const survived = await this.connector
+            .executeSQL('SELECT COUNT(*) FROM attribution_victim', {})
+            .then(() => true, () => false);
+          return { result, survived };
+        };
+        try {
+          for (const sql of [
+            'SELECT 1 /*M! ; DROP TABLE attribution_victim',
+            'SELECT name FROM users /*M!',
+            'SELECT 1 /*M!999999 + 1',
+            'SELECT 1 /*!999999 ; DROP TABLE attribution_victim',
+            'SELECT 1 /*!999999 + 1',
+          ]) {
+            for (const options of [{}, { maxRows: 2 }]) {
+              const untagged = await outcome(sql, options);
+              const tagged = await outcome(sql, { ...options, sqlComment });
+              expect(tagged, `${sql} ${JSON.stringify(options)}`).toEqual(untagged);
+              expect(untagged.result).toMatch(/^error: .*syntax/i);
+              expect(untagged.survived).toBe(true);
+            }
+          }
+        } finally {
+          await this.connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
         }
       });
 

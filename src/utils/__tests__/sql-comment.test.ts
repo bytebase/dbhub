@@ -116,6 +116,51 @@ describe("endsUnterminated", () => {
     expect(endsUnterminated(sql, dialect)).toBe(false);
   });
 
+  // MySQL runs the text of /*! ... */ and MariaDB that of /*M! ... */ as well,
+  // but each is an ordinary comment to a server that does not run it: /*M! on
+  // MySQL, a version it has not reached on either.
+  it.each([
+    "SELECT 1 /*!",
+    "SELECT 1 /*!50000",
+    "SELECT 1 /*!999999 + 1",
+    "SELECT 1 /*M!",
+    "SELECT 1 /*M!100000",
+    "SELECT 1 /*M!999999 + 1",
+    "SELECT 1 /*M! ; DROP TABLE victim",
+    "SELECT 1 /* closed */ /*M! open",
+    "SELECT 1 /*M! 'closed' ",
+    // A comment inside one that is not run: MySQL echoes the tag back,
+    // rewritten, in the error for it.
+    "SELECT 1 /*!999999 /* inner */",
+    "SELECT 1 /*!50000 /* inner */",
+  ])("is true for %s, an executable comment left open (mysql, mariadb)", (sql) => {
+    expect(endsUnterminated(sql, "mysql")).toBe(true);
+    expect(endsUnterminated(sql, "mariadb")).toBe(true);
+  });
+
+  it.each([
+    "SELECT 1 /*!50000 + 1 */",
+    "SELECT 1 /*M!100000 + 1 */",
+    "/*!40101 SET NAMES utf8mb4 */",
+    "SELECT 1 -- /*M!",
+    "SELECT 1 # /*!",
+    "SELECT '/*M!'",
+  ])("is false for %s, an executable comment that is closed or is not one (mysql, mariadb)", (sql) => {
+    expect(endsUnterminated(sql, "mysql")).toBe(false);
+    expect(endsUnterminated(sql, "mariadb")).toBe(false);
+  });
+
+  it("is true when an executable comment closes only what it holds as text", () => {
+    // Closed where /*! is run (the string ends, then the comment); where it is
+    // a comment, it ends at the first terminator and leaves the quote open.
+    expect(endsUnterminated("SELECT 1 /*!50000 + '*/' */ + '", "mysql")).toBe(true);
+  });
+
+  it("is true for a SQL Server comment left open by nesting", () => {
+    expect(endsUnterminated("SELECT 1 /* outer /* inner */", "sqlserver")).toBe(true);
+    expect(endsUnterminated("SELECT 1 /* outer /* inner */ */", "sqlserver")).toBe(false);
+  });
+
   it("is true when any reading of a MySQL string leaves it open", () => {
     // Closed with backslash escapes off, still open with them on (the default).
     expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);

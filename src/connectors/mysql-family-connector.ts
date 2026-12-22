@@ -115,9 +115,13 @@ export abstract class MySQLFamilyConnector implements Connector {
     // tag: the server stores a routine's text, and the call's statements are
     // not told apart reliably enough to tag only the others. So is one that
     // leaves a comment or string open, which the tag could otherwise close.
-    const isTaggable = !statements.some(
-      (statement) => definesStoredCode(statement, this.id) || endsUnterminated(statement, this.id)
-    );
+    // That is checked on the call as a whole too: a server that reads a
+    // comment where the splitter read SQL does not see the same statements.
+    const isTaggable =
+      !endsUnterminated(sql, this.id) &&
+      !statements.some(
+        (statement) => definesStoredCode(statement, this.id) || endsUnterminated(statement, this.id)
+      );
     const sqlComment = isTaggable ? options.sqlComment : undefined;
     let processedSQL = sql;
     // Per-statement truncation-probe flags, index-aligned with `statements`.
