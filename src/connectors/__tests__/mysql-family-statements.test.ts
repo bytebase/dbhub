@@ -27,6 +27,20 @@ class RecordingConnector extends MySQLFamilyConnector {
   }
 }
 
+/** Answers every call with one result set of the given rows, as the drivers return them. */
+class RowsConnector extends RecordingConnector {
+  constructor(private readonly rows: unknown[][]) {
+    super();
+  }
+
+  executeSQL(sql: string, options: ExecuteOptions): Promise<SQLResult> {
+    return this.executeStatements(sql, options, async (processedSQL) => {
+      this.sent.push(processedSQL);
+      return [this.rows, [{ name: 'n' }]];
+    });
+  }
+}
+
 async function sentFor(sql: string, options: ExecuteOptions): Promise<string> {
   const connector = new RecordingConnector();
   await connector.executeSQL(sql, options);
@@ -65,6 +79,35 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     const limited = await sentFor('SELECT * FROM t', { maxRows: 5 });
     expect(limited).toMatch(/LIMIT 6$/);
     expect(await sentFor('SELECT * FROM t', { maxRows: 5, sqlComment })).toBe(`${limited}${tag}`);
+  });
+
+  // bytebase/dbhub#608 follow-up: the row limit is written into each statement
+  // the default reading finds, and a server in another sql_mode would get a
+  // different call from the rebuilt text.
+  it.each([
+    `SELECT 'a\\' -- '; x\n FROM dual`,
+    `SELECT "a\\" -- "; DROP TABLE victim\n`,
+    `SELECT 'it\\'s'; SELECT 2`,
+  ])('sends %j as written under a row limit when sql_mode decides how it splits', async (sql) => {
+    expect(await sentFor(sql, { maxRows: 2 })).toBe(sql);
+    expect(await sentFor(sql, { maxRows: 2, sqlComment })).toBe(sql);
+  });
+
+  it('caps the rows of such a call itself, since the server was not asked to', async () => {
+    const connector = new RowsConnector([[1], [2], [3]]);
+    const result = await connector.executeSQL(`SELECT 'it\\'s'; SELECT 2`, { maxRows: 2 });
+    expect(connector.sent).toEqual([`SELECT 'it\\'s'; SELECT 2`]);
+    expect(result.resultSets).toHaveLength(1);
+    expect(result.resultSets[0].rows).toHaveLength(2);
+    expect(result.resultSets[0].rowCount).toBe(2);
+    expect(result.resultSets[0].truncated).toBe(true);
+  });
+
+  it('does not flag such a call when its rows fit the limit', async () => {
+    const connector = new RowsConnector([[1], [2]]);
+    const result = await connector.executeSQL(`SELECT 'it\\'s'; SELECT 2`, { maxRows: 2 });
+    expect(result.resultSets[0].rows).toHaveLength(2);
+    expect(result.resultSets[0].truncated).toBeUndefined();
   });
 
   it('tags a batch that every sql_mode splits the same way', async () => {
