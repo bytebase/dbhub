@@ -64,6 +64,7 @@ describe("definesStoredCode", () => {
     "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
     "ALTER TRIGGER t ON x AFTER INSERT AS SELECT 1",
     "CREATE DEFINER = `root`@`localhost` PROCEDURE p() SELECT 1",
+    "CREATE DEFINER = CURRENT_USER() PROCEDURE p() SELECT 1",
     "CREATE OR REPLACE MATERIALIZED VIEW v AS SELECT 1",
     "/* header */ CREATE VIEW v AS SELECT 1",
   ])("detects %j", (sql) => {
@@ -73,6 +74,9 @@ describe("definesStoredCode", () => {
   it.each([
     "SELECT 1",
     "CREATE TABLE t (id int)",
+    "CREATE TABLE t (id int, event text)",
+    "CREATE TABLE t (view int)",
+    "CREATE TABLE t(id int, event text)",
     "INSERT INTO t VALUES ('create procedure')",
     "DROP PROCEDURE p",
     "ALTER TABLE t ADD c int",

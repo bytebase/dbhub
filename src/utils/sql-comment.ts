@@ -71,8 +71,12 @@ export function appendSqlComment(statement: string, comment: string | undefined)
   return `${body}\n/*${comment}*/${terminated ? ";" : ""}`;
 }
 
+// The words skipped between CREATE/ALTER and the object kind (OR REPLACE,
+// DEFINER = user@host, MATERIALIZED, ...) cannot open a parenthesis, so the
+// match never reaches into a column list: `CREATE TABLE t (id int, event text)`.
+// An empty `()` is allowed for `DEFINER = CURRENT_USER()`.
 const STORED_CODE =
-  /^\s*(?:create|alter)\s+(?:\S+\s+){0,6}?(?:proc|procedure|function|trigger|view|event|package)\b/i;
+  /^\s*(?:create|alter)\s+(?:(?:[^\s(]|\(\))+\s+){0,6}?(?:proc|procedure|function|trigger|view|event|package)\b/i;
 
 /**
  * Whether the statement creates or alters stored code. Such a statement is
