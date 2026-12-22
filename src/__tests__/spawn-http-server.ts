@@ -19,8 +19,9 @@ export interface SpawnedHttpServer {
  *
  * @param bindHost passed as DBHUB_HOST and used to reach the server; omitted,
  *   the server binds its default and is reached through localhost
+ * @param dsn the database to serve in place of the SQLite file
  */
-export async function spawnHttpServer(bindHost?: string): Promise<SpawnedHttpServer> {
+export async function spawnHttpServer(bindHost?: string, dsn?: string): Promise<SpawnedHttpServer> {
   const host = bindHost ?? 'localhost';
   // Randomize the port to avoid conflicts with other test files and stray servers
   const port = 20000 + Math.floor(Math.random() * 20000);
@@ -45,7 +46,7 @@ export async function spawnHttpServer(bindHost?: string): Promise<SpawnedHttpSer
     cwd: isolatedCwd,
     env: {
       ...process.env,
-      DSN: `sqlite://${dbPath}`,
+      DSN: dsn ?? `sqlite://${dbPath}`,
       PORT: port.toString(),
       NODE_ENV: 'test',
       ...(bindHost ? { DBHUB_HOST: bindHost } : {}),

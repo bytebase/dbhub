@@ -3,6 +3,8 @@
  * Extracts client information from MCP request context
  */
 
+import { CLIENT_INFO_META_KEY } from "@modelcontextprotocol/server";
+
 /**
  * Extract client identifier from request context
  * Returns User-Agent for HTTP transport, "stdio" for STDIO transport
@@ -22,9 +24,6 @@ export function getClientIdentifier(ctx: any): string {
   return "stdio";
 }
 
-/** `_meta` envelope key carrying the client's name and version (protocol revision 2026-07-28). */
-const CLIENT_INFO_ENVELOPE_KEY = "io.modelcontextprotocol/clientInfo";
-
 type ClientInfoProvider = () => { name?: string } | undefined;
 
 // stdio serves exactly one client per process, so its `initialize` client info
@@ -41,7 +40,7 @@ export function setStdioClientInfoProvider(provider: ClientInfoProvider | undefi
  * undefined when the client did not say who it is. Self-reported by the client.
  */
 export function getClientName(ctx: any): string | undefined {
-  const fromEnvelope = ctx?.mcpReq?.envelope?.[CLIENT_INFO_ENVELOPE_KEY]?.name;
+  const fromEnvelope = ctx?.mcpReq?.envelope?.[CLIENT_INFO_META_KEY]?.name;
   if (typeof fromEnvelope === "string" && fromEnvelope !== "") {
     return fromEnvelope;
   }
