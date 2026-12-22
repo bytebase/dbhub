@@ -376,7 +376,7 @@ export abstract class MySQLFamilyIntegrationTest<
           await connector.executeSQL('CREATE TABLE attribution_victim (a INT)', {});
           try {
             const mode = "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'";
-            for (const options of [{}, { sqlComment }]) {
+            for (const options of [{}, { sqlComment }, { maxRows: 2 }, { maxRows: 2, sqlComment }]) {
               const one = await connector.executeSQL(`${mode}; SELECT 'a\\' -- '; x\n FROM dual`, options);
               expect(one.resultSets[one.resultSets.length - 1].rows).toEqual([{ 'a\\': 'a\\' }]);
 
@@ -387,6 +387,22 @@ export abstract class MySQLFamilyIntegrationTest<
           } finally {
             await connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
           }
+        });
+      });
+
+      it('still caps the rows of a batch it has to send as written', async () => {
+        await this.withConnector(undefined, async (connector) => {
+          // Splits one way by default and another with NO_BACKSLASH_ESCAPES,
+          // so no LIMIT is written into it; the default mode runs both.
+          const result = await connector.executeSQL(
+            `SELECT 'it\\'s' AS s; SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3`,
+            { maxRows: 2 }
+          );
+          expect(result.resultSets).toHaveLength(2);
+          expect(result.resultSets[0].rows).toEqual([{ s: "it's" }]);
+          expect(result.resultSets[0].truncated).toBeUndefined();
+          expect(result.resultSets[1].rows).toHaveLength(2);
+          expect(result.resultSets[1].truncated).toBe(true);
         });
       });
 

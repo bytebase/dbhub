@@ -14,7 +14,7 @@ import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
-import { appendSqlComment, isTaggable } from "../utils/sql-comment.js";
+import { appendSqlComment, isTaggable, splitsOneWay } from "../utils/sql-comment.js";
 import { splitSQLStatements } from "../utils/sql-parser.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
 
@@ -118,17 +118,24 @@ export abstract class MySQLFamilyConnector implements Connector {
     // and one whose statements a server in another sql_mode would divide
     // differently: the tagged text is rebuilt from these.
     const sqlComment = isTaggable(sql, statements, this.id) ? options.sqlComment : undefined;
+    // The row limit is written into each statement too, and the text sent is
+    // rebuilt from them. Where a server in another sql_mode would divide the
+    // call differently, that text is not the call the caller wrote: a line
+    // comment that hid a semicolon ends at the rebuilt statement's end, and
+    // what it hid starts to run. Such a call is sent as written and its rows
+    // are capped here instead, after the server has returned all of them.
+    const limitInSQL = Boolean(options.maxRows) && splitsOneWay(sql, this.id);
     let processedSQL = sql;
     // Per-statement truncation-probe flags, index-aligned with `statements`.
-    // Left empty without maxRows, so nothing is flagged below.
+    // Left empty unless the limit is written into the SQL.
     let probes: boolean[] = [];
-    if (options.maxRows || sqlComment) {
+    if (limitInSQL || sqlComment) {
       const rewrites = statements.map((statement) =>
-        options.maxRows
+        limitInSQL && options.maxRows
           ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id)
           : { sql: statement, probeApplied: false }
       );
-      if (options.maxRows) {
+      if (limitInSQL) {
         probes = rewrites.map((rewrite) => rewrite.probeApplied);
       }
 
@@ -148,7 +155,10 @@ export abstract class MySQLFamilyConnector implements Connector {
     // Result sets are per statement in source order, so a length match
     // means the pairing with the probe flags is exact (same reasoning as
     // the sql attribution inside parseQueryResultSets).
-    if (resultSets.length === probes.length) {
+    if (options.maxRows && !limitInSQL) {
+      // Nothing was limited in the SQL, so every set is cut to the limit.
+      resultSets.forEach((set) => SQLRowLimiter.flagTruncation(set, options.maxRows, true));
+    } else if (resultSets.length === probes.length) {
       resultSets.forEach((set, index) =>
         SQLRowLimiter.flagTruncation(set, options.maxRows, probes[index])
       );

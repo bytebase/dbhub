@@ -143,6 +143,7 @@ max_rows = 1000
 - If your query already has a `LIMIT` or `TOP` clause, DBHub uses the smaller value
 - Can be configured per-tool in [TOML configuration](/docs/config/toml)
 - When the cap actually cuts off rows, the statement's result carries `"truncated": true` alongside `count`, so a capped result is distinguishable from a table that genuinely has exactly `max_rows` rows (detection is exact — DBHub fetches one probe row past the cap; the flag is omitted for complete results). Run `COUNT(*)` to get the true total when you see it.
+- On MySQL and MariaDB, a multi-statement call whose statement boundaries depend on the server's `sql_mode` (for example a string containing `\'`, which ends the string under `NO_BACKSLASH_ESCAPES`) is sent exactly as written, with no `LIMIT` added. The cap still applies to what DBHub returns, but the server sends every row first.
 
 ## Response Format
 
