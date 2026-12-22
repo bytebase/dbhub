@@ -395,12 +395,21 @@ export class PostgresConnector implements Connector {
     try {
       const schemaToUse = schema || this.defaultSchema;
 
+      // information_schema leaves materialized views out, so they are read from
+      // pg_class.
       const result = await client.query(
         `
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = $1
         AND table_type = 'VIEW'
+        UNION ALL
+        SELECT c.relname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1
+        AND c.relkind = 'm'
+        AND has_table_privilege(c.oid, 'SELECT')
         ORDER BY table_name
       `,
         [schemaToUse]
@@ -438,7 +447,7 @@ export class PostgresConnector implements Connector {
         JOIN pg_class i ON i.oid = ix.indexrelid
         CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, position)
         LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-        WHERE t.relkind IN ('r','p')
+        WHERE t.relkind IN ('r','p','m')
           AND t.relname = $1
           AND ns.nspname = $2
         GROUP BY i.oid, i.relname, ix.indisunique, ix.indisprimary
@@ -490,8 +499,34 @@ export class PostgresConnector implements Connector {
       `,
         [schemaToUse, tableName]
       );
+      if (result.rows.length > 0) {
+        return result.rows;
+      }
 
-      return result.rows;
+      // information_schema has no columns for a materialized view
+      const materializedView = await client.query(
+        `
+        SELECT
+          a.attname as column_name,
+          format_type(a.atttypid, NULL) as data_type,
+          CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END as is_nullable,
+          NULL as column_default,
+          col_description(a.attrelid, a.attnum) as description
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1
+        AND c.relname = $2
+        AND c.relkind = 'm'
+        AND has_table_privilege(c.oid, 'SELECT')
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+        ORDER BY a.attnum
+      `,
+        [schemaToUse, tableName]
+      );
+
+      return materializedView.rows;
     } finally {
       client.release();
     }
