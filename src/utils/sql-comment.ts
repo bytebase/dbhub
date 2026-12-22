@@ -1,4 +1,5 @@
 import type { ConnectorType } from "../connectors/interface.js";
+import { APPLICATION_NAME } from "./app-identity.js";
 import { stripCommentsAndStrings } from "./sql-parser.js";
 
 /** What a statement tag says about the tool call it belongs to. */
@@ -9,7 +10,6 @@ export interface SqlCommentFields {
   client?: string;
 }
 
-const APPLICATION = "dbhub";
 const MAX_VALUE_LENGTH = 64;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
 
@@ -47,7 +47,7 @@ function encodeValue(value: string): string {
 export function buildSqlComment(fields: SqlCommentFields): string {
   const pairs: [string, string | undefined][] = [
     ["action", fields.action],
-    ["application", APPLICATION],
+    ["application", APPLICATION_NAME],
     ["client", fields.client],
   ];
   return pairs

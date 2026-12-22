@@ -19,6 +19,7 @@ import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
 import { validateAuthToken } from "./utils/auth-token.js";
 import { configureHttpKeepAlive } from "./utils/http-keep-alive.js";
+import { setApplicationVersion } from "./utils/app-identity.js";
 
 // Create __dirname equivalent for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +32,7 @@ const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
 // Server info
 export const SERVER_NAME = "DBHub MCP Server";
 export const SERVER_VERSION = packageJson.version;
+setApplicationVersion(SERVER_VERSION);
 
 // How long 2026-07-28 clients may cache tools/list without refetching
 // (2025-era responses never carry cache fields). The tool list only changes
