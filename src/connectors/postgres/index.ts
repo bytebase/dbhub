@@ -467,11 +467,16 @@ export class PostgresConnector implements Connector {
 
       // Get table columns with comments from pg_catalog
       // Use pg_class + pg_namespace directly (more efficient than pg_statio_all_tables)
+      // information_schema gives no type name for an array ('ARRAY') or for an
+      // enum, composite or extension type ('USER-DEFINED'); format_type does.
       const result = await client.query(
         `
         SELECT
           c.column_name,
-          c.data_type,
+          CASE
+            WHEN c.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(att.atttypid, att.atttypmod)
+            ELSE c.data_type
+          END as data_type,
           c.is_nullable,
           c.column_default,
           pgd.description
@@ -481,6 +486,9 @@ export class PostgresConnector implements Connector {
         LEFT JOIN pg_catalog.pg_class cls
           ON cls.relnamespace = nsp.oid
           AND cls.relname = c.table_name
+        LEFT JOIN pg_catalog.pg_attribute att
+          ON att.attrelid = cls.oid
+          AND att.attnum = c.ordinal_position
         LEFT JOIN pg_catalog.pg_description pgd
           ON pgd.objoid = cls.oid
           AND pgd.objsubid = c.ordinal_position

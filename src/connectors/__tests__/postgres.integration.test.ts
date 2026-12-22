@@ -321,6 +321,34 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(result.resultSets[0].rows[0].name).toBe('Returning Test');
     });
 
+    it('should name the type of array, enum and other user-defined columns', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE TYPE ticket_status AS ENUM ('open', 'closed');
+        CREATE TYPE test_schema.address AS (street text, city text);
+        CREATE TABLE tickets (
+          id bigint,
+          title varchar(200),
+          status ticket_status,
+          tags text[],
+          codes varchar(20)[],
+          history ticket_status[],
+          address test_schema.address
+        );
+      `, {});
+
+      const columns = await connector.getTableSchema('tickets');
+      expect(columns.map((c) => [c.column_name, c.data_type])).toEqual([
+        ['id', 'bigint'],
+        ['title', 'character varying'],
+        ['status', 'ticket_status'],
+        ['tags', 'text[]'],
+        ['codes', 'character varying(20)[]'],
+        ['history', 'ticket_status[]'],
+        ['address', 'test_schema.address'],
+      ]);
+    });
+
     it('should return date/timestamp values verbatim, not shifted by the host timezone', async () => {
       // Regression test for https://github.com/bytebase/dbhub/issues/416
       const result = await postgresTest.connector.executeSQL(
