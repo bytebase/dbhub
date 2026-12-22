@@ -85,6 +85,46 @@ describe("Custom Tool Handler", () => {
     });
   });
 
+  describe("createCustomToolHandler statement attribution", () => {
+    afterEach(() => {
+      vi.clearAllMocks();
+    });
+
+    it("passes the tool's own name and statement tag to the connector", async () => {
+      const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue({
+        id: "postgres",
+        getId: () => "prod",
+        executeSQL,
+      } as any);
+
+      const toolConfig: CustomToolConfig = {
+        name: "get_user",
+        source: "prod",
+        description: "Get a user",
+        statement: "SELECT * FROM users WHERE id = $1",
+        parameters: [param("id", "integer")],
+        readonly: true,
+        max_rows: 10,
+      };
+
+      const res: any = await createCustomToolHandler(toolConfig)({ id: 7 }, {});
+
+      expect(res.isError).toBeFalsy();
+      expect(executeSQL).toHaveBeenCalledWith(
+        toolConfig.statement,
+        {
+          readonly: true,
+          maxRows: 10,
+          toolName: "get_user",
+          sqlComment: "action='get_user',application='dbhub'",
+        },
+        [7]
+      );
+    });
+  });
+
   describe("createCustomToolHandler connection error classification", () => {
     afterEach(() => {
       vi.clearAllMocks();

@@ -56,7 +56,26 @@ describe('execute-sql tool', () => {
         { sql: 'SELECT * FROM users', rows: [{ id: 1, name: 'test' }], count: 1 },
         { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], count: 2, truncated: true },
       ]);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(sql, { readonly: false, maxRows: undefined });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(sql, {
+        readonly: false,
+        maxRows: undefined,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub'",
+      });
+    });
+
+    it('should name the client in the statement tag when the request identifies it', async () => {
+      vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
+
+      await createExecuteSqlToolHandler('test_source')({ sql: 'SELECT 1' }, extra);
+
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT 1', {
+        readonly: false,
+        maxRows: undefined,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub',client='claude-code'",
+      });
     });
   });
 
@@ -133,7 +152,12 @@ describe('execute-sql tool', () => {
       const { parsed } = await execute('SELECT * FROM users');
 
       expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT * FROM users', { readonly: true, maxRows: 100 });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT * FROM users', {
+        readonly: true,
+        maxRows: 100,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub'",
+      });
     });
 
     it.each([

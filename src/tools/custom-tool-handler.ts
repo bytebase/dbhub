@@ -125,7 +125,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
           return { message, code: "EXECUTION_ERROR", tracked: message };
         },
       },
-      async (connect) => {
+      async (connect, _effectiveSourceId, attribution) => {
         // 1. Validate arguments against Zod schema, before any connection is opened
         const validatedArgs = zodSchema.parse(args);
 
@@ -139,6 +139,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
         const executeOptions = {
           readonly: isReadOnlyPolicy(policy),
           maxRows: toolConfig.max_rows,
+          ...attribution,
         };
 
         // 4. Gate the statement through the policy
