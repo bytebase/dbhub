@@ -1,5 +1,6 @@
 import sql from "mssql";
 import type { DatabaseMessage } from "../interface.js";
+import { definesStoredCode, endsUnterminated } from "../../utils/sql-comment.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import {
   sqlServerDynamicSqlKeywords,
@@ -99,6 +100,31 @@ export function assertNoReadOnlyEscapes(
         .join(", ")}) are not allowed`,
     );
   }
+}
+
+// Rules and standalone defaults are kept in sys.sql_modules like procedures:
+// the text of the batch that created them is their definition.
+const LEGACY_MODULE_DEFINITION = /^\s*create\s+(?:rule|default)\b/i;
+
+/**
+ * The attribution tag to append to a call's statements (see
+ * utils/sql-comment.ts), or undefined when the call must be sent exactly as it
+ * would be without one. That is a call that creates a module, whose body runs
+ * to the end of the batch, so a trailing comment would be stored in the
+ * definition; and one that leaves a comment, string or quoted name open, which
+ * the server rejects and a tag must not get the chance to change.
+ */
+export function taggableSqlComment(statements: string[], sqlComment: string | undefined): string | undefined {
+  if (!sqlComment || statements.length === 0) {
+    return undefined;
+  }
+  const sentAsWritten = statements.some(
+    (statement) =>
+      definesStoredCode(statement, "sqlserver") ||
+      LEGACY_MODULE_DEFINITION.test(stripCommentsAndStrings(statement, "sqlserver")) ||
+      endsUnterminated(statement, "sqlserver")
+  );
+  return sentAsWritten ? undefined : sqlComment;
 }
 
 /**

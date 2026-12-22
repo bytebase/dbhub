@@ -19,6 +19,8 @@ import { isDriverNotInstalled } from "../../utils/module-loader.js";
 import { SafeURL } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { getApplicationName } from "../../utils/app-identity.js";
+import { appendSqlComment } from "../../utils/sql-comment.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { LEADING_SQL_NOISE, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
@@ -29,6 +31,7 @@ import {
   reportedErrorMessage,
   runOnOwnConnection,
   runRolledBack,
+  taggableSqlComment,
 } from "./request-helpers.js";
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
 
@@ -115,6 +118,9 @@ export class SQLServerDSNParser implements DSNParser {
         port: url.port ? parseInt(url.port) : 1433, // Default SQL Server port
         database: url.pathname ? url.pathname.substring(1) : '', // Remove leading slash
         options: {
+          // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
+          // every connection "node-mssql" when this is unset.
+          appName: getApplicationName(),
           encrypt: options.encrypt ?? false, // Default to unencrypted for development
           trustServerCertificate: options.trustServerCertificate ?? false,
           ...(connectionTimeoutSeconds !== undefined && {
@@ -720,9 +726,10 @@ export class SQLServerConnector implements Connector {
       const { analyze, query } = parseExplainPrefix(
         afterNoise.slice("explain".length).trim()
       );
+      const sqlComment = taggableSqlComment(splitSQLStatements(query, "sqlserver"), options.sqlComment);
       return analyze
-        ? explainAnalyzeQuery(this.config, query, options, parameters)
-        : explainQuery(this.config, query, options.readonly, parameters);
+        ? explainAnalyzeQuery(this.config, query, options, parameters, sqlComment)
+        : explainQuery(this.config, query, options.readonly, parameters, sqlComment);
     }
 
     try {
@@ -731,17 +738,26 @@ export class SQLServerConnector implements Connector {
       const statements = splitSQLStatements(sqlQuery, "sqlserver");
       const isSingleStatement = statements.length === 1;
 
+      const sqlComment = taggableSqlComment(statements, options.sqlComment);
+
       // Apply maxRows limit (with a truncation probe row) to every row-returning
       // statement of the batch, so a SELECT after the leading statement is capped
-      // too. A single statement is rewritten in place so its text (trailing
-      // semicolon, surrounding whitespace) reaches the server as written.
+      // too, then the attribution tag, last, to every statement. A single
+      // statement is rewritten in place so its text (trailing semicolon,
+      // surrounding whitespace) reaches the server as written, bar the tag.
       // The splitter drops the batch's final semicolon, which a trailing MERGE
       // requires, so it is put back when the source had one.
+      const limit = (statement: string): string =>
+        options.maxRows
+          ? SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(statement, options.maxRows).sql
+          : statement;
+      // What is sent, and the same text without the tag for the read-only checks.
       let processedSQL = sqlQuery;
-      if (options.maxRows) {
-        const maxRows = options.maxRows;
+      let untaggedSQL = sqlQuery;
+      if (options.maxRows || sqlComment) {
         if (isSingleStatement) {
-          processedSQL = SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(sqlQuery, maxRows).sql;
+          untaggedSQL = limit(sqlQuery);
+          processedSQL = appendSqlComment(untaggedSQL, sqlComment);
         } else {
           // Reconstructed semicolons go on their own line: the splitter trims
           // each segment, so one that ends in a `--` line comment would
@@ -752,19 +768,17 @@ export class SQLServerConnector implements Connector {
           // quoting), and a CREATE/ALTER PROCEDURE/FUNCTION/TRIGGER body runs
           // to the end of the batch. Rewriting from there on would bake TOP
           // into the stored definition, so segments from the first module
-          // definition onward are sent as written.
+          // definition onward are sent as written. (A batch with one is never
+          // tagged at all; see taggableSqlComment.)
           const moduleStart = statements.findIndex((statement) =>
             SQLServerConnector.MODULE_DEFINITION.test(stripCommentsAndStrings(statement, "sqlserver"))
           );
           const rewritable = moduleStart === -1 ? statements.length : moduleStart;
-          processedSQL =
-            statements
-              .map((statement, i) =>
-                i < rewritable
-                  ? SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(statement, maxRows).sql
-                  : statement
-              )
-              .join("\n;\n") + terminator;
+          const limited = statements.map((statement, i) => (i < rewritable ? limit(statement) : statement));
+          untaggedSQL = limited.join("\n;\n") + terminator;
+          processedSQL = sqlComment
+            ? limited.map((statement) => appendSqlComment(statement, sqlComment)).join("\n;\n") + terminator
+            : untaggedSQL;
         }
       }
 
@@ -783,7 +797,7 @@ export class SQLServerConnector implements Connector {
       };
 
       const { result, messages } = options.readonly
-        ? await this.executeReadOnly(processedSQL, run)
+        ? await this.executeReadOnly(untaggedSQL, run)
         : await runOnOwnConnection(this.connection, run);
 
       const resultSets = SQLServerConnector.buildResultSets(
@@ -915,10 +929,10 @@ export class SQLServerConnector implements Connector {
    * assertNoReadOnlyEscapes.
    */
   private async executeReadOnly<T>(
-    processedSQL: string,
+    untaggedSQL: string,
     run: (request: sql.Request) => Promise<T>
   ): Promise<T> {
-    assertNoReadOnlyEscapes(processedSQL, { transactionControl: true });
+    assertNoReadOnlyEscapes(untaggedSQL, { transactionControl: true });
     return runRolledBack(this.connection!, run);
   }
 }

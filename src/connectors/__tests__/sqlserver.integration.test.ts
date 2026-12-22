@@ -556,6 +556,89 @@ describe('SQL Server Connector Integration Tests', () => {
     });
   });
 
+  describe('statement attribution', () => {
+    const sqlComment = "action='execute_sql',application='dbhub',client='vitest'";
+    // The text of the batch this session is running, as a DBA's live view shows it.
+    const SELF =
+      'SELECT t.text AS q FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.session_id = @@SPID';
+
+    it('identifies the connection as dbhub', async () => {
+      // The version is only set by the server entry point, never under test.
+      const result = await sqlServerTest.connector.executeSQL('SELECT APP_NAME() AS app', {});
+      expect(result.resultSets[0].rows).toEqual([{ app: 'dbhub' }]);
+    });
+
+    it('appends the tag to the statement the server sees', async () => {
+      const result = await sqlServerTest.connector.executeSQL(SELF, { sqlComment });
+      expect(result.resultSets[0].rows[0].q).toContain(`${SELF}\n/*${sqlComment}*/`);
+      expect(result.resultSets[0].sql).toBe(SELF);
+    });
+
+    it('sends the statement as written without a tag', async () => {
+      const result = await sqlServerTest.connector.executeSQL(SELF, {});
+      expect(result.resultSets[0].rows[0].q).not.toContain('application=');
+    });
+
+    it('tags every statement of a read-only batch, with the row limit', async () => {
+      const result = await sqlServerTest.connector.executeSQL(
+        `SELECT name FROM users ORDER BY id; ${SELF};`,
+        { sqlComment, maxRows: 2, readonly: true }
+      );
+      expect(result.resultSets).toHaveLength(2);
+      expect(result.resultSets[0].rows).toHaveLength(2);
+      expect(result.resultSets[0].truncated).toBe(true);
+      // The live view shows the whole batch, so both tags are in it.
+      const seen: string = result.resultSets[1].rows[0].q;
+      expect(seen.split(`/*${sqlComment}*/`)).toHaveLength(3);
+    });
+
+    it('works with bound parameters and a trailing line comment', async () => {
+      const result = await sqlServerTest.connector.executeSQL(
+        `SELECT @p1 AS n, (${SELF}) AS q -- note`,
+        { sqlComment },
+        [7]
+      );
+      expect(result.resultSets[0].rows[0].n).toBe(7);
+      expect(result.resultSets[0].rows[0].q).toContain(`-- note\n/*${sqlComment}*/`);
+    });
+
+    it('leaves a call that defines stored code untagged', async () => {
+      try {
+        await sqlServerTest.connector.executeSQL(
+          'CREATE OR ALTER PROCEDURE dbo.attribution_probe AS BEGIN SELECT 1 AS a; SELECT 2 AS b; END',
+          { sqlComment }
+        );
+        const result = await sqlServerTest.connector.executeSQL(
+          "SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.attribution_probe')) AS def",
+          {}
+        );
+        expect(result.resultSets[0].rows[0].def).toContain('attribution_probe');
+        expect(result.resultSets[0].rows[0].def).not.toContain('application=');
+      } finally {
+        await sqlServerTest.connector.executeSQL('DROP PROCEDURE IF EXISTS dbo.attribution_probe', {});
+      }
+    });
+
+    it.each(['SELECT 1 /* left open', "SELECT 'left open", 'SELECT 1 AS [left open'])(
+      'still rejects %j',
+      async (statement) => {
+        await expect(sqlServerTest.connector.executeSQL(statement, { sqlComment })).rejects.toThrow();
+        await expect(
+          sqlServerTest.connector.executeSQL(statement, { sqlComment, maxRows: 5, readonly: true })
+        ).rejects.toThrow();
+      }
+    );
+
+    it.each(['EXPLAIN', 'EXPLAIN ANALYZE'])('returns a plan for a tagged %s', async (prefix) => {
+      const result = await sqlServerTest.connector.executeSQL(
+        `${prefix} SELECT * FROM users WHERE age > 30`,
+        { readonly: true, sqlComment }
+      );
+      expect(result.resultSets[0].rows).toHaveLength(1);
+      expect(result.resultSets[0].rows[0].plan).toContain('ShowPlanXML');
+    });
+  });
+
   describe('Multi-statement result sets and messages', () => {
     it.each([{ readonly: false }, { readonly: true }])(
       'should return every result set from a multi-statement SELECT batch (readonly: $readonly)',

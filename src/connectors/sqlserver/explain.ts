@@ -1,5 +1,6 @@
 import sql from "mssql";
 import { ExecuteOptions, SQLResult } from "../interface.js";
+import { appendSqlComment } from "../../utils/sql-comment.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { assertNoReadOnlyEscapes, bindParameters, runRolledBack } from "./request-helpers.js";
 
@@ -42,12 +43,17 @@ const EXPLAIN_BARE_DISABLED = /^(?:=\s*)?(?:false|off|0)\b/i;
  * pool built from the same config. The dedicated session keeps SHOWPLAN state
  * off the shared pool, so a concurrent query can never land on a connection
  * with SHOWPLAN enabled (which would return a plan instead of its results).
+ *
+ * `sqlComment` is the attribution tag for the explained batch, already
+ * withheld by the caller where it must be (see taggableSqlComment); every
+ * check here reads the query without it.
  */
 export async function explainQuery(
   config: sql.config,
   innerQuery: string,
   readonly?: boolean,
-  parameters?: any[]
+  parameters?: any[],
+  sqlComment?: string
 ): Promise<SQLResult> {
   // Validate against comment/string-stripped SQL so comment-only input counts
   // as empty and a SET SHOWPLAN can't hide behind comments.
@@ -81,7 +87,7 @@ export async function explainQuery(
       // estimated from density rather than from the literal values.
       const planRequest = explainPool.request();
       bindParameters(planRequest, parameters);
-      const planResult = await planRequest.batch(innerQuery);
+      const planResult = await planRequest.batch(appendSqlComment(innerQuery, sqlComment));
 
       // The plan is returned as the single column of the first row.
       const planRow = planResult.recordset?.[0];
@@ -228,7 +234,8 @@ export async function explainAnalyzeQuery(
   config: sql.config,
   innerQuery: string,
   options: ExecuteOptions,
-  parameters?: any[]
+  parameters?: any[],
+  sqlComment?: string
 ): Promise<SQLResult> {
   // Validate against comment/string-stripped SQL so comment-only input counts
   // as empty and a SET STATISTICS can't hide behind comments.
@@ -259,7 +266,7 @@ export async function explainAnalyzeQuery(
     return await withPlanSession(config, "SET STATISTICS XML ON", async (explainPool) => {
       const runBatch = (planRequest: sql.Request) => {
         bindParameters(planRequest, parameters);
-        return planRequest.batch(innerQuery);
+        return planRequest.batch(appendSqlComment(innerQuery, sqlComment));
       };
       // Read-only: the statement really runs, so it runs inside a transaction
       // that is always rolled back and its writes cannot stick.
