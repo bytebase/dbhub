@@ -436,6 +436,19 @@ function withBlockComments(scanToken: TokenScanner, scanBlockComment: typeof sca
     ?? scanToken(sql, i);
 }
 
+/**
+ * PostgreSQL with standard_conforming_strings off: a backslash escapes the
+ * next character in an ordinary '...' string too, not only in E'...'.
+ */
+function scanTokenPostgresBackslashStrings(sql: string, i: number): SQLToken {
+  return scanSingleLineComment(sql, i)
+    ?? scanNestedMultiLineComment(sql, i)
+    ?? scanPostgresEscapeString(sql, i)
+    ?? scanPostgresIdentifier(sql, i)
+    ?? scanSingleQuotedStringBackslash(sql, i)
+    ?? scanTokenPostgres(sql, i);
+}
+
 /** SQL Server nests block comments; the default reading ends one at the first terminator. */
 function scanTokenSQLServerNestedComments(sql: string, i: number): SQLToken {
   return scanSingleLineComment(sql, i)
@@ -460,6 +473,9 @@ function getAppendScanners(dialect?: ConnectorType): TokenScanner[] {
   }
   if (dialect === "sqlserver") {
     return [...scanners, scanTokenSQLServerNestedComments];
+  }
+  if (dialect === "postgres") {
+    return [...scanners, scanTokenPostgresBackslashStrings];
   }
   return scanners;
 }

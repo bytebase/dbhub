@@ -5,7 +5,7 @@ import { IntegrationTestBase, type DatabaseTestConfig } from './shared/integrati
 import { settle, waitFor } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import { setApplicationVersion } from '../../utils/app-identity.js';
-import type { Connector } from '../interface.js';
+import type { Connector, ExecuteOptions } from '../interface.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
   constructor() {
@@ -528,6 +528,32 @@ describe('PostgreSQL Connector Integration Tests', () => {
       const sql = 'SELECT $1::int AS n, current_query() AS q -- note';
       const result = await postgresTest.connector.executeSQL(sql, { sqlComment }, [7]);
       expect(result.resultSets[0].rows).toEqual([{ n: 7, q: `${sql}\n/*${sqlComment}*/` }]);
+    });
+
+    it('reports a statement left open the same way with a tag', async () => {
+      // A tag cannot make one of these run: block comments nest, and the tag
+      // has an even number of quotes and no `"` or `$`. But its quotes would
+      // end an open string early, and the error would then be about the tag.
+      const failure = (sql: string, options: ExecuteOptions) =>
+        postgresTest.connector.executeSQL(sql, options).then(
+          () => 'no error',
+          (error: Error) => error.message
+        );
+      for (const sql of [
+        "SELECT 'open",
+        "SELECT 'open ; DROP TABLE users",
+        'SELECT 1 /* open',
+        'SELECT "open',
+        'SELECT $$open',
+        'SELECT $tag$open$$',
+        "SELECT E'open\\'",
+      ]) {
+        for (const options of [{}, { maxRows: 2 }]) {
+          const untagged = await failure(sql, options);
+          expect(untagged, sql).toMatch(/unterminated/);
+          expect(await failure(sql, { ...options, sqlComment }), sql).toBe(untagged);
+        }
+      }
     });
 
     it('leaves a call that defines stored code untagged', async () => {

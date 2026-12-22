@@ -161,6 +161,12 @@ describe("endsUnterminated", () => {
     expect(endsUnterminated("SELECT 1 /* outer /* inner */ */", "sqlserver")).toBe(false);
   });
 
+  it("is true for a PostgreSQL string left open with standard_conforming_strings off", () => {
+    expect(endsUnterminated("SELECT 'a\\'", "postgres")).toBe(true);
+    expect(endsUnterminated("SELECT 'a\\''", "postgres")).toBe(true);
+    expect(endsUnterminated("SELECT 'a\\\\'", "postgres")).toBe(false);
+  });
+
   it("is true when any reading of a MySQL string leaves it open", () => {
     // Closed with backslash escapes off, still open with them on (the default).
     expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);
