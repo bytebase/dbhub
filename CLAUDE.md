@@ -46,7 +46,9 @@ src/
 │   ├── response-formatter.ts # Output formatting
 │   ├── allowed-keywords.ts  # Read-only SQL classification primitives
 │   ├── result-columns.ts    # Unique column names for result rows (repeats → `_1`, `_2`; connectors fetch rows positionally)
-│   └── sql-access-policy.ts # Statement class → verdict pipeline (single source of readonly semantics)
+│   ├── sql-access-policy.ts # Statement class → verdict pipeline (single source of readonly semantics)
+│   ├── sql-comment.ts       # sqlcommenter tag for statement attribution (build, append, when to withhold)
+│   └── app-identity.ts      # `dbhub/<version>`, the name connections identify as
 └── index.ts             # Entry point with transport handling
 ```
 
@@ -67,6 +69,7 @@ Key architectural patterns:
   - Tests in `src/__tests__/json-rpc-integration.test.ts`
 - **Tool Handlers**: Clean separation of MCP protocol concerns
   - Every handler (built-in and custom) runs inside `runToolRequest` (`src/utils/tool-handler-helpers.ts`): it connects lazily, shapes the success/error envelope, classifies connection failures and records the request trace. A handler body returns its data and throws `ToolError(message, code)` for failures it diagnoses itself.
+  - Query attribution: `runToolRequest` builds the attribution (`toolName`, `sqlComment`) that handlers spread into `ExecuteOptions`; connectors apply it at the driver call — a trailing comment (PostgreSQL, MySQL, MariaDB, SQL Server), the `log_comment` setting (ClickHouse) or the session action (Oracle). Always on, no option. See `docs/docs/config/query-attribution.mdx`.
   - A built-in tool is described in two tables keyed by tool name — metadata in `BUILTIN_TOOL_METADATA` (`src/utils/tool-metadata.ts`, shared by registration and the API tool list) and schema + handler in `BUILTIN_TOOL_HANDLERS` (`src/tools/index.ts`). Adding one means an entry in each plus the name in `src/tools/builtin-tools.ts`; `builtin-tool-table.integration.test.ts` checks they agree.
   - Multi-database routing is by tool name, not by parameter: one tool instance is registered per source, named `execute_sql_{source_id}` / `search_objects_{source_id}` (single-source configs keep the bare `execute_sql` / `search_objects` names). See `src/tools/index.ts` and `src/utils/tool-metadata.ts`. `source_id` appears in tool *output* metadata only.
 - **Token-Efficient Schema Exploration**: Unified search/list tool with progressive disclosure

@@ -154,6 +154,8 @@ Special characters in source IDs (hyphens, dots, etc.) are converted to undersco
 
 Whatever the tool is called, `execute_sql`, `explain_sql`, `health_check` and custom tools report the source ID as `source_id` in their output.
 
+The database sees the tool name too: statements are tagged with the tool that ran them, as described in [Query Attribution](/docs/config/query-attribution).
+
 ## Next Steps
 
 <CardGroup cols={3}>
