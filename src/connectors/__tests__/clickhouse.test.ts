@@ -14,6 +14,7 @@ import {
   splitKeyExpression,
 } from '../clickhouse/index.js';
 import type { ConnectorConfig } from '../interface.js';
+import { setApplicationVersion } from '../../utils/app-identity.js';
 
 // The client-side deadline normally trails query_timeout by several seconds
 // (see query-timeout.ts); shortened so the timeout test does not wait for it.
@@ -26,6 +27,7 @@ vi.mock('../../utils/query-timeout.js', async (importOriginal) => ({
 interface SeenRequest {
   params: URLSearchParams;
   body: string;
+  userAgent: string;
 }
 
 /** What the fake server answers a statement with. */
@@ -65,6 +67,7 @@ class FakeClickHouse {
       const seen: SeenRequest = {
         params: new URL(req.url ?? '/', 'http://localhost').searchParams,
         body: Buffer.concat(chunks).toString(),
+        userAgent: req.headers['user-agent'] ?? '',
       };
       this.requests.push(seen);
       const format = seen.params.get('default_format') ?? 'TabSeparated';
@@ -363,6 +366,157 @@ describe('ClickHouseConnector', () => {
       const { params } = fake.statements[0];
       expect(params.get('max_rows_to_read')).toBe('1000');
       expect(params.has('readonly')).toBe(false);
+    });
+  });
+
+  describe('statement attribution', () => {
+    const sqlComment = "action='execute_sql',application='dbhub',client='vitest'";
+    const refuseLogComment = ({ params }: SeenRequest): FakeResponse =>
+      params.has('log_comment')
+        ? { status: 400, body: 'Code: 452. DB::Exception: Setting log_comment should not be changed. (SETTING_CONSTRAINT_VIOLATION)' }
+        : {};
+
+    it('identifies itself as dbhub with its version in the user agent', async () => {
+      await connect();
+      expect(fake.requests[0].userAgent).toMatch(/^dbhub clickhouse-js\//);
+      await connector.disconnect();
+
+      setApplicationVersion('9.8.7');
+      try {
+        await connect();
+        expect(fake.requests.at(-1)!.userAgent).toMatch(/^dbhub\/9\.8\.7 clickhouse-js\//);
+      } finally {
+        setApplicationVersion(undefined);
+      }
+    });
+
+    it('sends the tag as log_comment with each statement, and leaves the SQL alone', async () => {
+      await connect();
+      await connector.executeSQL('INSERT INTO t VALUES (1); SELECT 2', { sqlComment });
+      await connector.executeSQL('SELECT 3', { sqlComment, readonly: true });
+      await connector.executeSQL('SELECT 4', { toolName: 'execute_sql' });
+
+      expect(fake.statements.map(({ body }) => body)).toEqual(['INSERT INTO t VALUES (1)', 'SELECT 2', 'SELECT 3', 'SELECT 4']);
+      expect(fake.statements.map(({ params }) => params.get('log_comment'))).toEqual([
+        sqlComment,
+        sqlComment,
+        sqlComment,
+        null,
+      ]);
+      expect(fake.statements[2].params.get('readonly')).toBe('1');
+    });
+
+    it('does not tag catalog queries', async () => {
+      await connect();
+      await connector.getTables();
+      expect(fake.statements[0].params.has('log_comment')).toBe(false);
+    });
+
+    it('asks once at connect whether the user may send log_comment', async () => {
+      await connect({ sessionSettings: { max_rows_to_read: 1000 } });
+
+      const asked = fake.requests.filter(({ params }) => params.has('log_comment'));
+      expect(asked).toHaveLength(1);
+      expect(asked[0].body).toBe('SELECT 1');
+      // Alongside everything a statement is sent with, as the server checks them together.
+      expect(asked[0].params.get('max_rows_to_read')).toBe('1000');
+    });
+
+    it('goes untagged, with one note, when the server refuses log_comment', async () => {
+      fake.respond = refuseLogComment;
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect();
+      await connector.executeSQL('SELECT 1; SELECT 2', { sqlComment });
+      await connector.executeSQL('SELECT 3', { sqlComment, readonly: true });
+
+      expect(fake.statements).toHaveLength(3);
+      expect(fake.statements.some(({ params }) => params.has('log_comment'))).toBe(false);
+      expect(note).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged.*should not be changed/));
+    });
+
+    it.each([
+      ["Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
+      ['Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
+    ])('goes untagged when the server refuses log_comment with %j', async (body, reason) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect();
+      await connector.executeSQL('SELECT 1', { sqlComment });
+
+      expect(fake.statements[0].params.has('log_comment')).toBe(false);
+      expect(note).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith(expect.stringMatching(reason));
+    });
+
+    // The server did answer, but not about the setting: tagging must not be
+    // switched off until the next reconnect by a busy moment at connect.
+    it.each([
+      ['MEMORY_LIMIT_EXCEEDED', 'Code: 241. DB::Exception: Memory limit (total) exceeded: would use 1.00 GiB. (MEMORY_LIMIT_EXCEEDED)'],
+      ['TOO_MANY_SIMULTANEOUS_QUERIES', 'Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES)'],
+      ['TIMEOUT_EXCEEDED', 'Code: 159. DB::Exception: Timeout exceeded: elapsed 5 seconds. (TIMEOUT_EXCEEDED)'],
+    ])('fails the connection, rather than go untagged, on %s while asking', async (type, body) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(connect()).rejects.toMatchObject({ type });
+      expect(note).not.toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting/));
+    });
+
+    it('fails the connection when asking fails for another reason', async () => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 503, body: 'upstream unavailable' } : {});
+      await expect(connect()).rejects.toThrow();
+    });
+
+    it('lets a log_comment in [sources.session] win, without asking', async () => {
+      fake.respond = refuseLogComment;
+      // The session's own value is refused like any other rejected session setting.
+      await expect(connect({ sessionSettings: { log_comment: 'nightly-report' } })).rejects.toMatchObject({
+        type: 'SETTING_CONSTRAINT_VIOLATION',
+      });
+
+      fake.respond = () => ({});
+      await connect({ sessionSettings: { log_comment: 'nightly-report' } });
+      await connector.executeSQL('SELECT 1', { sqlComment });
+      // Every request that carries one carries the session's.
+      const sent = fake.requests.map(({ params }) => params.get('log_comment')).filter((value) => value !== null);
+      expect([...new Set(sent)]).toEqual(['nightly-report']);
+      expect(fake.statements[0].params.get('log_comment')).toBe('nightly-report');
+    });
+
+    it('sends no tag for a readonly = 1 user, who may not change any setting', async () => {
+      fake.readonly = '1';
+      fake.respond = ({ params }) =>
+        params.has('log_comment')
+          ? { status: 500, body: "Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)" }
+          : {};
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect();
+      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
+
+      expect(fake.requests.some(({ params }) => params.has('log_comment'))).toBe(false);
+      expect(note).not.toHaveBeenCalled();
+    });
+
+    it('tags for a readonly = 2 user, who may change settings other than readonly', async () => {
+      fake.readonly = '2';
+      await connect();
+      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
+
+      expect(fake.statements[0].params.get('log_comment')).toBe(sqlComment);
+      expect(fake.statements[0].params.has('readonly')).toBe(false);
+    });
+
+    it('asks again after a reconnect', async () => {
+      fake.respond = refuseLogComment;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect();
+      await connector.disconnect();
+
+      fake.respond = () => ({});
+      await connect();
+      await connector.executeSQL('SELECT 1', { sqlComment });
+      expect(fake.statements[0].params.get('log_comment')).toBe(sqlComment);
     });
   });
 

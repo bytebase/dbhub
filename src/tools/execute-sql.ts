@@ -37,7 +37,7 @@ export function createExecuteSqlToolHandler(sourceId?: string) {
         sql,
         extra,
       },
-      async (connect, effectiveSourceId) => {
+      async (connect, effectiveSourceId, attribution) => {
         const connector = await connect();
         const actualSourceId = connector.getId();
 
@@ -66,6 +66,7 @@ export function createExecuteSqlToolHandler(sourceId?: string) {
         const result = await connector.executeSQL(sql, {
           readonly: isReadOnlyPolicy(policy),
           maxRows: toolConfig?.max_rows,
+          ...attribution,
         });
 
         // Every statement in the batch gets its own entry - a single SELECT

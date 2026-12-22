@@ -125,7 +125,7 @@ export function createExplainSqlToolHandler(sourceId?: string) {
         sql,
         extra,
       },
-      async (connect, effectiveSourceId) => {
+      async (connect, effectiveSourceId, attribution) => {
         const connector = await connect();
 
         const validationError = validateExplainInput(sql, connector.id);
@@ -137,7 +137,7 @@ export function createExplainSqlToolHandler(sourceId?: string) {
         // on any supported engine, so this is safe regardless of the source's
         // own execute_sql readonly/max_rows configuration.
         const explainStatement = buildExplainStatement(connector.id, sql);
-        const result = await connector.executeSQL(explainStatement, { readonly: true });
+        const result = await connector.executeSQL(explainStatement, { readonly: true, ...attribution });
 
         // explain_sql only ever accepts a single statement (validateExplainInput
         // above rejects anything else), so exactly one result set comes back.

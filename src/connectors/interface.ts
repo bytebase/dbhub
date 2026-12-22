@@ -146,6 +146,14 @@ export interface ExecuteOptions {
    * Note: SDK-level readonly enforcement is set via ConnectorConfig.readonly
    */
   readonly?: boolean;
+  /** Name of the tool this call runs for; Oracle reports it as the session action */
+  toolName?: string;
+  /**
+   * sqlcommenter tag body (see utils/sql-comment.ts) attributing the call to
+   * its tool and client. Connectors append it as a comment to each statement,
+   * or send it through the engine's own channel.
+   */
+  sqlComment?: string;
 }
 
 /**

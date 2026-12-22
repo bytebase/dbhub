@@ -1,3 +1,5 @@
+import http from 'http';
+import type { AddressInfo } from 'net';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnHttpServer, type SpawnedHttpServer } from './spawn-http-server.js';
 
@@ -208,5 +210,92 @@ describe('JSON RPC Integration Tests', () => {
       const newLogs = server.logs.slice(logLengthBefore).join('');
       expect(newLogs).not.toContain('subscriptions/listen refused');
     });
+  });
+});
+
+/**
+ * The client's name, from the MCP request to the database: HTTP -> JSON-RPC ->
+ * tool handler -> connector -> wire. The database is a stand-in for
+ * ClickHouse's HTTP interface, which receives the statement tag as a request
+ * parameter (`log_comment`) and so shows exactly what the connector was given.
+ */
+describe('statement attribution over JSON RPC', () => {
+  const logComments: string[] = [];
+  const clickhouse = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      const body = Buffer.concat(chunks).toString();
+      res.writeHead(200, { 'X-ClickHouse-Format': params.get('default_format') ?? 'TabSeparated' });
+      if (body.includes("getSetting('readonly')")) {
+        // The connect probe: the session's database and the user's readonly level.
+        res.end(JSON.stringify({ database: 'analytics', readonly: '0' }) + '\n');
+        return;
+      }
+      if (body.includes('attribution_marker')) {
+        logComments.push(params.get('log_comment') ?? '(none)');
+      }
+      // Any other statement: a result with no rows.
+      res.end('');
+    });
+  });
+  let server: SpawnedHttpServer;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => clickhouse.listen(0, '127.0.0.1', resolve));
+    const { port } = clickhouse.address() as AddressInfo;
+    server = await spawnHttpServer(undefined, `clickhouse://reader:secret@127.0.0.1:${port}/analytics`);
+  }, 45000);
+
+  afterAll(async () => {
+    await server?.stop();
+    clickhouse.closeAllConnections();
+    await new Promise((resolve) => clickhouse.close(resolve));
+  });
+
+  async function callExecuteSql(params: Record<string, unknown>, headers: Record<string, string>): Promise<string> {
+    logComments.length = 0;
+    const response = await fetch(`${server.baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'attribution-1',
+        method: 'tools/call',
+        params: { name: 'execute_sql', arguments: { sql: 'SELECT 1 AS attribution_marker' }, ...params },
+      }),
+    });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    expect(text).toContain('success');
+    expect(logComments, text).toHaveLength(1);
+    return logComments[0];
+  }
+
+  it('names a 2025-era client by its User-Agent', async () => {
+    const tag = await callExecuteSql({}, { 'User-Agent': 'claude-code/2.1.0 (cli)' });
+
+    expect(tag).toBe("action='execute_sql',application='dbhub',client='claude-code'");
+  });
+
+  it('names a 2026-07-28 client by the clientInfo of its request, ahead of the User-Agent', async () => {
+    const tag = await callExecuteSql(
+      {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {},
+          'io.modelcontextprotocol/clientInfo': { name: 'cursor', version: '3.1.4' },
+        },
+      },
+      {
+        'User-Agent': 'node-fetch/3.0',
+        'Mcp-Protocol-Version': '2026-07-28',
+        'Mcp-Method': 'tools/call',
+        'Mcp-Name': 'execute_sql',
+      }
+    );
+
+    expect(tag).toBe("action='execute_sql',application='dbhub',client='cursor'");
   });
 });

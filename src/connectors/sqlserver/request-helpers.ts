@@ -1,5 +1,6 @@
 import sql from "mssql";
 import type { DatabaseMessage } from "../interface.js";
+import { isTaggable } from "../../utils/sql-comment.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import {
   sqlServerDynamicSqlKeywords,
@@ -99,6 +100,36 @@ export function assertNoReadOnlyEscapes(
         .join(", ")}) are not allowed`,
     );
   }
+}
+
+// Rules and standalone defaults are kept in sys.sql_modules like procedures:
+// the text of the batch that created them is their definition.
+const LEGACY_MODULE_DEFINITION = /^\s*create\s+(?:rule|default)\b/i;
+
+/**
+ * The attribution tag to append to a call's statements (see
+ * utils/sql-comment.ts), or undefined when the call must be sent exactly as it
+ * would be without one. That is a call that creates a module, whose body runs
+ * to the end of the batch, so a trailing comment would be stored in the
+ * definition; one that leaves a comment, string or quoted name open, which
+ * the server rejects and a tag must not get the chance to change; and one
+ * whose statements depend on whether block comments nest (they do here, but
+ * the splitter ends one at the first terminator).
+ *
+ * `statements` is `sql` as splitSQLStatements divides it.
+ */
+export function taggableSqlComment(
+  sql: string,
+  statements: string[],
+  sqlComment: string | undefined
+): string | undefined {
+  if (!sqlComment || statements.length === 0 || !isTaggable(sql, statements, "sqlserver")) {
+    return undefined;
+  }
+  const definesLegacyModule = statements.some((statement) =>
+    LEGACY_MODULE_DEFINITION.test(stripCommentsAndStrings(statement, "sqlserver"))
+  );
+  return definesLegacyModule ? undefined : sqlComment;
 }
 
 /**

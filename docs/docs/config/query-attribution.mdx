@@ -1,0 +1,159 @@
+---
+title: "Query Attribution"
+description: "How DBHub identifies its connections and tags the statements it runs, and where to see that on each database"
+---
+
+A DBA looking at a busy database sees sessions and statements, not the tools behind them. DBHub labels both, so its activity can be told apart from the application's:
+
+```
+ pid  | application_name | query
+------+------------------+---------------------------------------------------------------
+ 4211 | dbhub/2.4.0      | SELECT count(*) FROM orders WHERE status = 'pending'
+      |                  | /*action='execute_sql',application='dbhub',client='claude-code'*/
+```
+
+From that row you can tell that the statement came through DBHub, which tool ran it, and which MCP client asked for it. That is usually enough to answer "who is running this query?" without tracing the connection back to a host.
+
+Attribution is always on. There is nothing to configure and no option to turn it off.
+
+## What DBHub Adds
+
+**Connection identity.** Every connection DBHub opens names itself `dbhub/<version>`, for example `dbhub/2.4.0`. It covers everything DBHub does on that connection, including the catalog queries behind [`search_objects`](/docs/tools/search-objects).
+
+**Statement tag.** Statements run by [`execute_sql`](/docs/tools/execute-sql), [`explain_sql`](/docs/tools/explain-sql) and [custom tools](/docs/tools/custom-tools) carry three keys:
+
+| Key | Value | Example |
+| --- | ----- | ------- |
+| `action` | The tool name, as the client called it. With several sources that includes the source suffix | `execute_sql`, `execute_sql_prod_pg`, `get_active_users` |
+| `application` | Always `dbhub` | `dbhub` |
+| `client` | The name the MCP client reports for itself. Left out when the client does not say | `claude-code` |
+
+The tag follows the [sqlcommenter](https://google.github.io/sqlcommenter/spec/) format: `key='value'` pairs sorted by key and joined by commas. Values are percent-encoded and cut to 64 characters. It holds no request ID or other per-call value, so the same statement from the same tool and client always produces the same text.
+
+On PostgreSQL, MySQL, MariaDB and SQL Server the tag is a comment appended to each statement on its own line, ahead of the closing semicolon if there is one:
+
+```sql
+SELECT count(*) FROM orders WHERE status = 'pending'
+/*action='execute_sql',application='dbhub',client='claude-code'*/
+```
+
+ClickHouse and Oracle receive the same information without a change to the SQL text; see their sections below.
+
+Tool responses and the workbench [request trace](/docs/workbench/request-trace) show the SQL as it was written, without the tag.
+
+## Where to Look
+
+| Database | Connection identity | Statement tag |
+| -------- | ------------------- | ------------- |
+| PostgreSQL | `application_name` | Trailing comment |
+| MySQL / MariaDB | `program_name` connection attribute | Trailing comment |
+| SQL Server | Application name (`program_name`) | Trailing comment |
+| ClickHouse | HTTP user agent | `log_comment` setting |
+| Oracle | — | Session `MODULE` and `ACTION` |
+| SQLite / DuckDB | — | — |
+
+### PostgreSQL
+
+The connection identity is the `application_name`, shown in `pg_stat_activity` and available to the server log as `%a` in `log_line_prefix`. The tag is part of the statement text in `pg_stat_activity.query`.
+
+```sql
+SELECT pid, application_name, query FROM pg_stat_activity WHERE application_name LIKE 'dbhub%';
+```
+
+The comment does not change the query ID that `pg_stat_statements` assigns, so a tagged statement is counted together with the same statement sent untagged.
+
+### MySQL / MariaDB
+
+The connection identity is the `program_name` connection attribute, in `performance_schema.session_connect_attrs`. The tag is part of the statement text in the processlist (`info`).
+
+```sql
+SELECT p.id, p.user, a.attr_value AS program_name, p.info
+FROM information_schema.processlist p
+JOIN performance_schema.session_connect_attrs a ON a.processlist_id = p.id
+WHERE a.attr_name = 'program_name' AND a.attr_value LIKE 'dbhub%';
+```
+
+MariaDB records connection attributes only when `performance_schema` is enabled, and it is off by default. Without it, find DBHub's statements by their tag in `SHOW FULL PROCESSLIST`.
+
+### SQL Server
+
+The connection identity is the application name, reported as `program_name` in `sys.dm_exec_sessions`. Earlier versions of DBHub left it at the driver default, `node-mssql`. The tag is a trailing comment in the text of the statement sent to the server.
+
+```sql
+SELECT session_id, login_name, program_name FROM sys.dm_exec_sessions WHERE program_name LIKE 'dbhub%';
+```
+
+### ClickHouse
+
+DBHub talks to ClickHouse over HTTP, and the connection identity leads the user agent of every request. The tag is sent as the `log_comment` setting of the request, so the query text is left exactly as written. Both are columns of `system.query_log`; the `log_comment` value is the tag without the comment delimiters.
+
+```sql
+SELECT event_time, http_user_agent, log_comment, query
+FROM system.query_log
+WHERE http_user_agent LIKE 'dbhub%'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+The tag is not sent in three cases, and statements run as usual:
+
+- The database user is restricted to `readonly = 1`, which cannot change any setting
+- The server refuses `log_comment` for the user, for example through a settings constraint. DBHub checks this once when it connects and logs that statements will not be tagged
+- `[sources.session]` sets `log_comment`. Your value is sent with every request instead
+
+### Oracle
+
+DBHub adds no comment on Oracle. It sets the session's `MODULE` and `ACTION` for each call instead:
+
+- `MODULE` is the kind of work: `execute_sql` (also used for custom tools), `explain_sql`, `search_objects` or `health_check`
+- `ACTION` is the tool name as the client called it, for `execute_sql`, `explain_sql` and custom tools, cut to 32 bytes
+
+```sql
+SELECT sid, username, module, action
+FROM v$session
+WHERE module IN ('execute_sql', 'explain_sql', 'search_objects', 'health_check');
+```
+
+The same values are available inside the session as `SYS_CONTEXT('USERENV', 'MODULE')` and `SYS_CONTEXT('USERENV', 'ACTION')`. The `client` name is not reported on Oracle, and the session is not named `dbhub`.
+
+### SQLite and DuckDB
+
+Both run inside the DBHub process. There is no server-side session or statement view to report to, so nothing is added.
+
+## What Is Not Tagged
+
+- **Catalog queries** behind `search_objects` and [`health_check`](/docs/tools/health-check). The connection identity still covers them
+- **Transaction control** that DBHub issues around a call, such as the read-only transaction of a [read-only](/docs/config/read-only-mode) tool
+- **`init_script`** statements
+- **Calls that create or alter stored code**: a procedure, function, trigger, view, event or package. Databases can keep the text they were sent as the object's definition, and the tag does not belong there. When any statement of a call does this, the whole call is sent without a comment. The check is deliberately broad: it takes any `CREATE` or `ALTER` that names one of those kinds before its first parenthesis, so `ALTER TABLE t ADD event int` and `SHOW CREATE VIEW v` go untagged as well
+- **Calls that leave a comment, string or quoted name open.** The server rejects such a statement, and it is sent as written so the tag cannot change that. On MySQL and MariaDB this includes an unclosed executable comment (`/*!50000 ...` or `/*M! ...`)
+- **Calls whose statement boundaries depend on a server setting.** A few statements divide differently under another setting, for example a string that ends in a backslash on MySQL or MariaDB, which closes with `NO_BACKSLASH_ESCAPES` and continues without it. DBHub cannot see the setting, so when the readings disagree the call is sent exactly as written
+
+A tag is only ever left out, never altered: these calls run the same way they would without attribution, and the connection identity still covers them.
+
+Error messages are reported without the tag, even where the database quotes the statement it was sent. One trace can remain: an error at the very end of a tagged statement may be reported one line further down, on the line the tag occupied.
+
+## Limits
+
+- **Long statements can lose the tag in live views.** The tag comes last, and views of running statements keep only the start of a long one. PostgreSQL keeps `track_activity_query_size` bytes in `pg_stat_activity.query`, 1024 by default. The connection identity is not affected
+- **`client` is self-reported.** It is whatever name the MCP client sends, and over HTTP it falls back to the first word of the `User-Agent` header. Any client can claim any name
+- **This is attribution, not a security control.** It records what DBHub says about a statement. It does not restrict what a connection can do, and it is not an audit trail of who was behind the client. Use database accounts and privileges for that
+- **Cloud SQL Query Insights** keeps a fixed set of sqlcommenter keys. `application` and `action` are among them; `client` is dropped
+
+## Overriding the PostgreSQL Application Name
+
+DBHub sets `dbhub/<version>` only as a fallback, so either of these replaces it:
+
+- The `PGAPPNAME` environment variable in DBHub's environment
+- An `application_name` entry in [`[sources.session]`](/docs/config/toml#session):
+
+```toml
+[[sources]]
+id = "production"
+dsn = "postgres://user:pass@localhost:5432/mydb"
+
+[sources.session]
+application_name = "analytics-agent"
+```
+
+The statement tag is unchanged by this and still says `application='dbhub'`.

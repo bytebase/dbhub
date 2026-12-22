@@ -7,11 +7,12 @@ import type { Connector, ConnectorType, SQLResultSet } from "../connectors/inter
 import { ConnectorManager } from "../connectors/manager.js";
 import { allowedKeywords } from "./allowed-keywords.js";
 import { requestStore } from "../requests/index.js";
-import { getClientIdentifier } from "./client-identifier.js";
+import { getClientIdentifier, getClientName } from "./client-identifier.js";
 import { classifyConnectionError } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { normalizeSourceId } from "./normalize-id.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
+import { buildSqlComment, removeSqlComment } from "./sql-comment.js";
 
 /**
  * Request metadata for tracking
@@ -174,6 +175,28 @@ export class ToolError extends Error {
 }
 
 /**
+ * The error with the call's statement tag taken out of its message (see
+ * removeSqlComment), so that neither the response nor the request trace, nor
+ * anything a tool derives from the message, shows text the caller did not send.
+ */
+function withoutSqlComment(error: unknown, sqlComment: string): unknown {
+  if (!(error instanceof Error)) {
+    return error;
+  }
+  const message = removeSqlComment(error.message, sqlComment);
+  if (message === error.message) {
+    return error;
+  }
+  try {
+    error.message = message;
+    return error;
+  } catch {
+    // A frozen error, or one whose message is read-only: same error, new message.
+    return Object.create(error, { message: { value: message } });
+  }
+}
+
+/**
  * What every tool handler returns: the JSON envelope as text content, flagged
  * `isError` when the call failed.
  */
@@ -200,6 +223,12 @@ export interface ToolRequest {
   describeError?: (error: unknown) => { message: string; code: string; tracked?: string };
 }
 
+/** What a handler passes to executeSQL so the database can attribute the call. */
+export interface ToolAttribution {
+  toolName: string;
+  sqlComment: string;
+}
+
 /**
  * The shell every tool handler shares: connect to the source (lazily), run the
  * tool, shape the response, classify connection failures, and record the
@@ -209,24 +238,39 @@ export interface ToolRequest {
  * before a (possibly lazy) connection is opened. It returns the response data
  * on success and throws on failure: a ToolError for a failure it diagnosed
  * itself, anything else for the error handling described on ToolRequest.
+ * `attribution` is spread into the options of each executeSQL call it makes.
  */
 export async function runToolRequest<T>(
   request: ToolRequest,
-  body: (connect: () => Promise<Connector>, effectiveSourceId: string) => Promise<T>
+  body: (
+    connect: () => Promise<Connector>,
+    effectiveSourceId: string,
+    attribution: ToolAttribution
+  ) => Promise<T>
 ): Promise<ToolResponse> {
   const startTime = Date.now();
   const effectiveSourceId = getEffectiveSourceId(request.sourceId);
+  const attribution: ToolAttribution = {
+    toolName: request.toolName,
+    sqlComment: buildSqlComment({ action: request.toolName, client: getClientName(request.extra) }),
+  };
   let success = true;
   let errorMessage: string | undefined;
 
   try {
-    const data = await body(async () => {
-      // Ensure the source is connected (handles lazy connections)
-      await ConnectorManager.ensureConnected(request.sourceId);
-      return ConnectorManager.getCurrentConnector(request.sourceId);
-    }, effectiveSourceId);
+    const data = await body(
+      async () => {
+        // Ensure the source is connected (handles lazy connections)
+        await ConnectorManager.ensureConnected(request.sourceId);
+        return ConnectorManager.getCurrentConnector(request.sourceId);
+      },
+      effectiveSourceId,
+      attribution
+    );
     return createToolSuccessResponse(data);
-  } catch (error) {
+  } catch (thrown) {
+    // Drivers echo the SQL they were sent, tag included.
+    const error = withoutSqlComment(thrown, attribution.sqlComment);
     success = false;
     errorMessage = (error as Error).message;
 

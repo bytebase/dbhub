@@ -1,10 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { PostgresConnector } from '../postgres/index.js';
 import { IntegrationTestBase, type DatabaseTestConfig } from './shared/integration-test-base.js';
 import { settle, waitFor } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
-import type { Connector } from '../interface.js';
+import { setApplicationVersion } from '../../utils/app-identity.js';
+import type { Connector, ExecuteOptions } from '../interface.js';
+import { requestStore } from '../../requests/index.js';
+import { runToolRequest } from '../../utils/tool-handler-helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
   constructor() {
@@ -471,6 +474,139 @@ describe('PostgreSQL Connector Integration Tests', () => {
     });
   });
 
+  describe('statement attribution', () => {
+    const sqlComment = "action='execute_sql',application='dbhub',client='vitest'";
+
+    it('identifies the connection as dbhub with its version', async () => {
+      const show = "SELECT current_setting('application_name') AS app";
+      // The version is only set by the server entry point, never under test.
+      const unversioned = await postgresTest.connector.executeSQL(show, {});
+      expect(unversioned.resultSets[0].rows).toEqual([{ app: 'dbhub' }]);
+
+      setApplicationVersion('9.8.7');
+      try {
+        await postgresTest.withConnector(undefined, async (connector) => {
+          const result = await connector.executeSQL(show, {});
+          expect(result.resultSets[0].rows).toEqual([{ app: 'dbhub/9.8.7' }]);
+        });
+      } finally {
+        setApplicationVersion(undefined);
+      }
+    });
+
+    it('appends the tag to the statement the server sees', async () => {
+      const result = await postgresTest.connector.executeSQL('SELECT current_query() AS q', { sqlComment });
+      expect(result.resultSets[0].rows).toEqual([{ q: `SELECT current_query() AS q\n/*${sqlComment}*/` }]);
+      expect(result.resultSets[0].sql).toBe('SELECT current_query() AS q');
+    });
+
+    it('sends the statement as written without a tag', async () => {
+      const result = await postgresTest.connector.executeSQL('SELECT current_query() AS q', {});
+      expect(result.resultSets[0].rows).toEqual([{ q: 'SELECT current_query() AS q' }]);
+    });
+
+    it('tags every statement of a read-only batch, after the row limit', async () => {
+      const first = 'SELECT current_query() AS q FROM generate_series(1, 5)';
+      const second = 'SELECT current_query() AS q';
+      const result = await postgresTest.connector.executeSQL(
+        `${first}; ${second};`,
+        { sqlComment, maxRows: 2, readonly: true }
+      );
+
+      expect(result.resultSets.map((set) => set.sql)).toEqual([first, second]);
+      expect(result.resultSets[0].rows).toHaveLength(2);
+      expect(result.resultSets[0].truncated).toBe(true);
+      // Each statement is its own query, so each sees only its own text: the
+      // row limiter's rewrite first, then the tag as the last thing sent.
+      for (const [index, statement] of [first, second].entries()) {
+        const seen: string = result.resultSets[index].rows[0].q;
+        expect(seen.startsWith(statement)).toBe(true);
+        expect(seen.endsWith(`\n/*${sqlComment}*/`)).toBe(true);
+      }
+      expect(result.resultSets[0].rows[0].q).toMatch(/LIMIT 3\n\/\*/);
+    });
+
+    it('works with bound parameters and a trailing line comment', async () => {
+      const sql = 'SELECT $1::int AS n, current_query() AS q -- note';
+      const result = await postgresTest.connector.executeSQL(sql, { sqlComment }, [7]);
+      expect(result.resultSets[0].rows).toEqual([{ n: 7, q: `${sql}\n/*${sqlComment}*/` }]);
+    });
+
+    it('reports a statement left open the same way with a tag', async () => {
+      // A tag cannot make one of these run: block comments nest, and the tag
+      // has an even number of quotes and no `"` or `$`. But its quotes would
+      // end an open string early, and the error would then be about the tag.
+      const failure = (sql: string, options: ExecuteOptions) =>
+        postgresTest.connector.executeSQL(sql, options).then(
+          () => 'no error',
+          (error: Error) => error.message
+        );
+      for (const sql of [
+        "SELECT 'open",
+        "SELECT 'open ; DROP TABLE users",
+        'SELECT 1 /* open',
+        'SELECT "open',
+        'SELECT $$open',
+        'SELECT $tag$open$$',
+        "SELECT E'open\\'",
+      ]) {
+        for (const options of [{}, { maxRows: 2 }]) {
+          const untagged = await failure(sql, options);
+          expect(untagged, sql).toMatch(/unterminated/);
+          expect(await failure(sql, { ...options, sqlComment }), sql).toBe(untagged);
+        }
+      }
+    });
+
+    it('keeps the tag out of the tool error and the request trace', async () => {
+      // PostgreSQL quotes only the token an error is at, and a statement whose
+      // error would quote its whole tail goes untagged (see the test above),
+      // so no tag reaches the message to begin with. This holds that in place.
+      const addSpy = vi.spyOn(requestStore, 'add').mockClear();
+      try {
+        for (const sql of ['SELECT 1 /', 'SELECT 1 FROM users WHERE id = = 1', 'SELECT no_such_column FROM users', "SELECT 'open"]) {
+          const untagged = await postgresTest.connector.executeSQL(sql, {}).then(
+            () => 'no error',
+            (error: Error) => error.message
+          );
+          const response = await runToolRequest(
+            { sourceId: undefined, toolName: 'execute_sql', sql, extra: undefined },
+            (_connect, _sourceId, attribution) => postgresTest.connector.executeSQL(sql, { ...attribution })
+          );
+
+          expect(response.isError).toBe(true);
+          expect(response.content[0].text).not.toMatch(/application=|\/\*action=|execute_sql/);
+          expect(JSON.parse(response.content[0].text).error).toBe(untagged);
+          expect(addSpy.mock.lastCall?.[0]).toMatchObject({ success: false, error: untagged });
+        }
+      } finally {
+        addSpy.mockRestore();
+      }
+    });
+
+    it('leaves a call that defines stored code untagged', async () => {
+      const define =
+        'CREATE OR REPLACE FUNCTION attribution_probe() RETURNS text AS $$ SELECT current_query() $$ LANGUAGE sql';
+      try {
+        // The statement after the definition goes untagged too: the whole call does.
+        const result = await postgresTest.connector.executeSQL(
+          `${define}; SELECT current_query() AS q`,
+          { sqlComment }
+        );
+        expect(result.resultSets[1].rows).toEqual([{ q: 'SELECT current_query() AS q' }]);
+
+        const stored = await postgresTest.connector.executeSQL(
+          "SELECT pg_get_functiondef('attribution_probe'::regproc) AS def",
+          {}
+        );
+        expect(stored.resultSets[0].rows[0].def).toContain('attribution_probe');
+        expect(stored.resultSets[0].rows[0].def).not.toContain('application=');
+      } finally {
+        await postgresTest.connector.executeSQL('DROP FUNCTION IF EXISTS attribution_probe()', {});
+      }
+    });
+  });
+
   describe('[sources.session] settings', () => {
     it('matches parser string semantics in read-only transactions and restores the session', async () => {
       await postgresTest.withConnector(
@@ -560,3 +696,43 @@ describe('PostgreSQL Connector Integration Tests', () => {
     });
   });
 });
+
+describe('PostgreSQL statement attribution and pg_stat_statements', () => {
+  // The extension only collects when preloaded, which the shared container is not.
+  let container: StartedPostgreSqlContainer;
+  let connector: Connector;
+
+  beforeAll(async () => {
+    container = await new PostgreSqlContainer('postgres:15-alpine')
+      .withCommand(['postgres', '-c', 'shared_preload_libraries=pg_stat_statements'])
+      .start();
+    connector = new PostgresConnector();
+    await connector.connect(container.getConnectionUri());
+    await connector.executeSQL('CREATE EXTENSION pg_stat_statements', {});
+  }, 120_000);
+
+  afterAll(async () => {
+    try {
+      await connector?.disconnect();
+    } finally {
+      await container?.stop();
+    }
+  });
+
+  it('counts a tagged and an untagged statement under one query id', async () => {
+    const sql = 'SELECT 12345 AS attribution_marker';
+    await connector.executeSQL(sql, {});
+    await connector.executeSQL(sql, { sqlComment: "action='execute_sql',application='dbhub',client='vitest'" });
+    await connector.executeSQL(sql, { sqlComment: "action='other_tool',application='dbhub'" });
+
+    const stats = await connector.executeSQL(
+      "SELECT calls::int AS calls, query FROM pg_stat_statements WHERE query LIKE '%attribution_marker%' " +
+        "AND query NOT LIKE '%pg_stat_statements%'",
+      {}
+    );
+    // One entry for all three: the tag is a comment, which the query id ignores.
+    expect(stats.resultSets[0].rows).toHaveLength(1);
+    expect(stats.resultSets[0].rows[0].calls).toBe(3);
+  });
+});
+

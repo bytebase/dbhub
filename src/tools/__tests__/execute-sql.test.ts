@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExecuteSqlToolHandler } from '../execute-sql.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 import { getToolRegistry } from '../registry.js';
+import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
 import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
@@ -56,7 +57,26 @@ describe('execute-sql tool', () => {
         { sql: 'SELECT * FROM users', rows: [{ id: 1, name: 'test' }], count: 1 },
         { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], count: 2, truncated: true },
       ]);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(sql, { readonly: false, maxRows: undefined });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(sql, {
+        readonly: false,
+        maxRows: undefined,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub'",
+      });
+    });
+
+    it('should name the client in the statement tag when the request identifies it', async () => {
+      vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
+
+      await createExecuteSqlToolHandler('test_source')({ sql: 'SELECT 1' }, extra);
+
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT 1', {
+        readonly: false,
+        maxRows: undefined,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub',client='claude-code'",
+      });
     });
   });
 
@@ -73,6 +93,26 @@ describe('execute-sql tool', () => {
       expect(parsed.success).toBe(false);
       expect(parsed.error).toBe('Database error');
       expect(parsed.code).toBe('EXECUTION_ERROR');
+    });
+
+    // Drivers echo the SQL they were sent, which carries the attribution tag.
+    it.each([
+      ['whole', (tag: string) => `syntax error near '/${tag}' at line 2\nsql: SELECT 1 /${tag} - parameters:[]`],
+      ['cut short', (tag: string) => `syntax error near '= = 1${tag.slice(0, 24)}' at line 2`],
+    ])('should keep a statement tag echoed %s out of the error and the request trace', async (_, message) => {
+      vi.mocked(mockConnector.executeSQL).mockImplementation(async (_sql, options) => {
+        throw new Error(message(`\n/*${options.sqlComment}*/`));
+      });
+      const addSpy = vi.spyOn(requestStore, 'add').mockClear();
+      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
+
+      const result: any = await createExecuteSqlToolHandler('test_source')({ sql: 'SELECT 1 /' }, extra);
+
+      const expected = message('');
+      expect(result.isError).toBe(true);
+      expect(parseToolResponse(result).error).toBe(expected);
+      expect(result.content[0].text).not.toMatch(/application=|\/\*action=/);
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
     });
 
     // Wire a connector whose executeSQL fails with a network error, plus the
@@ -133,7 +173,12 @@ describe('execute-sql tool', () => {
       const { parsed } = await execute('SELECT * FROM users');
 
       expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT * FROM users', { readonly: true, maxRows: 100 });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT * FROM users', {
+        readonly: true,
+        maxRows: 100,
+        toolName: 'execute_sql',
+        sqlComment: "action='execute_sql',application='dbhub'",
+      });
     });
 
     it.each([

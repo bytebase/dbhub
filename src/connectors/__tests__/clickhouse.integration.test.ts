@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ClickHouseContainer, StartedClickHouseContainer } from '@testcontainers/clickhouse';
 import { ClickHouseConnector } from '../clickhouse/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
@@ -499,6 +499,110 @@ describe('ClickHouse Connector Integration Tests', () => {
       } finally {
         await connector.disconnect();
       }
+    });
+  });
+
+  describe('statement attribution', () => {
+    const sqlComment = "action='execute_sql',application='dbhub',client='vitest'";
+
+    /** What system.query_log recorded for the statements containing `marker`, oldest first. */
+    const logged = async (marker: string): Promise<Record<string, unknown>[]> => {
+      await clickhouseTest.connector.executeSQL('SYSTEM FLUSH LOGS', {});
+      const result = await clickhouseTest.connector.executeSQL(
+        `SELECT user, log_comment, query, http_user_agent FROM system.query_log
+         WHERE type = 'QueryFinish' AND query LIKE '%${marker}%' AND query NOT LIKE '%query_log%'
+         ORDER BY event_time_microseconds`,
+        {}
+      );
+      return result.resultSets[0].rows.map((row) => ({ ...row }));
+    };
+
+    /** Run `fn` against a connector for another user of the container. */
+    const asUser = async (
+      user: string,
+      password: string,
+      fn: (connector: Connector) => Promise<void>,
+      config?: Parameters<Connector['connect']>[2]
+    ): Promise<void> => {
+      const connector = clickhouseTest.createConnector();
+      try {
+        await connector.connect(clickhouseTest.dsnFor(user, password), undefined, config);
+        await fn(connector);
+      } finally {
+        await connector.disconnect();
+      }
+    };
+
+    it('records the tag as log_comment, leaves the query text alone and names dbhub as the client', async () => {
+      await clickhouseTest.connector.executeSQL(
+        'SELECT 1 AS attribution_marker_a; SELECT 2 AS attribution_marker_a', { sqlComment }
+      );
+      await clickhouseTest.connector.executeSQL('SELECT 3 AS attribution_marker_a', { sqlComment, readonly: true });
+      await clickhouseTest.connector.executeSQL('SELECT 4 AS attribution_marker_a', {});
+
+      const rows = await logged('attribution_marker_a');
+      expect(rows.map((row) => [row.query, row.log_comment])).toEqual([
+        ['SELECT 1 AS attribution_marker_a', sqlComment],
+        ['SELECT 2 AS attribution_marker_a', sqlComment],
+        ['SELECT 3 AS attribution_marker_a', sqlComment],
+        ['SELECT 4 AS attribution_marker_a', ''],
+      ]);
+      // The version is only set by the server entry point, never under test.
+      for (const row of rows) {
+        expect(row.http_user_agent).toMatch(/^dbhub clickhouse-js\//);
+      }
+    });
+
+    it('keeps a log_comment set in [sources.session]', async () => {
+      await clickhouseTest.withConnector({ sessionSettings: { log_comment: 'nightly-report' } }, async (connector) => {
+        await connector.executeSQL('SELECT 1 AS attribution_marker_b', { sqlComment });
+      });
+      expect((await logged('attribution_marker_b')).map((row) => row.log_comment)).toEqual(['nightly-report']);
+    });
+
+    it('sends no tag for a readonly = 1 user, and still runs', async () => {
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await asUser('ro1', 'ro1pass', async (connector) => {
+          const result = await connector.executeSQL('SELECT 1 AS attribution_marker_c', { sqlComment, readonly: true });
+          expect(value(result.resultSets[0].rows[0], 'attribution_marker_c')).toBe(1);
+        });
+        expect(note).not.toHaveBeenCalled();
+      } finally {
+        note.mockRestore();
+      }
+      expect((await logged('attribution_marker_c')).map((row) => [row.user, row.log_comment])).toEqual([['ro1', '']]);
+    });
+
+    it('tags for a readonly = 2 user', async () => {
+      await asUser('ro2', 'ro2pass', async (connector) => {
+        await connector.executeSQL('SELECT 1 AS attribution_marker_d', { sqlComment, readonly: true });
+      });
+      expect((await logged('attribution_marker_d')).map((row) => [row.user, row.log_comment])).toEqual([
+        ['ro2', sqlComment],
+      ]);
+    });
+
+    it('goes untagged, with one note, for a user whose profile pins log_comment', async () => {
+      await clickhouseTest.connector.executeSQL(
+        `CREATE USER IF NOT EXISTS pinned_comment IDENTIFIED BY 'pinnedpass' SETTINGS log_comment = 'pinned' CONST;
+         GRANT SELECT ON ${APP_DATABASE}.* TO pinned_comment`,
+        {}
+      );
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await asUser('pinned_comment', 'pinnedpass', async (connector) => {
+          for (const options of [{ sqlComment }, { sqlComment, readonly: true }]) {
+            const result = await connector.executeSQL('SELECT count() AS attribution_marker_e FROM users', options);
+            expect(Number(value(result.resultSets[0].rows[0], 'attribution_marker_e'))).toBeGreaterThan(0);
+          }
+        });
+        expect(note).toHaveBeenCalledTimes(1);
+        expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*should not be changed/));
+      } finally {
+        note.mockRestore();
+      }
+      expect((await logged('attribution_marker_e')).map((row) => row.log_comment)).toEqual(['pinned', 'pinned']);
     });
   });
 

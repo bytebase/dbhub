@@ -301,6 +301,38 @@ describe('Oracle Connector Integration Tests', () => {
     });
   });
 
+  describe('Oracle-specific: statement attribution', () => {
+    const ACTION = "SELECT SYS_CONTEXT('USERENV', 'MODULE') AS m, SYS_CONTEXT('USERENV', 'ACTION') AS a FROM dual";
+
+    it('reports the calling tool as the session action', async () => {
+      const tagged = await oracleTest.connector.executeSQL(ACTION, { toolName: 'salary_search', readonly: true });
+      expect(tagged.resultSets[0].rows).toEqual([{ M: 'execute_sql', A: 'salary_search' }]);
+      expect(tagged.resultSets[0].sql).toBe(ACTION);
+
+      // A caller that names no tool does not inherit the pooled session's last one.
+      const untagged = await oracleTest.connector.executeSQL(ACTION, {});
+      expect(untagged.resultSets[0].rows).toEqual([{ M: 'execute_sql', A: 'executeSQL' }]);
+    });
+
+    it('cuts a long tool name to 32 bytes without splitting a character', async () => {
+      const ascii = await oracleTest.connector.executeSQL(ACTION, { toolName: `execute_sql_${'a'.repeat(30)}` });
+      expect(ascii.resultSets[0].rows[0].A).toBe(`execute_sql_${'a'.repeat(20)}`);
+
+      // 1 + 11 x 3 bytes: the eleventh character would end past the limit.
+      const wide = await oracleTest.connector.executeSQL(ACTION, { toolName: `a${'日'.repeat(11)}` });
+      expect(wide.resultSets[0].rows[0].A).toBe(`a${'日'.repeat(10)}`);
+    });
+
+    it('still explains when called for a named tool', async () => {
+      const result = await oracleTest.connector.executeSQL(
+        'EXPLAIN SELECT * FROM users WHERE id = 1',
+        { readonly: true, toolName: 'explain_sql', sqlComment: "action='explain_sql',application='dbhub'" }
+      );
+      expect(result.resultSets[0].rows[0].plan).toContain('USERS');
+      expect(result.resultSets[0].rows[0].plan).not.toContain('application=');
+    });
+  });
+
   describe('Oracle-specific: health check', () => {
     // The image gives SYSTEM the same password as the application user, so
     // the test can shape privileges deterministically: grant the app user

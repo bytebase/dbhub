@@ -24,6 +24,7 @@ import {
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
+import { getApplicationName } from "../../utils/app-identity.js";
 
 /**
  * mariadb driver `ssl` option for an sslmode. With certificate verification
@@ -179,6 +180,9 @@ export class MariaDBConnector extends MySQLFamilyConnector {
           ? clientQueryTimeoutMs(config.queryTimeoutSeconds * 1000)
           : undefined;
 
+      // Identifies DBHub in performance_schema.session_connect_attrs, on a
+      // server that has performance_schema on (it is off by default).
+      connectionConfig.connectAttributes = { program_name: getApplicationName() };
       this.pool = mariadb.createPool(connectionConfig);
 
       // The mariadb pool keeps `minimumIdle` connections open in the background

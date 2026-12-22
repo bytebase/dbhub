@@ -144,13 +144,20 @@ describe('OracleConnector session tags', () => {
     vi.restoreAllMocks();
   });
 
-  it('sets module and action on every checkout of a reused pooled connection', async () => {
-    // One session handed out for every checkout, as a pool of size one would:
-    // node-oracledb does not reset module/action on release.
-    const seen: Array<{ sql: string; module?: string; action?: string }> = [];
+  /**
+   * A connector whose pool hands out one session for every checkout, as a pool
+   * of size one would (node-oracledb does not reset module/action on release),
+   * and the tag that session carried for each statement run after connecting.
+   */
+  async function connectRecording(): Promise<{
+    connector: OracleConnector;
+    pool: { getConnection: ReturnType<typeof vi.fn> };
+    seen: Array<{ module?: string; action?: string }>;
+  }> {
+    const seen: Array<{ module?: string; action?: string }> = [];
     const connection: Record<string, any> = {
-      execute: vi.fn(async (sql: string) => {
-        seen.push({ sql, module: connection.module, action: connection.action });
+      execute: vi.fn(async () => {
+        seen.push({ module: connection.module, action: connection.action });
         return { rows: [] };
       }),
       commit: vi.fn(async () => {}),
@@ -165,18 +172,67 @@ describe('OracleConnector session tags', () => {
 
     const connector = new OracleConnector();
     await connector.connect('oracle://app:secret@db/FREEPDB1');
+    return { connector, pool, seen };
+  }
+
+  it('sets module and action on every checkout of a reused pooled connection', async () => {
+    const { connector, pool, seen } = await connectRecording();
     await connector.executeSQL('SELECT 1 FROM dual', {});
     await connector.getTables('APP');
     await connector.executeSQL('SELECT 2 FROM dual', {});
     await connector.disconnect();
 
     expect(pool.getConnection).toHaveBeenCalledTimes(4);
-    expect(seen.map(({ module, action }) => ({ module, action }))).toEqual([
+    expect(seen).toEqual([
       { module: 'connect', action: 'connect' },
       { module: 'execute_sql', action: 'executeSQL' },
       { module: 'search_objects', action: 'getTables' },
       { module: 'execute_sql', action: 'executeSQL' },
     ]);
+  });
+
+  it('reports the calling tool as the action of the statements it runs', async () => {
+    const { connector, seen } = await connectRecording();
+    seen.length = 0;
+    await connector.executeSQL('SELECT 1 FROM dual', { toolName: 'salary_search' });
+    // The next caller on the same session does not inherit it.
+    await connector.executeSQL('SELECT 2 FROM dual', {});
+    await connector.executeSQL('SELECT 3 FROM dual', { toolName: '' });
+
+    expect(seen).toEqual([
+      { module: 'execute_sql', action: 'salary_search' },
+      { module: 'execute_sql', action: 'executeSQL' },
+      { module: 'execute_sql', action: 'executeSQL' },
+    ]);
+  });
+
+  it('reports the calling tool as the action of an EXPLAIN', async () => {
+    const { connector, seen } = await connectRecording();
+    seen.length = 0;
+    await connector.executeSQL('EXPLAIN SELECT 1 FROM dual', { toolName: 'explain_sql_prod', readonly: true });
+    await connector.executeSQL('EXPLAIN SELECT 1 FROM dual', {});
+
+    // Each EXPLAIN is three statements: the plan, reading it, and clearing it.
+    expect(seen).toEqual([
+      ...Array(3).fill({ module: 'explain_sql', action: 'explain_sql_prod' }),
+      ...Array(3).fill({ module: 'explain_sql', action: 'explainQuery' }),
+    ]);
+  });
+
+  it.each([
+    { name: 'an ASCII name', toolName: `execute_sql_${'a'.repeat(30)}`, action: `execute_sql_${'a'.repeat(20)}` },
+    { name: 'a name of exactly 32 bytes', toolName: 'é'.repeat(16), action: 'é'.repeat(16) },
+    { name: 'two-byte characters', toolName: 'é'.repeat(20), action: 'é'.repeat(16) },
+    // 1 + 10 x 3 = 31 bytes: the next character would end past the limit.
+    { name: 'a character that straddles the limit', toolName: `a${'日'.repeat(11)}`, action: `a${'日'.repeat(10)}` },
+    { name: 'surrogate pairs', toolName: '😀'.repeat(9), action: '😀'.repeat(8) },
+  ])('cuts the action to 32 bytes without splitting a character: $name', async ({ toolName, action }) => {
+    const { connector, seen } = await connectRecording();
+    seen.length = 0;
+    await connector.executeSQL('SELECT 1 FROM dual', { toolName });
+
+    expect(seen).toEqual([{ module: 'execute_sql', action }]);
+    expect(Buffer.byteLength(seen[0].action!)).toBeLessThanOrEqual(32);
   });
 });
 

@@ -20,6 +20,8 @@ import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { splitSQLStatements } from "../../utils/sql-parser.js";
+import { appendSqlComment, isTaggable } from "../../utils/sql-comment.js";
+import { getApplicationName } from "../../utils/app-identity.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
 import { postgresTypeParsers } from "./type-parsers.js";
@@ -86,6 +88,10 @@ class PostgresDSNParser implements DSNParser {
         database: url.pathname ? url.pathname.substring(1) : '', // Remove leading '/' if exists
         user: url.username,
         password: config?.password ?? url.password,
+        // Identifies DBHub in pg_stat_activity and log_line_prefix %a. A
+        // fallback, so PGAPPNAME wins; connect() drops it when
+        // [sources.session] sets application_name.
+        fallback_application_name: getApplicationName(),
       };
 
       let sslrootcert: string | undefined;
@@ -285,6 +291,15 @@ export class PostgresConnector implements Connector {
         const sessionOptions = buildPostgresSessionOptions(config.sessionSettings);
         if (sessionOptions !== '') {
           poolConfig.options = (poolConfig.options || '') + sessionOptions;
+        }
+        // The server applies the startup packet's application_name after these
+        // options, so DBHub's own name would override one configured here.
+        // Setting names are case-insensitive.
+        const namesApplication = Object.keys(config.sessionSettings).some(
+          (name) => name.toLowerCase() === "application_name"
+        );
+        if (namesApplication) {
+          delete poolConfig.fallback_application_name;
         }
       }
 
@@ -771,6 +786,15 @@ export class PostgresConnector implements Connector {
       // setval()). Defense in depth, not a parser.
       const inTransaction = !isSingleStatement || options.readonly === true;
 
+      // A call that creates stored code goes untagged (see isTaggable). So
+      // does one with a statement that leaves a comment, string or quoted
+      // name open. A tag cannot make such a statement run here: block comments
+      // nest, so the tag's own cannot close an open one, and it holds an even
+      // number of quotes and no `"` or `$`, so whatever is open stays open.
+      // But its first quote would end an open string early, and the server
+      // would report a syntax error inside the tag rather than the string.
+      const sqlComment = isTaggable(sql, statements, "postgres") ? options.sqlComment : undefined;
+
       // Each statement keeps its rows/rowCount as its own result set rather
       // than being merged into one - a caller needs to tell "SELECT 1 AS a" and
       // "SELECT 2 AS b" apart, not just see their rows concatenated.
@@ -794,7 +818,7 @@ export class PostgresConnector implements Connector {
 
           const { rows, rowCount } = await PostgresConnector.queryRows(
             client,
-            processedStatement,
+            appendSqlComment(processedStatement, sqlComment),
             isSingleStatement ? parameters : undefined
           );
           const resultSet: SQLResultSet = { sql: statement, rows, rowCount };

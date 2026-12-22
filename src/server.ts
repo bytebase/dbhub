@@ -19,6 +19,8 @@ import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
 import { validateAuthToken } from "./utils/auth-token.js";
 import { configureHttpKeepAlive } from "./utils/http-keep-alive.js";
+import { setApplicationVersion } from "./utils/app-identity.js";
+import { setStdioClientInfoProvider } from "./utils/client-identifier.js";
 
 // Create __dirname equivalent for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +33,7 @@ const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
 // Server info
 export const SERVER_NAME = "DBHub MCP Server";
 export const SERVER_VERSION = packageJson.version;
+setApplicationVersion(SERVER_VERSION);
 
 // How long 2026-07-28 clients may cache tools/list without refetching
 // (2025-era responses never carry cache fields). The tool list only changes
@@ -386,7 +389,18 @@ See documentation for more details on configuring database connections.
       // the era decision per connection: a 2026-07-28 opening is served
       // natively, a 2025-era `initialize` pins a legacy-era instance from the
       // same factory — same behavior as the previous hand-wired transport.
-      const stdioHandle = serveStdio(createServer, { onerror: logMcpError("stdio") });
+      const stdioHandle = serveStdio(
+        () => {
+          const server = createServer();
+          // Deprecated in the SDK, but the only source of the client name for a
+          // 2025-era stdio client (it identifies itself once, in `initialize`).
+          // serveStdio may build a probe instance before the one it keeps; the
+          // last one built is the one serving the connection.
+          setStdioClientInfoProvider(() => server.server.getClientVersion());
+          return server;
+        },
+        { onerror: logMcpError("stdio") }
+      );
       console.error("MCP server running on stdio");
 
       let isShuttingDown = false;

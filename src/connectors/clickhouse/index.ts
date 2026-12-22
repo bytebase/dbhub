@@ -23,6 +23,7 @@ import {
   HealthCheckResult,
 } from "../interface.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
+import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword, getDefaultPortForType } from "../../utils/dsn-obfuscate.js";
 import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
@@ -148,6 +149,14 @@ const NO_REQUEST_TIMEOUT_MS = 2_147_483_647;
  * be mistaken for.
  */
 const EXCEPTION_IN_FORMAT_SETTING = "http_write_exception_in_output_format";
+
+/**
+ * The errors by which a server says the user may not send `log_comment`, by
+ * code (the client reports it as a string): 164 READONLY, for a user whose
+ * profile forbids changing settings; 452 SETTING_CONSTRAINT_VIOLATION, where a
+ * constraint pins the setting; 115 UNKNOWN_SETTING, from a server older than it.
+ */
+const LOG_COMMENT_REFUSALS: ReadonlySet<string> = new Set(["164", "452", "115"]);
 
 /** Engines whose rows come from a stored SELECT rather than stored data. */
 const VIEW_ENGINES = "('View', 'MaterializedView', 'LiveView', 'WindowView')";
@@ -420,6 +429,12 @@ export class ClickHouseConnector implements Connector {
    * off; it can stay true only for a user restricted to `readonly = 1`.
    */
   private errorsAsRows = false;
+  /**
+   * Whether statements carry their attribution tag as the `log_comment`
+   * setting. False for a user who may not send it: one restricted to
+   * `readonly = 1`, or to a profile that pins the setting.
+   */
+  private sendsLogComment = false;
   // Source ID is set by ConnectorManager after cloning
   private sourceId: string = "default";
 
@@ -449,7 +464,8 @@ export class ClickHouseConnector implements Connector {
         username: parsed.username,
         password: parsed.password,
         database: parsed.database,
-        application: "dbhub",
+        // Leads the User-Agent header: system.query_log.http_user_agent.
+        application: getApplicationName(),
         request_timeout: NO_REQUEST_TIMEOUT_MS,
         // Failures are thrown to the caller; the client's own logging of them
         // would only repeat each one on stderr.
@@ -486,6 +502,7 @@ export class ClickHouseConnector implements Connector {
           );
         }
         this.baseSettings = {};
+        this.sendsLogComment = false;
         this.errorsAsRows = await this.profileWritesErrorsAsRows();
       } else {
         this.baseSettings = {
@@ -518,6 +535,9 @@ export class ClickHouseConnector implements Connector {
           delete this.baseSettings[EXCEPTION_IN_FORMAT_SETTING];
           await this.catalog("SELECT 1");
         }
+        // A log_comment in [sources.session] is sent as it is, in place of the tag.
+        this.sendsLogComment =
+          !("log_comment" in this.baseSettings) && (await this.acceptsLogComment());
       }
 
       if (initScript) {
@@ -562,6 +582,30 @@ export class ClickHouseConnector implements Connector {
     }
   }
 
+  /**
+   * Whether the server takes `log_comment` from this user. A settings
+   * constraint can pin it, and the refusal would otherwise fail every tagged
+   * statement, so it is asked once here and the tag dropped if the answer is no.
+   * Any other failure is a failed connection: an error that is not about the
+   * setting (memory, too many queries) must not turn tagging off until the
+   * next reconnect.
+   */
+  private async acceptsLogComment(): Promise<boolean> {
+    try {
+      await this.catalog("SELECT 1", {}, `application='${APPLICATION_NAME}'`);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ClickHouseError && LOG_COMMENT_REFUSALS.has(error.code))) {
+        throw error;
+      }
+      console.error(
+        `Source '${this.sourceId}': ClickHouse refused the log_comment setting, ` +
+          `so statements will not be tagged with the tool that sent them: ${error.message}`
+      );
+      return false;
+    }
+  }
+
   private static isUnknownSetting(error: unknown, setting: string): boolean {
     return (
       error instanceof ClickHouseError &&
@@ -592,6 +636,7 @@ export class ClickHouseConnector implements Connector {
     if (this.client) {
       const client = this.client;
       this.client = undefined;
+      this.sendsLogComment = false;
       await client.close();
     }
   }
@@ -612,9 +657,13 @@ export class ClickHouseConnector implements Connector {
    * ClickHouse checks every setting of a request against the settings in
    * force before the request, so `readonly = 1` and the settings sent beside
    * it are accepted together.
+   *
+   * `logComment` is a statement's attribution tag (see utils/sql-comment.ts),
+   * which lands in `system.query_log.log_comment` and leaves the SQL as written.
    */
-  private settingsFor(readonly: boolean | undefined): ClickHouseSettings {
+  private settingsFor(readonly: boolean | undefined, logComment?: string): ClickHouseSettings {
     return {
+      ...(logComment !== undefined && { log_comment: logComment }),
       ...this.baseSettings,
       ...(readonly && this.userReadonly === 0 && { readonly: "1" }),
       buffer_size: String(RESPONSE_BUFFER_BYTES),
@@ -622,14 +671,18 @@ export class ClickHouseConnector implements Connector {
   }
 
   /** Run a catalog query, read-only, and return its rows as objects. */
-  private async catalog<T>(query: string, params: Record<string, unknown> = {}): Promise<T[]> {
+  private async catalog<T>(
+    query: string,
+    params: Record<string, unknown> = {},
+    logComment?: string
+  ): Promise<T[]> {
     const deadline = new Deadline(this.clientDeadlineMs);
     try {
       const resultSet = await this.requireClient().query({
         query,
         format: "JSONEachRow",
         query_params: params,
-        clickhouse_settings: this.settingsFor(true),
+        clickhouse_settings: this.settingsFor(true, logComment),
         abort_signal: deadline.signal,
       });
       deadline.whileReading(() => resultSet.close());
@@ -1036,7 +1089,10 @@ export class ClickHouseConnector implements Connector {
         query: statement,
         format: ROW_FORMAT,
         query_params: queryParams,
-        clickhouse_settings: this.settingsFor(options.readonly),
+        clickhouse_settings: this.settingsFor(
+          options.readonly,
+          this.sendsLogComment ? options.sqlComment : undefined
+        ),
         abort_signal: deadline.signal,
       });
       deadline.whileReading(() => response.close());

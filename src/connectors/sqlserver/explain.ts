@@ -1,5 +1,6 @@
 import sql from "mssql";
 import { ExecuteOptions, SQLResult } from "../interface.js";
+import { appendSqlComment } from "../../utils/sql-comment.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { assertNoReadOnlyEscapes, bindParameters, runRolledBack } from "./request-helpers.js";
 
@@ -42,12 +43,17 @@ const EXPLAIN_BARE_DISABLED = /^(?:=\s*)?(?:false|off|0)\b/i;
  * pool built from the same config. The dedicated session keeps SHOWPLAN state
  * off the shared pool, so a concurrent query can never land on a connection
  * with SHOWPLAN enabled (which would return a plan instead of its results).
+ *
+ * `sqlComment` is the attribution tag for the explained batch, already
+ * withheld by the caller where it must be (see taggableSqlComment); every
+ * check here reads the query without it.
  */
 export async function explainQuery(
   config: sql.config,
   innerQuery: string,
   readonly?: boolean,
-  parameters?: any[]
+  parameters?: any[],
+  sqlComment?: string
 ): Promise<SQLResult> {
   // Validate against comment/string-stripped SQL so comment-only input counts
   // as empty and a SET SHOWPLAN can't hide behind comments.
@@ -81,15 +87,35 @@ export async function explainQuery(
       // estimated from density rather than from the literal values.
       const planRequest = explainPool.request();
       bindParameters(planRequest, parameters);
-      const planResult = await planRequest.batch(innerQuery);
+      const planResult = await planRequest.batch(appendSqlComment(innerQuery, sqlComment));
 
       // The plan is returned as the single column of the first row.
       const planRow = planResult.recordset?.[0];
-      return planRow ? Object.values(planRow)[0] : null;
+      return planRow ? withoutSqlComment(Object.values(planRow)[0], sqlComment) : null;
     });
   } catch (error) {
     throw new Error(`Failed to explain query: ${(error as Error).message}`);
   }
+}
+
+const XML_NEWLINE = String.raw`(?:\r?\n|(?:&#[xX]0*[dD];|&#0*13;)?(?:&#[xX]0*[aA];|&#0*10;))`;
+const XML_APOSTROPHE = String.raw`(?:'|&apos;|&#0*39;|&#[xX]0*27;)`;
+
+/**
+ * The plan document without the attribution tag. A plan quotes the text of
+ * the statement it is for (`StatementText`), and the tag was appended to that
+ * statement; the caller must get back the plan of what it sent. The tag is
+ * matched by its exact text, with its newline and quotes as an XML attribute
+ * may encode them.
+ */
+function withoutSqlComment(plan: unknown, sqlComment: string | undefined): unknown {
+  if (typeof plan !== "string" || !sqlComment) {
+    return plan;
+  }
+  const tag = `/*${sqlComment}*/`
+    .replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+    .replace(/'/g, XML_APOSTROPHE);
+  return plan.replace(new RegExp(`${XML_NEWLINE}${tag}`, "g"), "");
 }
 
 /**
@@ -228,7 +254,8 @@ export async function explainAnalyzeQuery(
   config: sql.config,
   innerQuery: string,
   options: ExecuteOptions,
-  parameters?: any[]
+  parameters?: any[],
+  sqlComment?: string
 ): Promise<SQLResult> {
   // Validate against comment/string-stripped SQL so comment-only input counts
   // as empty and a SET STATISTICS can't hide behind comments.
@@ -259,7 +286,7 @@ export async function explainAnalyzeQuery(
     return await withPlanSession(config, "SET STATISTICS XML ON", async (explainPool) => {
       const runBatch = (planRequest: sql.Request) => {
         bindParameters(planRequest, parameters);
-        return planRequest.batch(innerQuery);
+        return planRequest.batch(appendSqlComment(innerQuery, sqlComment));
       };
       // Read-only: the statement really runs, so it runs inside a transaction
       // that is always rolled back and its writes cannot stick.
@@ -267,7 +294,7 @@ export async function explainAnalyzeQuery(
         ? await runRolledBack(explainPool, runBatch)
         : await runBatch(explainPool.request());
 
-      return extractPlanXml(planResult);
+      return withoutSqlComment(extractPlanXml(planResult), sqlComment);
     });
   } catch (error) {
     // Named apart from the plain EXPLAIN path: this one ran the statement, so

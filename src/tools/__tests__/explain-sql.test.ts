@@ -8,6 +8,13 @@ vi.mock('../../connectors/manager.js');
 
 const planResult: SQLResult = { resultSets: [{ rows: [{ plan: 'x' }], rowCount: 1 }] };
 
+// What the handler passes to executeSQL: always read-only, attributed to the tool
+const explainOptions = {
+  readonly: true,
+  toolName: 'explain_sql',
+  sqlComment: "action='explain_sql',application='dbhub'",
+};
+
 describe('explain-sql tool', () => {
   let mockConnector: Connector;
 
@@ -59,7 +66,7 @@ describe('explain-sql tool', () => {
       const { parsed } = await explain('SELECT * FROM users');
 
       expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(expected, { readonly: true });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(expected, explainOptions);
     });
   });
 
@@ -78,7 +85,7 @@ describe('explain-sql tool', () => {
       const { parsed } = await explain(sql);
 
       expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(expected, { readonly: true });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(expected, explainOptions);
     });
   });
 
@@ -141,7 +148,7 @@ describe('explain-sql tool', () => {
       const { parsed } = await explain(sql);
 
       expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(`EXPLAIN ${sql}`, { readonly: true });
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(`EXPLAIN ${sql}`, explainOptions);
     });
   });
 

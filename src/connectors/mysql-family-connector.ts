@@ -14,6 +14,7 @@ import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
+import { appendSqlComment, isTaggable } from "../utils/sql-comment.js";
 import { splitSQLStatements } from "../utils/sql-parser.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
 
@@ -93,9 +94,9 @@ export abstract class MySQLFamilyConnector implements Connector {
 
   /**
    * Run a statement batch the way both drivers need it run: split it, apply
-   * the row cap (with a truncation probe row) to each statement, send the
-   * rewritten batch in one round trip, and turn what comes back into one
-   * result set per statement.
+   * the row cap (with a truncation probe row) and the attribution tag to each
+   * statement, send the rewritten batch in one round trip, and turn what comes
+   * back into one result set per statement.
    *
    * `runQuery` issues the rewritten SQL on the caller's dedicated connection
    * and resolves to `[results, fields]` as fetched positionally — rows as
@@ -110,16 +111,30 @@ export abstract class MySQLFamilyConnector implements Connector {
     // Split up front so the original statement text is available for
     // attribution below, whether or not maxRows needs to rewrite it.
     const statements = splitSQLStatements(sql, this.id);
+    // A call that creates stored code is sent exactly as it would be without a
+    // tag: the server stores a routine's text, and the call's statements are
+    // not told apart reliably enough to tag only the others. So is one that
+    // leaves a comment or string open, which the tag could otherwise close,
+    // and one whose statements a server in another sql_mode would divide
+    // differently: the tagged text is rebuilt from these.
+    const sqlComment = isTaggable(sql, statements, this.id) ? options.sqlComment : undefined;
     let processedSQL = sql;
-    // Per-statement truncation-probe flags, index-aligned with `statements`
+    // Per-statement truncation-probe flags, index-aligned with `statements`.
+    // Left empty without maxRows, so nothing is flagged below.
     let probes: boolean[] = [];
-    if (options.maxRows) {
+    if (options.maxRows || sqlComment) {
       const rewrites = statements.map((statement) =>
-        SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id)
+        options.maxRows
+          ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id)
+          : { sql: statement, probeApplied: false }
       );
-      probes = rewrites.map((rewrite) => rewrite.probeApplied);
+      if (options.maxRows) {
+        probes = rewrites.map((rewrite) => rewrite.probeApplied);
+      }
 
-      processedSQL = rewrites.map((rewrite) => rewrite.sql).join("; ");
+      // The tag goes on last, after the row limit, one per statement: the
+      // server shows each statement of a batch with its own text.
+      processedSQL = rewrites.map((rewrite) => appendSqlComment(rewrite.sql, sqlComment)).join("; ");
       if (sql.trim().endsWith(";")) {
         processedSQL += ";";
       }

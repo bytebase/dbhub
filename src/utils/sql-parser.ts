@@ -421,6 +421,65 @@ function getAllScanners(dialect?: ConnectorType): TokenScanner[] {
   return [getScanner(dialect), ...((dialect && alternateScanners[dialect]) || [])];
 }
 
+/**
+ * MySQL/MariaDB readings that differ in what a block comment is. Which of
+ * `/*!` and `/*M!` a server runs depends on the server (MySQL does not know
+ * `/*M!`) and on its version (`/*!999999`). To one that does not run it, it is
+ * a comment, and unlike an ordinary one it can hold another: so both a reading
+ * that ends every comment at the first terminator and one that nests them.
+ */
+function withBlockComments(scanToken: TokenScanner, scanBlockComment: typeof scanMultiLineComment): TokenScanner {
+  return (sql, i) =>
+    scanSingleLineCommentMySQL(sql, i)
+    ?? scanHashComment(sql, i)
+    ?? scanBlockComment(sql, i)
+    ?? scanToken(sql, i);
+}
+
+/**
+ * PostgreSQL with standard_conforming_strings off: a backslash escapes the
+ * next character in an ordinary '...' string too, not only in E'...'.
+ */
+function scanTokenPostgresBackslashStrings(sql: string, i: number): SQLToken {
+  return scanSingleLineComment(sql, i)
+    ?? scanNestedMultiLineComment(sql, i)
+    ?? scanPostgresEscapeString(sql, i)
+    ?? scanPostgresIdentifier(sql, i)
+    ?? scanSingleQuotedStringBackslash(sql, i)
+    ?? scanTokenPostgres(sql, i);
+}
+
+/** SQL Server nests block comments; the default reading ends one at the first terminator. */
+function scanTokenSQLServerNestedComments(sql: string, i: number): SQLToken {
+  return scanSingleLineComment(sql, i)
+    ?? scanNestedMultiLineComment(sql, i)
+    ?? scanTokenSQLServer(sql, i);
+}
+
+/**
+ * Every way a server of the dialect might read the text, for deciding whether
+ * something can be appended to it (see sql-comment.ts): the readings above,
+ * and those that differ only in where a comment ends. The read-only checks
+ * have no use for the extra ones, which only ever hide more text.
+ */
+function getAppendScanners(dialect?: ConnectorType): TokenScanner[] {
+  const scanners = getAllScanners(dialect);
+  if (dialect === "mysql" || dialect === "mariadb") {
+    return [
+      ...scanners,
+      ...scanners.map((scanToken) => withBlockComments(scanToken, scanMultiLineComment)),
+      ...scanners.map((scanToken) => withBlockComments(scanToken, scanNestedMultiLineComment)),
+    ];
+  }
+  if (dialect === "sqlserver") {
+    return [...scanners, scanTokenSQLServerNestedComments];
+  }
+  if (dialect === "postgres") {
+    return [...scanners, scanTokenPostgresBackslashStrings];
+  }
+  return scanners;
+}
+
 // DuckDB treats these Unicode spaces as separators. Normalize before scanning
 // so an identifier cannot swallow the start of a dollar quote or E-string.
 // Offsets still refer to the original SQL, including inside quoted names.
@@ -446,6 +505,15 @@ export function stripCommentsAndStrings(sql: string, dialect?: ConnectorType): s
 export function stripCommentsAndStringsVariants(sql: string, dialect?: ConnectorType): string[] {
   const text = scanText(sql, dialect);
   return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
+}
+
+/**
+ * stripCommentsAndStrings under every reading a server of the dialect might
+ * apply (see getAppendScanners), duplicates removed.
+ */
+export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: ConnectorType): string[] {
+  const text = scanText(sql, dialect);
+  return [...new Set(getAppendScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
 }
 
 function stripWith(sql: string, scanToken: TokenScanner): string {
@@ -553,6 +621,14 @@ export function splitSQLStatements(sql: string, dialect?: ConnectorType): string
  */
 export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType): string[][] {
   return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
+}
+
+/**
+ * splitSQLStatements under every reading a server of the dialect might apply
+ * (see getAppendScanners), the default reading first.
+ */
+export function splitSQLStatementAppendReadings(sql: string, dialect?: ConnectorType): string[][] {
+  return getAppendScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
 }
 
 /**
