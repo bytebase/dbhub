@@ -153,6 +153,19 @@ export abstract class MySQLFamilyIntegrationTest<
     this.createSSLTests(traits.ssl);
 
     describe('MySQL-family Features', () => {
+      it('should keep integers above 2^53 inside a JSON column exact', async () => {
+        const result = await this.connector.executeSQL(
+          `CREATE TEMPORARY TABLE json_ids (doc JSON);
+           INSERT INTO json_ids VALUES ('{"id": 9007199254740993, "n": 1}'), (NULL);
+           SELECT doc FROM json_ids ORDER BY doc IS NULL`,
+          {}
+        );
+        expect(result.resultSets.at(-1)?.rows).toEqual([
+          { doc: { id: '9007199254740993', n: 1 } },
+          { doc: null },
+        ]);
+      });
+
       it('should exclude server-level system databases from getSchemas()', async () => {
         const schemas = await this.connector.getSchemas();
         expect(schemas).toContain('testdb');

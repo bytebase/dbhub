@@ -14,6 +14,7 @@ import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family
 import { SafeURL } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
+import { parseJsonColumn } from "../../utils/json-parser.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
@@ -171,6 +172,19 @@ class MySQLDSNParser implements DSNParser {
     }
   }
 }
+
+/**
+ * Decode JSON columns with parseJsonColumn instead of mysql2's JSON.parse, which
+ * rounds integers above 2^53. Every other column keeps mysql2's own decoding.
+ */
+const castColumn: mysql.TypeCast = (field, next) => {
+  if (field.type === "JSON") {
+    // JSON columns report the binary charset, so the encoding must be explicit
+    const text = field.string("utf8");
+    return text === null ? null : parseJsonColumn(text);
+  }
+  return next();
+};
 
 /** The callback-style connection mysql2 passes to the pool's 'connection' event. */
 interface RawPoolConnection {
@@ -475,7 +489,7 @@ export class MySQLConnector extends MySQLFamilyConnector {
             // Pass parameters if provided, with optional query timeout.
             // Rows are fetched positionally (rowsAsArray); mysql2 resolves to
             // [rows, fields], which is what executeStatements expects.
-            const queryOptions = { sql: processedSQL, timeout, rowsAsArray: true };
+            const queryOptions = { sql: processedSQL, timeout, rowsAsArray: true, typeCast: castColumn };
             return (
               parameters && parameters.length > 0
                 ? conn.query(queryOptions, parameters)

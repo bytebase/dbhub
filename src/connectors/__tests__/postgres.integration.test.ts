@@ -321,6 +321,23 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(result.resultSets[0].rows[0].name).toBe('Returning Test');
     });
 
+    it('should keep integers above 2^53 inside json and jsonb exact', async () => {
+      const result = await postgresTest.connector.executeSQL(
+        `SELECT
+           '{"id": 9007199254740993}'::json AS j,
+           '{"id": 9007199254740993, "n": 1}'::jsonb AS b,
+           ARRAY['{"id": 9007199254740993}'::jsonb, NULL] AS arr`,
+        {}
+      );
+      expect(result.resultSets[0].rows).toEqual([
+        {
+          j: { id: '9007199254740993' },
+          b: { id: '9007199254740993', n: 1 },
+          arr: [{ id: '9007199254740993' }, null],
+        },
+      ]);
+    });
+
     it('should return date/timestamp values verbatim, not shifted by the host timezone', async () => {
       // Regression test for https://github.com/bytebase/dbhub/issues/416
       const result = await postgresTest.connector.executeSQL(

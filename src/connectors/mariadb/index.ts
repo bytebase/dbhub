@@ -25,6 +25,22 @@ import {
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
+import { parseJsonColumn } from "../../utils/json-parser.js";
+
+/**
+ * Decode JSON columns with parseJsonColumn instead of the driver's JSON.parse,
+ * which rounds integers above 2^53. MySQL servers send a JSON column type;
+ * MariaDB stores JSON as LONGTEXT and marks it with the `json` format instead.
+ * Every other column keeps the driver's own decoding.
+ */
+const castColumn: mariadb.TypeCastFunction = (column, next) => {
+  const { dataTypeFormat } = column as { dataTypeFormat?: string };
+  if (column.type === "JSON" || dataTypeFormat === "json") {
+    const text = column.string();
+    return text === null ? null : parseJsonColumn(text);
+  }
+  return next();
+};
 
 /**
  * mariadb driver `ssl` option for an sslmode. With certificate verification
@@ -263,7 +279,12 @@ export class MariaDBConnector extends MySQLFamilyConnector {
             // Pass parameters if provided
             // Bounded by the client-side fallback deadline, which trails the
             // server-side max_statement_time (see query-timeout.ts).
-            const queryOptions = { sql: processedSQL, rowsAsArray: true, metaAsArray: true };
+            const queryOptions = {
+              sql: processedSQL,
+              rowsAsArray: true,
+              metaAsArray: true,
+              typeCast: castColumn,
+            };
             return withClientQueryDeadline(
               parameters && parameters.length > 0
                 ? conn.query(queryOptions, parameters)
