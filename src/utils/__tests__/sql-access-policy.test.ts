@@ -209,3 +209,37 @@ describe("classifySQL with MySQL/MariaDB # comments", () => {
     }
   );
 });
+
+describe("classifySQL with Oracle statement boundaries", () => {
+  // The Oracle connector ends a statement at a SQL*Plus `/` line as well as at
+  // `;`, so what follows one is a statement of its own and must be checked.
+  it.each([
+    ["SELECT 1 FROM dual\n/\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual\r\n/\r\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual\n \t/ \t\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual\n/\n/\nTRUNCATE TABLE t", "ddl"],
+    ["SELECT 1 FROM dual;\n/\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual -- note\n/\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual\n/\n/* note */ DROP TABLE t", "ddl"],
+    ["-- note\n/\nDROP TABLE t", "ddl"],
+    ["SELECT 1 FROM dual\n/\nDELETE FROM t", "dml"],
+    ["SELECT 1 FROM dual\n/\nGRANT DBA TO u", "admin"],
+    ["SELECT 1 FROM dual\n/\nCOMMIT", "unknown"],
+    ["SELECT 1 FROM dual\n/\nBEGIN p; END;", "unknown"],
+    ["BEGIN p; END;", "unknown"],
+    ["DECLARE n NUMBER; BEGIN SELECT 1 INTO n FROM dual; END;", "unknown"],
+  ] as const)("%j is %s and denied", (sql, expected) => {
+    expect(classifySQL(sql, "oracle")).toBe(expected);
+    expect(sqlVerdict(policyFromReadonly(true), sql, "oracle")).toBe("deny");
+  });
+
+  it.each([
+    "SELECT 1 FROM dual\n/\nSELECT 2 FROM dual\n/\n",
+    "SELECT 10 / 2 FROM dual",
+    "SELECT 10\n/ 2 FROM dual",
+    "SELECT 'x\n/\nDROP TABLE t' FROM dual",
+    "SELECT 1 /*\n/\nDROP TABLE t */ FROM dual",
+  ])("%j stays read", (sql) => {
+    expect(classifySQL(sql, "oracle")).toBe("read");
+  });
+});

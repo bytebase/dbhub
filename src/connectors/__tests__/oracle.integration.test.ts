@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { OracleDbContainer, StartedOracleDbContainer } from '@testcontainers/oraclefree';
 import { OracleConnector } from '../oracle/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
+import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
 import type { Connector } from '../interface.js';
 
 // Oracle Database 23ai Free. The `faststart` variant ships with the database
@@ -223,6 +224,21 @@ describe('Oracle Connector Integration Tests', () => {
       );
       expect(result.resultSets[0].rows).toEqual([{ A: 'two', B: 'one', C: 'one' }]);
       expect(result.resultSets[1].rows).toEqual([{ ONLY: 'one' }]);
+    });
+
+    // The server's READ ONLY transaction does not stop DDL, so the read-only
+    // check has to see every statement the connector would send.
+    it('runs a batch divided by `/` lines, which the read-only check refuses when one is DDL', async () => {
+      const drop = 'SELECT 1 AS n FROM dual\n/\nDROP TABLE slash_victim';
+      await oracleTest.connector.executeSQL('CREATE TABLE slash_victim (id NUMBER)', {});
+
+      expect(sqlVerdict(policyFromReadonly(true), drop, 'oracle')).toBe('deny');
+
+      const result = await oracleTest.connector.executeSQL(drop, {});
+      expect(result.resultSets).toHaveLength(2);
+      await expect(
+        oracleTest.connector.executeSQL('SELECT * FROM slash_victim', {})
+      ).rejects.toMatchObject({ code: 'ORA-00942' });
     });
 
     it('fetches BLOB columns as Buffers and preserves driver error codes', async () => {
