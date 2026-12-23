@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": { "count": "node count.mjs", "capture": "node capture.mjs" },
   "dependencies": {
-    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/client": "2.3.0",
     "js-tiktoken": "1.0.21"
   }
 }
