@@ -5,7 +5,7 @@
 
 import type { Connector, ConnectorType, SQLResultSet } from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
-import { allowedKeywords } from "./allowed-keywords.js";
+import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName } from "./client-identifier.js";
 import { classifyConnectionError } from "./error-classifier.js";
@@ -98,7 +98,7 @@ export function createReadonlyViolationMessage(
   if (unparsed) {
     return `${prefix} Its statement could not be parsed as PostgreSQL, so it was not run: ${unparsed}`;
   }
-  return `${prefix} Only read-only SQL operations are allowed: ${allowedKeywords[connectorType]?.join(", ") || "none"}`;
+  return `${prefix} Only read-only SQL operations are allowed: ${readOnlyRules[connectorType].keywords.join(", ")}`;
 }
 
 /**

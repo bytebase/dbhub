@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { allowedKeywords } from "../utils/allowed-keywords.js";
+import { readOnlyRules } from "../utils/read-only-rules.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 import { getToolRegistry } from "./registry.js";
 import { BUILTIN_TOOL_EXECUTE_SQL } from "./builtin-tools.js";
@@ -56,7 +56,7 @@ export function createExecuteSqlToolHandler(sourceId?: string) {
           throw new ToolError(
             unparsed
               ? `Read-only mode is enabled, and this SQL could not be parsed as PostgreSQL, so it was not run: ${unparsed}`
-              : `Read-only mode is enabled. Only the following SQL operations are allowed: ${allowedKeywords[connector.id]?.join(", ") || "none"}`,
+              : `Read-only mode is enabled. Only the following SQL operations are allowed: ${readOnlyRules[connector.id].keywords.join(", ")}`,
             "READONLY_VIOLATION"
           );
         }

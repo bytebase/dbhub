@@ -1,53 +1,13 @@
 import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
 import { ConnectorType } from "../connectors/interface.js";
+import { readOnlyRules, sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
 import {
   blankCommentsAndStrings,
   quotedRanges,
   scanPostgresIdentifier,
+  stripKeepingQuotedNames,
   stripCommentsAndStringsVariants,
 } from "./sql-parser.js";
-
-/**
- * List of allowed keywords for SQL queries
- * Not only SELECT queries are allowed,
- * but also other queries that are not destructive
- */
-export const allowedKeywords: Record<ConnectorType, string[]> = {
-  postgres: ["select", "with", "values", "table", "explain", "show"],
-  mysql: ["select", "with", "explain", "show", "describe", "desc"],
-  mariadb: ["select", "with", "explain", "show", "describe", "desc"],
-  sqlite: ["select", "with", "explain", "pragma"],
-  // SQL Server has no native EXPLAIN statement; the connector translates a
-  // leading `EXPLAIN` into a SET SHOWPLAN_XML request (see SQLServerConnector).
-  sqlserver: ["select", "with", "explain"],
-  // Oracle's native form is `EXPLAIN PLAN FOR <stmt>`; the connector accepts
-  // both that and a bare `EXPLAIN <stmt>` and reads the plan back through
-  // DBMS_XPLAN (see OracleConnector.explainQuery). EXPLAIN PLAN only parses
-  // the statement, it never executes it.
-  oracle: ["select", "with", "explain"],
-  // EXPLAIN never executes the statement on ClickHouse (there is no ANALYZE
-  // form); EXISTS is its "does this table exist" statement.
-  clickhouse: ["select", "with", "explain", "show", "describe", "desc", "exists"],
-  // DuckDB: FROM-first queries (`FROM t`), TABLE, VALUES, SHOW / DESCRIBE /
-  // SUMMARIZE, and PIVOT / UNPIVOT are all queries. EXPLAIN ANALYZE executes
-  // its statement, which is then checked like any other (see checkReadOnly).
-  duckdb: [
-    "select",
-    "with",
-    "from",
-    "values",
-    "table",
-    "explain",
-    "show",
-    "describe",
-    "desc",
-    "summarize",
-    "pivot",
-    "pivot_wider",
-    "unpivot",
-    "pivot_longer",
-  ],
-};
 
 /**
  * Keywords that indicate data-modifying operations.
@@ -84,242 +44,65 @@ const mutatingPatternWithReplace = new RegExp(
 );
 
 /**
- * T-SQL dynamic SQL primitives that can run arbitrary (including mutating)
- * statements.
- * - EXEC/EXECUTE: direct dynamic SQL execution
- * - sp_executesql: system proc for parameterized dynamic SQL (callable without
- *   EXEC as the first statement in a batch)
- * - xp_cmdshell: OS command execution
- *
- * Shared with the SQL Server connector's read-only backstop
- * (see executeReadOnly in src/connectors/sqlserver/index.ts), which re-checks
- * these because its rollback guard is application-level rather than
- * engine-enforced. Keep this list as the single source of truth: adding a
- * keyword here must tighten both the classifier and the backstop.
+ * A T-SQL number or word. A number ends where it stops being one, with no
+ * separator needed: `SELECT 1DELETE FROM t` is `1` and then `DELETE`, which a
+ * `\b` match reads as one word.
  */
-export const sqlServerDynamicSqlKeywords = [
-  "execute",
-  "exec",
-  "sp_executesql",
-  "xp_cmdshell",
-] as const;
-
-/** Matches any SQL Server dynamic SQL primitive as a whole word */
-export const sqlServerDynamicSqlPattern = new RegExp(
-  `\\b(?:${sqlServerDynamicSqlKeywords.join("|")})\\b`,
-  "i",
-);
+const sqlServerToken =
+  /0x[0-9a-f]*|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d*)?|([\p{L}_@#][\p{L}\p{Nd}_@#$]*)/giu;
 
 /**
- * T-SQL pass-through / ad-hoc data source table functions. Unlike the dynamic
- * SQL primitives above, these appear as ordinary table sources inside a plain
- * SELECT, so both read-only layers miss them:
- * - The classifier cannot see the payload, because OPENQUERY carries it as a
- *   string literal that stripCommentsAndStrings deliberately removes.
- * - The rollback backstop cannot contain it, because the work executes on the
- *   remote/ad-hoc source rather than in the local transaction.
- *
- * OPENROWSET additionally reads server-side files in its BULK form
- * (`OPENROWSET(BULK N'C:\...', SINGLE_CLOB)`), which exfiltrates data without
- * writing anything.
- *
- * Shared with executeReadOnly in src/connectors/sqlserver/index.ts on the same
- * single-source-of-truth basis as sqlServerDynamicSqlKeywords.
+ * What follows USE in a query hint (`USE HINT('x', 'y')`, `USE PLAN N'...'`,
+ * their strings already stripped, so that `USE hint` still names a database),
+ * and MERGE in a join hint.
  */
-export const sqlServerPassThroughKeywords = [
-  "openquery",
-  "openrowset",
-  "opendatasource",
-] as const;
-
-/**
- * Matches a pass-through data source in call position. The trailing `\s*\(` is
- * required so an ordinary column named `openquery` still classifies as
- * read-only — only the invocation form is a bypass.
- */
-export const sqlServerPassThroughPattern = new RegExp(
-  `\\b(?:${sqlServerPassThroughKeywords.join("|")})\\s*\\(`,
-  "i",
-);
-
-/**
- * Functions callable from a plain SELECT that reach beyond ordinary data
- * access and are NOT contained by a read-only transaction, because they are
- * gated by privilege rather than transaction mode. Matched in call position
- * (trailing `(`) on the comment/string-stripped SQL, so a column or table
- * named `load_file` still classifies as read-only. Per dialect:
- * - MySQL/MariaDB: LOAD_FILE reads server-side files (FILE privilege);
- *   GET_LOCK / RELEASE_LOCK / RELEASE_ALL_LOCKS take or release server-wide
- *   advisory locks (a session side effect).
- * - SQL Server: OPENQUERY / OPENROWSET / OPENDATASOURCE run on a
- *   remote/ad-hoc source outside the local read-only transaction
- *   (sqlServerPassThroughKeywords, reused here as the single source of truth).
- *
- * - Oracle: the UTL_* / DBMS_* packages callable from a plain SELECT that
- *   reach the network or filesystem (UTL_HTTP, UTL_TCP, UTL_SMTP, UTL_INADDR,
- *   UTL_FILE, DBMS_LDAP) or run arbitrary code (DBMS_SQL, DBMS_SCHEDULER,
- *   DBMS_JAVA, DBMS_LOB.FILEOPEN & co), matched on the package prefix in
- *   member-access position (`utl_http.request(`), see escapeHatchCallSuffix.
- *
- * - ClickHouse: the table functions (and the `file` function) that read from
- *   or write to somewhere other than the server's own tables: remote servers,
- *   object storage, URLs, the server's filesystem, other database systems, an
- *   executable. The server refuses most of them itself under the
- *   `readonly = 1` setting the connector sends for read-only tools; this
- *   covers users whose own profile is `readonly = 2`, where it does not.
- *   `cluster` / `clusterAllReplicas` are not listed: they read the same
- *   tables on the cluster's other replicas.
- *
- * This is a best-effort guardrail: name matching is bypassable (quoted
- * identifiers, executable version comments), so least-privilege database
- * accounts remain the security boundary. See issue #377.
- *
- * NOTE: SQL Server's dynamic-SQL primitives (EXEC / sp_executesql /
- * xp_cmdshell) are NOT here — they are statement-leading forms, not
- * call-position functions, and already fail the first-keyword allow-list in
- * isReadOnlySQL. They classify as admin via sqlServerDynamicSqlPattern.
- */
-export const escapeHatchFunctionKeywords: Partial<Record<ConnectorType, readonly string[]>> = {
-  mysql: ["load_file", "get_lock", "release_lock", "release_all_locks"],
-  mariadb: ["load_file", "get_lock", "release_lock", "release_all_locks"],
-  sqlite: ["load_extension"],
-  sqlserver: sqlServerPassThroughKeywords,
-  // Oracle packages a SELECT can call to reach outside the database, matched
-  // as `package.member(` (see escapeHatchCallSuffix).
-  oracle: [
-    "utl_http",
-    "utl_tcp",
-    "utl_smtp",
-    "utl_inaddr",
-    "utl_file",
-    "dbms_ldap",
-    "dbms_sql",
-    "dbms_scheduler",
-    "dbms_java",
-    "dbms_lob",
-    "dbms_xslprocessor",
-    "dbms_advisor",
-  ],
-  clickhouse: [
-    "url",
-    "urlCluster",
-    "file",
-    "fileCluster",
-    "s3",
-    "s3Cluster",
-    "gcs",
-    "azureBlobStorage",
-    "azureBlobStorageCluster",
-    "hdfs",
-    "hdfsCluster",
-    "remote",
-    "remoteSecure",
-    "mysql",
-    "postgresql",
-    "mongodb",
-    "redis",
-    "sqlite",
-    "jdbc",
-    "odbc",
-    "executable",
-    "deltaLake",
-    "iceberg",
-    "hudi",
-  ],
-  // DuckDB functions that read files or reach other systems from a plain
-  // SELECT: a READ ONLY transaction stops writes to the database, not reads
-  // of the server's filesystem or the network. A source whose every tool is
-  // read-only also has external access switched off in the engine (see
-  // DuckDBConnector); this covers sources shared with a writable tool. Reading
-  // a file by naming it as a table (`FROM 'data.csv'`) is caught separately,
-  // see hasDuckdbFileReference, which also matches these families by pattern
-  // (read_*, *_scan, st_read*, ...) and under a quoted name.
-  duckdb: [
-    "read_csv",
-    "read_csv_auto",
-    "sniff_csv",
-    "read_parquet",
-    "parquet_scan",
-    "parquet_metadata",
-    "parquet_schema",
-    "parquet_file_metadata",
-    "parquet_kv_metadata",
-    "read_json",
-    "read_json_auto",
-    "read_json_objects",
-    "read_json_objects_auto",
-    "read_ndjson",
-    "read_ndjson_auto",
-    "read_ndjson_objects",
-    "read_text",
-    "read_blob",
-    "read_xlsx",
-    "read_duckdb",
-    "read_avro",
-    "read_ipc",
-    "read_gsheet",
-    "glob",
-    "sqlite_scan",
-    "sqlite_attach",
-    "postgres_scan",
-    "postgres_scan_pushdown",
-    "postgres_query",
-    "postgres_execute",
-    "postgres_attach",
-    "mysql_query",
-    "mysql_execute",
-    "iceberg_scan",
-    "iceberg_metadata",
-    "iceberg_snapshots",
-    "delta_scan",
-    "st_read",
-    "st_read_meta",
-    "st_readosm",
-    "st_readshp",
-    "query",
-    "query_table",
-    "getenv",
-    "json_execute_serialized_sql",
-  ],
+const sqlServerHintContinuation: Record<string, RegExp> = {
+  use: /^\s*(?:hint\s*\([\sn,]*\)|plan\s+n\s*\))/i,
+  merge: /^\s*(?:join|union)\b/i,
 };
 
-/**
- * What must follow an escape-hatch keyword for it to count as an invocation.
- * Functions are matched in call position (`name(`); Oracle's entries are
- * packages, invoked through a member call (`package.member(`). Either way a
- * column, table or alias merely named after the keyword, or a qualified
- * column reference like `dbms_sql.foo`, still classifies as read-only.
- */
-const escapeHatchCallSuffix: Partial<Record<ConnectorType, string>> = {
-  oracle: "\\s*\\.\\s*[a-z_][a-z0-9_$#]*\\s*\\(",
-};
-const DEFAULT_CALL_SUFFIX = "\\s*\\(";
+/** The first of `words` that (comment/string-stripped) T-SQL uses as a keyword, or null. */
+export function findSqlServerWord(strippedSQL: string, words: readonly string[]): string | null {
+  for (const match of strippedSQL.matchAll(sqlServerToken)) {
+    const word = match[1]?.toLowerCase();
+    if (!word || !words.includes(word)) continue;
+    const after = strippedSQL.slice(match.index + match[0].length);
+    if (!sqlServerHintContinuation[word]?.test(after)) return word;
+  }
+  return null;
+}
 
-const escapeHatchFunctionPatterns: Partial<Record<ConnectorType, RegExp>> = Object.fromEntries(
-  Object.entries(escapeHatchFunctionKeywords).map(([type, keywords]) => [
-    type,
-    new RegExp(
-      `\\b(?:${keywords.join("|")})${escapeHatchCallSuffix[type as ConnectorType] ?? DEFAULT_CALL_SUFFIX}`,
-      "i"
-    ),
-  ])
-);
+/** Per engine, the function and package calls its rules refuse, or null when there are none. */
+const blockedCallPatterns = Object.fromEntries(
+  Object.entries(readOnlyRules).map(([type, { functions, packages }]) => {
+    const calls = [
+      ...(functions.length ? [`(?:${functions.join("|")})\\s*\\(`] : []),
+      ...(packages.length ? [`(?:${packages.join("|")})\\s*\\.\\s*[a-z_][a-z0-9_$#]*\\s*\\(`] : []),
+    ];
+    return [type, calls.length ? new RegExp(`\\b(?:${calls.join("|")})`, "i") : null];
+  })
+) as Record<ConnectorType, RegExp | null>;
 
 /**
- * Whether (comment/string-stripped) SQL invokes one of the dialect's
- * escape-hatch functions in call position.
+ * Whether SQL calls a function its engine's rules refuse to a read-only tool,
+ * under its own name or a quoted one, or uses one of the statement forms they
+ * refuse (see ReadOnlyRules). `callsOnly` leaves the statement forms out.
  */
-export function hasEscapeHatchFunction(
-  strippedSQL: string,
-  connectorType: ConnectorType | string
+export function hasBlockedCall(
+  sql: string,
+  connectorType: ConnectorType,
+  { callsOnly = false }: { callsOnly?: boolean } = {}
 ): boolean {
-  const pattern = escapeHatchFunctionPatterns[connectorType as ConnectorType];
-  return pattern !== undefined && pattern.test(strippedSQL);
+  const calls = blockedCallPatterns[connectorType];
+  const patterns = callsOnly ? [] : readOnlyRules[connectorType].patterns;
+  return stripKeepingQuotedNames(sql, connectorType).some(
+    (text) => calls?.test(text) || patterns.some((pattern) => pattern.test(text))
+  );
 }
 
 /**
  * Extended pattern for SQL Server: base mutating keywords plus the dynamic SQL
- * primitives above.
+ * primitives.
  */
 const mutatingPatternSqlServer = new RegExp(
   `\\b(?:${[...mutatingKeywords, ...sqlServerDynamicSqlKeywords].join("|")})\\b`,
@@ -350,7 +133,12 @@ export function hasMutatingKeyword(
   return (mutatingPatterns[connectorType as ConnectorType] ?? mutatingPattern).test(strippedSQL);
 }
 
-const selectIntoPattern = /\bselect\b[\s\S]+\binto\b/i;
+/**
+ * INTO may directly follow a number, with no space for `\b` to find: MySQL and
+ * MariaDB run `SELECT 1.0INTO OUTFILE '...'`, which writes a server file even
+ * in a READ ONLY transaction.
+ */
+const selectIntoPattern = /\bselect\b[\s\S]+(?<![a-z_$@#])into\b/i;
 
 /**
  * SQLite read-only introspection pragmas that legitimately take a parenthesized
@@ -485,8 +273,11 @@ export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: DuckdbBlockedNam
 }
 
 function checkReadOnlyKeywords(sql: string, connectorType: ConnectorType | string): boolean {
+  if (!(connectorType in readOnlyRules) || hasBlockedCall(sql, connectorType as ConnectorType)) {
+    return false;
+  }
   return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every((cleaned) =>
-    checkReadOnly(cleaned.trim().toLowerCase(), connectorType)
+    checkReadOnly(cleaned.trim().toLowerCase(), connectorType as ConnectorType)
   );
 }
 
@@ -526,7 +317,7 @@ const duckdbQueryStart = new Set([
 const duckdbExternalFunction =
   /^(?:read_[a-z0-9_]+|[a-z0-9_]+_scan|[a-z0-9_]+_scan_[a-z0-9_]+|[a-z0-9_]+_query|[a-z0-9_]*execute[a-z0-9_]*|[a-z0-9_]+_attach|st_read[a-z0-9_]*|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|delta_[a-z0-9_]+|sniff_csv|glob|getenv|query|query_table|load_aws_credentials)$/;
 
-const duckdbEscapeHatchFunctions: ReadonlySet<string> = new Set(escapeHatchFunctionKeywords.duckdb ?? []);
+const duckdbEscapeHatchFunctions: ReadonlySet<string> = new Set(readOnlyRules.duckdb.functions);
 
 /**
  * Whether a function name (unquoted, lowercased) reaches files, other systems
@@ -739,7 +530,7 @@ export function hasDuckdbFileReference(sql: string, blockedNames?: DuckdbBlocked
   return false;
 }
 
-function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType | string): boolean {
+function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType): boolean {
   // Empty after stripping → deny. Attacker-crafted inputs may reduce to
   // empty strings after comment/string removal to evade keyword checks.
   if (!cleanedSQL) {
@@ -748,19 +539,17 @@ function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType | string
 
   const firstWord = cleanedSQL.match(/\S+/)?.[0] ?? "";
 
-  const keywordList =
-    allowedKeywords[connectorType as ConnectorType] || [];
-
-  if (!keywordList.includes(firstWord)) {
+  const { keywords, statementWords } = readOnlyRules[connectorType];
+  if (!keywords.includes(firstWord)) {
     return false;
   }
 
-  // Escape-hatch functions callable from a plain SELECT that a read-only
-  // transaction does not contain — SQL Server pass-through sources
-  // (OPENQUERY & co.), MySQL/MariaDB file/lock functions, PostgreSQL
-  // filesystem reads. Rejected wherever they appear, since the common form is
-  // e.g. `SELECT ... FROM OPENQUERY(...)`. See escapeHatchFunctionKeywords.
-  if (hasEscapeHatchFunction(cleanedSQL, connectorType)) {
+  // EXPLAIN plans a write without running it (one it does run is checked below).
+  const refusedWords =
+    firstWord === "explain"
+      ? statementWords.uncontained
+      : [...statementWords.contained, ...statementWords.uncontained];
+  if (refusedWords.length > 0 && findSqlServerWord(cleanedSQL, refusedWords)) {
     return false;
   }
 

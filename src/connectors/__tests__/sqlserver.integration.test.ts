@@ -313,6 +313,18 @@ describe('SQL Server Connector Integration Tests', () => {
       await expect(execute(sql, { readonly })).rejects.toThrow(error);
     });
 
+    // T-SQL ends a number without a separator, so these are several statements.
+    it.each(['SELECT 1DELETE FROM users SELECT 2COMMIT', 'SELECT 1USE master'])(
+      'should refuse %s in read-only mode, leaving data and session alone',
+      async (sql) => {
+        const state = async () =>
+          (await execute('SELECT DB_NAME() AS db, (SELECT COUNT(*) FROM users) AS n')).resultSets[0].rows;
+        const before = await state();
+        await expect(execute(sql, { readonly: true })).rejects.toThrow(/Read-only mode/);
+        expect(await state()).toEqual(before);
+      }
+    );
+
     it('should bind parameters for EXPLAIN ANALYZE', async () => {
       // Binding is what makes this work at all: an unbound @p1 fails with
       // "Must declare the scalar variable", so succeeding proves it was bound.

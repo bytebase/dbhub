@@ -516,7 +516,11 @@ export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: Con
   return [...new Set(getAppendScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
 }
 
-function stripWith(sql: string, scanToken: TokenScanner): string {
+function stripWith(
+  sql: string,
+  scanToken: TokenScanner,
+  replaceQuoted: (block: string) => string = () => " "
+): string {
   const parts: string[] = [];
   let plainStart = -1;
   let i = 0;
@@ -531,7 +535,9 @@ function stripWith(sql: string, scanToken: TokenScanner): string {
         parts.push(sql.substring(plainStart, i));
         plainStart = -1;
       }
-      parts.push(" ");
+      parts.push(
+        token.type === TokenType.QuotedBlock ? replaceQuoted(sql.substring(i, token.end)) : " "
+      );
     }
 
     i = token.end;
@@ -542,6 +548,28 @@ function stripWith(sql: string, scanToken: TokenScanner): string {
   }
 
   return parts.join("");
+}
+
+/** Characters that open a quoted name on some engine. A `'` only ever opens a string. */
+const NAME_QUOTES = new Set(['"', "`", "["]);
+
+/**
+ * stripCommentsAndStrings under every reading of the dialect, except that a
+ * quoted name made of word characters is kept, without its quotes, so a call
+ * reads the same quoted or not (`` `load_file`(...) ``). A quoted name holding a
+ * backslash, which some engines read as an escape, becomes a lone backslash.
+ * For read-only checks only: `"` counts as a name quote even where it opens a
+ * string, so a kept word may be a string's.
+ */
+export function stripKeepingQuotedNames(sql: string, dialect: ConnectorType): string[] {
+  const text = scanText(sql, dialect);
+  const keepName = (block: string): string => {
+    if (!NAME_QUOTES.has(block[0])) { return " "; }
+    const name = block.slice(1, -1);
+    if (name.includes("\\")) { return " \\ "; }
+    return /^[\w$#]+$/.test(name) ? ` ${name} ` : " ";
+  };
+  return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken, keepName)))];
 }
 
 /**
