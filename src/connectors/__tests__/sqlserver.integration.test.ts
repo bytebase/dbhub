@@ -425,6 +425,32 @@ describe('SQL Server Connector Integration Tests', () => {
       }
     });
 
+    it('should describe objects whose names are outside the database code page', async () => {
+      const { connector } = sqlServerTest;
+      await execute('CREATE SCHEMA [销售]');
+      await execute('CREATE TABLE [销售].[客户] (id INT CONSTRAINT [主键] PRIMARY KEY, [名称] NVARCHAR(20))');
+      await execute('CREATE VIEW [销售].[视图] AS SELECT id FROM [销售].[客户]');
+      await execute('CREATE PROCEDURE [销售].[过程] @id INT AS SELECT @id AS id');
+      await execute(`
+        EXEC sp_addextendedproperty
+          @name = N'MS_Description', @value = N'客户表',
+          @level0type = N'SCHEMA', @level0name = N'销售',
+          @level1type = N'TABLE',  @level1name = N'客户'
+      `);
+
+      expect(await connector.getTables('销售')).toEqual(['客户']);
+      expect(await connector.getViews('销售')).toEqual(['视图']);
+      expect((await connector.getTableSchema('客户', '销售')).map((c) => c.column_name)).toEqual(['id', '名称']);
+      expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
+      expect(await connector.getTableComment!('客户', '销售')).toBe('客户表');
+      expect(await connector.getStoredProcedures('销售')).toEqual(['过程']);
+      expect(await connector.getStoredProcedureDetail('过程', '销售')).toMatchObject({
+        procedure_name: '过程',
+        parameter_list: '@id IN int',
+        definition: expect.stringContaining('[过程]'),
+      });
+    });
+
     it('should return the rows of a write with an OUTPUT clause as its only result set', async () => {
       const result = await execute(`
         INSERT INTO users (name, email, age) 
