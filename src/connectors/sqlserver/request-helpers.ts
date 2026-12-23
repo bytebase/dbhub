@@ -22,6 +22,10 @@ import {
  * outside it reaches the server as `?`. Text with any non-ASCII character is
  * therefore sent as NVARCHAR. ASCII text stays VARCHAR, which can seek an index
  * on a VARCHAR column that an NVARCHAR parameter might have to scan.
+ *
+ * The code page isn't known here, so accented text that it does hold, such as
+ * `Zoë` in CP1252, is sent as NVARCHAR too and may now scan such an index.
+ * `CAST(@p1 AS varchar(n))` in the tool's statement brings the seek back.
  */
 function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
   return /[^\x00-\x7f]/.test(value) ? sql.NVarChar : sql.VarChar;
