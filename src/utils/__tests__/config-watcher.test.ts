@@ -295,7 +295,7 @@ describe("startConfigWatcher", () => {
 
     await triggerReload();
 
-    expect(fs.watch).toHaveBeenCalledTimes(2);
+    expect(fs.watch).toHaveBeenCalledTimes(3);
     expect(loadTomlConfig).toHaveBeenCalledTimes(2);
   });
 

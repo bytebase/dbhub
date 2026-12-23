@@ -189,7 +189,6 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
   }
 
   let watcher: fs.FSWatcher | undefined;
-  let fileReplaced = false;
   let debounceTimer: NodeJS.Timeout | null = null;
   let isReloading = false;
   let reloadPending = false;
@@ -204,37 +203,29 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
       clearTimeout(debounceTimer);
     }
     debounceTimer = setTimeout(() => {
-      if (fileReplaced) {
-        try {
-          watchFile();
-        } catch {
-          // The new file is not in place yet; keep the current config until it is.
-          scheduleReload();
-          return;
-        }
+      try {
+        watchFile();
+      } catch {
+        // The file is not in place yet; keep the current config until it is.
+        scheduleReload();
+        return;
       }
       void reload();
     }, DEBOUNCE_MS);
     debounceTimer.unref();
   };
 
-  // fs.watch follows the file it opened, not the path. An editor that saves by
-  // renaming a new file over the old one ("rename") leaves the watcher on the old
-  // file, so the path has to be watched again.
+  // fs.watch follows the file it opened, not the path, so the path is watched again
+  // before every reload. The event type can't tell whether the file was replaced: on
+  // Linux, a rename over a file that is still open elsewhere is reported as "change".
   const watchFile = () => {
-    const next = fs.watch(configPath, (eventType) => {
-      if (eventType === "rename") {
-        fileReplaced = true;
-      }
-      scheduleReload();
-    });
+    const next = fs.watch(configPath, scheduleReload);
     next.unref?.();
     next.on("error", (err) => {
       console.error("Config file watcher error:", err);
     });
     watcher?.close();
     watcher = next;
-    fileReplaced = false;
   };
 
   const reload = async () => {
