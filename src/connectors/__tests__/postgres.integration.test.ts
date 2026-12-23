@@ -390,6 +390,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
           LANGUAGE SQL AS 'SELECT amount';
         CREATE FUNCTION add_unnamed(integer, integer)
           RETURNS integer LANGUAGE SQL AS 'SELECT $1 + $2';
+        CREATE TYPE mood AS ENUM ('sad', 'happy');
+        CREATE FUNCTION by_mood(ids integer[], m mood, VARIADIC tags text[], OUT total bigint)
+          LANGUAGE SQL AS 'SELECT 1::bigint';
       `, {});
 
       const parameters = async (name: string) =>
@@ -397,7 +400,29 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(await parameters('monthly_sales')).toBe('start_date IN date, end_date IN date, region IN text');
       expect(await parameters('transfer')).toBe('from_id IN integer, amount INOUT numeric');
       expect(await parameters('add_unnamed')).toBe('IN integer, IN integer');
+      expect(await parameters('by_mood')).toBe('ids IN integer[], m IN mood, tags IN text[], total OUT bigint');
       expect(await parameters('get_user_count')).toBe('');
+    });
+
+    it('should describe one overload when the role cannot use the others', async () => {
+      await postgresTest.connector.executeSQL(`
+        CREATE FUNCTION overloaded(b integer) RETURNS integer LANGUAGE SQL AS 'SELECT b';
+        CREATE FUNCTION overloaded(a text) RETURNS text LANGUAGE SQL AS 'SELECT a';
+        REVOKE EXECUTE ON FUNCTION overloaded(integer) FROM PUBLIC;
+        CREATE ROLE overload_reader LOGIN PASSWORD 'testpass';
+      `, {});
+      const url = new URL(postgresTest.connectionString);
+      url.username = 'overload_reader';
+      const connector = new PostgresConnector();
+      try {
+        await connector.connect(url.toString());
+        const detail = await connector.getStoredProcedureDetail('overloaded');
+        expect(detail).toMatchObject({ parameter_list: 'a IN text', return_type: 'text' });
+        expect(detail.definition).toContain('overloaded(a text)');
+      } finally {
+        await connector.disconnect();
+        await postgresTest.connector.executeSQL('DROP ROLE overload_reader', {});
+      }
     });
 
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
