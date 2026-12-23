@@ -36,6 +36,13 @@ import {
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
 
 /**
+ * Type for binding an object or schema name in a catalog lookup. SQL Server stores
+ * names as NVARCHAR (sysname); VARCHAR would turn a character outside the
+ * database's code page into `?`, and the lookup would find nothing.
+ */
+const NAME_TYPE = sql.NVarChar;
+
+/**
  * SQL Server DSN parser
  * Expected format: mssql://username:password@host:port/database
  */
@@ -308,7 +315,7 @@ export class SQLServerConnector implements Connector {
       // This is the default schema for SQL Server databases
       const schemaToUse = schema || "dbo";
 
-      const request = this.connection.request().input("schema", sql.VarChar, schemaToUse);
+      const request = this.connection.request().input("schema", NAME_TYPE, schemaToUse);
 
       const query = `
           SELECT TABLE_NAME
@@ -334,7 +341,7 @@ export class SQLServerConnector implements Connector {
     try {
       const schemaToUse = schema || "dbo";
 
-      const request = this.connection.request().input("schema", sql.VarChar, schemaToUse);
+      const request = this.connection.request().input("schema", NAME_TYPE, schemaToUse);
 
       const query = `
           SELECT TABLE_NAME
@@ -363,8 +370,8 @@ export class SQLServerConnector implements Connector {
 
       const request = this.connection
         .request()
-        .input("tableName", sql.VarChar, tableName)
-        .input("schema", sql.VarChar, schemaToUse);
+        .input("tableName", NAME_TYPE, tableName)
+        .input("schema", NAME_TYPE, schemaToUse);
 
       // This gets all indexes including primary keys
       const query = `
@@ -415,8 +422,8 @@ export class SQLServerConnector implements Connector {
 
       const request = this.connection
         .request()
-        .input("tableName", sql.VarChar, tableName)
-        .input("schema", sql.VarChar, schemaToUse);
+        .input("tableName", NAME_TYPE, tableName)
+        .input("schema", NAME_TYPE, schemaToUse);
 
       const query = `
           SELECT c.COLUMN_NAME as    column_name,
@@ -459,8 +466,8 @@ export class SQLServerConnector implements Connector {
 
       const request = this.connection
         .request()
-        .input("tableName", sql.VarChar, tableName)
-        .input("schema", sql.VarChar, schemaToUse);
+        .input("tableName", NAME_TYPE, tableName)
+        .input("schema", NAME_TYPE, schemaToUse);
 
       const query = `
           SELECT ep.value as table_comment
@@ -585,7 +592,7 @@ export class SQLServerConnector implements Connector {
       // In SQL Server, use 'dbo' as the default schema if none specified
       const schemaToUse = schema || "dbo";
 
-      const request = this.connection.request().input("schema", sql.VarChar, schemaToUse);
+      const request = this.connection.request().input("schema", NAME_TYPE, schemaToUse);
 
       // Build routine type filter
       let typeFilter: string;
@@ -623,8 +630,8 @@ export class SQLServerConnector implements Connector {
 
       const request = this.connection
         .request()
-        .input("procedureName", sql.VarChar, procedureName)
-        .input("schema", sql.VarChar, schemaToUse);
+        .input("procedureName", NAME_TYPE, procedureName)
+        .input("schema", NAME_TYPE, schemaToUse);
 
       // First, get basic procedure information
       const routineQuery = `
