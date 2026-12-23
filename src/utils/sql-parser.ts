@@ -608,6 +608,7 @@ export const LEADING_SQL_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/;
 
 /**
  * Split SQL into individual statements, handling semicolons inside quoted contexts.
+ * Oracle has further boundaries (see splitOracleStatements).
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
 export function splitSQLStatements(sql: string, dialect?: ConnectorType): string[] {
@@ -724,7 +725,109 @@ function hasCompoundBodies(dialect?: ConnectorType): dialect is "sqlite" | "post
   return dialect === "sqlite" || dialect === "postgres";
 }
 
+/**
+ * Leading keywords of an Oracle statement whose body is PL/SQL. Such a
+ * statement ends at the semicolon that closes its outermost BEGIN ... END, not
+ * at the first semicolon (see splitOracleStatements).
+ */
+const ORACLE_PLSQL_BODY =
+  /^(?:begin|declare|create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:procedure|function|trigger))\b/i;
+
+/**
+ * Package specs/bodies and type bodies: `IS ... END name;` with no BEGIN of
+ * their own at the top level, so the IS/AS opens the block.
+ */
+const ORACLE_PLSQL_UNIT =
+  /^create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:package(?:\s+body)?|type\s+body)\b/i;
+
+/**
+ * Split a batch into the statements Oracle executes one per round trip.
+ *
+ * Plain SQL ends at a top-level semicolon, which is stripped: Oracle
+ * rejects a trailing `;` on a SQL statement (ORA-00933). A PL/SQL block,
+ * or the DDL that creates one, *requires* its semicolons and is sent
+ * whole: it ends at the `;` that closes its outermost BEGIN ... END
+ * (depth-tracked over `begin`/`case` ... `end`, with `end if` / `end loop`
+ * neutral), or at a SQL*Plus `/` line, which is dropped either way. The
+ * scan runs on the comment/string-blanked text so nothing inside a
+ * literal or comment counts.
+ *
+ * Reached through splitSQLStatements, so the read-only check classifies exactly
+ * the statements the connector sends: a boundary only one of them saw would let
+ * a statement run unchecked.
+ */
+function splitOracleStatements(sql: string): string[] {
+  const blanked = blankCommentsAndStrings(sql, "oracle");
+  const statements: string[] = [];
+  // Whitespace and SQL*Plus `/` terminator lines between statements.
+  const boundary = /(?:\s|\/(?=[ \t]*(?:\r?\n|$)))*/y;
+  // Plain SQL ends at a `;` or a `/` line.
+  const plainEnd = /;|^[ \t]*\/[ \t]*$/gm;
+  // PL/SQL block-depth tokens. `begin`, `case` and `compound trigger` open
+  // depth; `end if` / `end loop` close constructs that never opened depth,
+  // so they are neutral; every other `end` (bare, `end case`, a compound
+  // trigger's `end before statement` & co.) closes one level.
+  const token = /\b(begin|case|end|compound\s+trigger)\b(?:\s+(if|loop|case))?|;|^[ \t]*\/[ \t]*$/gim;
+
+  const push = (start: number, end: number) => {
+    const text = sql.slice(start, end).trim();
+    if (text) statements.push(text);
+  };
+
+  let i = 0;
+  while (i < blanked.length) {
+    boundary.lastIndex = i;
+    i += boundary.exec(blanked)![0].length;
+    if (i >= blanked.length) break;
+    const start = i;
+
+    const rest = blanked.slice(i);
+    const isUnit = ORACLE_PLSQL_UNIT.test(rest);
+    if (!isUnit && !ORACLE_PLSQL_BODY.test(rest)) {
+      plainEnd.lastIndex = i;
+      const m = plainEnd.exec(blanked);
+      const end = m?.index ?? blanked.length;
+      push(start, end);
+      i = end + (m?.[0] === ";" ? 1 : 0);
+      continue;
+    }
+
+    // PL/SQL: ends at the `;` closing the outermost block (kept), or at a
+    // `/` line or end of input.
+    let depth = isUnit ? 1 : 0;
+    let opened = isUnit;
+    let end = blanked.length;
+    token.lastIndex = i;
+    let m: RegExpExecArray | null;
+    while ((m = token.exec(blanked)) !== null) {
+      if (m[0] === ";") {
+        if (opened && depth === 0) {
+          end = m.index + 1;
+          break;
+        }
+      } else if (m[1] === undefined) {
+        end = m.index; // `/` terminator line
+        break;
+      } else {
+        const keyword = m[1].toLowerCase();
+        const closes = m[2]?.toLowerCase();
+        if (keyword !== "end") {
+          depth++;
+          opened = true;
+        } else if (closes === undefined || closes === "case") {
+          depth--;
+        }
+      }
+    }
+    push(start, end);
+    i = end;
+  }
+  return statements;
+}
+
 function splitWith(sql: string, scanToken: TokenScanner, dialect?: ConnectorType): string[] {
+  // Oracle has a single reading, so the scanner is always the dialect's own.
+  if (dialect === "oracle") { return splitOracleStatements(sql); }
   const text = scanText(sql, dialect);
   const statements: string[] = [];
   const body = hasCompoundBodies(dialect) ? newCompoundBody() : undefined;
