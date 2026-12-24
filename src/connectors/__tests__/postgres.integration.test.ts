@@ -416,6 +416,52 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(comment).toBe('Users aged 25 or older');
     });
 
+    it('should list and describe materialized views as views', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE MATERIALIZED VIEW user_ages AS SELECT id, name, ARRAY[age] AS ages FROM users;
+        CREATE UNIQUE INDEX user_ages_id_idx ON user_ages (id);
+        COMMENT ON COLUMN user_ages.name IS 'Name at refresh time';
+      `, {});
+
+      expect(await connector.getViews()).toEqual(['active_users', 'user_ages']);
+      expect(await connector.getTables()).not.toContain('user_ages');
+
+      const column = { is_nullable: 'YES', column_default: null, description: null };
+      expect(await connector.getTableSchema('user_ages')).toEqual([
+        { ...column, column_name: 'id', data_type: 'integer' },
+        { ...column, column_name: 'name', data_type: 'character varying', description: 'Name at refresh time' },
+        { ...column, column_name: 'ages', data_type: 'integer[]' },
+      ]);
+
+      expect(await connector.getTableIndexes('user_ages')).toEqual([
+        { index_name: 'user_ages_id_idx', column_names: ['id'], is_unique: true, is_primary: false },
+      ]);
+    });
+
+    it('should leave out materialized views the user cannot read', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE SCHEMA reports;
+        CREATE MATERIALIZED VIEW reports.payroll AS SELECT 1 AS salary;
+        CREATE ROLE no_reports LOGIN PASSWORD 'testpass';
+        GRANT USAGE ON SCHEMA reports TO no_reports;
+      `, {});
+
+      const uri = new URL(postgresTest.connectionString);
+      uri.username = 'no_reports';
+      uri.password = 'testpass';
+      const limited = new PostgresConnector();
+      try {
+        await limited.connect(uri.toString());
+        expect(await limited.getViews('reports')).toEqual([]);
+        expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
+      } finally {
+        await limited.disconnect();
+      }
+      expect(await connector.getViews('reports')).toEqual(['payroll']);
+    });
+
     it('should list foreign tables as tables, not views', async () => {
       const tables = await postgresTest.connector.getTables();
       expect(tables).toContain('remote_users');
