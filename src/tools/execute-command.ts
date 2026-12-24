@@ -78,7 +78,8 @@ export function createExecuteCommandToolHandler(sourceId?: string) {
         // The same access policy execute_sql compiles from `readonly`; only
         // the classifier is the engine's own. Nothing in the engine backs this
         // up, so a command DBHub does not know is denied, not guessed at.
-        const policy = policyFromReadonly(toolConfig?.readonly);
+        // An engine with no write mode is read-only whatever the setting says.
+        const policy = policyFromReadonly(engine.hasWriteMode ? toolConfig?.readonly : true);
         if (policy[engine.classify(args)] === "deny") {
           throw new ToolError(engine.denyMessage(args), "READONLY_VIOLATION");
         }

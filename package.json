@@ -89,6 +89,7 @@
     "@azure/identity": "^4.8.0",
     "@clickhouse/client": "^1.25.0",
     "@duckdb/node-api": "2.0.1-r.2",
+    "@redis/client": "^6.4.0",
     "mariadb": "^3.4.0",
     "mongodb": "^7.10.1",
     "mssql": "^12.7.0",

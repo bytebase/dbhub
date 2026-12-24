@@ -2,6 +2,7 @@ import type { ConnectorType } from '../connectors/interface.js';
 import { SafeURL } from './safe-url.js';
 import { parseSqliteDsnPath } from './sqlite-dsn.js';
 import { duckdbDsnDatabase, obfuscateDuckdbDsn } from './duckdb-dsn.js';
+import { REDIS_DEFAULT_PORT } from './redis-dsn.js';
 import { MONGODB_DEFAULT_PORT, mongodbHostLabel, obfuscateMongodbDsn, parseMongodbDsn } from './mongodb-dsn.js';
 
 /**
@@ -254,7 +255,9 @@ function protocolToConnectorType(protocol: string): ConnectorType | undefined {
     'clickhouse': 'clickhouse',
     'duckdb': 'duckdb',
     'mongodb': 'mongodb',
-    'mongodb+srv': 'mongodb'
+    'mongodb+srv': 'mongodb',
+    'redis': 'redis',
+    'rediss': 'redis'
   };
   return mapping[protocol];
 }
@@ -277,6 +280,7 @@ export function getDefaultPortForType(type: ConnectorType, sslmode?: string): nu
     'sqlite': undefined,
     'duckdb': undefined,
     'mongodb': MONGODB_DEFAULT_PORT,
+    'redis': REDIS_DEFAULT_PORT,
   };
   return ports[type];
 }

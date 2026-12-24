@@ -212,7 +212,11 @@ export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
     dbType === "mongodb"
       ? ". A schema is a database, a table is a collection and a column is a field path, " +
         "inferred from a sample of up to 100 documents per collection (dotted paths, at most 4 levels)"
-      : "";
+      : dbType === "redis"
+        ? ". A schema is the logical database, a table is a key namespace (keys of one shape, named like user:{id}) " +
+          "and a column is a hash field, all inferred from a sample of up to 10,000 keys. " +
+          "A namespace name is a label, not a SCAN pattern; its comment carries a key to read"
+        : "";
   const description = isSingleSource
     ? `${userDescPrefix}Search and list database objects on the ${dbType} database${documentNote}`
     : `${userDescPrefix}Search and list database objects on the '${sourceId}' ${dbType} database${documentNote}`;
@@ -234,6 +238,17 @@ export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
 }
 
 /**
+ * Whether execute_command is read-only on a source: derived from the same
+ * access policy that gates execution, and always true for an engine with no
+ * write mode (Redis). Left to the setting alone, such a source would
+ * advertise a tool that cannot write as one that can, and a client that asks
+ * before calling a writing tool would ask before every read.
+ */
+function isExecuteCommandReadOnly(sourceType: string | undefined, readonly: boolean | undefined): boolean {
+  return isReadOnlyPolicy(policyFromReadonly(commandEngineFor(sourceType).hasWriteMode ? readonly : true));
+}
+
+/**
  * Get execute_command tool metadata for a specific source
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
@@ -248,15 +263,12 @@ export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
   const engine = commandEngineFor(dbType);
 
   const toolConfig = getToolRegistry().getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
-  const readonlyNote = toolConfig?.readonly ? " [READ-ONLY MODE]" : "";
-  const maxRowsNote = toolConfig?.max_rows
-    ? ` (limited to ${toolConfig.max_rows} documents; capped results carry "truncated": true)`
-    : "";
+  const isReadonly = isExecuteCommandReadOnly(dbType, toolConfig?.readonly);
+  const readonlyNote = isReadonly ? " [READ-ONLY MODE]" : "";
+  const maxRowsNote = toolConfig?.max_rows ? engine.maxRowsNote(toolConfig.max_rows) : "";
   const target = isSingleSource ? `the ${dbType} database` : `the '${sourceId}' ${dbType} database`;
   const description = `${userDescPrefix}Run a database command on ${target}${readonlyNote}${maxRowsNote}\n${engine.usage}`;
 
-  // Derived from the same access policy that gates execution
-  const isReadonly = isReadOnlyPolicy(policyFromReadonly(toolConfig?.readonly));
   const annotations = {
     title,
     readOnlyHint: isReadonly,
@@ -441,6 +453,12 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
   } else {
     // execute_sql and execute_command: read-only and row-capped only as configured
     tool.readonly = "readonly" in toolConfig ? toolConfig.readonly : undefined;
+    if (name === BUILTIN_TOOL_EXECUTE_COMMAND) {
+      const sourceType = ConnectorManager.getSourceConfig(sourceId)?.type;
+      if (isExecuteCommandReadOnly(sourceType, tool.readonly)) {
+        tool.readonly = true;
+      }
+    }
     tool.max_rows = "max_rows" in toolConfig ? toolConfig.max_rows : undefined;
   }
   return tool;

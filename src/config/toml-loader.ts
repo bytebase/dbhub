@@ -30,11 +30,14 @@ import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
   BUILTIN_TOOL_EXPLAIN_SQL,
+  BUILTIN_TOOL_HEALTH_CHECK,
+  BUILTIN_TOOL_SEARCH_OBJECTS,
   isBuiltinToolName,
   isExecuteTool,
   toolsAreReadOnly,
 } from "../tools/builtin-tools.js";
 import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
+import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js";
 
 /**
  * Load and parse TOML configuration file
@@ -294,6 +297,7 @@ function validateToolsConfig(
 
 /** Where a user who gave a SQL-configured DBHub a MongoDB connection string should go. */
 const MONGODB_DOCS_URL = "https://dbhub.ai/docs/supported-databases#mongodb";
+const REDIS_DOCS_URL = "https://dbhub.ai/docs/supported-databases#redis";
 
 /**
  * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB source,
@@ -301,6 +305,10 @@ const MONGODB_DOCS_URL = "https://dbhub.ai/docs/supported-databases#mongodb";
  * and execute_command, so each message names the tool to use instead.
  */
 function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
+  if (source.type === "redis") {
+    validateToolFitsRedisSource(tool, source, configPath);
+    return;
+  }
   if (source.type !== "mongodb") {
     if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND) {
       throw new Error(
@@ -331,6 +339,31 @@ function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfi
       `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
     );
   }
+}
+
+/** A Redis source takes execute_command and search_objects, and nothing that runs SQL. */
+function validateToolFitsRedisSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
+  if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND || tool.name === BUILTIN_TOOL_SEARCH_OBJECTS) {
+    return;
+  }
+  const prefix = `Configuration file ${configPath}: Source "${source.id}" is Redis, which has no`;
+  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
+    throw new Error(
+      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
+        `The DBHub bundle and plugin are configured for SQL databases. To use Redis, run DBHub with your own configuration: ${REDIS_DOCS_URL}`
+    );
+  }
+  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
+    throw new Error(`${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool: Redis has no query plans. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`);
+  }
+  if (tool.name === BUILTIN_TOOL_HEALTH_CHECK) {
+    throw new Error(
+      `${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool. Run ["INFO"] through ${BUILTIN_TOOL_EXECUTE_COMMAND} for memory, clients and keyspace statistics.`
+    );
+  }
+  throw new Error(
+    `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
+  );
 }
 
 /**
@@ -702,7 +735,7 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
 
   // Validate type if provided
   if (source.type) {
-    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb", "mongodb"];
+    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb", "mongodb", "redis"];
     if (!validTypes.includes(source.type)) {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has invalid type '${source.type}'. ` +
@@ -858,6 +891,9 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
 
   if (source.type === "mongodb") {
     validateMongodbSource(source, configPath);
+  }
+  if (source.type === "redis") {
+    validateRedisSource(source, configPath);
   }
 
   // Validate sslmode if provided
@@ -1181,6 +1217,51 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
 }
 
 /**
+ * What a Redis source cannot carry: DBHub's sslmode (the rediss:// scheme is
+ * TLS), a query_timeout DBHub could not keep, a SQL init_script, and an SSH
+ * tunnel. Options that belong to one SQL engine (search_path, timezone,
+ * charset, collation, [sources.session]) are rejected by their own checks.
+ */
+function validateRedisSource(source: SourceConfig, configPath: string): void {
+  const prefix = `Configuration file ${configPath}: source '${source.id}'`;
+  if (source.dsn !== undefined) {
+    try {
+      parseRedisDsn(source.dsn);
+    } catch (error) {
+      // sslmode in the DSN is reported below, in the same words as the field
+      if (getRawDSNQueryParam(source.dsn, "sslmode") === null) {
+        throw new Error(`${prefix} has an invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  const dsnHasSslmode = source.dsn !== undefined && getRawDSNQueryParam(source.dsn, "sslmode") !== null;
+  if (source.sslmode !== undefined || dsnHasSslmode) {
+    throw new Error(`${prefix} has sslmode but it is not a Redis option. Remove it and use a rediss:// DSN for TLS.`);
+  }
+  if (source.database !== undefined && !/^\d+$/.test(String(source.database))) {
+    throw new Error(`${prefix} has database '${source.database}' but a Redis database is a number (e.g. "0").`);
+  }
+  if (source.query_timeout !== undefined) {
+    // Redis has no per-command time limit and runs one command at a time, so
+    // a deadline could only abandon the reply, never stop the work.
+    throw new Error(
+      `${prefix} has query_timeout but Redis cannot stop a command once it is sent, so DBHub would promise a limit that is not there. ` +
+        `Remove it; bound a read with the command's own range or COUNT.`
+    );
+  }
+  if (source.init_script !== undefined) {
+    throw new Error(`${prefix} has init_script but it is a SQL script and is not supported for Redis sources.`);
+  }
+  const sshFields = Object.keys(source).filter((key) => key.startsWith("ssh_"));
+  if (sshFields.length > 0) {
+    throw new Error(
+      `${prefix} has ${sshFields.join(", ")} but SSH tunnels are not supported for Redis sources. ` +
+        `Remove the SSH settings and connect to the server directly.`
+    );
+  }
+}
+
+/**
  * What a MongoDB source cannot carry: DBHub's sslmode (the connection string
  * has TLS options of its own), a SQL init_script, and an SSH tunnel. Options
  * that belong to one SQL engine (search_path, timezone, charset, collation,
@@ -1334,7 +1415,7 @@ function processSourceConfigs(
 
       // A MongoDB connection string has none of these parameters; one that
       // carries sslmode is rejected by validation.
-      if (!isMongodbDsn(processed.dsn)) {
+      if (!isMongodbDsn(processed.dsn) && !isRedisDsn(processed.dsn)) {
         try {
           const url = new SafeURL(processed.dsn);
           const dsnSslmode = url.getSearchParam("sslmode");
@@ -1482,7 +1563,7 @@ const SQLSERVER_QUERY_FIELDS = ["instanceName", "authentication", "domain", "app
  */
 function dualHomeQueryParams(source: SourceConfig): SourceQueryParam[] {
   // SQLite, DuckDB and MongoDB DSNs never carry these parameters
-  if (source.type === "sqlite" || source.type === "duckdb" || source.type === "mongodb") {
+  if (source.type === "sqlite" || source.type === "duckdb" || source.type === "mongodb" || source.type === "redis") {
     return [];
   }
   const params: SourceQueryParam[] = [];
@@ -1596,6 +1677,14 @@ export function buildDSNFromSource(source: SourceConfig): string {
       throw new Error(`Source '${source.id}': 'host' field is required for MongoDB`);
     }
     return buildMongodbDSN(source as SourceConfig & { host: string });
+  }
+
+  // Redis: one host. Credentials and the logical database are optional.
+  if (source.type === "redis") {
+    if (!source.host) {
+      throw new Error(`Source '${source.id}': 'host' field is required for Redis`);
+    }
+    return buildRedisDSN(source as SourceConfig & { host: string });
   }
 
   // For other databases, require host, user, database

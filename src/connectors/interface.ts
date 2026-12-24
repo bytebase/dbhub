@@ -19,7 +19,7 @@ export const SQL_CONNECTOR_TYPES = [
 export type SqlConnectorType = (typeof SQL_CONNECTOR_TYPES)[number];
 
 /** The engines that take commands instead of SQL, through execute_command. */
-export const COMMAND_CONNECTOR_TYPES = ["mongodb"] as const;
+export const COMMAND_CONNECTOR_TYPES = ["mongodb", "redis"] as const;
 
 export type CommandConnectorType = (typeof COMMAND_CONNECTOR_TYPES)[number];
 

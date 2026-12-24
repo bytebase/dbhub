@@ -688,6 +688,14 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
           }
         }
 
+        // The search functions skip a schema they cannot read, which suits an
+        // engine with many. Redis has one: a user who may not SCAN would get a
+        // successful, empty answer and take the database for empty. So take
+        // the key sample first (the connector keeps it) and let it fail.
+        if (connector.id === "redis" && ["schema", "table", "column"].includes(object_type)) {
+          await connector.getTables();
+        }
+
         let results: any[] = [];
         // Probe one extra item so an exact-size result is not reported
         // as truncated when nothing was actually omitted.
@@ -729,7 +737,11 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         const note =
           connector.id === "mongodb" && listsFields
             ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
-            : undefined;
+            : connector.id === "redis" && ["table", "column"].includes(object_type)
+              ? "Namespaces are inferred from a sample of up to 10,000 keys, and a comment says whether its count is counted or estimated. " +
+                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is. " +
+                "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
+              : undefined;
         return {
           object_type,
           pattern,
