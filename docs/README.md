@@ -51,3 +51,15 @@ After changing blog frontmatter, run `pnpm sync:featured-blog` from the reposito
 root and commit the generated `docs/snippets/featured-blog.jsx` with the post.
 CI checks that the snippet matches the frontmatter. The link is rendered as
 static HTML, with no browser requests to discover posts.
+
+## Monthly npm downloads
+
+On the 22nd of each month, [Update npm download comparison](../.github/workflows/update-npm-downloads.yml)
+opens or refreshes a pull request for the landing page and root README. The npm Downloads API
+reports totals for the 30 days ending on the 20th, inclusive, matching the blog's monthly snapshots.
+The extra day allows npm to publish the final counts. Review the linked totals before merging.
+
+To refresh locally, run `node scripts/sync-npm-downloads.mjs` from the repository root.
+Before the 22nd UTC it uses the previous month's window. The script updates only the
+npm row and the `<Comparison />` props. The token benchmark is maintained separately.
+Run `node --test scripts/sync-npm-downloads.test.mjs` to test without network access.

@@ -20,16 +20,17 @@ DBHub is a minimal MCP server that connects agents and applications to multiple 
  <img src="docs/images/community-logo-wall.png" alt="Our community includes developers from 30 companies and 10 universities, including Microsoft, NVIDIA, Amazon, Google, Oxford, Cornell, Duke, Tsinghua, Peking, KAIST, UBC, and Waseda." width="100%" />
 </p>
 
-## Token Efficiency
+## DBHub vs. MCP Toolbox
 
-DBHub's two built-in tool definitions total **261 tokens**, 93% fewer than the PostgreSQL preset in Google's MCP Toolbox, measured with `cl100k_base`.
+| Metric | DBHub | MCP Toolbox |
+|--------|------:|------------:|
+| Tool-definition tokens | **261** | 3,901 |
+| Tools in the benchmark | 2 | 29 |
+| npm downloads (30 days ending Dec 20, 2026) | [**2,260,826**](https://api.npmjs.org/downloads/point/2026-11-21:2026-12-20/@bytebase/dbhub) | [224,782](https://api.npmjs.org/downloads/point/2026-11-21:2026-12-20/@toolbox-sdk/server) |
 
-| MCP Server | Definition Tokens | Tools |
-|------------|-------------------|-------|
-| **DBHub 2.0.1** | **261** | 2 |
-| MCP Toolbox 1.18.0 (`--prebuilt postgres`) | 3,901 | 29 |
+DBHub 2.0.1 used **93% fewer tokens** for its built-in tool definitions than Google's MCP Toolbox 1.18.0 with `--prebuilt postgres`. The [November 2026 benchmark](https://dbhub.ai/blog/database-mcp-server-token-benchmark-2026) counts full definitions with `cl100k_base`. Actual session usage varies by client.
 
-Full tool definitions, not session usage. See the [November 2026 benchmark](https://dbhub.ai/blog/database-mcp-server-token-benchmark-2026) for configurations and reproduction steps.
+npm counts include repeat and automated downloads and exclude other distribution channels.
 
 ## Use Cases
 

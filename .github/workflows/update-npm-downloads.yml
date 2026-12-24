@@ -1,0 +1,49 @@
+name: Update npm download comparison
+
+on:
+  schedule:
+    - cron: "17 8 22 * *"
+  workflow_dispatch:
+
+concurrency: update-npm-downloads
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Refresh the 30-day comparison ending on the 20th
+        run: |
+          node --test scripts/sync-npm-downloads.test.mjs
+          for delay in 0 15 45; do
+            sleep "$delay"
+            if node scripts/sync-npm-downloads.mjs; then
+              git diff --check
+              exit 0
+            fi
+          done
+          exit 1
+
+      - name: Open or update the comparison pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: automation/npm-downloads
+          add-paths: |
+            README.md
+            docs/index.mdx
+          commit-message: "docs: refresh monthly npm download comparison"
+          title: "docs: refresh monthly npm download comparison"
+          body: |
+            Refreshes the README and landing page with the same 30-day npm totals
+            ending on the 20th. The README links to both npm API responses.
+            The token benchmark is unchanged.

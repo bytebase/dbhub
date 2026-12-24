@@ -6,6 +6,7 @@ description: "Connect your AI assistant to PostgreSQL, MySQL, and other database
 mode: "custom"
 ---
 
+import { Comparison } from "/snippets/comparison.jsx";
 import Connectivity from "/snippets/connectivity.mdx";
 import { FeaturedBlog } from "/snippets/featured-blog.jsx";
 
@@ -116,22 +117,11 @@ codex plugin add dbhub@dbhub
   </div>
 </section>
 
-<section className="not-prose dbhub-token-comparison" aria-labelledby="token-comparison-heading">
+<section className="not-prose dbhub-comparison" aria-labelledby="comparison-heading">
   <div className="dbhub-section-intro">
-    <h2 id="token-comparison-heading">Small tool definitions. More context for your work.</h2>
-    <p>DBHub’s two built-in tool definitions total 261 tokens, 93% fewer than the PostgreSQL preset in Google’s MCP Toolbox.</p>
+    <h2 id="comparison-heading">DBHub vs. MCP Toolbox</h2>
   </div>
-  <div className="dbhub-token-chart" role="img" aria-label="Tool-definition tokens using cl100k_base: DBHub 2.0.1, 261 tokens for 2 tools. MCP Toolbox 1.18.0 PostgreSQL preset, 3,901 tokens for 29 tools, 14.9 times as many tokens. Both bars start at zero.">
-    <div className="dbhub-token-row dbhub-token-row-primary">
-      <div className="dbhub-token-label"><span>DBHub <small>2.0.1 · 2 tools</small></span><strong>261</strong></div>
-      <div className="dbhub-token-track"><div className="dbhub-token-bar" style={{ width: "6.69%" }} /></div>
-    </div>
-    <div className="dbhub-token-row">
-      <div className="dbhub-token-label"><span>MCP Toolbox <small>1.18.0 · 29 tools</small></span><strong>3,901 <small>14.9×</small></strong></div>
-      <div className="dbhub-token-track"><div className="dbhub-token-bar" style={{ width: "100%" }} /></div>
-    </div>
-  </div>
-  <p className="dbhub-comparison-note">Full tool definitions, counted with cl100k_base · Nov 21, 2026. Actual session usage varies by client. <a href="/blog/database-mcp-server-token-benchmark-2026">Methodology and caveats</a>.</p>
+  <Comparison start="2026-11-21" end="2026-12-20" dbhub={2260826} toolbox={224782} />
 </section>
 
 <section className="not-prose dbhub-databases" aria-labelledby="databases-heading">

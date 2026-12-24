@@ -738,8 +738,8 @@
 }
 
 
-.dbhub-token-comparison {
-  max-width: 800px;
+.dbhub-comparison {
+  max-width: 1040px;
   margin: 24px auto 96px;
 }
 
@@ -764,66 +764,84 @@
   line-height: 1.6;
 }
 
-.dbhub-token-chart {
+.dbhub-comparison-grid {
+  position: relative;
   display: grid;
-  gap: 24px;
-  padding: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(48px, 7vw, 80px);
+}
+
+.dbhub-comparison-grid::before {
+  content: "";
+  position: absolute;
+  inset: 6px auto 60px 50%;
+  border-left: 1px solid var(--home-border);
+}
+
+.dbhub-comparison-grid h3 {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.5vw, 18px);
+  margin: 0 0 26px;
+  font-size: clamp(16px, 1.75vw, 19px);
+  line-height: 1.15;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+.dbhub-comparison-grid h3 strong {
+  font-size: clamp(48px, 6.4vw, 72px);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.065em;
+}
+
+.dbhub-bars {
+  display: grid;
+  gap: 18px;
   font-variant-numeric: tabular-nums;
 }
 
-.dbhub-token-label {
+.dbhub-bar-label {
   display: flex;
-  align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 10px;
-  font-size: 14px;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 15px;
   font-weight: 500;
 }
 
-.dbhub-token-label small {
-  margin-left: 8px;
-  color: var(--home-muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.dbhub-token-label strong {
-  flex-shrink: 0;
+.dbhub-bar-label strong {
   font-weight: 600;
 }
 
-.dbhub-token-track {
-  height: 20px;
-  background: var(--home-surface);
-  border-radius: 4px;
-  overflow: hidden;
+.dbhub-bar-track {
+  display: flex;
+  gap: 4px;
+  height: 24px;
+  color: var(--home-muted);
 }
 
-.dbhub-token-bar {
-  height: 100%;
-  background: var(--home-muted);
-  border-radius: 0 4px 4px 0;
+.dbhub-bars > :first-child .dbhub-bar-track {
+  color: var(--home-accent);
 }
 
-.dbhub-token-row-primary .dbhub-token-bar {
-  background: var(--home-accent);
-}
-
-
-@media (max-width: 600px) {
-  .dbhub-token-label > span > small {
-    display: block;
-    margin: 4px 0 0;
-  }
+.dbhub-bar-track span {
+  flex: 1;
+  border-radius: 3px;
+  background: linear-gradient(to right, currentColor var(--fill), var(--home-border) var(--fill));
 }
 
 .dbhub-comparison-note {
-  margin: 24px 0 0;
+  margin: 40px 0 0;
   color: var(--home-muted);
   font-size: 13px;
   line-height: 1.6;
-  text-align: center;
+}
+
+.dbhub-comparison-note span,
+.dbhub-comparison-note a {
+  white-space: nowrap;
 }
 
 .dbhub-comparison-note a {
@@ -832,8 +850,39 @@
   text-underline-offset: 4px;
 }
 
+@media (max-width: 800px) {
+  .dbhub-comparison-grid {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 520px;
+    margin-inline: auto;
+    gap: 36px;
+  }
+
+  .dbhub-comparison-grid::before {
+    display: none;
+  }
+
+  .dbhub-comparison-grid h3 {
+    margin-bottom: 20px;
+  }
+
+  .dbhub-comparison-grid h3 strong {
+    font-size: clamp(42px, 13vw, 62px);
+  }
+
+  .dbhub-comparison-note {
+    margin-top: 18px;
+  }
+}
+
+@media (min-width: 801px) {
+  .dbhub-comparison-grid > :last-child .dbhub-comparison-note {
+    text-align: right;
+  }
+}
+
 @media (max-width: 900px) {
-  .dbhub-token-comparison,
+  .dbhub-comparison,
   .dbhub-home .dbhub-databases {
     margin-bottom: 64px;
   }
