@@ -112,6 +112,27 @@ Host dev-server
       });
     });
 
+    it('should pass over identity files that do not exist', () => {
+      // A default key is present too, and must not win over a listed one
+      mkdirSync(join(fakeHome, '.ssh'));
+      writeFileSync(join(fakeHome, '.ssh', 'id_rsa'), 'fake-default-key');
+      const sharedKeyPath = join(tempDir, 'id_shared');
+      writeFileSync(sharedKeyPath, 'fake-shared-key');
+
+      const result = parse('dev-server', `
+Host dev-server
+  HostName dev.example.com
+  User developer
+  IdentityFile ${join(tempDir, 'id_missing')}
+
+Host *
+  IdentityFile ${sharedKeyPath}
+`);
+
+      expect(result?.privateKey).toBe(realpathSync(sharedKeyPath));
+      expect(result?.privateKeyDiscovered).toBe(true);
+    });
+
     it('should handle wildcard patterns', () => {
       const result = parse('prod.example.com', `
 Host *.example.com
