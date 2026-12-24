@@ -84,6 +84,18 @@ const blockedCallPatterns = Object.fromEntries(
 ) as Record<ConnectorType, RegExp | null>;
 
 /**
+ * Whether stripped MySQL or MariaDB SQL still holds an executable comment, which
+ * a read-only tool may not send. Whether a server runs `/*!` or `/*M!` depends on
+ * its kind and version, so the text reads two ways: a quote inside one can hide
+ * statements (`/*!999999 ' *\/; DROP TABLE t -- '`), and its marks can part a
+ * function name from its `(`. No single reading is safe to check. The harmless
+ * ones are already stripped (see selectModifierComment in sql-parser.ts).
+ */
+function hasExecutableComment(stripped: string, connectorType: ConnectorType | string): boolean {
+  return (connectorType === "mysql" || connectorType === "mariadb") && /\/\*m?!/i.test(stripped);
+}
+
+/**
  * Whether SQL calls a function its engine's rules refuse to a read-only tool,
  * under its own name or a quoted one, or uses one of the statement forms they
  * refuse (see ReadOnlyRules). `callsOnly` leaves the statement forms out.
@@ -276,8 +288,10 @@ function checkReadOnlyKeywords(sql: string, connectorType: ConnectorType | strin
   if (!(connectorType in readOnlyRules) || hasBlockedCall(sql, connectorType as ConnectorType)) {
     return false;
   }
-  return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every((cleaned) =>
-    checkReadOnly(cleaned.trim().toLowerCase(), connectorType as ConnectorType)
+  return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every(
+    (cleaned) =>
+      !hasExecutableComment(cleaned, connectorType) &&
+      checkReadOnly(cleaned.trim().toLowerCase(), connectorType as ConnectorType)
   );
 }
 

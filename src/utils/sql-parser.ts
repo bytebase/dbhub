@@ -64,16 +64,31 @@ function scanMultiLineComment(sql: string, i: number): SQLToken | null {
 }
 
 /**
+ * An executable comment holding nothing but SELECT modifiers, which does no harm
+ * whether the server runs it or skips it: with no quote, parenthesis, `;` or
+ * comment mark inside, it ends at the same place both ways. Matched on the raw
+ * text, so that nothing stripped out of a comment can make it look like one.
+ */
+const selectModifierComment =
+  /\/\*M?!\d*\s*(?:(?:sql_no_cache|sql_cache|sql_small_result|sql_big_result|sql_buffer_result|sql_calc_found_rows|straight_join|high_priority)\b\s*)+\*\//iy;
+
+/**
  * MySQL/MariaDB-specific multi-line comment scanner that preserves conditional comments.
  * MySQL conditional comments (`/*!nnnnn ... *\/`) and MariaDB-specific comments
  * (`/*M! ... *\/`) are executable. Stripping them would let malicious SQL bypass
  * read-only checks, so we return null to let them pass through as plain text.
+ * The exception is one that is harmless either way (selectModifierComment).
  */
 function scanMultiLineCommentMySQL(sql: string, i: number): SQLToken | null {
   if (sql[i] !== "/" || sql[i + 1] !== "*") { return null; }
   const next = sql[i + 2];
   const nextNext = sql[i + 3];
-  if (next === "!" || (next === "M" && nextNext === "!")) { return null; }
+  if (next === "!" || (next === "M" && nextNext === "!")) {
+    selectModifierComment.lastIndex = i;
+    return selectModifierComment.test(sql)
+      ? { type: TokenType.Comment, end: selectModifierComment.lastIndex }
+      : null;
+  }
   return scanMultiLineComment(sql, i);
 }
 
