@@ -67,6 +67,9 @@ export class SQLRowLimiter {
       const parsedAsSelect = isPostgresSelect(sql);
       if (parsedAsSelect !== null) return parsedAsSelect;
     }
+    if (this.hasSelectInto(sql, dialect)) {
+      return false;
+    }
     const blankedSQL = blankCommentsAndStrings(sql, dialect).trim().toLowerCase();
     // Leading parentheses are skipped: `(SELECT ...) UNION (SELECT ...)` is a
     // row-returning statement whose first token is `(`. So is a leading
@@ -76,6 +79,19 @@ export class SQLRowLimiter {
       return true;
     }
     return firstKeyword === "with" && !hasMutatingKeyword(blankedSQL, dialect);
+  }
+
+  /**
+   * Whether the statement has an INTO of its own: `SELECT ... INTO` writes its
+   * rows to a table, file or variable and returns none, so a cap would only cut
+   * what it writes. The INTO of an `INSERT INTO` or `MERGE INTO` is not one:
+   * T-SQL lets those follow a SELECT without a semicolon. Digits before INTO are
+   * a number (`1.0INTO`) unless they end a name (`col1into`).
+   */
+  private static hasSelectInto(sql: string, dialect?: SqlConnectorType): boolean {
+    const into =
+      /\(|\)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|\.\s*)(?<!\b(?:insert|merge)\s+)into(?![\w$\u0080-\uFFFF])/gi;
+    return this.findTopLevelMatch(sql, into, "first", dialect) !== null;
   }
 
   /**

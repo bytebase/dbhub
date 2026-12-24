@@ -382,6 +382,41 @@ describe("SQLRowLimiter", () => {
     });
   });
 
+  describe("SELECT ... INTO", () => {
+    // It returns no rows, so a cap would only cut what it writes.
+    it.each([
+      "SELECT * INTO orders_backup FROM orders",
+      "SELECT TOP 5000 * INTO #recent FROM orders ORDER BY id DESC",
+      "WITH r AS (SELECT * FROM orders) SELECT * INTO orders_backup FROM r",
+      "SELECT * INTO orders_all FROM orders UNION ALL SELECT * FROM orders_archive",
+    ])("leaves %j as written on SQL Server", (sql) => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(sql, 100)).toEqual({ sql, probeApplied: false });
+    });
+
+    it.each([
+      "SELECT * FROM orders INTO OUTFILE '/tmp/orders.csv'",
+      "SELECT * INTO OUTFILE '/tmp/orders.csv' FROM orders",
+      "SELECT COUNT(*) FROM orders INTO @n",
+      "SELECT 1.0INTO OUTFILE '/tmp/one.csv'",
+    ])("leaves %j as written on MySQL", (sql) => {
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "mysql")).toEqual({ sql, probeApplied: false });
+    });
+
+    it("still caps a query that only mentions INTO", () => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT [into] FROM t -- into x", 5)).toBe(
+        "SELECT TOP 5 [into] FROM t -- into x"
+      );
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT * FROM t\nINSERT INTO log VALUES (1)", 5)).toBe(
+        "SELECT TOP 5 * FROM t\nINSERT INTO log VALUES (1)"
+      );
+      for (const column of ["t.into", "t. into", "col1into", ":into"]) {
+        expect(SQLRowLimiter.applyMaxRows(`SELECT ${column} FROM t`, 5, "sqlite")).toBe(
+          `SELECT ${column} FROM t\nLIMIT 5`
+        );
+      }
+    });
+  });
+
   describe("applyMaxRowsForOracle", () => {
     it("wraps a SELECT in an inline view capped with FETCH FIRST, probing with one extra row", () => {
       expect(SQLRowLimiter.applyMaxRowsForOracle("SELECT * FROM users", 100)).toBe(
