@@ -2,152 +2,43 @@
 title: "Intro to DBHub"
 ---
 
-<img
-  className="mx-auto mb-8 block h-auto w-80 max-w-full sm:w-[400px] dark:hidden"
-  src="/images/logo/full-light.svg"
-  alt="DBHub"
-/>
+import Connectivity from "/snippets/connectivity.mdx";
 
-<img
-  className="mx-auto mb-8 hidden h-auto w-80 max-w-full sm:w-[400px] dark:block"
-  src="/images/logo/full-dark.svg"
-  alt="DBHub"
-/>
+DBHub is a minimal MCP server that connects agents and applications to multiple databases. Configure each connection once in [`dbhub.toml`](/docs/config/toml) and point your MCP clients at the same server.
 
-DBHub is a minimal MCP server: token-efficient, zero-dependency, and just two tools by default with opt-in extras. This lightweight gateway allows MCP-compatible clients to connect to and explore different databases.
-
-<div style={{ width: "640px", maxWidth: "100%", marginInline: "auto" }}>
-
-```
- +------------------+    +--------------+    +------------------+
- |                  |    |              |    |                  |
- |  Claude Desktop  +--->+              +--->+    PostgreSQL    |
- |                  |    |              |    |                  |
- |  Claude Code     +--->+              +--->+    SQL Server    |
- |                  |    |              |    |                  |
- |  Codex           +--->+    DBHub     +--->+    Oracle        |
- |                  |    |              |    |                  |
- |  Cursor          +--->+              +--->+    SQLite        |
- |                  |    |              |    |                  |
- |  VS Code         +--->+              +--->+    MySQL         |
- |                  |    |              |    |                  |
- |  Other Clients   +--->+              +--->+    MariaDB       |
- |                  |    |              |    |                  |
- |                  |    |              +--->+    ClickHouse    |
- |                  |    |              |    |                  |
- |                  |    |              +--->+    DuckDB        |
- |                  |    |              |    |                  |
- +------------------+    +--------------+    +------------------+
-     MCP Clients           MCP Server             Databases
-```
-
+<div className="not-prose dbhub-databases">
+  <Connectivity />
 </div>
 
-## Token Efficiency
+See [Supported Databases](/docs/supported-databases) for connectors, tested versions, and example connection strings.
 
-DBHub's two built-in tool definitions take **under 300 tokens** — a fraction of alternatives — keeping the context window open for your actual work.
+## MCP tools
 
-| MCP Server | Definition Tokens | Tools |
-|------------|-------------------|-------|
-| **DBHub 2.0.1** | **261** | 2 (`execute_sql`, `search_objects`) |
-| MCP Toolbox 1.18.0 | 3,901 | 29 |
-| Supabase MCP 0.19.0 | 6,982 | 36 |
+DBHub exposes two tools by default. Together, their definitions use [under 300 tokens](/blog/database-mcp-server-token-benchmark-2026) with the `cl100k_base` tokenizer.
 
-Full tool definitions, not session usage. See the [November 2026 benchmark](/blog/database-mcp-server-token-benchmark-2026) for configurations and reproduction steps.
+- [`search_objects`](/docs/tools/search-objects) finds schemas, tables, columns, indexes, and procedures.
+- [`execute_sql`](/docs/tools/execute-sql) runs SQL against a database.
 
-## Use Cases
+Enable [`explain_sql`](/docs/tools/explain-sql) to inspect query plans or [`health_check`](/docs/tools/health-check) to check connections and cache performance.
 
-- **Local Development**: Schema exploration, query validation, and data debugging with Claude Code, VS Code, Cursor, etc.
-- **Non-Technical Access**: Expose curated, read-only views to non-technical staff via Claude Desktop, VS Code, Cursor, etc.
-- **Multi-Database Consolidation**: Replace separate MCP servers for each database with a single DBHub process
-- **Production Troubleshooting**: Read-only diagnostics with guardrails against runaway queries
+For a recurring task like a weekly report, define a [custom tool](/docs/tools/custom-tools) with parameters. You can [expose just that tool](/docs/tools/overview#tool-configuration) for the source.
+
+## Access and guardrails
+
+Use [stdio](/docs/config/command-line#param-transport) when a client starts DBHub locally. In HTTP mode, clients connect to `/mcp`. Open the [Workbench](/docs/workbench/overview) at `/` to run tools and inspect request traces in your browser.
+
+Configure [SSH tunnels](/docs/config/toml#ssh-tunnel-options), [TLS](/docs/config/toml#sslmode), and [query timeouts](/docs/config/toml#query_timeout) per connection. Set [row limits](/docs/config/toml#max_rows) and [read-only mode](/docs/config/read-only-mode) on `execute_sql`.
 
 <Note>
-Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](/docs/config/read-only-mode).
+For read-only access, use a database account with only the required read privileges. DBHub's guardrails cannot replace database permissions.
 </Note>
-
-## Supported Databases
-
-PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite, and DuckDB.
-
-## Why DBHub?
-
-DBHub brings powerful database capabilities to AI coding assistants:
-
-- **Minimal**: Zero dependency, token efficient with a minimal set of MCP tools to maximize context window
-- **Multi-Database**: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite through a single interface
-- **Multi-Connection**: Connect to multiple databases simultaneously with TOML configuration
-- **Guardrails**: Read-only mode, row limiting, and query timeout to prevent runaway operations
-- **Secure Access**: SSH tunneling and SSL/TLS encryption
-
-## Key Features
-
-### MCP Tools
-
-DBHub provides AI assistants with direct database access through these tools:
-- **[execute_sql](/docs/tools/execute-sql)**: Run queries with transaction support and safety controls
-- **[search_objects](/docs/tools/search-objects)**: Explore schemas, tables, columns, indexes, and procedures
-- **[explain_sql](/docs/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
-- **[health_check](/docs/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio
-- **[Custom Tools](/docs/tools/custom-tools)**: Define reusable, parameterized SQL operations
-
-### Workbench
-
-A [web-based interface](/docs/workbench/overview) for running database tools and viewing request traces without requiring an MCP client.
-
-## Architecture
-
-```mermaid
-flowchart TB
-    %% Human User
-    User["Human User"]
-
-    %% Workbench
-    WB["DBHub Workbench"]
-
-    %% AI Agent with MCP Client
-    subgraph Agent["AI Agent"]
-        MC["MCP Client"]
-    end
-
-    %% Configuration
-    Config["dbhub.toml"]
-
-    %% DBHub Server
-    subgraph DBHub["DBHub Server"]
-        MCP["/mcp endpoint"]
-        subgraph Tools["MCP Tools"]
-            ES["execute_sql"]
-            SO["search_objects"]
-            EX["explain_sql (opt-in)"]
-            HC["health_check (opt-in)"]
-            CT["custom tools"]
-        end
-    end
-
-    %% Databases
-    Databases["PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite"]
-
-    %% Connections
-    User --> WB
-    WB --> DBHub
-
-    Agent --> MC
-    MC --> MCP
-    MCP --> Tools
-
-    Config -.->|loads| DBHub
-    Tools --> Databases
-```
-
-DBHub acts as a gateway between databases and AI agents. AI agents access databases through the `/mcp` endpoint using MCP tools, while the Workbench provides direct browser-based access for humans.
 
 <CardGroup cols={2}>
   <Card title="Installation" icon="download" href="/docs/installation">
-    Install DBHub using Docker, NPM, the MCP Bundle, or the Claude Code and Codex plugins
+    Choose an installation method and configure your MCP client
   </Card>
 
   <Card title="Quickstart" icon="rocket" href="/docs/quickstart">
-    Get DBHub running with your first database connection
+    Try the sample database and run your first query
   </Card>
 </CardGroup>

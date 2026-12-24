@@ -2,19 +2,12 @@
 title: "health_check"
 ---
 
-Report operational health metrics for a database source: connection pool state and buffer cache hit ratio.
+[Enable `health_check`](#enabling-health_check) per source to inspect connection activity and cache performance. SQLite and DuckDB return `UNSUPPORTED`. [ClickHouse](#clickhouse) reports the closest equivalent metrics.
 
 ## Features
 
-- **Connection pool state**: Total/active/idle session counts, idle-in-transaction sessions, the configured connection ceiling, and how long the longest-running query or idle-in-transaction session has been open
-- **Buffer cache hit ratio**: Percentage of reads served from cache vs disk, useful for spotting an undersized cache before it becomes a production incident
-- **Per-engine support**: Implemented for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, and ClickHouse (where the numbers mean something slightly different, see [ClickHouse](#clickhouse)). SQLite has no connection pool or cache-hit concept to report, so `health_check` returns an `UNSUPPORTED` error there
-- **Graceful degradation**: On MySQL/MariaDB/SQL Server/Oracle/ClickHouse, some metrics require an elevated privilege the connected user may not have. Rather than failing outright, `health_check` returns whatever it can and adds a `notes` entry explaining what's missing
-- **Opt-in only**: Not part of the default tool pair — must be explicitly enabled per source
-
-<Note>
-`health_check` is **opt-in**. Unlike `execute_sql` and `search_objects`, it is not enabled automatically when a source has no `[[tools]]` entries — add it explicitly (see [Enabling health_check](#enabling-health-check) below).
-</Note>
+- **Connections** include active, idle, and idle-in-transaction counts, the connection limit, and the duration of the longest active query and idle transaction.
+- **Buffer cache hit ratio** measures the percentage of reads served from cache.
 
 ## Usage
 
@@ -48,7 +41,7 @@ Call the tool with no arguments — metrics are always for the source the tool i
 
 ### Reduced-privilege output
 
-On MySQL, MariaDB, SQL Server, Oracle, and ClickHouse, some metrics need a privilege the connected user might not have — the tool still returns what it can and explains the gap instead of erroring:
+If the database account lacks a required privilege, DBHub returns the available metrics and explains what’s missing in `notes`.
 
 ```json Example output (MySQL, without PROCESS privilege)
 {

@@ -15,6 +15,16 @@ cd docs
 mint dev
 ```
 
+## Database support
+
+Maintain the connector list, tested versions, and connection examples in
+[Supported Databases](docs/supported-databases.mdx). Link to that page from
+other guides and keep feature-specific limitations in the relevant guide.
+
+The landing page and introduction share the [connectivity diagram](snippets/connectivity.mdx).
+The repository README uses separate [light](images/connectivity-light.svg) and
+[dark](images/connectivity-dark.svg) images.
+
 ## Site search
 
 Mintlify search is limited to `/docs/`. Add `searchable: false` to the frontmatter

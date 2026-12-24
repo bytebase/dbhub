@@ -25,6 +25,7 @@
         ]
       },
       "docs/quickstart",
+      "docs/supported-databases",
       {
         "group": "MCP Tools",
         "pages": [

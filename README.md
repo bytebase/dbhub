@@ -5,43 +5,16 @@
 <p align="center">
 <a href="https://dbhub.ai/" target="_blank">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-dark.svg" width="75%">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg" width="75%">
-  <img src="https://raw.githubusercontent.com/bytebase/dbhub/main/docs/images/logo/full-light.svg" width="75%" alt="DBHub Logo">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/connectivity-dark.svg">
+  <img src="docs/images/connectivity-light.svg" width="800" alt="DBHub connects MCP clients such as Claude Code, Codex, and Cursor to databases including PostgreSQL, MySQL, TiDB, and DuckDB through one endpoint.">
 </picture>
 </a>
 </p>
 
-```bash
-            +------------------+    +--------------+    +------------------+
-            |                  |    |              |    |                  |
-            |  Claude Desktop  +--->+              +--->+    PostgreSQL    |
-            |                  |    |              |    |                  |
-            |  Claude Code     +--->+              +--->+    SQL Server    |
-            |                  |    |              |    |                  |
-            |  Codex           +--->+    DBHub     +--->+    Oracle        |
-            |                  |    |              |    |                  |
-            |  Cursor          +--->+              +--->+    SQLite        |
-            |                  |    |              |    |                  |
-            |  VS Code         +--->+              +--->+    MySQL         |
-            |                  |    |              |    |                  |
-            |  Copilot CLI     +--->+              +--->+    MariaDB       |
-            |                  |    |              |    |                  |
-            |                  |    |              +--->+    ClickHouse    |
-            |                  |    |              |    |                  |
-            |                  |    |              +--->+    DuckDB        |
-            |                  |    |              |    |                  |
-            +------------------+    +--------------+    +------------------+
-                 MCP Clients           MCP Server             Databases
-```
+DBHub is a minimal MCP server that connects agents and applications to multiple databases through one endpoint. By default, clients get two tools to explore schemas and run SQL.
 
-DBHub is a minimal MCP server: token-efficient, zero-dependency, and just two tools by default with opt-in extras. This lightweight gateway allows MCP-compatible clients to connect to and explore different databases:
-
-- **Minimal**: Zero dependency, token efficient with a minimal set of MCP tools to maximize context window
-- **Multi-Database**: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, SQLite, and DuckDB (local files, Quack servers, object storage, and more) through a single interface
-- **Multi-Connection**: Connect to multiple databases simultaneously with TOML configuration
-- **Guardrails**: Read-only mode, row limiting, and query timeout to prevent runaway operations
-- **Secure Access**: SSH tunneling and SSL/TLS encryption
+- See [Supported Databases](https://dbhub.ai/docs/supported-databases) for connectors, tested versions, and example connection strings.
+- Configure multiple sources, SSH tunnels, TLS, and query limits in [`dbhub.toml`](https://dbhub.ai/docs/config/toml).
 
 <p align="center">
  <img src="docs/images/community-logo-wall.png" alt="Our community includes developers from 30 companies and 10 universities, including Microsoft, NVIDIA, Amazon, Google, Oxford, Cornell, Duke, Tsinghua, Peking, KAIST, UBC, and Waseda." width="100%" />
@@ -61,20 +34,13 @@ Full tool definitions, not session usage. See the [November 2026 benchmark](http
 
 ## Use Cases
 
-- **Local Development**: Schema exploration, query validation, and data debugging with Claude Code, VS Code, Cursor, etc.
-- **Non-Technical Access**: Expose curated, read-only views to non-technical staff via Claude Desktop, VS Code, Cursor, etc.
-- **Multi-Database Consolidation**: Replace separate MCP servers for each database with a single DBHub process
-- **Production Troubleshooting**: Read-only diagnostics with guardrails against runaway queries
+- Explore schemas and debug queries from your editor.
+- Expose a parameterized report as a [custom tool](https://dbhub.ai/docs/tools/custom-tools) without granting arbitrary SQL access.
+- Troubleshoot production issues with read-only queries, row limits, and timeouts.
 
-> Read-only mode is a guardrail, not a permission boundary. Always connect with a least-privilege, read-only database user. See [Read-Only Mode](https://dbhub.ai/docs/config/read-only-mode).
-
-## Supported Databases
-
-PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite, and DuckDB.
+> For read-only access, use a least-privilege database account. [Read-only mode](https://dbhub.ai/docs/config/read-only-mode) adds a guardrail and cannot replace database permissions.
 
 ## MCP Tools
-
-DBHub implements MCP tools for database operations:
 
 - **[execute_sql](https://dbhub.ai/docs/tools/execute-sql)**: Execute SQL queries with transaction support and safety controls
 - **[search_objects](https://dbhub.ai/docs/tools/search-objects)**: Search and explore database schemas, tables, columns, indexes, and procedures with progressive disclosure
@@ -135,7 +101,7 @@ Also available as:
 - [Docker image](https://dbhub.ai/docs/installation#docker)
 - [MCP Bundle](https://dbhub.ai/docs/mcpb) (one-click install, read-only)
 
-See the [Installation Guide](https://dbhub.ai/docs/installation) for all options, [Command-Line Options](https://dbhub.ai/docs/config/command-line) for parameters, and [Multi-Database Configuration](https://dbhub.ai/docs/config/toml) for connecting several databases at once.
+See the [Installation Guide](https://dbhub.ai/docs/installation) for client setup and [Command-Line Options](https://dbhub.ai/docs/config/command-line) for server flags.
 
 ## Replacing `@modelcontextprotocol/server-postgres`
 

@@ -1,6 +1,6 @@
 {
   "name": "dbhub",
-  "description": "Token-efficient database MCP server for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite, with skills for connection setup and schema exploration",
+  "description": "Token-efficient database MCP server with skills for connection setup and schema exploration",
   "version": "2.4.1",
   "author": {
     "name": "Bytebase",
@@ -24,7 +24,7 @@
     "dsn": {
       "type": "string",
       "title": "Database connection string (DSN)",
-      "description": "Examples: postgres://user:password@localhost:5432/dbname | mysql://user:password@localhost:3306/dbname | mariadb://user:password@localhost:3306/dbname | sqlserver://user:password@localhost:1433/dbname | oracle://user:password@localhost:1521/FREEPDB1 | clickhouse://user:password@localhost:8123/dbname | sqlite:///path/to/database.db. Append ?sslmode=require for SSL. Use a least-privilege, read-only database account.",
+      "description": "Use a read-only account. Example: postgres://user:password@localhost:5432/dbname. See https://dbhub.ai/docs/supported-databases for other connection strings.",
       "sensitive": true,
       "required": true
     }

@@ -2,10 +2,11 @@
 title: "DBHub — Universal database MCP. Minimal context overhead."
 searchable: false
 sidebarTitle: "Home"
-description: "Connect your AI assistant to PostgreSQL, MySQL, SQL Server, MariaDB, Oracle, ClickHouse, SQLite, and DuckDB with a minimal, token-efficient MCP server."
+description: "Connect your AI assistant to PostgreSQL, MySQL, and other databases with a minimal, token-efficient MCP server."
 mode: "custom"
 ---
 
+import Connectivity from "/snippets/connectivity.mdx";
 import { FeaturedBlog } from "/snippets/featured-blog.jsx";
 
 <div className="dbhub-home">
@@ -36,16 +37,24 @@ npx -y @bytebase/dbhub@latest \
   --demo
 ```
 
+<div className="not-prose dbhub-install-next">
+  <span>Open the Workbench at <a href="http://localhost:8080/" target="_blank" rel="noopener noreferrer">localhost:8080 <span aria-hidden="true">↗</span></a></span>
+</div>
+
 </Tab>
 
 <Tab title="Docker">
 
 ```bash
-docker run --rm --init --publish 8080:8080 \
-  bytebase/dbhub \
+docker run --rm --init \
+  -p 8080:8080 bytebase/dbhub \
   --transport http \
   --port 8080 --demo
 ```
+
+<div className="not-prose dbhub-install-next">
+  <span>Open the Workbench at <a href="http://localhost:8080/" target="_blank" rel="noopener noreferrer">localhost:8080 <span aria-hidden="true">↗</span></a></span>
+</div>
 
 </Tab>
 
@@ -56,14 +65,21 @@ docker run --rm --init --publish 8080:8080 \
 /plugin install dbhub@dbhub
 ```
 
+<div className="not-prose dbhub-install-next">
+  <span>Run these in Claude Code.</span>
+  <a href="/docs/claude-code-plugin">Setup guide <span aria-hidden="true">→</span></a>
+</div>
+
 </Tab>
 
 <Tab title="Claude Desktop">
 
 <div className="not-prose dbhub-client-install">
   <a className="dbhub-client-button" href="https://github.com/bytebase/dbhub/releases/latest">Download for Claude Desktop</a>
-  <a className="dbhub-client-guide" href="/docs/mcpb#install">Setup guide <span aria-hidden="true">→</span></a>
   <p>Download the .mcpb bundle, open it, and enter your database connection.</p>
+</div>
+<div className="not-prose dbhub-install-next">
+  <a href="/docs/mcpb#install">Setup guide <span aria-hidden="true">→</span></a>
 </div>
 
 </Tab>
@@ -71,10 +87,15 @@ docker run --rm --init --publish 8080:8080 \
 <Tab title="Codex">
 
 ```bash
-export DBHUB_DSN="postgres://user:password@localhost:5432/dbname"
+export DBHUB_DSN="postgres://user:pass@localhost/db"
 codex plugin marketplace add bytebase/dbhub
 codex plugin add dbhub@dbhub
 ```
+
+<div className="not-prose dbhub-install-next">
+  <span>Set your DSN and restart Codex.</span>
+  <a href="/docs/codex-plugin">Setup guide <span aria-hidden="true">→</span></a>
+</div>
 
 </Tab>
 
@@ -82,38 +103,23 @@ codex plugin add dbhub@dbhub
 
 <div className="not-prose dbhub-client-install">
   <a className="dbhub-client-button" href="vscode:mcp/install?%7B%22name%22%3A%22dbhub%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40bytebase%2Fdbhub%40latest%22%2C%22--transport%22%2C%22stdio%22%2C%22--demo%22%5D%7D">Install in VS Code</a>
-  <a className="dbhub-client-guide" href="/docs/installation#vs-code">VS Code setup guide <span aria-hidden="true">→</span></a>
   <p>Try the demo database. Requires Node.js 22.5+.</p>
+</div>
+<div className="not-prose dbhub-install-next">
+  <a href="/docs/installation#vs-code">VS Code setup guide <span aria-hidden="true">→</span></a>
 </div>
 
 </Tab>
 
 </Tabs>
 </div>
-
-<div className="not-prose dbhub-databases" aria-label="Supported databases">
-  <ul>
-    <li><span className="dbhub-database-logo" data-database="postgresql"><img src="/images/databases/postgresql.svg" alt="" width={48} height={48} noZoom /></span><span>PostgreSQL</span></li>
-    <li><span className="dbhub-database-logo" data-database="microsoftsqlserver"><img src="/images/databases/microsoftsqlserver.svg" alt="" width={48} height={48} noZoom /></span><span>SQL Server</span></li>
-    <li><span className="dbhub-database-logo" data-database="oracle"><img src="/images/databases/oracle.svg" alt="" width={48} height={48} noZoom /></span><span>Oracle</span></li>
-    <li><span className="dbhub-database-logo" data-database="mysql"><img src="/images/databases/mysql.svg" alt="" width={48} height={48} noZoom /></span><span>MySQL</span></li>
-    <li><span className="dbhub-database-logo" data-database="mariadb"><img src="/images/databases/mariadb.svg" alt="" width={48} height={48} noZoom /></span><span>MariaDB</span></li>
-    <li><span className="dbhub-database-logo" data-database="sqlite"><img src="/images/databases/sqlite.svg" alt="" width={48} height={48} noZoom /></span><span>SQLite</span></li>
-    <li><span className="dbhub-database-logo" data-database="clickhouse"><img src="/images/databases/clickhouse.svg" alt="" width={48} height={48} noZoom /></span><span>ClickHouse</span></li>
-    <li><span className="dbhub-database-logo" data-database="duckdb"><img src="/images/databases/duckdb.svg" alt="" width={48} height={48} noZoom /></span><span>DuckDB</span></li>
-  </ul>
-</div>
-
-
   </div>
 </section>
 
-
-
 <section className="not-prose dbhub-token-comparison" aria-labelledby="token-comparison-heading">
-  <div className="dbhub-comparison-intro">
-  <h2 id="token-comparison-heading">Small tool definitions. More context for your work.</h2>
-  <p className="dbhub-comparison-subtitle">261 tokens for DBHub’s two built-in tools.</p>
+  <div className="dbhub-section-intro">
+    <h2 id="token-comparison-heading">Small tool definitions. More context for your work.</h2>
+    <p>261 tokens for DBHub’s two built-in tools.</p>
   </div>
   <div className="dbhub-token-chart" role="img" aria-label="Tool-definition tokens using cl100k_base: DBHub 261, MCP Toolbox 3,901, Supabase MCP 6,982. Bars share a zero baseline and a scale of 6,982 tokens.">
     <div className="dbhub-token-row dbhub-token-row-primary">
@@ -130,6 +136,17 @@ codex plugin add dbhub@dbhub
     </div>
   </div>
   <p className="dbhub-comparison-note">Full tool definitions, counted with cl100k_base · Nov 21, 2026. Actual session usage varies by client. <a href="/blog/database-mcp-server-token-benchmark-2026">Methodology and caveats</a>.</p>
+</section>
+
+<section className="not-prose dbhub-databases" aria-labelledby="databases-heading">
+  <div className="dbhub-section-intro">
+    <h2 id="databases-heading">Configure your databases once.</h2>
+    <p>
+      <span>Connect every agent and application through one MCP endpoint.</span>
+      <a className="dbhub-databases-link" href="/docs/supported-databases">View supported databases <span aria-hidden="true">→</span></a>
+    </p>
+  </div>
+  <Connectivity />
 </section>
 
 <section className="not-prose dbhub-community" aria-labelledby="community-heading">

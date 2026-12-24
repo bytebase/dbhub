@@ -1,6 +1,8 @@
 # DBHub Plugin for Claude Code and Codex
 
-Plugin for [DBHub](https://dbhub.ai) — a minimal, token-efficient database MCP server for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite. One directory serves both hosts: Claude Code reads `.claude-plugin/plugin.json` + `.mcp.json`, Codex reads `.codex-plugin/plugin.json` + `mcp.codex.json`. Full guides: https://dbhub.ai/docs/claude-code-plugin and https://dbhub.ai/docs/codex-plugin
+The [DBHub](https://dbhub.ai) plugin gives Claude Code and Codex read-only access to a [supported database](https://dbhub.ai/docs/supported-databases).
+
+Claude Code reads `.claude-plugin/plugin.json` and `.mcp.json`. Codex reads `.codex-plugin/plugin.json` and `mcp.codex.json`. See the setup guides for [Claude Code](https://dbhub.ai/docs/claude-code-plugin) and [Codex](https://dbhub.ai/docs/codex-plugin).
 
 ## What's included
 

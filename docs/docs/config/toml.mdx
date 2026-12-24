@@ -152,7 +152,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### dsn
 
 <ParamField path="dsn" type="string">
-  Database connection string. Same format as command-line [`--dsn`](/docs/config/command-line#param-dsn). Every source needs either a `dsn` or the individual parameters (`type` plus `host`, or `type = "sqlite"` plus `database`) shown in the second tab.
+  Set `dsn` to a [connection string](/docs/supported-databases#example-connection-strings), or specify `type` and `host` separately. For SQLite and DuckDB, use `type` and `database`.
 
   <Tabs>
     <Tab title="Using DSN">
@@ -293,11 +293,9 @@ Sources define database connections. Each source represents a database that DBHu
 ### connection_timeout
 
 <ParamField path="connection_timeout" type="number">
-  Connection timeout in seconds. The maximum time to wait when establishing a database connection.
+  Maximum wait in seconds to establish a connection. SQLite and DuckDB ignore this setting.
 
   On PostgreSQL and MySQL it also limits how long a query waits for a free connection when every connection in the pool is in use (see [`pool_max_connections`](#pool_max_connections)); the query then fails instead of waiting. Without it, the query waits until a connection is free.
-
-  Supported databases: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse (not applicable to SQLite).
 
   ```toml
   [[sources]]
@@ -314,9 +312,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### query_timeout
 
 <ParamField path="query_timeout" type="number">
-  Query timeout in seconds. The maximum time to wait for a query to complete before timing out.
-
-  Supported databases: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse (not applicable to SQLite).
+  Maximum time in seconds for a query to complete. SQL Server uses a driver request timeout and Oracle uses a per-call timeout. DuckDB interrupts the running statement when the timer expires. SQLite ignores this setting.
 
   On PostgreSQL, MySQL, MariaDB and ClickHouse the limit is applied on the database server, so a timed-out statement stops running there and the connection stays usable:
 
@@ -327,7 +323,7 @@ Sources define database connections. Each source represents a database that DBHu
   | MariaDB | `max_statement_time` | All statements |
   | ClickHouse | `max_execution_time` | All statements |
 
-  A client-side fallback fires 5 seconds after `query_timeout` for statements the server did not stop, such as a MySQL write or a statement on a connection whose session setting was changed. DBHub then discards that connection and attempts to cancel the statement on the server over a separate connection. The cancellation is best-effort: if it fails or the server does not honor it, the statement may keep running until the server finishes it.
+  For the connectors in this table, a client-side fallback fires 5 seconds after `query_timeout` for statements the server did not stop, such as a MySQL write or a statement on a connection whose session setting was changed. DBHub then discards that connection and attempts to cancel the statement on the server over a separate connection. The cancellation is best-effort: if it fails or the server does not honor it, the statement may keep running until the server finishes it.
 
   The largest accepted value is 2147478 seconds (about 24 days), the longest fallback deadline a Node.js timer can represent.
 
@@ -398,7 +394,7 @@ Sources define database connections. Each source represents a database that DBHu
   - `verify-ca` - SSL with CA certificate verification (no hostname check). **PostgreSQL, MySQL, and MariaDB.**
   - `verify-full` - SSL with CA certificate and hostname verification. **All network databases.**
 
-  Supported databases: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse (not applicable to SQLite). `verify-ca` is supported on PostgreSQL, MySQL and MariaDB; `verify-full` on every network database (Oracle validates the server certificate against the system trust store, and `sslrootcert` is PostgreSQL only).
+  SQLite and DuckDB do not use `sslmode`. Oracle uses the system trust store. Only PostgreSQL accepts [`sslrootcert`](#sslrootcert).
 
   MySQL, MariaDB, SQL Server and ClickHouse verify against Node's trust roots. Set `NODE_EXTRA_CA_CERTS` to a PEM CA bundle before process startup if an additional CA is needed (e.g. the Amazon RDS CA bundle).
 
@@ -1037,10 +1033,10 @@ default = 10
 | `id` | string | ✅ | Unique source identifier |
 | `description` | string | ❌ | Human-readable description of the data source |
 | `dsn` | string | ✅* | Database connection string (*or the individual parameters below) |
-| `type` | string | ❌ | Database type when not using `dsn`: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (with `database` set to a path, `:memory:` or a target such as `quack:host:9494`) |
+| `type` | string | ❌ | [Connector name](/docs/supported-databases#native-connectors) when using individual fields, such as `postgres` or `mysql` |
 | `host` | string | ❌ | Database host (with `type`) |
 | `port` | number | ❌ | Database port (default: the standard port for `type`) |
-| `database` | string | ❌ | Database name, Oracle service name, or SQLite file path |
+| `database` | string | ❌ | Database name, Oracle service name, SQLite path, or DuckDB target (file path, `:memory:`, or a target such as `quack:host:9494`) |
 | `user` | string | ❌ | Database username |
 | `password` | string | ❌ | Database password (no URL encoding needed). May be omitted for ClickHouse, whose `default` user has none out of the box |
 | `aws_iam_auth` | boolean | ❌ | Generate AWS RDS IAM authentication tokens (default: `false`) |

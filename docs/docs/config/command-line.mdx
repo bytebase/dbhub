@@ -182,35 +182,17 @@ This page covers command-line flags and environment variables. For TOML configur
 ### `--dsn`
 
 <ParamField path="--dsn" type="string" env="DSN">
-  Database connection string (Data Source Name). Format: `database_type://username:password@host:port/database_name?options`. Env: `DSN` (see the resolution order at the top of this page).
+  Pass a single connection string with `--dsn` or the `DSN` environment variable. See [example connection strings for each database](/docs/supported-databases#example-connection-strings).
+
+  ```bash
+  npx @bytebase/dbhub@latest --dsn "postgres://user:password@localhost:5432/mydb"
+  ```
+
+  **Database-specific options**
 
   <Tabs>
-    <Tab title="PostgreSQL">
-      ```bash
-      # Format: postgres://[user]:[password]@[host]:[port]/[database]?[options]
-      postgres://myuser:mypassword@localhost:5432/mydb
-      ```
-    </Tab>
-
-    <Tab title="MySQL">
-      ```bash
-      # Format: mysql://[user]:[password]@[host]:[port]/[database]?[options]
-      mysql://root:password@localhost:3306/mydb
-      ```
-    </Tab>
-
-    <Tab title="MariaDB">
-      ```bash
-      # Format: mariadb://[user]:[password]@[host]:[port]/[database]?[options]
-      mariadb://root:password@localhost:3306/mydb
-      ```
-    </Tab>
-
     <Tab title="SQL Server">
       ```bash
-      # Format: sqlserver://[user]:[password]@[host]:[port]/[database]?[options]
-      sqlserver://sa:YourPassword123@localhost:1433/mydb
-
       # Named instance (e.g., ENV1, ENV2, ENV3)
       sqlserver://sa:YourPassword123@localhost:1433/mydb?instanceName=ENV1
 
@@ -234,9 +216,6 @@ This page covers command-line flags and environment variables. For TOML configur
 
     <Tab title="Oracle">
       ```bash
-      # Format: oracle://[user]:[password]@[host]:[port]/[service_name]?[options]
-      oracle://app:secret@localhost:1521/FREEPDB1
-
       # Old-style SID instead of a service name
       oracle://app:secret@localhost:1521/?sid=ORCL
 
@@ -261,12 +240,6 @@ This page covers command-line flags and environment variables. For TOML configur
 
     <Tab title="ClickHouse">
       ```bash
-      # Format: clickhouse://[user]:[password]@[host]:[port]/[database]?[options]
-      clickhouse://default:secret@localhost:8123/analytics
-
-      # The out-of-the-box `default` user has no password
-      clickhouse://default:@localhost:8123/default
-
       # ClickHouse Cloud: HTTPS on port 8443
       clickhouse://default:secret@abc123.us-east-1.aws.clickhouse.cloud:8443/default?sslmode=verify-full
       ```
@@ -362,9 +335,6 @@ This page covers command-line flags and environment variables. For TOML configur
       Each call starts and ends outside a transaction: the source has one
       connection, shared by every client, so a `BEGIN` must be committed or
       rolled back in the same call, or DBHub rolls it back and reports an error.
-
-      The MCP Bundle (`.mcpb`) does not include the DuckDB driver, whose native
-      binary is platform-specific; use the npm package (`npx @bytebase/dbhub`).
     </Tab>
   </Tabs>
 
@@ -423,16 +393,16 @@ This page covers command-line flags and environment variables. For TOML configur
 **Environment Variables (Alternative to `--dsn`)**
 
 <ParamField path="DB_*" type="environment">
-  Recommended for databases with complex passwords containing special characters:
+  Use separate variables to avoid URL-encoding special characters in passwords. SQLite and DuckDB need only `DB_TYPE` and `DB_NAME`.
 
   | Variable | Type | Description |
   |----------|------|-------------|
-  | `DB_TYPE` | string | Database type: `postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `clickhouse`, `sqlite`, `duckdb` (SQLite and DuckDB need only `DB_NAME`) |
-  | `DB_HOST` | string | Database server hostname (not needed for SQLite) |
-  | `DB_PORT` | number | Database server port. Default: PostgreSQL (`5432`), MySQL/MariaDB (`3306`), SQL Server (`1433`), Oracle (`1521`), ClickHouse (`8123`, its HTTP port) |
-  | `DB_USER` | string | Database username (not needed for SQLite) |
-  | `DB_PASSWORD` | string | Database password (not needed for SQLite). Supports special characters without URL encoding. |
-  | `DB_NAME` | string | Database name, or the SQLite file path (a relative path is resolved against the working directory) |
+  | `DB_TYPE` | string | [Connector name](/docs/supported-databases#native-connectors), such as `postgres` or `mysql` |
+  | `DB_HOST` | string | Database server hostname |
+  | `DB_PORT` | number | Defaults to the [standard port for the connector](/docs/supported-databases#example-connection-strings) |
+  | `DB_USER` | string | Database username |
+  | `DB_PASSWORD` | string | Database password |
+  | `DB_NAME` | string | Database name, Oracle service name, SQLite path, or DuckDB target. Relative paths start in the working directory. |
 
   ```bash
   export DB_TYPE=postgres
@@ -583,7 +553,7 @@ npx @bytebase/dbhub@latest --dsn "..." \
 | - | `DB_PORT` | number | Database port (varies by type) |
 | - | `DB_USER` | string | Database username |
 | - | `DB_PASSWORD` | string | Database password |
-| - | `DB_NAME` | string | Database name or SQLite file path |
+| - | `DB_NAME` | string | Database name, Oracle service name, SQLite path, or DuckDB target |
 | `--ssh-host` | `SSH_HOST` | string | SSH server hostname |
 | `--ssh-port` | `SSH_PORT` | number | SSH server port (default: `22`) |
 | `--ssh-user` | `SSH_USER` | string | SSH username |

@@ -2,14 +2,7 @@
 title: "Quickstart"
 ---
 
-This guide will walk you through setting up DBHub and connecting it to an AI tool for the first time. We'll use demo mode to get started quickly, then show you how to connect to your own database.
-
-## Prerequisites
-
-Before starting, ensure you have:
-- Node.js 22.5+ installed (for NPM method) **OR** Docker installed
-- Access to an AI tool (Claude Desktop, Claude Code, Cursor, or VS Code)
-- Optionally: A PostgreSQL, MySQL, or other supported database
+Try DBHub with the bundled SQLite employee database, then switch to your own data. You need an MCP client and either Node.js 22.5+ or Docker.
 
 ## Choose Your Transport
 
@@ -22,11 +15,9 @@ DBHub supports two [transport protocols](/docs/config/command-line#param-transpo
 
 ## Step 1: Start DBHub in Demo Mode
 
-<Note>
-If using **stdio** transport, skip this step - your AI tool will spawn DBHub as a subprocess automatically.
-</Note>
+For **stdio**, skip to [Step 2](#step-2-connect-with-your-ai-tool). Your client starts DBHub automatically.
 
-For **http** transport, start DBHub server manually:
+For **HTTP**, start the server with one of these commands.
 
 <Tabs>
   <Tab title="NPM">
@@ -42,55 +33,16 @@ For **http** transport, start DBHub server manually:
   </Tab>
 </Tabs>
 
-The server will start at `http://localhost:8080`. The workbench is available at the root (`/`), and the MCP endpoint is at `/mcp`.
-
-```bash
-Running in DEMO mode - using sample employee database
-
- _____  ____  _   _       _
-|  __ \|  _ \| | | |     | |
-| |  | | |_) | |_| |_   _| |__
-| |  | |  _ <|  _  | | | | '_ \
-| |__| | |_) | | | | |_| | |_) |
-|_____/|____/|_| |_|\__,_|_.__/
-
-v1.0.0 [DEMO] - Minimal Database MCP Server
-
-Workbench at http://localhost:8080/
-MCP server endpoint at http://localhost:8080/mcp
-```
-
-<Tip>
-Demo mode includes a sample SQLite "employee" database with realistic data.
-</Tip>
+Open the [Workbench](http://localhost:8080/) to try queries in your browser.
 
 ## Step 2: Connect with Your AI Tool
 
-Choose your AI tool and follow the setup instructions in the [Client Integration](/docs/installation#client-integration) section:
+Choose your client to open its setup instructions.
 
-<CardGroup cols={2}>
-  <Card title="Claude Code" href="/docs/installation#claude-code">
-    Anthropic's CLI for agentic coding
-  </Card>
-  <Card title="Claude Desktop" href="/docs/installation#claude-desktop">
-    Anthropic's desktop app
-  </Card>
-  <Card title="Codex" href="/docs/installation#codex">
-    OpenAI's CLI for agentic coding
-  </Card>
-  <Card title="Cursor" href="/docs/installation#cursor">
-    AI-powered code editor
-  </Card>
-  <Card title="Dify" href="/docs/installation#dify">
-    Open-source AI app platform
-  </Card>
-  <Card title="LibreChat" href="/docs/installation#librechat">
-    Open-source chat UI
-  </Card>
-  <Card title="VS Code" href="/docs/installation#vs-code">
-    GitHub Copilot integration
-  </Card>
-</CardGroup>
+[Claude Code](/docs/installation#claude-code) · [Claude Desktop](/docs/installation#claude-desktop) · [Codex](/docs/installation#codex) · [Cursor](/docs/installation#cursor) · [VS Code](/docs/installation#vs-code) · [Copilot CLI](/docs/installation#github-copilot-cli) · [Dify](/docs/installation#dify) · [LibreChat](/docs/installation#librechat)
+
+- **stdio** — Start DBHub with `--demo`. If the example uses `--dsn`, replace that flag and its value with `--demo`.
+- **HTTP** — Enter `http://localhost:8080/mcp` as the server URL.
 
 ## Step 3: Try It Out
 
@@ -147,18 +99,14 @@ Try these example prompts in your AI tool:
 
 ## Step 4: Install the Agent Skill (Optional)
 
-DBHub provides an [agent skill](https://github.com/bytebase/dbhub/tree/main/skills/dbhub) that teaches your AI tool the best-practice workflow for database querying — explore the schema first, then write precise SQL. This reduces errors and back-and-forth.
+The [DBHub skill](https://github.com/bytebase/dbhub/tree/main/skills/dbhub) teaches your agent to discover schemas and inspect tables before writing SQL.
 
 ```bash
 npx skills add bytebase/dbhub
 ```
 
-The skill guides the AI to follow the **explore-then-query** pattern: discover schemas, find tables, inspect table structure, then write targeted queries. It works with all supported AI tools.
-
 ## Step 5: Connect to Your Own Database
 
-Once you've verified DBHub works in demo mode, connect it to your actual database.
+Find your [database's connection string](/docs/supported-databases#example-connection-strings). Replace `--demo` with [`--dsn`](/docs/config/command-line#param-dsn) and your connection string, then restart DBHub.
 
-<Card title="DSN Configuration" icon="link" href="/docs/config/command-line#param-dsn">
-  Complete connection string formats and options for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, and SQLite.
-</Card>
+For several databases, use [`--config ./dbhub.toml`](/docs/supported-databases#connect-multiple-databases) instead.

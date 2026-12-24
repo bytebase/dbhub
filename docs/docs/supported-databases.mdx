@@ -1,0 +1,95 @@
+---
+title: "Supported Databases"
+description: "Choose a DBHub connector, check tested versions, and find connection strings for local and managed databases."
+---
+
+<div className="dbhub-compatibility">
+
+## Native connectors
+
+Use the DSN scheme in a [connection string](#example-connection-strings). For the [TOML `type`](/docs/config/toml#dsn) or `DB_TYPE`, use the first scheme without `://`. For example, use `postgres` for PostgreSQL.
+
+The versions below come from [DBHub's integration tests](https://github.com/bytebase/dbhub/tree/main/src/connectors/__tests__). Earlier versions may also work.
+
+| Database | DSN scheme | Tested version |
+| --- | --- | --- |
+| PostgreSQL | `postgres://`, `postgresql://` | 15 |
+| SQL Server | `sqlserver://` | 2019 |
+| SQLite | `sqlite://` | Bundled with Node.js |
+| MySQL | `mysql://` | 8.0 |
+| MariaDB | `mariadb://` | 10.11 |
+| Oracle | `oracle://` | 23 (Free) |
+| ClickHouse | `clickhouse://` | 25.8 |
+| DuckDB | `duckdb://` | 2.0.1 |
+
+- **Oracle** uses the service name after the port. The [default Thin driver](https://node-oracledb.readthedocs.io/en/latest/user_guide/installation.html) requires Oracle Database 12.1 or later. With [Thick mode](/docs/config/command-line#param-oracle-thick), compatibility depends on the installed Oracle Client.
+- **ClickHouse** uses the HTTP interface. See [connection options](/docs/config/command-line#param-dsn) for HTTPS and ClickHouse Cloud.
+- **SQLite and DuckDB** resolve relative paths from the TOML file’s directory or the working directory when using `--dsn`. DuckDB also supports [Quack servers and remote files](/docs/config/command-line#param-dsn). The [MCP Bundle](/docs/mcpb#install) omits DuckDB.
+
+## Compatible databases
+
+Use the connector and port below. DBHub detects the server when it connects.
+
+| Database | Connector | Default port |
+| --- | --- | --- |
+| [TiDB](https://docs.pingcap.com/tidb/stable/hardware-and-software-requirements/) | `mysql://` | `4000` |
+| [Apache Doris](https://doris.apache.org/docs/dev/admin-manual/config/fe-config/#query_port) | `mysql://` | `9030` |
+
+Read-only enforcement differs from the native engine. Check the [per-database limitations](/docs/config/read-only-mode#how-it-is-enforced) and use a database account with only the required read privileges.
+
+## Managed database services
+
+Choose the connector for the database engine and use the host and port of your service's SQL endpoint.
+
+| Service | Connector | Connection options |
+| --- | --- | --- |
+| Azure SQL | SQL Server | For Microsoft Entra tokens, set [`authentication`](/docs/config/toml#authentication) to `azure-active-directory-access-token`. |
+| Microsoft Fabric | SQL Server | For a [service principal](/docs/config/toml#authentication), set `authentication = "entra-service-principal"` and use the client ID as `user`. |
+| Amazon RDS | Match the instance engine | [RDS IAM authentication](/docs/config/toml#aws-rds-iam-authentication) is available for PostgreSQL, MySQL, and MariaDB. |
+| Google Cloud SQL | PostgreSQL, MySQL, or SQL Server | Use the connection string for your [instance's engine](https://docs.cloud.google.com/sql/docs/mysql/introduction). |
+
+</div>
+
+## Example connection strings
+
+Pass one connection string to [`--dsn`](/docs/config/command-line#param-dsn) or set it as `dsn` in [`dbhub.toml`](/docs/config/toml#dsn). Replace the sample values with your own.
+
+```text
+postgres://user:pass@localhost:5432/app
+sqlserver://user:pass@localhost:1433/app
+sqlite:///./app.db
+mysql://user:pass@localhost:3306/app
+mariadb://user:pass@localhost:3306/app
+oracle://user:pass@localhost:1521/FREEPDB1
+clickhouse://default:@localhost:8123/default
+duckdb:///./analytics.duckdb
+
+# TiDB
+mysql://user:pass@localhost:4000/app
+
+# Apache Doris
+mysql://user:pass@localhost:9030/app
+```
+
+## Connect multiple databases
+
+Add one `[[sources]]` entry per database. This example connects to TiDB and a local DuckDB file. Set [`TIDB_PASSWORD`](/docs/config/toml#environment-variable-interpolation) before starting DBHub.
+
+```toml dbhub.toml
+[[sources]]
+id = "orders"
+type = "mysql"
+host = "localhost"
+port = 4000
+database = "app"
+user = "reader"
+password = "${TIDB_PASSWORD}"
+
+[[sources]]
+id = "analytics"
+dsn = "duckdb:///./analytics.duckdb"
+```
+
+```bash
+npx @bytebase/dbhub@latest --config ./dbhub.toml
+```

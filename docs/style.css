@@ -57,20 +57,25 @@
   }
 }
 
-.dbhub-home {
+.dbhub-home,
+.dbhub-databases {
   --home-accent: #2aa1fe;
   --home-text: #323236;
   --home-muted: oklch(0.48 0.012 286);
   --home-border: rgb(0 0 0 / 8%);
   --home-surface: #fafafa;
   --home-inverse: #fff;
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 48px 24px 64px;
   color: var(--home-text);
 }
 
-.dark .dbhub-home {
+.dbhub-home {
+  max-width: 1248px;
+  margin: 0 auto;
+  padding: 48px 24px 64px;
+}
+
+.dark .dbhub-home,
+.dark .dbhub-databases {
   --home-text: #f4f4f5;
   --home-muted: #a1a1aa;
   --home-border: #27272a;
@@ -80,8 +85,8 @@
 
 .dbhub-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 48px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  gap: clamp(32px, 3.5vw, 48px);
   align-items: center;
   padding: 24px 0 64px;
 }
@@ -172,7 +177,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 24px;
+  gap: 12px 20px;
   margin-top: 28px;
 }
 
@@ -208,10 +213,10 @@
 
 .dbhub-featured {
   display: block;
-  width: 250px;
+  flex: 1;
+  min-width: 0;
+  max-width: 250px;
   height: 44px;
-  max-width: 100%;
-  margin: 0 0 0 auto;
 }
 
 .dbhub-featured img {
@@ -221,6 +226,7 @@
 }
 
 .dbhub-install {
+  container-type: inline-size;
   min-width: 0;
 }
 
@@ -228,11 +234,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
-  min-height: 176px;
+  gap: 12px;
+  min-height: var(--install-body);
   align-content: center;
-  padding: 24px;
-  font-size: 14px;
+  padding: var(--install-inset);
+  font-size: 15px;
 }
 
 .dbhub-client-install a {
@@ -259,23 +265,57 @@
   transform: translateY(1px);
 }
 
-.dbhub-client-guide {
-  color: var(--home-muted);
-}
-
-.dbhub-client-guide:hover {
-  text-decoration: underline;
-}
-
 .dbhub-client-install p {
   flex-basis: 100%;
   margin: 0;
   color: var(--home-muted);
-  font-size: 12px;
-  line-height: 18px;
+  line-height: 1.5;
+}
+
+.dbhub-install-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px var(--install-inset);
+  border-top: 1px solid var(--home-border);
+  color: var(--home-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.dbhub-install-next a,
+.dbhub-databases-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--home-text);
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.dbhub-install-next a::after,
+.dbhub-databases-link::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
+}
+
+.dbhub-install-next a:hover,
+.dbhub-databases-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .dbhub-code-panel {
+  --install-body: 192px;
+  --install-inset: clamp(16px, 5cqw, 32px);
+  --install-font: clamp(13px, 2.8cqw, 16px);
   --install-selected: #e4e4e7;
   --install-hover: #f0f0f2;
   margin: 0;
@@ -296,10 +336,8 @@
 }
 
 .dbhub-code-panel [role="tabpanel"] {
-  height: 176px;
   margin: 0;
   padding: 0;
-  overflow: hidden;
 }
 
 .dbhub-code-panel .code-block {
@@ -310,7 +348,8 @@
 
 .dbhub-code-panel [role="tablist"] {
   margin: 0;
-  padding: 4px 8px;
+  padding: 6px 10px;
+  justify-content: space-between;
   overflow-x: auto;
   border-bottom: 1px solid var(--home-border);
   gap: 2px;
@@ -332,10 +371,10 @@
 
 .dbhub-code-panel [role="tab"] > div:first-child {
   margin: 0;
-  padding: 6px 12px;
+  padding: 7px clamp(6px, 1.9cqw, 12px);
   border: 0;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: clamp(13px, 2.45cqw, 14px);
   font-weight: 600;
   line-height: 20px;
   background: transparent;
@@ -384,8 +423,8 @@
 }
 
 .dbhub-code-panel [data-component-part="code-block-root"] {
-  height: 176px !important;
-  min-height: 176px;
+  height: var(--install-body) !important;
+  min-height: var(--install-body);
   overflow: hidden;
   background: var(--home-surface) !important;
   border-radius: 0 !important;
@@ -395,8 +434,28 @@
 .dbhub-code-panel
   [data-component-part="code-block-root"]
   [data-component-part="scroll-area-viewport"] {
-  height: 176px;
-  padding: 56px 24px 24px;
+  height: var(--install-body);
+  padding: 46px var(--install-inset) 30px;
+}
+
+.dbhub-code-panel [data-component-part="scroll-area-content"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+
+.dbhub-code-panel pre,
+.dbhub-code-panel pre code {
+  font-size: var(--install-font);
+  line-height: 1.75;
+}
+
+/* The copy button has a dedicated row above the command. */
+.dbhub-code-panel pre code {
+  --code-padding-right: 0px;
+  width: 100% !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -405,110 +464,239 @@
   }
 }
 
+/* Let the database reference tables fit narrow screens. */
+.dbhub-compatibility table td {
+  min-width: 0;
+}
+
+.dbhub-compatibility td:nth-child(2) code {
+  white-space: nowrap;
+}
+
 .dbhub-databases {
-  margin-top: 20px;
+  max-width: 880px;
+  margin: 2rem auto;
   container-type: inline-size;
 }
 
-.dbhub-databases ul {
+.dbhub-home .dbhub-databases {
+  margin: 0 auto 96px;
+}
+
+.dbhub-databases .dbhub-section-intro {
+  margin-bottom: 32px;
+}
+
+.dbhub-databases .dbhub-section-intro p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: clamp(16px, 2.2cqw, 18px);
+}
+
+.dbhub-databases-link {
+  font-size: 16px;
+}
+
+.dbhub-connectivity {
+  --wire: color-mix(in srgb, var(--home-muted) 52%, transparent);
+  --spacing: clamp(6px, 2cqw, 18px);
   display: grid;
-  /* Columns fit their labels, so long names never run into each other. */
-  grid-template-columns: repeat(8, auto);
-  justify-content: space-between;
-  gap: 20px 6px;
+  grid-template-columns: 1fr 40% 1fr;
+  max-width: 800px;
+  margin: 0 auto;
+  font-size: clamp(13px, 2cqw, 16px);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dbhub-connectivity ul {
+  display: grid;
+  grid-auto-rows: 1fr;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.dbhub-databases li {
+.dbhub-connectivity li,
+.dbhub-endpoint {
+  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  color: var(--home-muted);
-  font-size: 12px;
-  line-height: 18px;
-  white-space: nowrap;
+  min-height: 36px;
 }
 
-/* Eight logos need about 520px in one row; narrower, they take two rows of four. */
-@container (max-width: 520px) {
-  .dbhub-databases ul {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+/* Each branch joins the next row at its midpoint. */
+.dbhub-connectivity li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  height: 100%;
+  border-left: 1px solid var(--wire);
+}
+
+.dbhub-sources li:not(:last-child)::before {
+  left: 0;
+  right: auto;
+}
+
+.dbhub-connectivity li::after,
+.dbhub-endpoint::before,
+.dbhub-endpoint::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--wire);
+}
+
+.dbhub-consumers li::after {
+  margin-left: var(--spacing);
+}
+
+.dbhub-sources li::after {
+  order: -1;
+  margin-right: var(--spacing);
+}
+
+.dbhub-endpoint img {
+  width: min(65%, 132px);
+  height: auto;
+  margin: 0 var(--spacing);
+}
+
+.dbhub-consumers img,
+.dbhub-database-logo {
+  width: 24px;
+  height: 24px;
+  margin: 0 10px 0 0;
+}
+
+.dbhub-sources li > span:last-child {
+  width: 8em;
 }
 
 .dbhub-database-logo {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 36px;
 }
 
 .dbhub-database-logo img {
-  width: 32px;
-  height: 32px;
+  flex: none;
+  width: 24px;
+  height: auto;
   margin: 0;
   object-fit: contain;
 }
 
 .dbhub-database-logo[data-database="oracle"] img {
-  width: 56px;
-  height: 56px;
+  width: 36px;
+  max-width: none;
 }
 
-.dbhub-database-logo[data-database="mariadb"] img,
-.dbhub-database-logo[data-database="mysql"] img {
-  width: 38px;
-  height: 38px;
+@container (max-width: 575px) {
+  .dbhub-connectivity {
+    --spacing: clamp(4px, 1.5cqw, 8px);
+    grid-template-columns: 1fr 28% 1fr;
+    font-size: clamp(11px, 3.1cqw, 13px);
+  }
+
+  .dbhub-connectivity li {
+    min-height: 30px;
+  }
+
+  .dbhub-consumers img,
+  .dbhub-database-logo {
+    width: 18px;
+    height: 18px;
+    margin-right: 4px;
+  }
+
+  .dbhub-database-logo img {
+    width: 100%;
+  }
+
+  .dbhub-database-logo[data-database="oracle"] img {
+    width: 24px;
+  }
 }
 
-@media (max-width: 600px) {
-  .dbhub-client-install {
-    padding: 16px;
+@container (max-width: 340px) {
+  .dbhub-consumers img,
+  .dbhub-database-logo {
+    display: none;
+  }
+}
+
+.dark .dbhub-monochrome {
+  filter: brightness(0) invert(1);
+}
+
+@container (max-width: 540px) {
+  .dbhub-code-panel [role="tab"] > div:first-child {
+    padding-inline: 6px;
+  }
+
+  .dbhub-install-next {
+    font-size: 13px;
+  }
+}
+
+@container (max-width: 460px) {
+  .dbhub-code-panel {
+    --install-body: 176px;
+  }
+
+  .dbhub-code-panel [data-component-part="code-block-root"] [data-component-part="scroll-area-viewport"] {
+    padding-block: 44px 12px;
+  }
+
+  .dbhub-code-panel pre,
+  .dbhub-code-panel pre code {
+    line-height: 20px;
+  }
+
+  .dbhub-code-panel [role="tablist"] {
+    display: grid;
+    grid-template-columns: 1.15fr 0.8fr 1.05fr;
+    padding: 4px 6px;
+  }
+
+  .dbhub-code-panel [role="tab"] {
+    justify-content: center;
   }
 
   .dbhub-code-panel [role="tab"] > div:first-child {
-    padding-inline: 8px;
+    max-width: none;
+    width: 100%;
+    justify-content: center;
+    font-size: clamp(12px, 3.6cqw, 13px);
+    padding-inline: 2px;
   }
 
-  .dbhub-code-panel
-    [data-component-part="code-block-root"]
-    [data-component-part="scroll-area-viewport"] {
-    padding-inline: 16px;
+  .dbhub-client-install {
+    font-size: 14px;
+  }
+
+  .dbhub-install-next {
+    min-height: 62px;
   }
 }
 
 @media (min-width: 901px) {
-  .dbhub-hero {
-    align-items: stretch;
-  }
-
-  .dbhub-hero-copy {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .dbhub-hero-actions {
-    width: 100%;
-    margin-top: auto;
-    padding-top: 28px;
-  }
-
-  .dbhub-install {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .dbhub-code-panel {
-    flex: 1;
-  }
-
   .dbhub-community-grid li:nth-child(6n + 1):nth-last-child(4) {
     grid-column: 2;
+  }
+}
+
+/* Mintlify already reserves space for the mobile header. */
+@media (max-width: 1023px) {
+  .dbhub-home,
+  .dbhub-hero {
+    padding-top: 0;
   }
 }
 
@@ -524,10 +712,26 @@
 
 @media (max-width: 480px) {
   .dbhub-home {
-    padding: 24px 16px 48px;
+    padding: 0 16px 48px;
   }
+  .dbhub-hero-description {
+    margin-top: 18px;
+    font-size: 16px;
+  }
+
+  .dbhub-hero-actions {
+    margin-top: 22px;
+    gap: 12px;
+  }
+
+  .dbhub-hero-actions .dbhub-primary-link {
+    gap: 6px;
+    padding-inline: 14px;
+    font-size: 13px;
+  }
+
   .dbhub-hero {
-    padding-top: 8px;
+    gap: 28px;
     padding-bottom: 40px;
   }
 }
@@ -538,29 +742,24 @@
   margin: 24px auto 96px;
 }
 
-.dbhub-comparison-intro {
+.dbhub-section-intro {
   text-align: center;
   margin-bottom: 40px;
+  text-wrap: balance;
 }
 
-.dbhub-token-comparison .dbhub-comparison-subtitle {
-  margin: 12px 0 0;
-  font-size: 18px;
-}
-
-.dbhub-token-comparison h2 {
+.dbhub-section-intro h2 {
   margin: 0;
   font-size: clamp(24px, 3vw, 32px);
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -0.03em;
-  text-wrap: balance;
 }
 
-.dbhub-token-comparison p {
-  margin: 16px 0 24px;
+.dbhub-section-intro p {
+  margin: 12px 0 0;
   color: var(--home-muted);
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1.6;
 }
 
@@ -618,9 +817,11 @@
   }
 }
 
-.dbhub-token-comparison .dbhub-comparison-note {
+.dbhub-comparison-note {
   margin: 24px 0 0;
+  color: var(--home-muted);
   font-size: 13px;
+  line-height: 1.6;
   text-align: center;
 }
 
@@ -631,8 +832,9 @@
 }
 
 @media (max-width: 900px) {
-  .dbhub-token-comparison {
-    margin: 24px auto 64px;
+  .dbhub-token-comparison,
+  .dbhub-home .dbhub-databases {
+    margin-bottom: 64px;
   }
 }
 

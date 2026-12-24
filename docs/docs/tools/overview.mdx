@@ -4,47 +4,33 @@ title: "Overview"
 
 ## Available Tools
 
-| Tool        | Tool Name     | Default | Description                                                         |
-| ----------- | ------------- | ------- | -------------------------------------------------------------------- |
-| Execute SQL | `execute_sql` or `execute_sql_{id}` | On | Execute single or multiple SQL statements (separated by semicolons) |
-| Search Objects | `search_objects` or `search_objects_{id}` | On | Search and list database objects (schemas, tables, views, columns, procedures, functions, indexes) with pattern matching and token-efficient progressive disclosure |
-| Explain SQL | `explain_sql` or `explain_sql_{id}` | Opt-in | Show the execution plan for a SQL statement without running it |
-| Health Check | `health_check` or `health_check_{id}` | Opt-in | Report connection pool state and buffer cache hit ratio (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse) |
-| Custom Tools | User-defined names | Opt-in | Define reusable, parameterized SQL operations in your `dbhub.toml` configuration file |
+| Tool | Availability | Purpose |
+| --- | --- | --- |
+| [`execute_sql`](/docs/tools/execute-sql) | Default | Run one or more SQL statements. |
+| [`search_objects`](/docs/tools/search-objects) | Default | Find schemas, tables, columns, and other database objects. |
+| [`explain_sql`](/docs/tools/explain-sql) | Opt-in | Inspect a query plan without running the statement. |
+| [`health_check`](/docs/tools/health-check) | Opt-in | Check connections and cache performance. |
+| [Custom tools](/docs/tools/custom-tools) | Opt-in | Run named, parameterized SQL operations. |
 
 ## Tool Configuration
 
-By default, both `execute_sql` and `search_objects` are enabled for each database source. You can customize which tools are available using `[[tools]]` entries in your `dbhub.toml`:
-
 ### Default Behavior
 
-If no `[[tools]]` entries are defined for a source, both `execute_sql` and `search_objects` are enabled by default:
-
-```toml
-[[sources]]
-id = "dev"
-dsn = "sqlite:///./dev.db"
-# No [[tools]] entries = both execute_sql and search_objects enabled
-```
-
-Once a source has any `[[tools]]` entry, only the tools listed for it are enabled.
+Each source exposes `execute_sql` and `search_objects` by default. Once you add a `[[tools]]` entry for a source in [`dbhub.toml`](/docs/config/toml#tool-options), DBHub exposes **only the tools you list for that source**.
 
 ### Selective Tool Exposure
 
-Control which tools are exposed for each database source:
+To let clients explore a schema without running SQL, enable only `search_objects`.
 
 ```toml
 [[sources]]
 id = "production"
 dsn = "postgres://..."
 
-# Only enable search_objects - execute_sql will NOT be available
 [[tools]]
 name = "search_objects"
 source = "production"
 ```
-
-This is useful when you want to restrict AI models to read-only schema exploration without allowing SQL execution.
 
 ### Per-Tool Settings
 
@@ -124,8 +110,6 @@ description = "Maximum number of users to return"
 default = 10
 ```
 
-This approach gives you fine-grained control: disable general SQL execution while providing specific, safe operations through custom tools.
-
 ## Tool Naming
 
 Tool names depend on how many sources DBHub is serving, not on the source ID:
@@ -155,23 +139,3 @@ Special characters in source IDs (hyphens, dots, etc.) are converted to undersco
 Whatever the tool is called, `execute_sql`, `explain_sql`, `health_check` and custom tools report the source ID as `source_id` in their output.
 
 The database sees the tool name too: statements are tagged with the tool that ran them, as described in [Query Attribution](/docs/config/query-attribution).
-
-## Next Steps
-
-<CardGroup cols={3}>
-  <Card title="Execute SQL" icon="play" href="/docs/tools/execute-sql">
-    Execute SQL queries and statements on your database
-  </Card>
-  <Card title="Search Objects" icon="magnifying-glass" href="/docs/tools/search-objects">
-    Search and explore database schemas, tables, and objects
-  </Card>
-  <Card title="Explain SQL" icon="diagram-project" href="/docs/tools/explain-sql">
-    Show a query's execution plan without running it (opt-in)
-  </Card>
-  <Card title="Health Check" icon="heart-pulse" href="/docs/tools/health-check">
-    Report connection pool state and buffer cache hit ratio (opt-in)
-  </Card>
-  <Card title="Custom Tools" icon="wrench" href="/docs/tools/custom-tools">
-    Create reusable parameterized SQL operations
-  </Card>
-</CardGroup>

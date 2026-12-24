@@ -38,9 +38,7 @@ The npm method requires **Node.js >= 22.5.0** (DBHub uses Node's built-in `node:
 
 ### Minimal Installation
 
-By default, DBHub attempts to install drivers for all supported databases (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, SQLite). If you only need specific databases, you can skip the unnecessary drivers to reduce installation size.
-
-This applies to `npm install` (global or local). When using `npx`, npm will attempt to install all optional dependencies, but some drivers may be skipped if their installation fails, a required transitive dependency is missing, or the platform is not supported.
+By default, npm and npx try to install drivers for all [supported databases](/docs/supported-databases). To install only the drivers you need, use `npm install --omit=optional` and add the packages separately.
 
 ```bash
 # Install with only the PostgreSQL driver
@@ -50,19 +48,15 @@ npm install -g @bytebase/dbhub@latest --omit=optional && npm install -g pg
 npm install -g @bytebase/dbhub@latest --omit=optional && npm install -g pg mysql2
 ```
 
-Available driver packages:
 - `pg` — PostgreSQL
+- `mssql` — SQL Server
 - `mysql2` — MySQL
 - `mariadb` — MariaDB
-- `mssql` — SQL Server
-- `oracledb` — Oracle (Thin mode: pure JavaScript, no Oracle Instant Client required; optional Thick mode via [`--oracle-thick`](/docs/config/command-line#param-oracle-thick))
-- `@clickhouse/client` — ClickHouse (pure JavaScript, over the HTTP interface)
+- `oracledb` — Oracle
+- `@clickhouse/client` — ClickHouse
+- `@duckdb/node-api` — DuckDB
 
-SQLite uses the built-in `node:sqlite` module (Node.js 22.5+), so it requires no driver package or native compilation and is always available.
-
-<Note>
-When a driver is not installed or a required dependency is missing (e.g., a transitive dependency like `@azure/core-client` for the SQL Server driver), DBHub will skip that connector at startup and log a message. All other connectors will work normally. SQLite (including `--demo` mode) needs no extra driver — it relies on the built-in `node:sqlite` module.
-</Note>
+SQLite and demo mode use Node's built-in `node:sqlite` module. If an optional driver or one of its dependencies is missing, DBHub logs a warning and skips only that connector.
 
 ### Driver missing after an `npx` upgrade
 
@@ -84,7 +78,7 @@ Upgrading npm (`npm install -g npm@latest`) prevents it from recurring.
 
 ## MCP Bundle (.mcpb)
 
-The [MCP Bundle](/docs/mcpb) is a one-click install for MCPB-compatible clients — Claude Desktop, Claude Code, MCP for Windows: download the `.mcpb` from the [latest release](https://github.com/bytebase/dbhub/releases/latest), install, enter your connection string. Read-only by default, no Node.js or JSON editing required — the recommended path for non-technical users. The guide also covers packaging your own bundle.
+The [MCP Bundle](/docs/mcpb) provides a one-click, read-only installation for compatible clients without installing Node.js or editing JSON.
 
 ## Claude Code Plugin
 
