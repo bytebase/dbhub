@@ -27,6 +27,15 @@ import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
 /**
+ * Return DATE columns as the server's text. DATE has no time or zone, but the
+ * driver builds a JS Date at midnight in `timezone`, which serializes as the
+ * previous day on hosts east of UTC. The driver's `dateStrings` option would
+ * also cover DATETIME and TIMESTAMP, which the `timezone` setting is for.
+ */
+const castColumn: mariadb.TypeCastFunction = (column, next) =>
+  column.type === "DATE" ? column.string() : next();
+
+/**
  * mariadb driver `ssl` option for an sslmode. With certificate verification
  * on, the driver also checks the host name unless `checkServerIdentity` is
  * set — so verify-ca supplies a no-op one, and verify-full leaves it unset.
@@ -263,7 +272,12 @@ export class MariaDBConnector extends MySQLFamilyConnector {
             // Pass parameters if provided
             // Bounded by the client-side fallback deadline, which trails the
             // server-side max_statement_time (see query-timeout.ts).
-            const queryOptions = { sql: processedSQL, rowsAsArray: true, metaAsArray: true };
+            const queryOptions = {
+              sql: processedSQL,
+              rowsAsArray: true,
+              metaAsArray: true,
+              typeCast: castColumn,
+            };
             return withClientQueryDeadline(
               parameters && parameters.length > 0
                 ? conn.query(queryOptions, parameters)
