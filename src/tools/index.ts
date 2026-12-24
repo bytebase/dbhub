@@ -1,10 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { z } from "zod";
+import type { z } from "zod";
 import { createExecuteSqlToolHandler, executeSqlInputSchema } from "./execute-sql.js";
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema } from "./search-objects.js";
 import { createExplainSqlToolHandler, explainSqlInputSchema } from "./explain-sql.js";
 import { createHealthCheckToolHandler, healthCheckInputSchema } from "./health-check.js";
 import { createExecuteCommandToolHandler } from "./execute-command.js";
+import { commandEngineFor } from "./command-engines.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
@@ -33,8 +34,8 @@ import {
 export const BUILTIN_TOOL_HANDLERS: Record<
   BuiltinToolName,
   {
-    /** Absent when the schema depends on the source: the metadata's schema is registered. */
-    inputSchema?: z.ZodObject<any>;
+    /** One schema, or one per source type where the tool's input differs by engine. */
+    inputSchema: z.ZodObject<any> | ((sourceType: string | undefined) => z.ZodObject<any>);
     createHandler: (sourceId: string) => (args: any, extra: any) => Promise<ToolResponse>;
   }
 > = {
@@ -55,7 +56,9 @@ export const BUILTIN_TOOL_HANDLERS: Record<
     createHandler: createHealthCheckToolHandler,
   },
   [BUILTIN_TOOL_EXECUTE_COMMAND]: {
-    // A command engine has its own schema (command-engines.ts)
+    // The engine's own object, not one rebuilt from its fields, so its
+    // object-level checks and unknown-key policy are what the server enforces.
+    inputSchema: (sourceType) => commandEngineFor(sourceType).inputSchema,
     createHandler: createExecuteCommandToolHandler,
   },
 };
@@ -97,7 +100,8 @@ function registerBuiltinTool(server: McpServer, name: BuiltinToolName, sourceId:
     metadata.name,
     {
       description: metadata.description,
-      inputSchema: inputSchema ?? z.object(metadata.schema),
+      inputSchema:
+        typeof inputSchema === "function" ? inputSchema(ConnectorManager.getSourceConfig(sourceId)?.type) : inputSchema,
       annotations: metadata.annotations,
     },
     createHandler(sourceId)

@@ -51,13 +51,21 @@ export function createExecuteCommandToolHandler(sourceId?: string) {
         traceError: engine?.traceError,
       },
       async (connect, effectiveSourceId) => {
-        // Refused in every mode, before a (possibly lazy) connection is opened.
-        if (engine) {
-          await asToolInput(() => engine.assertRunnable(args));
+        // A stdio server keeps this handler across a config reload, so the
+        // source id can come to name a SQL source. Refuse before connecting:
+        // opening a lazy source runs its init_script.
+        if (!engine) {
+          throw new ToolError(
+            `Source '${source?.id ?? effectiveSourceId}' is ${source?.type ?? "not configured"}, which has no execute_command tool. Use execute_sql.`,
+            "UNSUPPORTED"
+          );
         }
 
+        // Refused in every mode, before a (possibly lazy) connection is opened.
+        await asToolInput(() => engine.assertRunnable(args));
+
         const connector = await connect();
-        if (!engine || !isCommandConnector(connector)) {
+        if (!isCommandConnector(connector)) {
           throw new ToolError(
             `Source '${connector.getId()}' is ${connector.name}, which has no execute_command tool. Use execute_sql.`,
             "UNSUPPORTED"

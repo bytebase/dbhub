@@ -3,6 +3,7 @@ import type { ConnectorManager } from "../../connectors/manager.js";
 import { setupManagerWithFixture, FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
 import { ALL_BUILTIN_TOOL_NAMES } from "../builtin-tools.js";
 import { BUILTIN_TOOL_HANDLERS, registerTools } from "../index.js";
+import { commandEngineFor } from "../command-engines.js";
 import { initializeToolRegistry } from "../registry.js";
 import { getBuiltinToolMetadata, getToolsForSource } from "../../utils/tool-metadata.js";
 
@@ -58,6 +59,18 @@ describe("built-in tool tables", () => {
     expect(getToolsForSource(sourceId)).toContainEqual(
       expect.objectContaining({ name: metadata.name, description: metadata.description })
     );
+  });
+
+  it("registers execute_command with its engine's own schema object", () => {
+    const schemas = new Map<string, unknown>();
+    registerTools({
+      registerTool: (toolName: string, config: { inputSchema: unknown }) => {
+        schemas.set(toolName, config.inputSchema);
+      },
+    } as any);
+
+    // Not an object rebuilt from the fields, which would drop object-level checks
+    expect(schemas.get(`execute_command_${sourceId}`)).toBe(commandEngineFor("sqlite").inputSchema);
   });
 
   it("describes an opt-in health_check as the registered built-in, not as a custom tool", () => {

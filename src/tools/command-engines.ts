@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CommandConnector, CommandConnectorType } from "../connectors/interface.js";
+import { isCommandConnectorType, type CommandConnector, type CommandConnectorType } from "../connectors/interface.js";
 import {
   assertRunnableCommand,
   classifyCommand,
@@ -103,3 +103,13 @@ const mongodbEngine: CommandEngine = {
 export const COMMAND_ENGINES: Record<CommandConnectorType, CommandEngine> = {
   mongodb: mongodbEngine,
 };
+
+/**
+ * The engine whose wording and schema describe execute_command on a source.
+ * The loader rejects the tool on a SQL source and the handler refuses to run
+ * there; describing one anyway (a registry built by hand, as in
+ * builtin-tool-table.integration.test.ts) uses the first engine's.
+ */
+export function commandEngineFor(sourceType: string | undefined): CommandEngine {
+  return COMMAND_ENGINES[isCommandConnectorType(sourceType) ? sourceType : "mongodb"];
+}

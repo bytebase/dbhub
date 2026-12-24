@@ -42,6 +42,17 @@ describe('execute-command tool', () => {
     expect(await run({ find: 'orders' })).toMatchObject({ success: false, code: 'UNSUPPORTED' });
   });
 
+  // A stdio server keeps the handler across a config reload that turns the
+  // source into a SQL one.
+  it('refuses a source configured as SQL without connecting to it', async () => {
+    vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'orders', type: 'sqlite' });
+
+    const result = await run({});
+    expect(result).toMatchObject({ success: false, code: 'UNSUPPORTED' });
+    expect(result.error).toContain("Source 'orders' is sqlite");
+    expect(ConnectorManager.getCurrentConnector).not.toHaveBeenCalled();
+  });
+
   describe('request trace on failure', () => {
     const SENTINEL = 'sentinel-card-4111';
     const insert = { insert: 'orders', documents: [{ card: SENTINEL }] };

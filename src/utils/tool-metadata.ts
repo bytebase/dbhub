@@ -4,8 +4,7 @@ import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { normalizeSourceId } from "./normalize-id.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
-import { COMMAND_ENGINES } from "../tools/command-engines.js";
-import { isCommandConnectorType } from "../connectors/interface.js";
+import { commandEngineFor } from "../tools/command-engines.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
 import { healthCheckSchema } from "../tools/health-check.js";
 import { searchDatabaseObjectsSchema } from "../tools/search-objects.js";
@@ -246,10 +245,7 @@ export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
     "Execute Command"
   );
 
-  // The loader rejects execute_command on a SQL source and the handler refuses
-  // to run there. Describing one anyway (a registry built by hand, as in
-  // builtin-tool-table.integration.test.ts) uses the first engine's wording.
-  const engine = COMMAND_ENGINES[isCommandConnectorType(dbType) ? dbType : "mongodb"];
+  const engine = commandEngineFor(dbType);
 
   const toolConfig = getToolRegistry().getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
   const readonlyNote = toolConfig?.readonly ? " [READ-ONLY MODE]" : "";
