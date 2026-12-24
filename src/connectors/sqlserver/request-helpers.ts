@@ -18,6 +18,25 @@ import {
  */
 
 /**
+ * VARCHAR is encoded in the database collation's code page, so a character
+ * outside it reaches the server as `?`. Text with any non-ASCII character is
+ * therefore sent as NVARCHAR. ASCII text stays VARCHAR, which can seek an index
+ * on a VARCHAR column that an NVARCHAR parameter might have to scan.
+ *
+ * The code page isn't known here, so accented text that it does hold, such as
+ * `Zoë` in CP1252, is sent as NVARCHAR too and may now scan such an index.
+ * `CAST(@p1 AS varchar(n))` in the tool's statement brings the seek back.
+ */
+function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
+  return /[^\x00-\x7f]/.test(value) ? sql.NVarChar : sql.VarChar;
+}
+
+/** INT, or BIGINT for a value that does not fit in 32 bits. */
+function integerType(value: number): typeof sql.Int | typeof sql.BigInt {
+  return value >= -2147483648 && value <= 2147483647 ? sql.Int : sql.BigInt;
+}
+
+/**
  * Bind positional parameters as @p1, @p2, ... inferring the SQL Server type
  * from each JavaScript value. Shared by every execution path so they cannot
  * drift in how a given value is typed.
@@ -33,10 +52,10 @@ export function bindParameters(request: sql.Request, parameters?: any[]): void {
   parameters.forEach((param, index) => {
     const paramName = `p${index + 1}`;
     if (typeof param === 'string') {
-      request.input(paramName, sql.VarChar, param);
+      request.input(paramName, textType(param), param);
     } else if (typeof param === 'number') {
       if (Number.isInteger(param)) {
-        request.input(paramName, sql.Int, param);
+        request.input(paramName, integerType(param), param);
       } else {
         request.input(paramName, sql.Float, param);
       }
@@ -46,10 +65,12 @@ export function bindParameters(request: sql.Request, parameters?: any[]): void {
       request.input(paramName, sql.VarChar, param);
     } else if (Array.isArray(param)) {
       // For arrays, convert to JSON string
-      request.input(paramName, sql.VarChar, JSON.stringify(param));
+      const json = JSON.stringify(param);
+      request.input(paramName, textType(json), json);
     } else {
       // For objects, convert to JSON string
-      request.input(paramName, sql.VarChar, JSON.stringify(param));
+      const json = JSON.stringify(param);
+      request.input(paramName, textType(json), json);
     }
   });
 }

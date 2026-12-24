@@ -465,6 +465,20 @@ describe('SQL Server Connector Integration Tests', () => {
       expect(result.resultSets[0].rows[0].name).toBe('Output Test');
     });
 
+    it('should round-trip Unicode text and large integers in parameters', async () => {
+      const parameters = ['東京', 3000000000];
+      await execute('CREATE TABLE parameter_values (city NVARCHAR(20), big BIGINT)');
+      await execute('INSERT INTO parameter_values VALUES (@p1, @p2)', {}, parameters);
+
+      const result = await execute(
+        `SELECT city, CAST(big AS VARCHAR(20)) AS big FROM parameter_values
+         WHERE city = @p1 AND big = @p2`,
+        {},
+        parameters
+      );
+      expect(result.resultSets[0].rows).toEqual([{ city: '東京', big: '3000000000' }]);
+    });
+
     it('should send a MERGE with the terminating semicolon it requires', async () => {
       // Create a staging table
       await execute(`
