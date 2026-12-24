@@ -906,6 +906,10 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   The number of parameters must match the number of placeholders in your SQL statement. Validation occurs at server startup.
   </Warning>
 
+  <Note>
+  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`.
+  </Note>
+
   **Basic Parameter:**
   ```toml
   [[tools.parameters]]
