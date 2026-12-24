@@ -369,6 +369,24 @@ describe("SQLRowLimiter", () => {
       expect(SQLRowLimiter.applyMaxRows(sql, 100, "mysql")).toBe("SELECT * FROM `a(` LIMIT 100");
     });
 
+    it.each([
+      ["SELECT id FROM t FOR UPDATE", "SELECT id FROM t LIMIT 11 FOR UPDATE"],
+      ["SELECT id FROM t FOR SHARE SKIP LOCKED;", "SELECT id FROM t LIMIT 11 FOR SHARE SKIP LOCKED;"],
+      ["SELECT id FROM t -- note\nLOCK IN SHARE MODE", "SELECT id FROM t -- note\nLIMIT 11 LOCK IN SHARE MODE"],
+      [
+        "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s",
+        "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s\nLIMIT 11",
+      ],
+      ["SELECT 'for update' AS s FROM t", "SELECT 'for update' AS s FROM t\nLIMIT 11"],
+    ])("puts the MySQL and MariaDB LIMIT before the statement's own locking clause: %j", (sql, expected) => {
+      for (const dialect of ["mysql", "mariadb"] as const) {
+        expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 10, dialect)).toEqual({
+          sql: expected,
+          probeApplied: true,
+        });
+      }
+    });
+
     it("does not mistake a SQL Server bracket identifier for a data-modifying CTE", () => {
       const sql = "WITH x AS (SELECT [delete] FROM t) SELECT * FROM x";
       expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(

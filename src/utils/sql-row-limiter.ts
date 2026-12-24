@@ -86,11 +86,29 @@ export class SQLRowLimiter {
   }
 
   /** Tighten a literal count, wrap a non-literal count, or append a missing LIMIT. */
-  private static applyLimitToQuery(sql: string, maxRows: number, limit: TopLevelClause | null): string {
+  private static applyLimitToQuery(
+    sql: string,
+    maxRows: number,
+    limit: TopLevelClause | null,
+    dialect?: SqlConnectorType
+  ): string {
     if (limit !== null && limit.value !== null) {
       // Replace only the count, preserving any offset and nested limits.
       const effectiveLimit = Math.min(limit.value, maxRows);
       return `${sql.slice(0, limit.index)}${effectiveLimit}${sql.slice(limit.index + limit.length)}`;
+    }
+
+    // MySQL and MariaDB reject a LIMIT after the locking clause.
+    if (limit === null && (dialect === "mysql" || dialect === "mariadb")) {
+      const lock = this.findTopLevelMatch(
+        sql,
+        /\(|\)|(?<![\w$.@\u0080-\uFFFF])(?:for\s+(?:update|share)|lock\s+in\s+share\s+mode)\b/gi,
+        "first",
+        dialect
+      );
+      if (lock !== null) {
+        return `${sql.slice(0, lock.index)}LIMIT ${maxRows} ${sql.slice(lock.index)}`;
+      }
     }
 
     // Start the suffix on a new line so a trailing -- comment cannot swallow it.
@@ -481,7 +499,7 @@ export class SQLRowLimiter {
       return sql;
     }
 
-    return this.applyLimitToQuery(sql, maxRows, this.findTopLevelLimit(sql, dialect));
+    return this.applyLimitToQuery(sql, maxRows, this.findTopLevelLimit(sql, dialect), dialect);
   }
 
   /**
@@ -566,7 +584,7 @@ export class SQLRowLimiter {
     if (limit !== null && limit.value !== null && limit.value <= maxRows) {
       return { sql, probeApplied: false };
     }
-    return { sql: this.applyLimitToQuery(sql, maxRows + 1, limit), probeApplied: true };
+    return { sql: this.applyLimitToQuery(sql, maxRows + 1, limit, dialect), probeApplied: true };
   }
 
   /**
