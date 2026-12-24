@@ -490,10 +490,11 @@ describe('PostgreSQL Connector Integration Tests', () => {
       const { connector } = postgresTest;
       await connector.executeSQL(`
         CREATE SCHEMA staffing;
+        CREATE TABLE staffing.teams (team_id integer DEFAULT 7 NOT NULL, salary_total integer);
         CREATE MATERIALIZED VIEW staffing.headcount AS SELECT 1 AS team_id, 2 AS salary_total;
         CREATE ROLE team_reader LOGIN PASSWORD 'testpass';
         GRANT USAGE ON SCHEMA staffing TO team_reader;
-        GRANT SELECT (team_id) ON staffing.headcount TO team_reader;
+        GRANT SELECT (team_id) ON staffing.headcount, staffing.teams TO team_reader;
       `, {});
 
       await withRole('team_reader', async (limited) => {
@@ -502,6 +503,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
 
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
+          { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
+        ]);
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
       });
@@ -540,6 +544,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         CREATE FUNCTION add_unnamed(integer, integer)
           RETURNS integer LANGUAGE SQL AS 'SELECT $1 + $2';
         CREATE TYPE mood AS ENUM ('sad', 'happy');
+        CREATE FUNCTION moods() RETURNS mood[] LANGUAGE SQL AS 'SELECT ARRAY[]::mood[]';
         CREATE FUNCTION by_mood(ids integer[], m mood, VARIADIC tags text[], OUT total bigint)
           LANGUAGE SQL AS 'SELECT 1::bigint';
       `, {});
@@ -551,6 +556,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(await parameters('add_unnamed')).toBe('IN integer, IN integer');
       expect(await parameters('by_mood')).toBe('ids IN integer[], m IN mood, tags IN text[], total OUT bigint');
       expect(await parameters('get_user_count')).toBe('');
+      expect((await connector.getStoredProcedureDetail('moods')).return_type).toBe('mood[]');
     });
 
     it('should describe one overload when the role cannot use the others', async () => {
@@ -560,18 +566,11 @@ describe('PostgreSQL Connector Integration Tests', () => {
         REVOKE EXECUTE ON FUNCTION overloaded(integer) FROM PUBLIC;
         CREATE ROLE overload_reader LOGIN PASSWORD 'testpass';
       `, {});
-      const url = new URL(postgresTest.connectionString);
-      url.username = 'overload_reader';
-      const connector = new PostgresConnector();
-      try {
-        await connector.connect(url.toString());
+      await withRole('overload_reader', async (connector) => {
         const detail = await connector.getStoredProcedureDetail('overloaded');
         expect(detail).toMatchObject({ parameter_list: 'a IN text', return_type: 'text' });
         expect(detail.definition).toContain('overloaded(a text)');
-      } finally {
-        await connector.disconnect();
-        await postgresTest.connector.executeSQL('DROP ROLE overload_reader', {});
-      }
+      });
     });
 
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {

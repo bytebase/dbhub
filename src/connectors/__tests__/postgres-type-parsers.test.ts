@@ -16,7 +16,7 @@ const OID_INTERVAL_ARRAY = 1187;
 // Dates in the host's local timezone, so the JSON output was shifted by the
 // host's UTC offset. The parsers below are pure functions, so the behavior can
 // be checked without a database.
-describe('PostgreSQL date/time type parsers', () => {
+describe('PostgreSQL type parsers', () => {
   it.each([
     ['timestamp without time zone', OID_TIMESTAMP, '2026-01-01 12:00:00'],
     ['timestamp without time zone, including microseconds', OID_TIMESTAMP, '2026-01-01 12:00:00.123456'],
@@ -29,9 +29,9 @@ describe('PostgreSQL date/time type parsers', () => {
     ['a zero interval, instead of an empty object', OID_INTERVAL, '00:00:00'],
     ['the element text of interval[]', OID_INTERVAL_ARRAY, '{"1 day",-01:30:00}'],
   ])('returns %s verbatim', (_type, oid, text) => {
-    expect(postgresTypeParsers.getTypeParser(oid as any, 'text')(text)).toBe(text);
+    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toBe(text);
     // The text format is the default when none is given
-    expect(postgresTypeParsers.getTypeParser(oid as any)(text)).toBe(text);
+    expect(postgresTypeParsers.getTypeParser(oid)(text)).toBe(text);
   });
 
   it('is independent of the host timezone', () => {
@@ -55,7 +55,7 @@ describe('PostgreSQL date/time type parsers', () => {
     ['jsonb[]', 3807, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
     ['a 2D jsonb[]', 3807, '{{1,2},{9007199254740993,4}}', [[1, 2], ['9007199254740993', 4]]],
   ])('keeps large integers inside %s exact', (_type, oid, text, expected) => {
-    expect(postgresTypeParsers.getTypeParser(oid as any, 'text')(text)).toEqual(expected);
+    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
   });
 
   it('delegates every other type to the default pg-types parsers', () => {

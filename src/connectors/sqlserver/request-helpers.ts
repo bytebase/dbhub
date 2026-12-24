@@ -17,22 +17,13 @@ import {
  * transaction is rolled back.
  */
 
-/**
- * VARCHAR is encoded in the database collation's code page, so a character
- * outside it reaches the server as `?`. Text with any non-ASCII character is
- * therefore sent as NVARCHAR. ASCII text stays VARCHAR, which can seek an index
- * on a VARCHAR column that an NVARCHAR parameter might have to scan.
- *
- * The code page isn't known here, so accented text that it does hold, such as
- * `Zoë` in CP1252, is sent as NVARCHAR too and may now scan such an index.
- * `CAST(@p1 AS varchar(n))` in the tool's statement brings the seek back.
- */
+/** Keep ASCII on VARCHAR for index seeks. Other text may be lost in the database code page. */
 function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
   return /[^\x00-\x7f]/.test(value) ? sql.NVarChar : sql.VarChar;
 }
 
-/** INT, or BIGINT for a value that does not fit in 32 bits. */
-function integerType(value: number): typeof sql.Int | typeof sql.BigInt {
+function numberType(value: number): typeof sql.Int | typeof sql.BigInt | typeof sql.Float {
+  if (!Number.isInteger(value)) return sql.Float;
   return value >= -2147483648 && value <= 2147483647 ? sql.Int : sql.BigInt;
 }
 
@@ -44,33 +35,18 @@ function integerType(value: number): typeof sql.Int | typeof sql.BigInt {
  * Works for `batch` as well as `query`: node-mssql prepends the matching
  * DECLARE/SET statements when the request is a batch.
  */
-export function bindParameters(request: sql.Request, parameters?: any[]): void {
-  if (!parameters || parameters.length === 0) {
-    return;
-  }
-
-  parameters.forEach((param, index) => {
-    const paramName = `p${index + 1}`;
-    if (typeof param === 'string') {
-      request.input(paramName, textType(param), param);
-    } else if (typeof param === 'number') {
-      if (Number.isInteger(param)) {
-        request.input(paramName, integerType(param), param);
-      } else {
-        request.input(paramName, sql.Float, param);
-      }
-    } else if (typeof param === 'boolean') {
-      request.input(paramName, sql.Bit, param);
-    } else if (param === null || param === undefined) {
-      request.input(paramName, sql.VarChar, param);
-    } else if (Array.isArray(param)) {
-      // For arrays, convert to JSON string
-      const json = JSON.stringify(param);
-      request.input(paramName, textType(json), json);
+export function bindParameters(request: sql.Request, parameters?: unknown[]): void {
+  parameters?.forEach((value, index) => {
+    const name = `p${index + 1}`;
+    if (typeof value === "number") {
+      request.input(name, numberType(value), value);
+    } else if (typeof value === "boolean") {
+      request.input(name, sql.Bit, value);
+    } else if (value == null) {
+      request.input(name, sql.VarChar, value);
     } else {
-      // For objects, convert to JSON string
-      const json = JSON.stringify(param);
-      request.input(paramName, textType(json), json);
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      request.input(name, textType(text), text);
     }
   });
 }

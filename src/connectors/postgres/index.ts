@@ -473,71 +473,35 @@ export class PostgresConnector implements Connector {
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
     const client = await this.acquireClient();
     try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
-      const schemaToUse = schema || this.defaultSchema;
-
-      // Get table columns with comments from pg_catalog
-      // Use pg_class + pg_namespace directly (more efficient than pg_statio_all_tables)
-      // information_schema gives no type name for an array ('ARRAY') or for an
-      // enum, composite or extension type ('USER-DEFINED'); format_type does.
+      // information_schema supplies defaults, nullability and column visibility,
+      // but omits materialized views. Only those get an explicit SELECT check.
       const result = await client.query(
         `
         SELECT
-          c.column_name,
+          a.attname AS column_name,
           CASE
-            WHEN c.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(att.atttypid, att.atttypmod)
-            ELSE c.data_type
-          END as data_type,
-          c.is_nullable,
-          c.column_default,
-          pgd.description
-        FROM information_schema.columns c
-        LEFT JOIN pg_catalog.pg_namespace nsp
-          ON nsp.nspname = c.table_schema
-        LEFT JOIN pg_catalog.pg_class cls
-          ON cls.relnamespace = nsp.oid
-          AND cls.relname = c.table_name
-        LEFT JOIN pg_catalog.pg_attribute att
-          ON att.attrelid = cls.oid
-          AND att.attnum = c.ordinal_position
-        LEFT JOIN pg_catalog.pg_description pgd
-          ON pgd.objoid = cls.oid
-          AND pgd.objsubid = c.ordinal_position
-        WHERE c.table_schema = $1
-        AND c.table_name = $2
-        ORDER BY c.ordinal_position
-      `,
-        [schemaToUse, tableName]
-      );
-      if (result.rows.length > 0) {
-        return result.rows;
-      }
-
-      // information_schema has no columns for a materialized view. As there,
-      // only the columns the user may read are returned.
-      const materializedView = await client.query(
-        `
-        SELECT
-          a.attname as column_name,
-          format_type(a.atttypid, NULL) as data_type,
-          CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END as is_nullable,
-          NULL as column_default,
-          col_description(a.attrelid, a.attnum) as description
-        FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            WHEN col.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(a.atttypid, a.atttypmod)
+            ELSE COALESCE(col.data_type, format_type(a.atttypid, NULL))
+          END AS data_type,
+          COALESCE(col.is_nullable, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END) AS is_nullable,
+          col.column_default,
+          col_description(c.oid, a.attnum) AS description
+        FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = $1
-        AND c.relname = $2
-        AND c.relkind = 'm'
-        AND a.attnum > 0
-        AND NOT a.attisdropped
-        AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+        LEFT JOIN information_schema.columns col
+          ON col.table_schema = n.nspname
+          AND col.table_name = c.relname
+          AND col.ordinal_position = a.attnum
+        WHERE n.nspname = $1 AND c.relname = $2
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND (col.column_name IS NOT NULL
+            OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))
         ORDER BY a.attnum
       `,
-        [schemaToUse, tableName]
+        [schema || this.defaultSchema, tableName]
       );
-
-      return materializedView.rows;
+      return result.rows;
     } finally {
       client.release();
     }
@@ -694,42 +658,36 @@ export class PostgresConnector implements Connector {
       // Use the configured default schema (from search_path config, defaults to 'public')
       const schemaToUse = schema || this.defaultSchema;
 
-      // Get stored procedure details from PostgreSQL. A routine's parameters are
-      // keyed by specific_name (its name plus its OID), not by routine_name. An
-      // unnamed parameter has no parameter_name. The types come from pg_proc:
-      // information_schema only says ARRAY or USER-DEFINED for many of them.
+      // Match the visible overload using PostgreSQL's own specific_name builder.
+      // proallargtypes includes OUT parameters and starts at 1. The input-only
+      // proargtypes starts at 0. format_type names arrays and user-defined types.
       const result = await client.query(
         `
         SELECT
-          r.routine_name as procedure_name,
-          r.routine_type,
-          CASE WHEN r.routine_type = 'PROCEDURE' THEN 'procedure' ELSE 'function' END as procedure_type,
-          r.external_language as language,
-          r.data_type as return_type,
-          r.routine_definition as definition,
+          r.routine_name AS procedure_name,
+          CASE WHEN r.routine_type = 'PROCEDURE' THEN 'procedure' ELSE 'function' END AS procedure_type,
+          r.external_language AS language,
+          CASE WHEN r.data_type IN ('ARRAY', 'USER-DEFINED')
+            THEN format_type(f.prorettype, NULL) ELSE r.data_type END AS return_type,
+          r.routine_definition AS definition,
           f.oid,
           (
             SELECT string_agg(
-              concat_ws(
-                ' ',
-                p.parameter_name,
-                p.parameter_mode,
-                format_type(
-                  COALESCE(f.proallargtypes[p.ordinal_position], f.proargtypes[p.ordinal_position - 1]),
-                  NULL
-                )
-              ),
-              ', '
-              ORDER BY p.ordinal_position
+              concat_ws(' ', p.parameter_name, p.parameter_mode,
+                format_type(COALESCE(f.proallargtypes[p.ordinal_position],
+                                     f.proargtypes[p.ordinal_position - 1]), NULL)),
+              ', ' ORDER BY p.ordinal_position
             )
             FROM information_schema.parameters p
             WHERE p.specific_schema = r.specific_schema
-            AND p.specific_name = r.specific_name
-          ) as parameter_list
+              AND p.specific_name = r.specific_name
+          ) AS parameter_list
         FROM information_schema.routines r
-        JOIN pg_catalog.pg_proc f ON f.oid = substring(r.specific_name from '_([0-9]+)$')::oid
-        WHERE r.routine_schema = $1
-        AND r.routine_name = $2
+        JOIN pg_catalog.pg_proc f ON f.proname = r.routine_name
+          AND pg_catalog.nameconcatoid(f.proname, f.oid) = r.specific_name
+        WHERE r.routine_schema = $1 AND r.routine_name = $2
+        ORDER BY f.oid
+        LIMIT 1
       `,
         [schemaToUse, procedureName]
       );

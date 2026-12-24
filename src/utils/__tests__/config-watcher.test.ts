@@ -234,7 +234,7 @@ describe("selectTools", () => {
 
 describe("startConfigWatcher", () => {
   let mockWatcher: { on: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; unref: ReturnType<typeof vi.fn> };
-  let watchCallback: (eventType: string) => void;
+  let watchCallback: (eventType: string, filename: string | null) => void;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -244,6 +244,7 @@ describe("startConfigWatcher", () => {
       close: vi.fn(),
       unref: vi.fn(),
     };
+    vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => false } as fs.Stats);
     vi.mocked(fs.watch).mockImplementation((_path: any, cb: any) => {
       watchCallback = cb;
       return mockWatcher as any;
@@ -258,7 +259,7 @@ describe("startConfigWatcher", () => {
 
   // The file changed and the debounce window has passed.
   const triggerReload = async (): Promise<void> => {
-    watchCallback("change");
+    watchCallback("change", "dbhub.toml");
     await vi.advanceTimersByTimeAsync(500);
   };
 
@@ -270,10 +271,17 @@ describe("startConfigWatcher", () => {
     expect(fs.watch).not.toHaveBeenCalled();
   });
 
-  it("should watch the TOML config file until the returned cleanup is called", () => {
+  it("watches only the config entry until cleanup", async () => {
     const cleanup = startConfigWatcher(createOptions(createMockManager()));
 
-    expect(fs.watch).toHaveBeenCalledWith("/path/to/dbhub.toml", expect.any(Function));
+    if (process.platform === "darwin") {
+      expect(fs.watch).toHaveBeenCalledWith("/path/to", expect.any(Function));
+      watchCallback("rename", "dbhub.toml.tmp");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(loadTomlConfig).not.toHaveBeenCalled();
+    } else {
+      expect(fs.watch).toHaveBeenCalledWith("/path/to/dbhub.toml", expect.any(Function));
+    }
     expect(mockWatcher.unref).toHaveBeenCalled();
     expect(mockWatcher.close).not.toHaveBeenCalled();
 
@@ -282,11 +290,18 @@ describe("startConfigWatcher", () => {
     expect(mockWatcher.close).toHaveBeenCalled();
   });
 
+  it("follows a symlink to observe edits to its target", () => {
+    vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => true } as fs.Stats);
+    const cleanup = startConfigWatcher(createOptions(createMockManager()));
+    expect(fs.watch).toHaveBeenCalledWith("/path/to/dbhub.toml", expect.any(Function));
+    cleanup!();
+  });
+
   it("should keep reloading after the file is replaced by a rename", async () => {
     vi.mocked(loadTomlConfig).mockReturnValue({ sources: [dbA], tools: [], source: "dbhub.toml" });
     startConfigWatcher(createOptions(createMockManager()));
 
-    watchCallback("rename");
+    watchCallback("rename", "dbhub.toml");
     await vi.advanceTimersByTimeAsync(500);
 
     expect(mockWatcher.close).toHaveBeenCalledTimes(1);
@@ -302,15 +317,33 @@ describe("startConfigWatcher", () => {
   it("should wait for a renamed file to be back in place before reloading", async () => {
     vi.mocked(loadTomlConfig).mockReturnValue({ sources: [dbA], tools: [], source: "dbhub.toml" });
     startConfigWatcher(createOptions(createMockManager()));
+    vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => true } as fs.Stats);
     vi.mocked(fs.watch).mockImplementationOnce(() => {
-      throw new Error("ENOENT");
+      throw Object.assign(new Error("File missing"), { code: "ENOENT" });
     });
 
-    watchCallback("rename");
+    watchCallback("rename", "dbhub.toml");
     await vi.advanceTimersByTimeAsync(500);
     expect(loadTomlConfig).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(500);
+    expect(loadTomlConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reopen a stopped watcher when a pending reload finishes", async () => {
+    const manager = createMockManager({
+      addSource: () => new Promise<void>((resolve) => setTimeout(resolve, 750)),
+    });
+    vi.mocked(loadTomlConfig).mockReturnValue({ sources: [dbA], tools: [], source: "dbhub.toml" });
+    const stop = startConfigWatcher(createOptions(manager))!;
+
+    await triggerReload();
+    await triggerReload(); // Queued behind the in-flight addSource.
+    stop();
+    vi.mocked(fs.watch).mockClear();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fs.watch).not.toHaveBeenCalled();
     expect(loadTomlConfig).toHaveBeenCalledTimes(1);
   });
 
@@ -326,7 +359,7 @@ describe("startConfigWatcher", () => {
     });
 
     startConfigWatcher(createOptions(mockManager));
-    watchCallback("change");
+    watchCallback("change", "dbhub.toml");
 
     // Before debounce, nothing should happen
     expect(mockManager.addSource).not.toHaveBeenCalled();
@@ -462,8 +495,8 @@ describe("startConfigWatcher", () => {
     const mockManager = createMockManager();
 
     startConfigWatcher(createOptions(mockManager));
-    watchCallback("change");
-    watchCallback("change");
+    watchCallback("change", "dbhub.toml");
+    watchCallback("change", "dbhub.toml");
     await triggerReload();
 
     expect(loadTomlConfig).toHaveBeenCalledTimes(1);
