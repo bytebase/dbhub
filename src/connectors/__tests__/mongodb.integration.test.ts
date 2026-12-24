@@ -6,6 +6,7 @@ import { MongoDBConnector } from "../mongodb/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { initializeToolRegistry } from "../../tools/registry.js";
 import { createExecuteCommandToolHandler } from "../../tools/execute-command.js";
+import { createHealthCheckToolHandler } from "../../tools/health-check.js";
 import { createSearchDatabaseObjectsToolHandler } from "../../tools/search-objects.js";
 import { getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
@@ -37,6 +38,7 @@ describe("MongoDB connector", () => {
     { name: "search_objects", source: "rw" },
     { name: "execute_command", source: "ro", readonly: true },
     { name: "search_objects", source: "ro" },
+    { name: "health_check", source: "ro" },
     { name: "execute_command", source: "slow" },
     { name: "search_objects", source: "slow" },
   ];
@@ -731,6 +733,71 @@ describe("MongoDB connector", () => {
         expect(tables).toEqual(expect.arrayContaining(["orders", "open_orders"]));
         expect(tables).not.toContain("slow_view");
       }, 20_000);
+    });
+  });
+
+  describe("health_check", () => {
+    const health = async () => parse(await createHealthCheckToolHandler("ro")({}, null));
+
+    it("is listed for the source that enables it", () => {
+      expect(getToolsForSource("ro").map((tool) => tool.name)).toEqual([
+        "execute_command_ro",
+        "search_objects_ro",
+        "health_check_ro",
+      ]);
+      expect(getToolsForSource("rw").map((tool) => tool.name)).not.toContain("health_check_rw");
+    });
+
+    it("reports connections and the WiredTiger cache from serverStatus", async () => {
+      const result = await health();
+
+      expect(result.success).toBe(true);
+      expect(result.data.source_id).toBe("ro");
+      const { connections, buffer_cache: cache } = result.data;
+      // The three sources and the seeding client, each with pooled and
+      // monitoring connections.
+      expect(connections.total).toBeGreaterThanOrEqual(4);
+      expect(connections.total).toBe(connections.active + connections.idle);
+      expect(connections.max_connections).toBeGreaterThan(connections.total);
+      expect(connections.idle_in_transaction).toBe(0);
+      expect(connections.longest_active_query_seconds).toBeNull();
+      expect(connections.longest_idle_in_transaction_seconds).toBeNull();
+      expect(cache.blocks_hit).toBeGreaterThan(0);
+      expect(cache.blocks_read).toBeGreaterThanOrEqual(0);
+      expect(cache.hit_ratio_pct).toBeGreaterThan(0);
+      expect(cache.hit_ratio_pct).toBeLessThanOrEqual(100);
+      expect(result.data.notes).toEqual([expect.stringContaining("are not measured")]);
+    });
+
+    it("does not count a client that is only connected as active", async () => {
+      // Every client keeps a monitoring connection waiting on the server,
+      // which the server reports as active: four here before any is left out.
+      const raw = (await seed.db("admin").command({ serverStatus: 1, metrics: 0 })).connections;
+      expect(Number(raw.awaitingTopologyChanges)).toBeGreaterThanOrEqual(4);
+      expect(raw.active).toBeGreaterThanOrEqual(4);
+
+      expect((await health()).data.connections.active).toBeLessThan(4);
+    });
+
+    it("counts an open transaction with no command running as idle in transaction", async () => {
+      const session = seed.startSession();
+      try {
+        session.startTransaction();
+        await seed.db("shop").collection("orders").findOne({}, { session });
+
+        expect((await health()).data.connections.idle_in_transaction).toBe(1);
+      } finally {
+        await session.abortTransaction();
+        await session.endSession();
+      }
+      expect((await health()).data.connections.idle_in_transaction).toBe(0);
+    });
+
+    it("records the request without a statement", async () => {
+      await health();
+      expect(requestStore.getAll("ro")).toEqual([
+        expect.objectContaining({ toolName: "health_check_ro", sql: "", success: true }),
+      ]);
     });
   });
 

@@ -395,12 +395,13 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 
 # 'health_check' is opt-in only, like explain_sql. It reports operational
 # metrics (connection pool state, buffer cache hit ratio) for the source.
-# Currently implemented for PostgreSQL, MySQL, MariaDB, SQL Server, and
-# Oracle; enabling it on other database types returns an "unsupported" error
+# Implemented for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse
+# and MongoDB; on SQLite and DuckDB it returns an "unsupported" error
 # rather than partial data. On MySQL/MariaDB, idle-in-transaction detection
 # additionally requires the PROCESS privilege; on SQL Server, both metrics
 # require VIEW SERVER STATE (VIEW DATABASE STATE on Azure SQL Database); on
-# Oracle, both require SELECT_CATALOG_ROLE (or SELECT ANY DICTIONARY).
+# Oracle, both require SELECT_CATALOG_ROLE (or SELECT ANY DICTIONARY); on
+# MongoDB, both require the serverStatus action (the clusterMonitor role).
 # Without the right grant, the tool still returns what it can and adds a
 # `notes` entry explaining the reduced visibility instead of failing
 # outright. Always read-only, no readonly/max_rows options of its own.
@@ -555,7 +556,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #                      # allow-list per database: https://dbhub.ai/docs/config/read-only-mode)
 #   max_rows = 1000    # Limit result set size (works for execute_sql and custom tools)
 #   explain_sql        # Opt-in tool (name = "explain_sql"); no readonly/max_rows options - always safe
-#   health_check       # Opt-in tool (name = "health_check"); every database but SQLite, always safe
+#   health_check       # Opt-in tool (name = "health_check"); every database but SQLite and DuckDB, always safe
 #
 # Parameter Placeholders by Database:
 #   PostgreSQL:     $1, $2, $3

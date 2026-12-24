@@ -2,7 +2,7 @@
 title: "health_check"
 ---
 
-[Enable `health_check`](#enabling-health_check) per source to inspect connection activity and cache performance. SQLite and DuckDB return `UNSUPPORTED`. [ClickHouse](#clickhouse) reports the closest equivalent metrics.
+[Enable `health_check`](#enabling-health_check) per source to inspect connection activity and cache performance. SQLite and DuckDB return `UNSUPPORTED`. [ClickHouse](#clickhouse) and [MongoDB](#mongodb) report the closest equivalent metrics.
 
 ## Features
 
@@ -63,6 +63,7 @@ If the database account lacks a required privilege, DBHub returns the available 
 | SQL Server | `VIEW SERVER STATE` (`VIEW DATABASE STATE` on Azure SQL Database) | Both connection pool and buffer cache sections |
 | Oracle | `SELECT_CATALOG_ROLE` (or `SELECT ANY DICTIONARY`) | Both sections: connection pool from `V$SESSION` / `V$PARAMETER`, buffer cache from `V$SYSSTAT` |
 | ClickHouse | `SELECT` on `system.metrics`, `system.processes`, `system.server_settings`, `system.events` | Connection pool needs the first two, `max_connections` the third, buffer cache the fourth. Only on servers that close system tables to users without a grant, which is the configuration ClickHouse ships |
+| MongoDB | The `serverStatus` action, which the `clusterMonitor` role grants | Both sections. They come from one `serverStatus` command, so without it `notes` is all the tool returns |
 | PostgreSQL | None | All metrics are available to any connected user |
 
 ### ClickHouse
@@ -78,6 +79,55 @@ To let a restricted user run it:
 ```sql
 GRANT SELECT ON system.metrics, SELECT ON system.processes,
   SELECT ON system.server_settings, SELECT ON system.events TO dbhub_user;
+```
+
+### MongoDB
+
+Both sections come from one [`serverStatus`](https://www.mongodb.com/docs/manual/reference/command/serverStatus/) command. MongoDB counts connections and transactions but does not time them, and its cache is WiredTiger's:
+
+- **`connections`**: `total` is every connection to the server. `active` is the connections with a command in progress. It leaves out the monitoring connection that each driver keeps waiting on the server: the server reports that one as active for as long as a client is connected, so counting it would show one active connection per idle client. `max_connections` is the limit the server enforces, the lower of `net.maxIncomingConnections` and what the operating system allows.
+- **`idle_in_transaction`**: transactions that are open with no command running in them (`transactions.currentInactive`).
+- **`longest_active_query_seconds` and `longest_idle_in_transaction_seconds`**: always `null`. A `notes` entry says so on every call.
+- **`buffer_cache`**: the WiredTiger cache. `blocks_hit` and `blocks_read` count pages: those a read found in the cache, and those it had to load from disk, since the server started.
+- **One server**: the numbers are those of the server that answered, normally the primary of a replica set. On a sharded cluster that is the `mongos` router: `connections` are the router's own clients, and `buffer_cache` is left out because a router stores no data.
+
+```json Example output (MongoDB)
+{
+  "success": true,
+  "data": {
+    "source_id": "orders",
+    "connections": {
+      "total": 11,
+      "active": 2,
+      "idle": 9,
+      "idle_in_transaction": 0,
+      "max_connections": 838860,
+      "longest_idle_in_transaction_seconds": null,
+      "longest_active_query_seconds": null
+    },
+    "buffer_cache": {
+      "hit_ratio_pct": 97.5,
+      "blocks_hit": 19500,
+      "blocks_read": 500
+    },
+    "notes": [
+      "longest_active_query_seconds and longest_idle_in_transaction_seconds are not measured: serverStatus counts connections and transactions but does not time them."
+    ]
+  }
+}
+```
+
+The roles that read data, such as `read`, do not include `serverStatus`. To let a restricted user run it, grant `clusterMonitor`, or a role that holds that one action:
+
+```javascript
+const admin = db.getSiblingDB("admin");
+admin.createRole({
+  role: "dbhubHealthCheck",
+  privileges: [{ resource: { cluster: true }, actions: ["serverStatus"] }],
+  roles: []
+});
+// Run this in the database the user was created in.
+admin.grantRolesToUser("dbhub_user", [{ role: "dbhubHealthCheck", db: "admin" }]);
 ```
 
 ## Enabling health_check
@@ -102,5 +152,7 @@ source = "production"
 name = "health_check"
 source = "production"
 ```
+
+On a [MongoDB](/docs/mongodb) source the entry is the same, next to `execute_command` in place of `execute_sql`.
 
 See [Tool Configuration](/docs/tools/overview#tool-configuration) for how `[[tools]]` entries work across multiple sources.
