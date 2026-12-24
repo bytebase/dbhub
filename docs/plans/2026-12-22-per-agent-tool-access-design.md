@@ -1,274 +1,267 @@
-# Per-agent tool access — design
+# Per-principal tool access over HTTP
 
-Status: design snapshot, 2026-12-22. **Not scheduled**: whether to implement
-is undecided. Nothing here is built.
+**Proposed, 2026-12-22. Revised 2026-12-24.** Unscheduled. The new TOML
+sections below are design examples. Existing deployments need no changes.
 
-## Why
+## Goal
 
-One DBHub instance on the HTTP transport applies one policy to every caller.
-`--auth-token` answers "does this request hold a secret", not "who is this".
-Any accepted token reaches every source and every tool.
+Let an operator share one DBHub instance with people, AI agents and services.
+A **principal** is a person, AI agent or service that authenticates to DBHub.
+Each principal gets a token and sees only the tools it may invoke. The
+`user` field on a source identifies the database login that DBHub uses.
 
-Users have asked for more than that three times:
+Today every accepted HTTP token reaches every tool. Teams have asked for
+[different permissions on one instance](https://github.com/bytebase/dbhub/issues/146#issuecomment-4047301188)
+and [restricted access to a shared read-only database login](https://github.com/bytebase/dbhub/issues/66#issuecomment-4170041114).
+An [authentication gateway](https://github.com/bytebase/dbhub/issues/146#issuecomment-7877752481)
+can control entry to DBHub while still leaving every tool available inside.
 
-- bytebase/dbhub#146 (March 2026): one instance serving several users, each
-  with their own permissions.
-- bytebase/dbhub#66 (March–April 2026): DBHub on GKE with one read-only
-  database user, where only certain people may use it.
-- bytebase/dbhub#146 (June 2026): OAuth, for org-managed Claude Desktop
-  connectors. Not addressed here; see "Not in this design".
+This design covers **caller → DBHub**. How DBHub authenticates to a database
+is a [separate design](2026-12-24-password-command-design.md).
+Either feature can ship independently.
 
-Today the answer is one deployment per audience, each with its own URL, config
-and token. That works but multiplies deployments, and nothing ties a token to
-a caller: the request trace and the database cannot say which caller ran a
-statement.
+## Getting started
 
-pgconsole already solves this for its MCP endpoint with named agents and
-grants in TOML. This design ports the smallest part of that model that fits
-DBHub.
+Local stdio users keep their existing setup. An HTTP deployment that needs
+only shared access can keep using `--auth-token` or `DBHUB_AUTH_TOKEN`.
+Add principals only when callers need individual grants or attribution.
 
-## Decisions already made
+For example, Maya already has a production source. She wants a colleague
+using an MCP client to inspect its schema. She generates a random token,
+sets it in DBHub's environment and gives Alice the endpoint and that token.
 
-- **DBHub's permission model stays as it is.** A tool is granted per source,
-  with `readonly` and `max_rows` on the tool. No statement-class permissions
-  (`read`, `write`, `ddl`) as in pgconsole.
-- **Different access to the same database means defining the source twice.**
-  The rule of one `execute_sql` entry per source stays. No duplicate tool
-  entries selected by caller.
-- **Access is granted on the tool entry**, with `members` on `[[tools]]`, not
-  on the source. See "Alternative considered".
-- **No OAuth in this step.** Callers are identified by static bearer tokens.
+```toml
+[[sources]]
+id = "production"
+dsn = "${PROD_DSN}"
 
-## User journey
+[[principals]]
+id = "alice"
+token = "${ALICE_TOKEN}"
 
-### The operator
+[[iam]]
+source = "production"
+tools = ["search_objects"]
+members = ["alice"]
+```
 
-Maya runs one DBHub for her team on an internal host. Analysts should read
-production with a row cap; the on-call rotation may write.
+The source has DBHub's two default tools. Alice sees only `search_objects`.
+Calling `execute_sql` returns the same error as calling an unknown tool.
+Maya does not have to restate either tool or define a group.
 
-1. She generates one token per caller (`openssl rand -hex 32`) and puts them
-   in the environment.
-2. She names the callers and says which tools each may use:
+### Upgrade and rollback
 
-   ```toml
-   [[agents]]
-   id = "analyst"
-   token = "${DBHUB_ANALYST_TOKEN}"
+**An older DBHub binary can silently ignore the access rules.** The
+[current loader](../../src/config/toml-loader.ts) returns only sources and
+tools. Without an operator token, that binary would serve all tools
+without authentication, even with the example above.
 
-   [[agents]]
-   id = "oncall"
-   token = "${DBHUB_ONCALL_TOKEN}"
+1. Upgrade every instance before relying on the new sections. Keep the
+   existing access controls in place during the rollout.
+2. Load the new configuration. Verify that an unauthenticated MCP request
+   gets `401` and that Alice sees only `search_objects`. Distribute individual
+   tokens and retire the shared token before relying on narrower grants.
+   Every accepted token from `--auth-token` or `DBHUB_AUTH_TOKEN` retains
+   full operator access.
+3. Before rolling back, restrict traffic and restore a configuration that
+   the older binary can enforce. Use an operator-only token or separate
+   deployments if callers need different access. Verify access before
+   reopening traffic. Never roll back the binary alone.
 
-   # The same database, defined twice.
-   [[sources]]
-   id = "prod_ro"
-   dsn = "${PROD_RO_DSN}"          # a read-only database login
+## A team and a scheduled report
 
-   [[sources]]
-   id = "prod_rw"
-   dsn = "${PROD_RW_DSN}"
+Here is the complete configuration after Maya adds a coding assistant and
+a reporting service. Alice and the assistant share schema access. Alice can
+also query production. The report can only retrieve weekly signup counts.
 
-   [[tools]]
-   name = "execute_sql"
-   source = "prod_ro"
-   readonly = true
-   max_rows = 1000
-   members = ["agent:analyst", "agent:oncall"]
+```toml
+[[principals]]
+id = "alice"
+token = "${ALICE_TOKEN}"
 
-   [[tools]]
-   name = "search_objects"
-   source = "prod_ro"
-   members = ["agent:analyst", "agent:oncall"]
+[[principals]]
+id = "claude-code"
+token = "${CLAUDE_TOKEN}"
 
-   [[tools]]
-   name = "execute_sql"
-   source = "prod_rw"
-   members = ["agent:oncall"]
-   ```
+[[principals]]
+id = "weekly-report"
+token = "${REPORT_TOKEN}"
 
-3. She starts DBHub with `--transport http`. The startup log lists each agent
-   id and the tools it reaches. Tokens are never printed.
-4. She hands each person the URL and their token.
+[[groups]]
+id = "engineering"
+members = ["alice", "claude-code"]
 
-### The caller
+[[sources]]
+id = "production"
+dsn = "${PROD_DSN}"
 
-An analyst adds the server to their MCP client with the analyst token.
+[[tools]]
+source = "production"
+name = "search_objects"
 
-1. `tools/list` returns `execute_sql_prod_ro` and `search_objects_prod_ro`
-   only. `prod_rw` is not mentioned anywhere: not in the list, not in
-   descriptions.
-2. A call to `execute_sql_prod_rw` fails as an unknown tool, exactly as a
-   misspelled name would.
-3. A request with no token, or an unknown one, gets `401`.
+[[tools]]
+source = "production"
+name = "execute_sql"
+readonly = true
+max_rows = 1000
 
-An on-call engineer with the on-call token sees all three tools.
+[[tools]]
+source = "production"
+name = "weekly_signups"
+description = "Signups by UTC week"
+statement = """
+  SELECT date_trunc('week', created_at AT TIME ZONE 'UTC') AS week,
+         count(*) AS signups
+  FROM principal WHERE NOT deleted
+  GROUP BY 1 ORDER BY 1 DESC LIMIT 5
+"""
+readonly = true
 
-### Afterwards
+[[iam]]
+source = "production"
+tools = ["search_objects"]
+members = ["group:engineering"]
 
-- Someone leaves: Maya removes or rotates that agent's token. The TOML hot
-  reload applies it without a restart.
-- A statement misbehaves: the request trace shows which agent sent it.
+[[iam]]
+source = "production"
+tools = ["execute_sql"]
+members = ["alice"]
 
-## Design
+[[iam]]
+source = "production"
+tools = ["weekly_signups"]
+members = ["weekly-report"]
+```
 
-### Configuration
+The example assumes PostgreSQL and a timestamp with time zone. The first
+explicit tool on a source replaces the default pair, so this example lists
+both built-ins. A grant cannot enable a disabled tool.
 
-**`[[agents]]`** — a named caller of the HTTP endpoint.
+## Configuration and evaluation
 
-| Field | Required | Meaning |
+| Section | Fields | Meaning |
 | --- | --- | --- |
-| `id` | yes | Unique. Letters, digits, `_`, `-`. |
-| `token` | yes | Bearer token. `${ENV_VAR}` interpolation as elsewhere. |
-| `description` | no | Shown in the startup log and the workbench. |
+| `[[principals]]` | `id`, `token`, optional `description` | One bearer token per named HTTP principal. |
+| `[[groups]]` | `id`, `members` | An optional flat list of bare principal IDs. A caller may belong to several groups. |
+| `[[iam]]` | `source`, `tools`, `members` | Allow the listed principals and groups to invoke the listed tools on exactly one source. |
 
-**`members` on `[[tools]]`** — the agents that may use that tool entry, as
-`"agent:<id>"`. It applies to built-in and custom tools alike. The prefix is
-redundant today; it leaves room for `user:` and `group:` members if tokens
-are later issued by an identity provider.
+Rotating a token preserves the principal ID and its grants. The token authenticates its holder.
+Sharing a token also shares its permissions and attribution. The MCP client
+name is self-reported and has no effect on access.
 
-A grant is per tool entry, so one source can give different callers different
-tools: a support bot gets a custom `lookup_order` tool on `prod` while
-analysts get `execute_sql`. What a single source cannot do is give two
-callers the same tool with different settings; that is the
-define-the-source-twice case above.
+**One rule for named principals.** Allow a call if any grant matches the
+source, tool and either the principal or one of its groups. Otherwise deny.
+Rule order and repeated matches have no effect. There are no wildcards,
+explicit denies, nested groups, conditional rules or inline grants on tools,
+sources or principals. Removing a direct grant leaves group grants intact.
 
-### Who sees what
+In IAM, a bare ID names a principal and `group:<id>` names a group.
+Group members are always bare principal IDs. Resolve tools by the exact
+`(source ID, configured tool name)` pair, including custom tools and defaults.
+For example, grant `execute_sql` on `production` even when MCP publishes it
+as `execute_sql_production`. Keep the existing naming scheme across callers.
 
-| Request carries | Reaches |
-| --- | --- |
-| an agent's token | every tool entry that lists the agent |
-| a `--auth-token` token | every tool, as today, and the workbench API |
-| no token, or an unknown one | `401` when any token is configured |
+**Tool settings stay on tools.** Every caller of a tool gets the same
+`readonly`, `max_rows` and SQL definition. The default `execute_sql` can write.
+Use a least-privileged database login for the source. Review changes to its
+login, tool SQL or guardrails as access changes even if IAM stays identical.
+Differentiated read/write access to one tool on one source is deferred.
+There is no new `query` tool, per-caller override or SQL permission language.
 
-- **Default deny for agents.** An agent reaches only tool entries that name
-  it. A tool without `members` is reachable by `--auth-token` tokens only,
-  so a tool the operator forgot to grant is closed, not open. An agent listed
-  nowhere gets an empty tool list.
-- **Default tools follow the same rule.** A source with no `[[tools]]` entry
-  gets `execute_sql` and `search_objects` by default. Those carry no
-  `members`, so agents cannot reach them; granting them means writing the
-  entries out.
-- **`--auth-token` becomes the operator credential.** Its behaviour does not
-  change: full access. Existing deployments with no `[[agents]]` are
-  untouched.
-- **Defining an agent turns auth on**, the same way configuring
-  `--auth-token` does. With agents and no `--auth-token`, there is no
-  full-access token.
-- **The workbench and `/api/*` stay operator-only.** They list every source
-  and every caller's requests. An agent token gets `403` there.
-- **`/healthz` stays exempt.**
-- **stdio is unchanged.** One local process, one user: every tool is
-  registered and `[[agents]]`/`members` are ignored, with one startup note
-  saying so.
+## HTTP and stdio behavior
 
-### Enforcement
+| HTTP request | MCP | Workbench and `/api/*` |
+| --- | --- | --- |
+| Started without authentication and never enabled it | Existing full access | Existing full access |
+| Valid operator token | All enabled tools | Full access |
+| Valid principal token | Granted tools only, possibly none | `403` |
+| Missing or invalid token when authentication is enabled | `401` | `401` |
 
-One mechanism covers both listing and calling: the server built for a request
-registers only the caller's tools.
+Defining a principal enables authentication even without operator tokens.
+In that case there is no operator access. `/healthz` stays unauthenticated.
+The Workbench exposes source details and all callers' traces. A filtered
+Workbench for named principals is a separate follow-up. Humans can use
+their token with any MCP client in this version.
 
-1. The auth middleware resolves the token to a principal: `operator`, or an
-   agent id. Comparison stays constant-time against every configured token.
-2. The principal is passed to the MCP handler as `authInfo`. The SDK's server
-   factory receives it in its request context (`McpRequestContext`), which
-   exists for factories that vary by principal.
-3. `registerTools` takes the principal and skips tool entries it may not use.
+Stdio still registers every enabled tool. Emit a startup notice when access
+sections are present so operators know HTTP grants do not restrict stdio.
 
-So an out-of-scope tool does not exist for that request. There is no second
-check to keep in step with the list, and no per-tool error path to get wrong.
-The same factory serves both protocol eras, so both get the same filtering.
+## Implementation
 
-`tools/list` cache hints are already `private` scope, so a shared cache must
-not serve one agent's list to another. To verify: that clients key the cached
-list by credential.
+1. Extend the [TOML loader](../../src/config/toml-loader.ts) and startup path
+   to retain principals, groups and grants. Build the [tool registry](../../src/tools/registry.ts)
+   first so validation sees the actual default and explicit tools.
+2. Expand groups once at load time. Store only the effective grants in
+   `Map<PrincipalId, Map<SourceId, Set<ToolName>>>`. Keep token lookup
+   separate.
+3. In the [HTTP middleware](../../src/server.ts), resolve a bearer token to
+   an operator or a named principal. Use timing-safe comparisons across the entire
+   token set. Pass the principal through the MCP request context (`authInfo`).
+4. The per-request server factory passes the principal to
+   [tool registration](../../src/tools/index.ts). Register only permitted
+   built-ins and custom tools. Both MCP protocol versions then use the same
+   list and dispatch behavior. Never include inaccessible source details in
+   generated descriptions or errors. A valid principal with no grants gets
+   an empty list, even when the SDK would otherwise omit the tools capability.
+5. Omit `tools/list` cache hints for named principals. Preserve existing
+   hints for other callers. Always authorize each call, even if the client
+   has a cached list. Record the verified principal ID separately from the
+   reported client name in request traces. Leave SQL tags unchanged.
 
-### Validation at load
+At startup and reload, log a summary such as
+`Access control: 3 principals, 1 group, 3 grants`. Count IAM rules before
+group expansion. Warn by ID when a principal has no grants.
 
-The loader rejects, with the file path and the offending id:
+### Validation
 
-- duplicate agent ids;
-- two agents with the same token, or an agent token equal to an
-  `--auth-token` value (the principal would be ambiguous);
-- an empty token, including one whose `${ENV_VAR}` is unset;
-- a `members` entry that is not `agent:<id>` or names an unknown agent;
-- `members = []` (ambiguous between "nobody" and "forgot"; omit the field
-  for operator-only);
-- `members` on a config with no `[[agents]]`.
-
-### Attribution
-
-- The request trace records the agent id next to the client name.
-- The startup log and `/api/sources` show each tool's members.
-- The statement tag is unchanged in this step. Adding `agent='<id>'` to it
-  would give the database a verified caller, unlike the self-reported
-  `client`. It is a small follow-up, kept separate because it changes
-  statement text again.
+- Require unique IDs within each namespace (principals and groups). Use letters,
+  digits, underscores and hyphens. Reject empty tokens, unset token variables,
+  duplicate tokens and collisions with operator tokens. Redact secrets in
+  parser errors, diagnostics and API responses.
+- Reject empty member or tool lists, unknown members, invalid prefixes,
+  nested groups, unknown sources and tools unavailable on the named source.
+  Reject grants or groups without principals and unsupported grant
+  fields, including `readonly` on IAM and `members`
+  on tools. Report the file, section and offending reference.
+- Validate the entire candidate before changing live state. Invalid startup
+  fails. Invalid reload keeps the previous configuration and reports that
+  the edit did not take effect. A principal with no grant is valid.
 
 ### Hot reload
 
-Agents and members reload with the TOML file. Requests are stateless, so a
-removed token fails on its next request. Changing only `members` must not
-reconnect any source.
+**Access-only edits.** Replace the token lookup and effective grants together
+without touching pools. The next request uses the new access rules. Removing
+the last grant leaves named principals with zero access. Removing the last
+principal without an operator token keeps protected HTTP routes locked until
+a credential is added or the operator deliberately restarts without auth.
+Changing process-level tokens or environment variables requires a restart.
 
-## What could break
+**Source or tool edits.** Keep the [watcher's per-source rollback](../../src/utils/config-watcher.ts).
+Temporarily reject affected requests with `503` while replacing a source or
+its tools. Let calls already using the old source finish before replacing
+it. Resume named access only where the live tools and source match the
+validated grants. If a source rolls back, report it and withhold named
+access there until a successful reload. Apply valid revocations even if a
+source rolls back. Unaffected sources can continue serving requests.
 
-- **Nothing for existing configs.** No `[[agents]]`, no change.
-- **Two pools to one database** when a source is defined twice. Operators
-  should size `pool_max_connections` with that in mind.
-- **Tokens in the config.** They can be written inline. Docs and the example
-  file use `${ENV_VAR}`; the loader's password redaction must cover `token`.
-- **A false sense of isolation.** Enforcement is in DBHub. Two sources on the
-  same database login differ only by DBHub's `readonly` check. The docs
-  should recommend a separate database login per source, so the database
-  enforces the limit too.
+## Verification
 
-## Not in this design
+- Parse both examples. Test invalid references, unset variables, collisions,
+  redaction, empty grants, multiple group paths and reordered rules.
+- Exercise both HTTP protocol versions in
+  [the integration suite](../../src/__tests__/json-rpc-integration.test.ts).
+  Cover every row of the table, default and custom tools, HTTP health,
+  concurrent callers, hidden tool calls, source naming and empty discovery.
+- Test rotation, last-credential removal, invalid reload, partial source
+  rollback and a reload racing a call. Check that an old grant cannot run
+  replacement SQL, that revoked tokens stay revoked and that access-only
+  edits preserve pools. Verify trace attribution and omitted cache hints.
+- Confirm legacy HTTP configurations and stdio keep their existing behavior.
+  Rehearse upgrade and rollback with the previous release in isolation.
 
-- **OAuth / identity-provider tokens.** Static tokens do not expire and are
-  revoked by editing a file. Org-managed Claude Desktop connectors still need
-  OAuth. The principal resolved in step 1 above is the seam: a later token
-  validator would produce the same principal, and nothing after it changes.
-- **Users, groups and delegated agents** (pgconsole's `on_behalf_of`). DBHub
-  has no user directory for them to refer to.
-- **Several entries of the same tool on one source**, selected by caller.
-- **Authenticated parameters** (binding a custom tool parameter to the
-  caller). It needs this design first and is worth its own.
+## Deferred
 
-## Alternative considered: `members` on the source
-
-Granting the source, with every tool on it following, was drafted first. It
-is fail-safe by construction and needs one line per source. It was dropped
-because it is coarser: callers of one source cannot get different tools, so
-each distinct tool set needs its own source definition, connection pool and
-tool names. Default deny on tool entries gives the same safety (an ungranted
-tool is closed) without that cost. The price is repetition: `members` is
-written on every tool entry.
-
-## Open questions
-
-1. **Section name.** `[[agents]]` matches pgconsole. `[[clients]]` or
-   `[[callers]]` would avoid suggesting the caller must be an AI agent.
-2. **Should an agent see the existence of sources it has no tool on?** This
-   design says no. The `source_id` in tool output only ever names a source
-   the caller used.
-3. **Workbench for agents.** Operator-only is the simple answer. A filtered
-   view per agent is possible later.
-4. **Repetition.** If writing `members` on every tool entry proves tedious,
-   a source-level default that tool entries override could be added later.
-5. **Token format.** A prefix such as `dbhub_` would help secret scanners and
-   make a leaked token recognisable. Not required by this design.
-
-## Testing
-
-- Loader: each validation rule above, and `${ENV_VAR}` interpolation of
-  `token`.
-- Auth: token to principal, including the operator token, unknown tokens and
-  constant-time comparison across all tokens.
-- HTTP, both protocol eras (`json-rpc-integration.test.ts`): `tools/list` per
-  principal; a call to an out-of-scope tool fails as unknown; `/api/*` returns
-  `403` for an agent token; `/healthz` is open.
-- Hot reload: a removed token stops working; a `members` change does not
-  reconnect any source.
-- Default deny: a tool without `members`, and a source's default tools, are
-  absent for an agent and present for the operator token.
-- stdio: every tool registered with agents configured.
-- Request trace: agent id recorded.
+Federation and OAuth, delegation, caller-bound tool parameters,
+filtered Workbench access, differentiated read/write permissions and an
+operator CLI for explaining and comparing effective access can be evaluated
+independently. This proposal does not add a general policy engine.
