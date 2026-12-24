@@ -396,7 +396,9 @@ export class PostgresConnector implements Connector {
       const schemaToUse = schema || this.defaultSchema;
 
       // information_schema leaves materialized views out, so they are read from
-      // pg_class.
+      // pg_class. Like information_schema, a grant on a single column is enough
+      // to list one: has_any_column_privilege also holds for a grant on the
+      // whole relation.
       const result = await client.query(
         `
         SELECT table_name
@@ -409,7 +411,7 @@ export class PostgresConnector implements Connector {
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = $1
         AND c.relkind = 'm'
-        AND has_table_privilege(c.oid, 'SELECT')
+        AND has_any_column_privilege(c.oid, 'SELECT')
         ORDER BY table_name
       `,
         [schemaToUse]
@@ -511,7 +513,8 @@ export class PostgresConnector implements Connector {
         return result.rows;
       }
 
-      // information_schema has no columns for a materialized view
+      // information_schema has no columns for a materialized view. As there,
+      // only the columns the user may read are returned.
       const materializedView = await client.query(
         `
         SELECT
@@ -526,9 +529,9 @@ export class PostgresConnector implements Connector {
         WHERE n.nspname = $1
         AND c.relname = $2
         AND c.relkind = 'm'
-        AND has_table_privilege(c.oid, 'SELECT')
         AND a.attnum > 0
         AND NOT a.attisdropped
+        AND has_column_privilege(c.oid, a.attnum, 'SELECT')
         ORDER BY a.attnum
       `,
         [schemaToUse, tableName]
