@@ -5,6 +5,7 @@
 
 import { SqlConnectorType } from "../connectors/interface.js";
 import { ParameterConfig } from "../types/config.js";
+import { parsePostgresSQL } from "./postgres-sql.js";
 import { stripCommentsAndStrings } from "./sql-parser.js";
 
 /**
@@ -101,6 +102,11 @@ export function detectParameterStyle(
 
   // Check for positional parameters (?)
   if (/\?/.test(cleanedSQL)) {
+    // PostgreSQL has `?`, `?|` and `?&` operators (jsonb), and its parser
+    // rejects a `?` placeholder, so a statement it can read has none.
+    if (connectorType === "postgres" && parsePostgresSQL(statement) !== null) {
+      return "none";
+    }
     return "positional";
   }
 
