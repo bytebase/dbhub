@@ -1,10 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import type { z } from "zod";
+import { z } from "zod";
 import { createExecuteSqlToolHandler, executeSqlInputSchema } from "./execute-sql.js";
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema } from "./search-objects.js";
 import { createExplainSqlToolHandler, explainSqlInputSchema } from "./explain-sql.js";
 import { createHealthCheckToolHandler, healthCheckInputSchema } from "./health-check.js";
-import { createExecuteCommandToolHandler, executeCommandInputSchema } from "./execute-command.js";
+import { createExecuteCommandToolHandler } from "./execute-command.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
@@ -33,7 +33,8 @@ import {
 export const BUILTIN_TOOL_HANDLERS: Record<
   BuiltinToolName,
   {
-    inputSchema: z.ZodObject<any>;
+    /** Absent when the schema depends on the source: the metadata's schema is registered. */
+    inputSchema?: z.ZodObject<any>;
     createHandler: (sourceId: string) => (args: any, extra: any) => Promise<ToolResponse>;
   }
 > = {
@@ -54,7 +55,7 @@ export const BUILTIN_TOOL_HANDLERS: Record<
     createHandler: createHealthCheckToolHandler,
   },
   [BUILTIN_TOOL_EXECUTE_COMMAND]: {
-    inputSchema: executeCommandInputSchema,
+    // A command engine has its own schema (command-engines.ts)
     createHandler: createExecuteCommandToolHandler,
   },
 };
@@ -96,7 +97,7 @@ function registerBuiltinTool(server: McpServer, name: BuiltinToolName, sourceId:
     metadata.name,
     {
       description: metadata.description,
-      inputSchema,
+      inputSchema: inputSchema ?? z.object(metadata.schema),
       annotations: metadata.annotations,
     },
     createHandler(sourceId)

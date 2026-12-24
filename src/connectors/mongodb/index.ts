@@ -21,7 +21,7 @@ import {
   type CommandResult,
   type Connector,
   type ConnectorConfig,
-  type DocumentConnector,
+  type CommandConnector,
   type DSNParser,
   type ExecuteCommandOptions,
   type HealthCheckResult,
@@ -99,7 +99,7 @@ class MongoDBDSNParser implements DSNParser {
   }
 }
 
-export class MongoDBConnector implements DocumentConnector {
+export class MongoDBConnector implements CommandConnector {
   id = "mongodb" as const;
   name = "MongoDB";
   dsnParser = new MongoDBDSNParser();

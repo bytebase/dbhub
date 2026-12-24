@@ -4,7 +4,8 @@ import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { normalizeSourceId } from "./normalize-id.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
-import { executeCommandSchema } from "../tools/execute-command.js";
+import { COMMAND_ENGINES } from "../tools/command-engines.js";
+import { isCommandConnectorType } from "../connectors/interface.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
 import { healthCheckSchema } from "../tools/health-check.js";
 import { searchDatabaseObjectsSchema } from "../tools/search-objects.js";
@@ -233,20 +234,6 @@ export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
   };
 }
 
-const EXECUTE_COMMAND_USAGE = [
-  "Takes one command document; its first key names the command. Values are Extended JSON, in and out " +
-    '({"$oid": "..."} for an ObjectId, {"$date": "..."} for a date, {"$numberLong": "..."} for a 64-bit integer). ' +
-    "Project the fields you need: documents can be large.",
-  'find: {"find": "<collection>", "filter": {...}, "projection": {...}, "sort": {...}, "limit": 20}',
-  'aggregate: {"aggregate": "<collection>", "pipeline": [{...}]}',
-  'count: {"count": "<collection>", "query": {...}}',
-  'distinct: {"distinct": "<collection>", "key": "<field>", "query": {...}}',
-  'insert: {"insert": "<collection>", "documents": [{...}]}',
-  'update: {"update": "<collection>", "updates": [{"q": {...}, "u": {"$set": {...}}, "multi": false}]}',
-  'delete: {"delete": "<collection>", "deletes": [{"q": {...}, "limit": 1}]} (limit 0 deletes every match)',
-  'explain: {"explain": {"find": "<collection>", "filter": {...}}, "verbosity": "queryPlanner"}',
-].join("\n");
-
 /**
  * Get execute_command tool metadata for a specific source
  * @param sourceId - The source ID to get tool metadata for
@@ -259,13 +246,18 @@ export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
     "Execute Command"
   );
 
+  // The loader rejects execute_command on a SQL source and the handler refuses
+  // to run there. Describing one anyway (a registry built by hand, as in
+  // builtin-tool-table.integration.test.ts) uses the first engine's wording.
+  const engine = COMMAND_ENGINES[isCommandConnectorType(dbType) ? dbType : "mongodb"];
+
   const toolConfig = getToolRegistry().getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
   const readonlyNote = toolConfig?.readonly ? " [READ-ONLY MODE]" : "";
   const maxRowsNote = toolConfig?.max_rows
     ? ` (limited to ${toolConfig.max_rows} documents; capped results carry "truncated": true)`
     : "";
   const target = isSingleSource ? `the ${dbType} database` : `the '${sourceId}' ${dbType} database`;
-  const description = `${userDescPrefix}Run a database command on ${target}${readonlyNote}${maxRowsNote}\n${EXECUTE_COMMAND_USAGE}`;
+  const description = `${userDescPrefix}Run a database command on ${target}${readonlyNote}${maxRowsNote}\n${engine.usage}`;
 
   // Derived from the same access policy that gates execution
   const isReadonly = isReadOnlyPolicy(policyFromReadonly(toolConfig?.readonly));
@@ -280,7 +272,7 @@ export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
   return {
     name,
     description,
-    schema: executeCommandSchema,
+    schema: engine.inputSchema.shape,
     annotations,
   };
 }
