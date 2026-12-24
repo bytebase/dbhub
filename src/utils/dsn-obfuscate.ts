@@ -79,9 +79,8 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
       info.port = parseInt(url.port, 10);
     }
 
-    if (url.pathname && url.pathname.length > 1) {
-      // Remove leading '/' from pathname
-      info.database = url.pathname.substring(1);
+    if (url.database) {
+      info.database = url.database;
     }
 
     if (url.username) {

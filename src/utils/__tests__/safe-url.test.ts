@@ -103,6 +103,17 @@ describe('SafeURL', () => {
     expect(params).toEqual({ param1: 'value1', param2: 'value2' });
   });
 
+  it('should decode the database name and keep pathname as written', () => {
+    const url = new SafeURL('postgres://user:pass@localhost:5432/%E6%95%B0%E6%8D%AE%20db');
+    expect(url.database).toBe('数据 db');
+    expect(url.pathname).toBe('/%E6%95%B0%E6%8D%AE%20db');
+  });
+
+  it('should keep a database name with a bare percent sign', () => {
+    expect(new SafeURL('mysql://user:pass@localhost/100%_done').database).toBe('100%_done');
+    expect(new SafeURL('mysql://user:pass@localhost').database).toBe('');
+  });
+
   it('should throw an error for empty URLs', () => {
     expect(() => new SafeURL('')).toThrow('URL string cannot be empty');
   });

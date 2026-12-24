@@ -82,7 +82,7 @@ class MariadbDSNParser implements DSNParser {
       // This will handle special characters in passwords, etc.
       const url = new SafeURL(dsn);
 
-      const database = url.pathname ? url.pathname.substring(1) : ''; // Remove leading '/' if exists
+      const database = url.database;
       requireDatabaseInDSN(database, dsn, "MariaDB");
 
       const connectionConfig: mariadb.ConnectionConfig = {

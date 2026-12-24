@@ -132,7 +132,7 @@ export class OracleDSNParser implements DSNParser {
 
       const host = url.hostname;
       const port = url.port ? parseInt(url.port, 10) : 1521;
-      const service = url.pathname ? url.pathname.substring(1) : "";
+      const service = url.database;
       if (!host) {
         throw new Error("Oracle DSN must include a host");
       }

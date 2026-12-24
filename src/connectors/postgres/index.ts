@@ -84,7 +84,7 @@ class PostgresDSNParser implements DSNParser {
       const poolConfig: pg.PoolConfig = {
         host: url.hostname,
         port: url.port ? parseInt(url.port) : 5432,
-        database: url.pathname ? url.pathname.substring(1) : '', // Remove leading '/' if exists
+        database: url.database,
         user: url.username,
         password: config?.password ?? url.password,
         // Identifies DBHub in pg_stat_activity and log_line_prefix %a. A

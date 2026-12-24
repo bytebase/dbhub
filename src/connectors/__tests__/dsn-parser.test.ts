@@ -9,6 +9,7 @@ import { MariaDBConnector } from '../mariadb/index.js';
 import { SQLServerConnector } from '../sqlserver/index.js';
 import { OracleConnector } from '../oracle/index.js';
 import { ClickHouseConnector } from '../clickhouse/index.js';
+import { buildDSNFromSource } from '../../config/toml-loader.js';
 
 /** Write a PEM fixture into a temp dir and return its path. */
 function writeTempPem(dir: string, name: string, pem: string): string {
@@ -27,6 +28,23 @@ describe('DSN Parser - IPv6 hosts', () => {
     expect(explicit).toMatchObject({ host: '::1', port: 15432, database: 'db' });
     const implicit = await connector.dsnParser.parse(`${scheme}://user:pass@[::1]/db`);
     expect(implicit).toMatchObject({ host: '::1', port: defaultPort, database: 'db' });
+  });
+});
+
+describe('DSN Parser - database name', () => {
+  it.each([
+    ['postgres', new PostgresConnector()],
+    ['mysql', new MySQLConnector()],
+    ['mariadb', new MariaDBConnector()],
+    ['sqlserver', new SQLServerConnector()],
+    ['clickhouse', new ClickHouseConnector()],
+  ] as const)('decodes a percent-encoded database name for the %s driver', async (type, connector) => {
+    // A TOML source with separate fields encodes the name into the DSN.
+    const dsn = buildDSNFromSource({ id: 'reports', type, host: 'localhost', user: 'user', password: 'pass', database: 'Sales Reports' });
+    expect(dsn).toContain('/Sales%20Reports');
+
+    const config = await connector.dsnParser.parse(dsn);
+    expect(config).toMatchObject({ database: 'Sales Reports' });
   });
 });
 
