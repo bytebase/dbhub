@@ -29,6 +29,25 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       expectedStoredProcedures: ['GetUserCount', 'CalculateTotalAge'],
       supportsComments: true,
       beginTransaction: 'BEGIN TRANSACTION',
+      valueFormat: {
+        expressions: {
+          date: "CAST('2024-03-01' AS DATE)",
+          timestamp: "CAST('2024-03-01 12:34:56' AS DATETIME2(0))",
+          timestampMicros: "CAST('2024-03-01 12:34:56.123456' AS DATETIME2(6))",
+          instant: "CAST('2024-03-01 12:34:56 +09:00' AS DATETIMEOFFSET(0))",
+          time: "CAST('12:34:56' AS TIME(0))",
+          bigInteger: 'CAST(9007199254740993 AS BIGINT)',
+          binary: '0x48656c6c6f',
+          nullDate: 'CAST(NULL AS DATE)',
+        },
+        knownGaps: {
+          date: 'an ISO 8601 instant at midnight UTC',
+          timestamp: 'an ISO 8601 instant marked as UTC',
+          timestampMicros: 'an ISO 8601 instant marked as UTC, with milliseconds only',
+          instant: 'an ISO 8601 instant in UTC, without the stored offset',
+          time: 'an ISO 8601 instant on 1970-01-01',
+        },
+      },
       // No readonlyWriteError: SQL Server has no READ ONLY transaction, so a
       // read-only write succeeds inside a transaction that is rolled back.
     };

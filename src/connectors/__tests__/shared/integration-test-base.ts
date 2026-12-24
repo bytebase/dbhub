@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { Connector, ConnectorConfig } from '../../interface.js';
+import { bigIntReplacer } from '../../../utils/response-formatter.js';
 
 export interface DatabaseTestConfig {
   expectedSchemas: string[];
@@ -19,7 +20,106 @@ export interface DatabaseTestConfig {
    * engine whose backstop rolls the write back without an error (SQL Server).
    */
   readonlyWriteError?: RegExp;
+  /** What createValueFormatTests reads back on this engine. */
+  valueFormat: ValueFormatConfig;
 }
+
+/** The kinds of value the value-format contract covers. */
+export type ValueKind =
+  | 'date'
+  | 'timestamp'
+  | 'timestampMicros'
+  | 'instant'
+  | 'time'
+  | 'bigInteger'
+  | 'binary'
+  | 'nullDate';
+
+export interface ValueFormatConfig {
+  /**
+   * A scalar SQL expression for each kind, as this engine writes it: the date
+   * 2024-03-01, the timestamp 2024-03-01 12:34:56 with no timezone (and with
+   * .123456), the instant 2024-03-01 12:34:56 at +09:00 in a timezone-aware
+   * type, the time 12:34:56, the integer 9007199254740993, the bytes
+   * 48 65 6c 6c 6f, and a NULL of the date type. null when the engine has no
+   * such type: every kind is listed, so leaving one out is a decision.
+   */
+  expressions: Record<ValueKind, string | null>;
+  /** What follows the select list where a FROM is required (Oracle's ` FROM dual`). */
+  from?: string;
+  /**
+   * Kinds this connector does not return in the contract's format yet, each
+   * with what it returns instead. The test then requires that mismatch, so
+   * fixing the connector fails the test until the entry is removed.
+   */
+  knownGaps?: Partial<Record<ValueKind, string>>;
+}
+
+/**
+ * Host timezones each value is read in. Drivers that build a JS Date for a
+ * value without a timezone do so in the host's, and a host in UTC (as CI is)
+ * hides that; one zone east and one west of UTC show it either way.
+ */
+const HOST_TIMEZONES = ['Asia/Tokyo', 'America/Chicago'];
+
+const INSTANT_TEXT = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)([+-]\d{2})(?::?(\d{2}))?$/;
+
+/**
+ * The value-format contract (docs/docs/tools/execute-sql.mdx, "Value
+ * formats"): what a tool returns for each kind of value, on every engine and
+ * whatever timezone the host or the session is in. `hostTimezone` only labels
+ * a failure.
+ */
+const VALUE_FORMAT_CONTRACT: {
+  kind: ValueKind;
+  title: string;
+  check: (value: unknown, hostTimezone: string) => void;
+}[] = [
+  {
+    kind: 'date',
+    title: 'a date as "2024-03-01"',
+    check: (value, tz) => expect(value, tz).toBe('2024-03-01'),
+  },
+  {
+    kind: 'timestamp',
+    title: 'a timestamp without timezone as "2024-03-01 12:34:56"',
+    check: (value, tz) => expect(value, tz).toBe('2024-03-01 12:34:56'),
+  },
+  {
+    kind: 'timestampMicros',
+    title: 'the microseconds of a timestamp, as "2024-03-01 12:34:56.123456"',
+    check: (value, tz) => expect(value, tz).toBe('2024-03-01 12:34:56.123456'),
+  },
+  {
+    kind: 'instant',
+    title: 'a timezone-aware timestamp in the same form followed by its UTC offset',
+    check: (value, tz) => {
+      expect(value, tz).toEqual(expect.stringMatching(INSTANT_TEXT));
+      const [, date, time, hours, minutes = '00'] = INSTANT_TEXT.exec(value as string)!;
+      expect(new Date(`${date}T${time}${hours}:${minutes}`).toISOString(), tz).toBe('2024-03-01T03:34:56.000Z');
+    },
+  },
+  {
+    kind: 'time',
+    title: 'a time as "12:34:56"',
+    check: (value, tz) => expect(value, tz).toBe('12:34:56'),
+  },
+  {
+    kind: 'bigInteger',
+    title: 'an integer above 2^53 with every digit',
+    check: (value, tz) => expect(String(value), tz).toBe('9007199254740993'),
+  },
+  {
+    kind: 'binary',
+    title: 'binary as 0x-prefixed hex',
+    check: (value, tz) => expect(value, tz).toBe('0x48656c6c6f'),
+  },
+  {
+    kind: 'nullDate',
+    title: 'a NULL date as null',
+    check: (value, tz) => expect(value, tz).toBeNull(),
+  },
+];
 
 /**
  * The shared tests create `users` with columns `id`, `name`, ... unquoted, and
@@ -138,6 +238,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createSchemaTests();
     this.createTableTests();
     this.createSQLExecutionTests();
+    this.createValueFormatTests();
     if (this.config.supportsStoredProcedures) {
       this.createStoredProcedureTests();
     }
@@ -351,6 +452,61 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
    */
   protected userLimitedSQL(rows: number): string {
     return `SELECT * FROM users ORDER BY id LIMIT ${rows}`;
+  }
+
+  /**
+   * One value of each kind in VALUE_FORMAT_CONTRACT, as a tool returns it
+   * (rows pass through the response serializer), read with the host in each of
+   * HOST_TIMEZONES. This is the one place the contract is checked, for every
+   * connector: a kind an engine has is either returned in the contract's
+   * format or listed in its `knownGaps`.
+   */
+  createValueFormatTests(): void {
+    const { expressions, from = '', knownGaps = {} } = this.config.valueFormat;
+
+    describe('Value formats', () => {
+      for (const { kind, title, check } of VALUE_FORMAT_CONTRACT) {
+        const expression = expressions[kind];
+        if (expression === null) {
+          continue;
+        }
+        const gap = knownGaps[kind];
+        const name = gap === undefined ? `should return ${title}` : `known gap: does not return ${title} (${gap})`;
+
+        it(name, async () => {
+          const values = await this.readInHostTimezones(`SELECT ${expression} AS v${from}`);
+          const checkAll = (): void => values.forEach(({ value, hostTimezone }) => check(value, hostTimezone));
+          if (gap === undefined) {
+            checkAll();
+          } else {
+            // The query itself must still work; only the format may differ.
+            expect(checkAll, `${kind} now meets the contract: remove it from knownGaps`).toThrow();
+          }
+        });
+      }
+    });
+  }
+
+  /** The single value `sql` selects as `v`, as serialized for a tool response, per host timezone. */
+  private async readInHostTimezones(sql: string): Promise<{ value: unknown; hostTimezone: string }[]> {
+    const original = process.env.TZ;
+    try {
+      const values = [];
+      for (const hostTimezone of HOST_TIMEZONES) {
+        // Date reads TZ each time it converts, so this takes effect at once.
+        process.env.TZ = hostTimezone;
+        const result = await this.connector.executeSQL(sql, {});
+        const row = JSON.parse(JSON.stringify(result.resultSets[0].rows[0], bigIntReplacer));
+        values.push({ value: rowValue(row, 'v'), hostTimezone });
+      }
+      return values;
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
   }
 
   /**

@@ -42,6 +42,21 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
       supportsComments: true,
       beginTransaction: "BEGIN TRANSACTION",
       readonlyWriteError: /read-only mode/i,
+      valueFormat: {
+        expressions: {
+          date: "DATE '2024-03-01'",
+          timestamp: "TIMESTAMP '2024-03-01 12:34:56'",
+          timestampMicros: "TIMESTAMP '2024-03-01 12:34:56.123456'",
+          instant: "TIMESTAMPTZ '2024-03-01 12:34:56+09'",
+          time: "TIME '12:34:56'",
+          bigInteger: "9007199254740993::BIGINT",
+          binary: "from_hex('48656c6c6f')",
+          nullDate: "NULL::DATE",
+        },
+        knownGaps: {
+          binary: "the driver's text for a BLOB, where printable bytes are characters",
+        },
+      },
     };
     super(config);
   }
