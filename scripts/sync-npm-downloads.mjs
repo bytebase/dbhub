@@ -1,5 +1,10 @@
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { renderChart } from "./sync-npm-downloads-chart.mjs";
+
+const { results } = JSON.parse(
+  readFileSync(new URL("../benchmarks/token-definitions/results.json", import.meta.url), "utf8")
+);
 
 // Wait until the 22nd UTC so npm has a full day to publish counts for the 20th.
 export function downloadWindow(now = new Date()) {
@@ -23,7 +28,7 @@ async function getDownloads(pkg, { start, end }, request) {
   ) {
     throw new Error(`Unexpected npm data for ${url}`);
   }
-  return { url, count: data.downloads };
+  return data.downloads;
 }
 
 function replaceOnce(text, pattern, replacement) {
@@ -43,11 +48,44 @@ export async function updateComparison(readme, home, period = downloadWindow(), 
     day: "numeric",
     year: "numeric",
   });
-  const row = `| npm downloads (30 days ending ${date}) | [**${dbhub.count.toLocaleString("en-US")}**](${dbhub.url}) | [${toolbox.count.toLocaleString("en-US")}](${toolbox.url}) |`;
-  const chart = `<Comparison start="${start}" end="${end}" dbhub={${dbhub.count}} toolbox={${toolbox.count}} />`;
+  const dbhubTotal = dbhub.toLocaleString("en-US");
+  const toolboxTotal = toolbox.toLocaleString("en-US");
+  const ratio = dbhub / toolbox;
+  const multiple = Number(ratio.toFixed(ratio >= 10 ? 0 : 1));
+  const tokens = [results.dbhub.tokens, results.toolbox.tokens];
+  const reduction = Math.round((1 - tokens[0] / tokens[1]) * 100);
+  const charts = {
+    tokens: {
+      headline: `${reduction}%`,
+      caption: "fewer tool-definition",
+      unit: "tokens",
+      values: tokens,
+      title: `DBHub uses ${reduction}% fewer tool-definition tokens (${tokens[0].toLocaleString("en-US")} vs. ${tokens[1].toLocaleString("en-US")} for MCP Toolbox).`,
+    },
+    downloads: {
+      headline: multiple > 1 ? `${multiple}×` : "30",
+      caption: multiple > 1 ? "as many" : "days of",
+      unit: "npm downloads",
+      values: [dbhub, toolbox],
+      title: `DBHub had ${dbhubTotal} npm downloads vs. ${toolboxTotal} for MCP Toolbox in the 30 days ending ${date}.`,
+    },
+  };
+  const images = {};
+  for (const [metric, chart] of Object.entries(charts)) {
+    const path = `docs/images/comparison-${metric}`;
+    images[`${path}-light.svg`] = renderChart(chart, false);
+    images[`${path}-dark.svg`] = renderChart(chart, true);
+    readme = replaceOnce(
+      readme,
+      new RegExp(`(<img src="${path}-light\\.svg" [^>]*alt=")[^"]*"`, "g"),
+      `$1${chart.title}"`
+    );
+  }
+  const component = `<Comparison start="${start}" end="${end}" dbhub={${dbhub}} toolbox={${toolbox}} />`;
   return {
-    readme: replaceOnce(readme, /^\| npm downloads \(30 days ending .*$/gm, row),
-    home: replaceOnce(home, /<Comparison\s+[^>]*\/>/g, chart),
+    images,
+    readme,
+    home: replaceOnce(home, /<Comparison\s+[^>]*\/>/g, component),
   };
 }
 
@@ -55,6 +93,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const readme = new URL("../README.md", import.meta.url);
   const home = new URL("../docs/index.mdx", import.meta.url);
   const updated = await updateComparison(readFileSync(readme, "utf8"), readFileSync(home, "utf8"));
+  for (const [path, svg] of Object.entries(updated.images)) {
+    writeFileSync(new URL(`../${path}`, import.meta.url), svg);
+  }
   writeFileSync(readme, updated.readme);
   writeFileSync(home, updated.home);
 }

@@ -22,15 +22,16 @@ DBHub is a minimal MCP server that connects agents and applications to multiple 
 
 ## DBHub vs. MCP Toolbox
 
-| Metric | DBHub | MCP Toolbox |
-|--------|------:|------------:|
-| Tool-definition tokens | **261** | 3,901 |
-| Tools in the benchmark | 2 | 29 |
-| npm downloads (30 days ending Dec 20, 2026) | [**2,260,826**](https://api.npmjs.org/downloads/point/2026-11-21:2026-12-20/@bytebase/dbhub) | [224,782](https://api.npmjs.org/downloads/point/2026-11-21:2026-12-20/@toolbox-sdk/server) |
-
-DBHub 2.0.1 used **93% fewer tokens** for its built-in tool definitions than Google's MCP Toolbox 1.18.0 with `--prebuilt postgres`. The [November 2026 benchmark](https://dbhub.ai/blog/database-mcp-server-token-benchmark-2026) counts full definitions with `cl100k_base`. Actual session usage varies by client.
-
-npm counts include repeat and automated downloads and exclude other distribution channels.
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/comparison-tokens-dark.svg">
+  <img src="docs/images/comparison-tokens-light.svg" width="352" alt="DBHub uses 93% fewer tool-definition tokens (261 vs. 3,901 for MCP Toolbox).">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/comparison-downloads-dark.svg">
+  <img src="docs/images/comparison-downloads-light.svg" width="352" alt="DBHub had 2,260,826 npm downloads vs. 224,782 for MCP Toolbox in the 30 days ending Dec 20, 2026.">
+</picture>
+</p>
 
 ## Use Cases
 

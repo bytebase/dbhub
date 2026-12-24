@@ -57,9 +57,11 @@ static HTML, with no browser requests to discover posts.
 On the 22nd of each month, [Update npm download comparison](../.github/workflows/update-npm-downloads.yml)
 opens or refreshes a pull request for the landing page and root README. The npm Downloads API
 reports totals for the 30 days ending on the 20th, inclusive, matching the blog's monthly snapshots.
-The extra day allows npm to publish the final counts. Review the linked totals before merging.
+The extra day allows npm to publish the final counts. Review the totals linked on the landing page before merging.
 
 To refresh locally, run `node scripts/sync-npm-downloads.mjs` from the repository root.
-Before the 22nd UTC it uses the previous month's window. The script updates only the
-npm row and the `<Comparison />` props. The token benchmark is maintained separately.
+Before the 22nd UTC it uses the previous month's window. The script updates the landing page's
+`<Comparison />` props, the README's text alternatives, and the light and
+dark charts in `docs/images/comparison-*.svg`. The token chart uses the saved
+`benchmarks/token-definitions/results.json` counts. The updater never runs the benchmark.
 Run `node --test scripts/sync-npm-downloads.test.mjs` to test without network access.

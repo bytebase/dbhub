@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      - 'README.md'
+      - 'benchmarks/token-definitions/results.json'
       - 'scripts/check-docs-search.mjs'
       - 'scripts/sync-featured-blog*'
       - 'scripts/sync-npm-downloads*'
@@ -13,6 +15,8 @@ on:
       - main
     paths:
       - 'docs/**'
+      - 'README.md'
+      - 'benchmarks/token-definitions/results.json'
       - 'scripts/check-docs-search.mjs'
       - 'scripts/sync-featured-blog*'
       - 'scripts/sync-npm-downloads*'

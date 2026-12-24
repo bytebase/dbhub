@@ -24,10 +24,10 @@ jobs:
 
       - name: Refresh the 30-day comparison ending on the 20th
         run: |
-          node --test scripts/sync-npm-downloads.test.mjs
           for delay in 0 15 45; do
             sleep "$delay"
             if node scripts/sync-npm-downloads.mjs; then
+              node --test scripts/sync-npm-downloads.test.mjs
               git diff --check
               exit 0
             fi
@@ -41,9 +41,10 @@ jobs:
           add-paths: |
             README.md
             docs/index.mdx
+            docs/images/comparison-*.svg
           commit-message: "docs: refresh monthly npm download comparison"
           title: "docs: refresh monthly npm download comparison"
           body: |
-            Refreshes the README and landing page with the same 30-day npm totals
-            ending on the 20th. The README links to both npm API responses.
+            Refreshes the README charts and landing page with the same 30-day npm totals
+            ending on the 20th. The landing page links to both npm API responses.
             The token benchmark is unchanged.

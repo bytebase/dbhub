@@ -27,18 +27,64 @@ test("the 30-day window rolls over on the 22nd UTC across years and leap days", 
 
 test("both surfaces use the same counts, dates and packages, even if Toolbox leads", async () => {
   const updated = await updateComparison(readme, home, period, mockNpm);
-  const source = "https://api.npmjs.org/downloads/point/2026-11-21:2026-12-20";
-  assert.ok(
-    updated.readme.includes(
-      `| npm downloads (30 days ending Dec 20, 2026) | [**1,234**](${source}/@bytebase/dbhub) | [5,678](${source}/@toolbox-sdk/server) |`
-    )
+  // The monthly refresh should only change chart alt text in the README.
+  const withoutAlt = (text) => text.replace(/alt="[^"]*"/g, "");
+  assert.equal(withoutAlt(updated.readme), withoutAlt(readme));
+  assert.match(
+    updated.readme,
+    /alt="DBHub had 1,234 npm downloads vs. 5,678 for MCP Toolbox in the 30 days ending Dec 20, 2026\."/
   );
+  for (const theme of ["light", "dark"]) {
+    const svg = updated.images[`docs/images/comparison-downloads-${theme}.svg`];
+    assert.match(svg, />1,234<\/text>/);
+    assert.match(svg, />5,678<\/text>/);
+    assert.match(svg, />days of</);
+    assert.doesNotMatch(svg, /as many/);
+  }
   assert.ok(
     updated.home.includes(
       '<Comparison start="2026-11-21" end="2026-12-20" dbhub={1234} toolbox={5678} />'
     )
   );
   assert.deepEqual(await updateComparison(updated.readme, updated.home, period, mockNpm), updated);
+});
+
+test("the README and all four SVGs match the landing page snapshot", async () => {
+  const [, start, end, dbhub, toolbox] = home.match(
+    /<Comparison start="([\d-]+)" end="([\d-]+)" dbhub=\{(\d+)\} toolbox=\{(\d+)\}/
+  );
+  const request = (url) => {
+    const pkg = url.split("/").slice(-2).join("/");
+    return Response.json({
+      package: pkg,
+      start,
+      end,
+      downloads: Number(pkg === "@bytebase/dbhub" ? dbhub : toolbox),
+    });
+  };
+  const expected = await updateComparison(readme, home, { start, end }, request);
+  assert.equal(readme, expected.readme);
+  assert.equal(Object.keys(expected.images).length, 4);
+  for (const [path, svg] of Object.entries(expected.images)) {
+    assert.ok(readme.includes(path), `Missing ${path} in README`);
+    assert.equal(
+      readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
+      svg,
+      `Stale ${path}`
+    );
+  }
+});
+
+test("the download headline and segments follow the ratio", async () => {
+  const updated = await updateComparison(readme, home, period, async (url) => {
+    const data = await mockNpm(url).json();
+    data.downloads = url.endsWith("/dbhub") ? 1240 : 100;
+    return Response.json(data);
+  });
+  const svg = updated.images["docs/images/comparison-downloads-light.svg"];
+  assert.match(svg, />12×<\/text>/);
+  assert.equal(svg.match(/rx="3"/g).length, 12);
+  assert.match(svg, /width="25.16" height="20" fill="#5e5e68"/);
 });
 
 test("rejects failed, incomplete, or mismatched npm responses", async () => {
