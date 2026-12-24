@@ -22,6 +22,8 @@ describe('SSHTunnel connection loss', () => {
   let databasePort: number;
   let tunnel: SSHTunnel;
   let onLogin: 'accept' | 'reject' | 'disconnect' = 'accept';
+  /** The SSH connection (counting from 1) whose login is never answered. */
+  let unansweredLogin: number | undefined;
   /** Server side of every SSH connection, in the order they were opened. */
   const sshConnections: ssh2.Connection[] = [];
 
@@ -36,7 +38,9 @@ describe('SSHTunnel connection loss', () => {
     sshServer = new ssh2.Server({ hostKeys: [hostKey] }, (client) => {
       sshConnections.push(client);
       client.on('error', () => {});
+      const connectionNumber = sshConnections.length;
       client.on('authentication', (ctx) => {
+        if (connectionNumber === unansweredLogin) return;
         if (onLogin === 'accept') ctx.accept();
         else if (onLogin === 'reject') ctx.reject();
         else client.end();
@@ -64,6 +68,7 @@ describe('SSHTunnel connection loss', () => {
   beforeEach(() => {
     sshConnections.length = 0;
     onLogin = 'accept';
+    unansweredLogin = undefined;
     vi.stubEnv('SSH_AUTH_SOCK', '');
     vi.spyOn(console, 'error').mockImplementation(() => {});
     tunnel = new SSHTunnel();
@@ -152,19 +157,26 @@ describe('SSHTunnel connection loss', () => {
     (await openConnection(localPort)).destroy();
   });
 
-  it('does not keep a connection that was being reopened when the tunnel closed', async () => {
-    const localPort = await establish();
+  it.each([
+    ['the SSH server', 0],
+    ['the host behind a jump host', 1],
+  ])('close() does not wait for %s to answer a reconnect', async (_name, jumpHosts) => {
+    const jumpHost = { host: '127.0.0.1', port: sshPort, username: 'dbhub' };
+    const localPort = await establish(jumpHosts ? [jumpHost] : undefined);
     const socket = await openConnection(localPort);
     const socketClosed = closed(socket);
-    sshConnections[0].end();
+    transport(sshConnections[0]).resetAndDestroy();
     await socketClosed;
 
+    // The reconnect stays at the last login of the chain
+    const held = 2 * (jumpHosts + 1);
+    unansweredLogin = held;
     const reopening = expect(openConnection(localPort)).rejects.toThrow();
-    await vi.waitFor(() => expect(sshConnections).toHaveLength(2));
-    const reopenedClosed = closed(transport(sshConnections[1]));
+    await vi.waitFor(() => expect(sshConnections).toHaveLength(held));
+    const reopenedClosed = sshConnections.slice(jumpHosts + 1).map((c) => closed(transport(c)));
     await tunnel.close();
 
     await reopening;
-    await reopenedClosed;
+    await Promise.all(reopenedClosed);
   });
 });

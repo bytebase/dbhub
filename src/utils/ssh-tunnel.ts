@@ -23,7 +23,8 @@ interface SSHHostAuth {
  * Supports ProxyJump for multi-hop SSH connections through bastion/jump hosts.
  */
 export class SSHTunnel {
-  private sshClients: Client[] = []; // All SSH clients in the chain
+  private sshClients: Client[] = []; // All SSH clients in the chain, connecting ones included
+  private readyClients = new WeakSet<Client>(); // Those that completed login
   private chain: Promise<Client> | null = null; // Current chain, or the attempt to open one
   private localServer: Server | null = null;
   private isConnected: boolean = false;
@@ -217,44 +218,28 @@ export class SSHTunnel {
         agent,
       };
 
-      let client: Client | null = null;
-      let forwardStream: Duplex;
-      try {
-        client = await this.connectToHost(
-          {
-            host: jumpHost.host,
-            port: jumpHost.port,
-            username: jumpHost.username || targetConfig.username,
-          },
-          hopAuth,
-          previousStream,
-          `jump host ${i + 1}`,
-          targetConfig.keepaliveInterval,
-          targetConfig.keepaliveCountMax
-        );
+      const client = await this.connectToHost(
+        {
+          host: jumpHost.host,
+          port: jumpHost.port,
+          username: jumpHost.username || targetConfig.username,
+        },
+        hopAuth,
+        previousStream,
+        `jump host ${i + 1}`,
+        targetConfig.keepaliveInterval,
+        targetConfig.keepaliveCountMax
+      );
 
-        // Forward to the next host
-        console.error(`  → Forwarding through ${jumpHost.host}:${jumpHost.port} to ${nextHost.host}:${nextHost.port}`);
-        forwardStream = await this.forwardTo(client, nextHost.host, nextHost.port);
-      } catch (error) {
-        if (client) {
-          try {
-            client.end();
-          } catch {
-            // Ignore errors during cleanup of partially established client
-          }
-        }
-        throw error;
-      }
-
-      this.sshClients.push(client);
-      previousStream = forwardStream;
+      // Forward to the next host
+      console.error(`  → Forwarding through ${jumpHost.host}:${jumpHost.port} to ${nextHost.host}:${nextHost.port}`);
+      previousStream = await this.forwardTo(client, nextHost.host, nextHost.port);
     }
 
     // Connect to the final target. Only this host is pinned by hostKeyFingerprints;
     // the connection to it runs end to end through the jump-host streams, so a
     // spoofed jump host cannot impersonate it.
-    const finalClient = await this.connectToHost(
+    return this.connectToHost(
       {
         host: targetConfig.host,
         port: targetConfig.port || 22,
@@ -273,9 +258,6 @@ export class SSHTunnel {
       targetConfig.keepaliveInterval,
       targetConfig.keepaliveCountMax
     );
-
-    this.sshClients.push(finalClient);
-    return finalClient;
   }
 
   /**
@@ -291,6 +273,8 @@ export class SSHTunnel {
   ): Promise<Client> {
     return new Promise((resolve, reject) => {
       const client = new Client();
+      // Tracked from the start, so that close() also reaches a client that is still connecting
+      this.sshClients.push(client);
 
       const sshConfig: ConnectConfig = {
         host: hostInfo.host,
@@ -380,6 +364,7 @@ export class SSHTunnel {
 
       const onReady = () => {
         client.removeListener('error', onError);
+        this.readyClients.add(client);
         const desc = label || `${hostInfo.host}:${hostInfo.port}`;
         client.on('error', (err: Error) => {
           console.error(`SSH connection error (${desc}):`, err.message);
@@ -517,11 +502,19 @@ export class SSHTunnel {
     this.isConnected = false;
   }
 
-  /** End every SSH client in reverse order (innermost connection first). */
+  /**
+   * End every SSH client in reverse order (innermost connection first). One that is
+   * still connecting is destroyed: end() would wait for the server to answer.
+   */
   private endClients(): void {
     for (let i = this.sshClients.length - 1; i >= 0; i--) {
       try {
-        this.sshClients[i].end();
+        const client = this.sshClients[i];
+        if (this.readyClients.has(client)) {
+          client.end();
+        } else {
+          client.destroy();
+        }
       } catch {
         // Ignore errors during cleanup
       }
