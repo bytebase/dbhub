@@ -22,13 +22,12 @@ DBHub is a minimal MCP server that connects agents and applications to multiple 
 
 ## Token Efficiency
 
-DBHub's two built-in tool definitions total **261 tokens** with the `cl100k_base` tokenizer.
+DBHub's two built-in tool definitions total **261 tokens**, 93% fewer than the PostgreSQL preset in Google's MCP Toolbox, measured with `cl100k_base`.
 
 | MCP Server | Definition Tokens | Tools |
 |------------|-------------------|-------|
 | **DBHub 2.0.1** | **261** | 2 |
-| MCP Toolbox 1.18.0 | 3,901 | 29 |
-| Supabase MCP 0.19.0 | 6,982 | 36 |
+| MCP Toolbox 1.18.0 (`--prebuilt postgres`) | 3,901 | 29 |
 
 Full tool definitions, not session usage. See the [November 2026 benchmark](https://dbhub.ai/blog/database-mcp-server-token-benchmark-2026) for configurations and reproduction steps.
 
