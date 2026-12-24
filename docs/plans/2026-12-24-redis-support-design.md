@@ -1,7 +1,8 @@
 # Redis support
 
 **Design, 2026-12-24, revised the same day after [review](#review).
-Not implemented.** This adds DBHub's second non-SQL connector, after
+Implemented as designed, with the differences listed under
+[As built](#as-built).** This adds DBHub's second non-SQL connector, after
 [MongoDB](2026-12-24-mongodb-support-design.md), and no new tool. Existing
 sources and configurations keep their current behavior.
 
@@ -548,6 +549,24 @@ against this client and Redis 8.12.2. `ioredis` 6.2.0 was not tried.
 - MongoDB's existing tests pass unchanged after step 2.
 - By hand: `search_objects`, an `HGETALL` and a refused `DEL` from Claude
   Code against a local container.
+
+## As built
+
+- **Maps.** A reply arrives as a flat list whether it was a map or an array,
+  so the connector names the commands whose reply is a map: `HGETALL` and
+  `XINFO STREAM`, and each element of `XINFO GROUPS` and `XINFO CONSUMERS`.
+  A map nested elsewhere (`XINFO STREAM ... FULL`) stays the list Redis sent.
+- **Doubles.** `inf`, `-inf` and `nan` are returned as those strings, since
+  JSON has no number for them.
+- **The mode check** sends `HELLO` with no arguments after connecting. The
+  client does not expose its handshake reply.
+- **Error names.** Every error class of the client reports the name
+  `Error`, so the connector gives a failure its class name before the
+  classifier and the trace read it.
+- **`health_check`** is rejected at load, as the design says. Other engines
+  without it report `UNSUPPORTED` at call time.
+- **Docs.** Redis is a section of the Supported Databases page, as MongoDB
+  is, and not a page of its own.
 
 ## Review
 

@@ -1,4 +1,4 @@
-export type DatabaseType = 'postgres' | 'mysql' | 'mariadb' | 'sqlserver' | 'sqlite' | 'oracle' | 'clickhouse' | 'duckdb' | 'mongodb';
+export type DatabaseType = 'postgres' | 'mysql' | 'mariadb' | 'sqlserver' | 'sqlite' | 'oracle' | 'clickhouse' | 'duckdb' | 'mongodb' | 'redis';
 
 export interface SSHTunnel {
   enabled: boolean;

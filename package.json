@@ -65,6 +65,7 @@
     "sqlite",
     "duckdb",
     "mongodb",
+    "redis",
     "claude",
     "cursor",
     "codex",

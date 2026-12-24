@@ -7,7 +7,7 @@ title: "Overview"
 | Tool | Availability | Purpose |
 | --- | --- | --- |
 | [`execute_sql`](/docs/tools/execute-sql) | Default | Run one or more SQL statements. |
-| [`execute_command`](/docs/tools/execute-command) | Default on [MongoDB](/docs/supported-databases#mongodb) | Run one database command. Takes the place of `execute_sql`. |
+| [`execute_command`](/docs/tools/execute-command) | Default on [MongoDB](/docs/supported-databases#mongodb) and [Redis](/docs/supported-databases#redis) | Run one database command. Takes the place of `execute_sql`. |
 | [`search_objects`](/docs/tools/search-objects) | Default | Find schemas, tables, columns, and other database objects. |
 | [`explain_sql`](/docs/tools/explain-sql) | Opt-in | Inspect a query plan without running the statement. |
 | [`health_check`](/docs/tools/health-check) | Opt-in | Check connections and cache performance. |
@@ -17,7 +17,7 @@ title: "Overview"
 
 ### Default Behavior
 
-Each source exposes `execute_sql` and `search_objects` by default (`execute_command` and `search_objects` on a MongoDB source). Once you add a `[[tools]]` entry for a source in [`dbhub.toml`](/docs/config/toml#tool-options), DBHub exposes **only the tools you list for that source**.
+Each source exposes `execute_sql` and `search_objects` by default (`execute_command` and `search_objects` on a MongoDB or Redis source). Once you add a `[[tools]]` entry for a source in [`dbhub.toml`](/docs/config/toml#tool-options), DBHub exposes **only the tools you list for that source**.
 
 ### Selective Tool Exposure
 

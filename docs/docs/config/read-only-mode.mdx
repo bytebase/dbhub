@@ -86,6 +86,29 @@ A command on that list is still refused when it:
 MongoDB has no read-only session or transaction, so there is **no engine-level backstop** behind this check. Connect a read-only tool with a user that holds only the [`read`](https://www.mongodb.com/docs/manual/reference/built-in-roles/#mongodb-authrole-read) role.
 </Warning>
 
+## Redis
+
+A [Redis](/docs/supported-databases#redis) source is always read-only. [`execute_command`](/docs/tools/execute-command#redis) runs the commands on its read list and refuses every other one, including any DBHub does not know. `readonly` is accepted on the tool in either value and changes nothing, and the tool is advertised to clients as read-only.
+
+| Group | Commands |
+| --- | --- |
+| Keyspace | `SCAN`, `TYPE`, `TTL`, `PTTL`, `EXISTS`, `DBSIZE` |
+| Strings | `GET`, `MGET`, `STRLEN`, `GETRANGE` |
+| Hashes | `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HLEN`, `HEXISTS`, `HSCAN` |
+| Lists | `LRANGE`, `LLEN`, `LINDEX` |
+| Sets | `SMEMBERS`, `SCARD`, `SISMEMBER`, `SSCAN` |
+| Sorted sets | `ZRANGE`, `ZCARD`, `ZSCORE`, `ZRANK`, `ZCOUNT`, `ZSCAN` |
+| Streams | `XRANGE`, `XREVRANGE`, `XLEN`, `XPENDING`, `XINFO STREAM`, `XINFO GROUPS`, `XINFO CONSUMERS` |
+| JSON documents | `JSON.GET`, `JSON.MGET`, `JSON.TYPE`, `JSON.OBJKEYS`, `JSON.OBJLEN`, `JSON.ARRLEN`, `JSON.STRLEN` |
+| One key's cost | `MEMORY USAGE`, `OBJECT ENCODING`, `OBJECT IDLETIME`, `OBJECT FREQ` |
+| Server | `INFO`, `SLOWLOG GET`, `SLOWLOG LEN` |
+
+For `XINFO`, `OBJECT`, `MEMORY` and `SLOWLOG` the subcommand is part of the name: `SLOWLOG GET` is on the list, and `SLOWLOG RESET` and `MEMORY PURGE` are not. The list is checked against the server's own command table in DBHub's tests. None of its commands writes, blocks or subscribes.
+
+<Warning>
+Redis has no read-only session, so there is **no engine-level backstop** behind this list. Connect with an [ACL user](/docs/supported-databases#redis) limited to `+@read -@dangerous +info`.
+</Warning>
+
 ## What It Does Not Cover
 
 Read-only mode prevents data modification (DML/DDL). It cannot constrain everything a **privileged database role** can do through *functions*. Every supported engine has functions or packages that a plain `SELECT` can call to read or write server files, open network connections or reach other servers — for example `lo_export` and `dblink` on PostgreSQL, `LOAD_FILE` on MySQL/MariaDB, `OPENROWSET` on SQL Server, and `UTL_HTTP` on Oracle. These are gated by database privileges, not by transaction mode, so a read-only transaction does not stop them.

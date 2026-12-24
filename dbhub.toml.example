@@ -367,11 +367,46 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # source = "orders"
 
 # ============================================================================
+# REDIS (read commands only: 'execute_command' takes the place of 'execute_sql')
+# ============================================================================
+
+# redis://, or rediss:// for TLS, with an optional ACL user and the logical
+# database as the path. A standalone server, Redis 6 or later. A Redis source
+# is read-only whatever 'readonly' says. sslmode, query_timeout and SSH tunnels
+# do not apply. See https://dbhub.ai/docs/supported-databases#redis
+#
+# Redis has no read-only session, so connect with a user that can only read:
+#   ACL SETUSER inspector on >password ~* +@read -@dangerous +info
+# (+select for a database other than 0, +slowlog|get +slowlog|len for the slow log)
+# [[sources]]
+# id = "cache"
+# dsn = "rediss://inspector:${REDIS_PASSWORD}@cache.example.com:6379/0"
+
+# Redis - Individual parameters (only host is required)
+# [[sources]]
+# id = "local_redis"
+# type = "redis"
+# host = "localhost"
+# port = 6379
+# database = "0"
+
+# max_rows trims HGETALL, HKEYS, HVALS, LRANGE, SMEMBERS, ZRANGE, XRANGE,
+# XREVRANGE and SLOWLOG GET. Scan replies are never trimmed.
+# [[tools]]
+# name = "execute_command"
+# source = "cache"
+# max_rows = 200
+#
+# [[tools]]
+# name = "search_objects"
+# source = "cache"
+
+# ============================================================================
 # TOOL CONFIGURATION (Optional)
 # ============================================================================
 #
 # By default, all sources get 'execute_sql' and 'search_objects' tools enabled
-# ('execute_command' and 'search_objects' on a MongoDB source).
+# ('execute_command' and 'search_objects' on a MongoDB or Redis source).
 # Use [[tools]] entries to customize behavior per source.
 
 # [[tools]]

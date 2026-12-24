@@ -359,6 +359,24 @@ This page covers command-line flags and environment variables. For TOML configur
       source gets [`execute_command`](/docs/tools/execute-command) in place
       of `execute_sql`. See [MongoDB](/docs/supported-databases#mongodb).
     </Tab>
+
+    <Tab title="Redis">
+      ```bash
+      redis://localhost:6379/0
+
+      # An ACL user, over TLS, on logical database 2
+      rediss://inspector:password@cache.example.com:6379/2
+      ```
+
+      The path is the logical database, 0 when left out. `rediss://` is
+      TLS, verified against the system trust store; `sslmode` and SSH
+      tunnels do not apply. A standalone server only: cluster and sentinel
+      modes are refused.
+
+      A Redis source gets [`execute_command`](/docs/tools/execute-command#redis)
+      in place of `execute_sql` and is read-only. See
+      [Redis](/docs/supported-databases#redis).
+    </Tab>
   </Tabs>
 
   **DSN Query Parameters:**

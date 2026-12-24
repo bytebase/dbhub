@@ -100,6 +100,17 @@ class RedisDSNParser implements DSNParser {
   }
 }
 
+/**
+ * The client's error classes all report the name "Error". Give a failure its
+ * class name, which is what error-classifier.ts and the request trace read.
+ */
+function named(error: unknown): unknown {
+  if (error instanceof Error && error.name === "Error" && error.constructor.name !== "Error") {
+    error.name = error.constructor.name;
+  }
+  return error;
+}
+
 function connectTimeoutError(timeoutMs: number): Error {
   const error = new Error(`Redis did not complete the connection handshake within ${timeoutMs} ms`);
   // The name error-classifier.ts reads as "could not reach the source"
@@ -210,7 +221,7 @@ export class RedisConnector implements CommandConnector {
       if (error instanceof Error && /unknown command .?HELLO/i.test(error.message)) {
         throw new Error("DBHub speaks RESP3 to Redis, which needs Redis 6 or later. This server does not know HELLO.");
       }
-      throw error;
+      throw named(error);
     } finally {
       clearTimeout(timer);
     }
@@ -229,7 +240,11 @@ export class RedisConnector implements CommandConnector {
   /** Send one command and return its reply as the type mapping delivers it. */
   private async send(args: RedisArguments): Promise<unknown> {
     const client = await this.ready();
-    return client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(args.map(String));
+    try {
+      return await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(args.map(String));
+    } catch (error) {
+      throw named(error);
+    }
   }
 
   /**

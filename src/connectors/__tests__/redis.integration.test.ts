@@ -409,6 +409,19 @@ describe("Redis connector", () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         expect((await get()).rows).toEqual(["hello"]);
 
+        // A command in flight when the connection drops fails by a name the
+        // classifier reads as "unreachable". No read command waits, so block
+        // on the connector directly.
+        const waiting = connector.executeCommand(["BLPOP", "no-such-list", "0"], {}).then(
+          () => null,
+          (error: Error) => error
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await kill();
+        const dropped = await waiting;
+        expect(dropped?.name).toBe("SocketClosedUnexpectedlyError");
+        expect(classifyConnectionError(dropped, "redis", "x")?.code).toBe("SOURCE_UNREACHABLE");
+
         await kill();
         await new Promise((resolve) => setTimeout(resolve, 100));
         const both = await Promise.all([get(), get()]);
