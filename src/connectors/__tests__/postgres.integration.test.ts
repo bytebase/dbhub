@@ -439,6 +439,20 @@ describe('PostgreSQL Connector Integration Tests', () => {
       ]);
     });
 
+    // Runs `run` with a connector signed in as `role`, created with the password 'testpass'.
+    async function withRole(role: string, run: (limited: PostgresConnector) => Promise<void>): Promise<void> {
+      const uri = new URL(postgresTest.connectionString);
+      uri.username = role;
+      uri.password = 'testpass';
+      const limited = new PostgresConnector();
+      try {
+        await limited.connect(uri.toString());
+        await run(limited);
+      } finally {
+        await limited.disconnect();
+      }
+    }
+
     it('should leave out materialized views the user cannot read', async () => {
       const { connector } = postgresTest;
       await connector.executeSQL(`
@@ -448,18 +462,35 @@ describe('PostgreSQL Connector Integration Tests', () => {
         GRANT USAGE ON SCHEMA reports TO no_reports;
       `, {});
 
-      const uri = new URL(postgresTest.connectionString);
-      uri.username = 'no_reports';
-      uri.password = 'testpass';
-      const limited = new PostgresConnector();
-      try {
-        await limited.connect(uri.toString());
+      await withRole('no_reports', async (limited) => {
         expect(await limited.getViews('reports')).toEqual([]);
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
-      } finally {
-        await limited.disconnect();
-      }
+      });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
+    });
+
+    it('should list a materialized view the user can read some columns of, with those columns', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE SCHEMA staffing;
+        CREATE MATERIALIZED VIEW staffing.headcount AS SELECT 1 AS team_id, 2 AS salary_total;
+        CREATE ROLE team_reader LOGIN PASSWORD 'testpass';
+        GRANT USAGE ON SCHEMA staffing TO team_reader;
+        GRANT SELECT (team_id) ON staffing.headcount TO team_reader;
+      `, {});
+
+      await withRole('team_reader', async (limited) => {
+        // The role can query the granted column, so discovery has to show it
+        const read = await limited.executeSQL('SELECT team_id FROM staffing.headcount', {});
+        expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
+
+        expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        const columns = await limited.getTableSchema('headcount', 'staffing');
+        expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
+      });
+
+      const columns = await connector.getTableSchema('headcount', 'staffing');
+      expect(columns.map((c) => c.column_name)).toEqual(['team_id', 'salary_total']);
     });
 
     it('should list foreign tables as tables, not views', async () => {
