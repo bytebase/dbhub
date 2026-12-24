@@ -199,6 +199,8 @@ A value has the same form whichever database it comes from, and whatever timezon
 
 A value without a timezone is returned as stored: it is never converted to an instant, so it carries no `Z` or offset. A value with a timezone carries the offset the database reports it in, which is usually the session's; the instant is the same whichever offset is shown.
 
+The integer row also applies inside PostgreSQL `json` and `jsonb` and MySQL/MariaDB `JSON` columns: `{"id": 9007199254740993}` is returned as `{"id": "9007199254740993"}`.
+
 These types do not follow the table yet:
 
 | Database | Types | Returned as |

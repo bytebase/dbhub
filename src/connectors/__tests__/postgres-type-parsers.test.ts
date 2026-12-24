@@ -47,6 +47,17 @@ describe('PostgreSQL date/time type parsers', () => {
     }
   });
 
+  // node-postgres parses these with JSON.parse, which rounds integers above 2^53
+  it.each([
+    ['json', 114, '{"id": 9007199254740993, "n": 1}', { id: '9007199254740993', n: 1 }],
+    ['jsonb', 3802, '{"id": 9007199254740993, "n": 1}', { id: '9007199254740993', n: 1 }],
+    ['json[]', 199, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
+    ['jsonb[]', 3807, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
+    ['a 2D jsonb[]', 3807, '{{1,2},{9007199254740993,4}}', [[1, 2], ['9007199254740993', 4]]],
+  ])('keeps large integers inside %s exact', (_type, oid, text, expected) => {
+    expect(postgresTypeParsers.getTypeParser(oid as any, 'text')(text)).toEqual(expected);
+  });
+
   it('delegates every other type to the default pg-types parsers', () => {
     expect(postgresTypeParsers.getTypeParser(OID_INT4, 'text')('42')).toBe(42);
     expect(postgresTypeParsers.getTypeParser(OID_TIME, 'text')('12:00:00.123456')).toBe('12:00:00.123456');
