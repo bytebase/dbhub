@@ -120,14 +120,14 @@ Both sections come from one [`serverStatus`](https://www.mongodb.com/docs/manual
 The roles that read data, such as `read`, do not include `serverStatus`. To let a restricted user run it, grant `clusterMonitor`, or a role that holds that one action:
 
 ```javascript
-const admin = db.getSiblingDB("admin");
-admin.createRole({
+// The role lives in admin, whichever database the user was created in.
+db.getSiblingDB("admin").createRole({
   role: "dbhubHealthCheck",
   privileges: [{ resource: { cluster: true }, actions: ["serverStatus"] }],
   roles: []
 });
 // Run this in the database the user was created in.
-admin.grantRolesToUser("dbhub_user", [{ role: "dbhubHealthCheck", db: "admin" }]);
+db.grantRolesToUser("dbhub_user", [{ role: "dbhubHealthCheck", db: "admin" }]);
 ```
 
 ## Enabling health_check

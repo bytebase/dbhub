@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MongoDBContainer, type StartedMongoDBContainer } from "@testcontainers/mongodb";
 import { Decimal128, Long, MongoClient, ObjectId } from "mongodb";
 import { ConnectorManager } from "../manager.js";
@@ -772,9 +772,16 @@ describe("MongoDB connector", () => {
     it("does not count a client that is only connected as active", async () => {
       // Every client keeps a monitoring connection waiting on the server,
       // which the server reports as active: four here before any is left out.
-      const raw = (await seed.db("admin").command({ serverStatus: 1, metrics: 0 })).connections;
-      expect(Number(raw.awaitingTopologyChanges)).toBeGreaterThanOrEqual(4);
-      expect(raw.active).toBeGreaterThanOrEqual(4);
+      // A client starts waiting a moment after it connects, so this test on
+      // its own would read the counters before the four have.
+      await vi.waitFor(
+        async () => {
+          const raw = (await seed.db("admin").command({ serverStatus: 1, metrics: 0 })).connections;
+          expect(Number(raw.awaitingTopologyChanges)).toBeGreaterThanOrEqual(4);
+          expect(raw.active).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: 5000, interval: 100 }
+      );
 
       expect((await health()).data.connections.active).toBeLessThan(4);
     });
