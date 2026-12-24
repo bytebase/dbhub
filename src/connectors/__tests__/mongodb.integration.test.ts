@@ -314,9 +314,59 @@ describe("MongoDB connector", () => {
       const result = await run("rw", { insert: "companies", documents: [{ name: "Gamma" }, { name: "Beta" }] });
       expect(result.success).toBe(false);
       expect(result.code).toBe("EXECUTION_ERROR");
-      expect(result.error).toMatch(/insert failed for 1 of its operations\. 1 were applied\./);
-      expect(result.error).toMatch(/operation 1, code 11000/);
+      expect(result.error).toMatch(/insert failed at operation 1 \(code 11000\)/);
+      expect(result.error).toContain("Documents inserted by the operations that succeeded: 1.");
       await seed.db("shop").collection("companies").deleteOne({ name: "Gamma" });
+    });
+
+    it("says what an update's count counts, and which operation failed", async () => {
+      await seed.db("shop").collection("batch").insertMany([{ g: 1, v: 1 }, { g: 1, v: 1 }, { g: 1, v: 2 }, { g: 1, v: 2 }]);
+      const result = await run("rw", {
+        update: "batch",
+        updates: [
+          // Matches four documents and changes two of them
+          { q: { g: 1 }, u: { $set: { v: 2 } }, multi: true },
+          { q: { g: 1 }, u: { $badOperator: {} } },
+          { q: { g: 1 }, u: { $set: { v: 3 } }, multi: true },
+        ],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/update failed at operation 1 \(code \d+\)/);
+      expect(result.error).toContain("the operations after it were not attempted");
+      expect(result.error).toContain("Documents matched by the operations that succeeded: 4, 2 modified.");
+      expect(await seed.db("shop").collection("batch").countDocuments({ v: 3 })).toBe(0);
+
+      // Unordered: the server goes on past the failure, and the message does not say otherwise
+      const unordered = await run("rw", {
+        update: "batch",
+        ordered: false,
+        updates: [{ q: { g: 1 }, u: { $badOperator: {} } }, { q: { g: 1 }, u: { $set: { v: 3 } }, multi: true }],
+      });
+      expect(unordered.error).toMatch(/update failed at operation 0/);
+      expect(unordered.error).not.toContain("not attempted");
+      expect(unordered.error).toContain("Documents matched by the operations that succeeded: 4, 4 modified.");
+      await seed.db("shop").collection("batch").drop();
+    });
+
+    it.each([
+      ["a plain 0", 0],
+      ["a 0 written as $numberInt", { $numberInt: "0" }],
+      ["a 0 written as $numberLong", { $numberLong: "0" }],
+      ["a 0 written as $numberDouble", { $numberDouble: "0.0" }],
+    ])("refuses an unacknowledged write: writeConcern w of %s", async (_label, w) => {
+      // With w: 0 the server replies with no result and no error, so this
+      // duplicate would otherwise be reported as a successful insert.
+      const result = await run("rw", { insert: "companies", documents: [{ name: "Beta" }], writeConcern: { w } });
+      expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(result.error).toContain("w: 0");
+    });
+
+    it("accepts an acknowledged write concern", async () => {
+      for (const w of [1, "majority"]) {
+        const result = await run("rw", { insert: "scratch", documents: [{ k: 9 }], writeConcern: { w } });
+        expect(result.data.rows, String(w)).toEqual([{ n: 1 }]);
+      }
+      await seed.db("shop").collection("scratch").deleteMany({});
     });
   });
 
@@ -449,6 +499,48 @@ describe("MongoDB connector", () => {
       }
       const byBig = await run("rw", { count: "values", query: { big: { $gt: { $numberLong: "9007199254740992" } } } });
       expect(byBig.data.rows).toEqual([{ n: 1 }]);
+    });
+
+    it("round-trips a timestamp and regular expressions with every option", async () => {
+      const document = {
+        _id: "special",
+        // A Timestamp extends Long in the driver, and must not come back as an integer
+        ts: { $timestamp: { t: 1700000000, i: 2 } },
+        // Converted to a JavaScript RegExp, `x` is lost and `s` fails the read
+        extended: { $regularExpression: { pattern: "^a b", options: "x" } },
+        dotAll: { $regularExpression: { pattern: "a.b", options: "s" } },
+        all: { $regularExpression: { pattern: "^a", options: "imsx" } },
+      };
+      expect((await run("rw", { insert: "values", documents: [document] })).success).toBe(true);
+
+      const read = await run("rw", { find: "values", filter: { _id: "special" } });
+      expect(read.data.rows).toEqual([document]);
+
+      for (const field of ["ts", "extended", "dotAll", "all"] as const) {
+        const found = await run("rw", { count: "values", query: { _id: "special", [field]: read.data.rows[0][field] } });
+        expect(found.data.rows, field).toEqual([{ n: 1 }]);
+      }
+
+      // And the field sample reads a collection that holds them
+      const columns = await ConnectorManager.getCurrentConnector("rw").getTableSchema("values", "shop");
+      const types = Object.fromEntries(columns.map((column) => [column.column_name, column.data_type]));
+      expect(types).toMatchObject({ ts: "timestamp", dotAll: "regex" });
+    });
+
+    it.each([
+      ["one past the largest Int64", "9223372036854775808"],
+      ["one past the smallest Int64", "-9223372036854775809"],
+      ["2^64", "18446744073709551616"],
+    ])("refuses a $numberLong of %s, which would wrap to another value", async (_label, value) => {
+      const result = await run("rw", { insert: "values", documents: [{ wrapped: { $numberLong: value } }] });
+      expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(await seed.db("shop").collection("values").countDocuments({ wrapped: { $exists: true } })).toBe(0);
+    });
+
+    it("stores both ends of the Int64 range exactly", async () => {
+      const ends = { _id: "ends", max: { $numberLong: "9223372036854775807" }, min: { $numberLong: "-9223372036854775808" } };
+      await run("rw", { insert: "values", documents: [ends] });
+      expect((await run("rw", { find: "values", filter: { _id: "ends" } })).data.rows).toEqual([ends]);
     });
   });
 
@@ -593,6 +685,35 @@ describe("MongoDB connector", () => {
       expect(recorded).not.toContain("open-secret-filter");
 
       await seed.db("shop").command({ dropUser: "trace_user" });
+    });
+
+    it("keeps document values out of a failed request's entry too", async () => {
+      // The server's own messages quote the document: a duplicate key's
+      // value, and the value a conversion failed on.
+      const duplicate = await run("rw", { insert: "companies", documents: [{ name: "Beta", _id: "sentinel-duplicate-id" }] });
+      await seed.db("shop").collection("trace").insertOne({ raw: "sentinel-not-a-number" });
+      const conversion = await run("rw", {
+        aggregate: "trace",
+        pipeline: [{ $project: { n: { $toInt: "$raw" } } }],
+      });
+      const again = await run("rw", { insert: "trace", documents: [{ _id: "sentinel-second-id" }, { _id: "sentinel-second-id" }] });
+
+      // The caller still gets the diagnostic
+      expect(duplicate.error).toContain("Beta");
+      expect(conversion.error).toContain("sentinel-not-a-number");
+      expect(again.error).toContain("sentinel-second-id");
+
+      const requests = requestStore.getAll("rw");
+      expect(requests).toHaveLength(3);
+      expect(requests.every((request) => request.success === false)).toBe(true);
+      expect(JSON.stringify(requests)).not.toContain("sentinel");
+      expect(JSON.stringify(requests)).not.toContain("Beta");
+      expect(requests.map((request) => request.error).reverse()).toEqual([
+        "insert write error (code 11000)",
+        "ConversionFailure (code 241)",
+        "insert write error (code 11000)",
+      ]);
+      await seed.db("shop").collection("trace").drop();
     });
   });
 

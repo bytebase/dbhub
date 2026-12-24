@@ -115,7 +115,7 @@ Any other command the server has works the same way, except those listed under [
 
 `find`, `aggregate`, `listCollections` and `listIndexes` return one row per document. Any other command returns its reply as a single row, without the fields that describe the exchange (`ok`, `$clusterTime`, `operationTime`, `electionId`, `opTime`).
 
-A write that fails for some of its operations still gets `ok: 1` from the server, with the failures in `writeErrors`. DBHub reports that as an error, with the number of operations that were applied.
+A write that fails for some of its operations still gets `ok: 1` from the server, with the failures in `writeErrors`. DBHub reports that as an error. The message names each failed operation by its index in the command, says whether later operations were skipped (they are, unless the command sets `ordered: false`), and gives the count the server reported for the operations that succeeded: documents inserted, deleted, or matched and modified.
 
 ## Value Formats
 
@@ -131,13 +131,14 @@ Values are relaxed [Extended JSON](https://www.mongodb.com/docs/manual/reference
 | Decimal128 | `{"$numberDecimal": "12.50"}` |
 | Binary, UUID | `{"$binary": {"base64": "...", "subType": "04"}}` |
 | Regular expression | `{"$regularExpression": {"pattern": "^a", "options": "i"}}` |
+| Timestamp | `{"$timestamp": {"t": 1700000000, "i": 2}}` |
 
 This differs from the [value formats of `execute_sql`](/docs/tools/execute-sql#value-formats) on purpose. An ObjectId returned as a bare string would match nothing when sent back in `{"_id": "..."}`.
 
 In a command, DBHub decodes an object only when it has exactly one key and that key is `$oid`, `$date`, `$numberLong`, `$numberInt`, `$numberDouble`, `$numberDecimal`, `$binary`, `$uuid`, `$timestamp`, `$regularExpression`, `$minKey` or `$maxKey`. Everything else reaches the server as written:
 
 - `$regex` is always the query operator, so `{"$regex": "^acme", "$nin": ["Acme"]}` keeps both conditions. To store or compare a regular expression value, write `$regularExpression`.
-- A wrapper that does not parse, such as `{"$oid": "abc"}`, is refused as `INVALID_INPUT` with the path where it sits.
+- A wrapper that does not parse, such as `{"$oid": "abc"}` or a `$numberLong` outside the signed 64-bit range, is refused as `INVALID_INPUT` with the path where it sits.
 
 <Note>
 A bare JSON number is stored as an Int32 or a Double, and is already rounded when it is larger than 2<sup>53</sup>. To write an Int64, use `{"$numberLong": "..."}`.
@@ -183,11 +184,14 @@ These are refused in every mode, as `INVALID_INPUT`:
 
 - `$changeStream`, `tailable` and `awaitData`: their cursors never end, so the call would not return.
 - The `bulkWrite` command. Use `insert`, `update` or `delete`.
+- A write concern of `w: 0`. The server does not acknowledge such a write, so a failure could not be reported.
 - Any `$_internal` operator.
 
 ## Request Trace
 
 The [request trace](/docs/workbench/request-trace) records the command name, the database and the collection, such as `find shop.orders`. It never records the command document, which can hold a password (`createUser`) or the documents themselves (`insert`).
+
+For a command that fails, the trace records the error's code and name, such as `DuplicateKey (code 11000)`. The server's full message goes to the caller only, because it can quote values from the document.
 
 ## See Also
 

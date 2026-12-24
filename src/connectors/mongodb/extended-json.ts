@@ -18,6 +18,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INTEGER_STRING = /^-?\d+$/;
+const MIN_INT64 = -(2n ** 63n);
+const MAX_INT64 = 2n ** 63n - 1n;
 
 function isIntegerString(value: unknown): value is string {
   return typeof value === "string" && INTEGER_STRING.test(value);
@@ -42,7 +44,11 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
       (isPlainObject(value) && Object.keys(value).length === 1 && isIntegerString(value.$numberLong)),
     expects: 'an ISO-8601 string, or {"$numberLong": "<milliseconds since the epoch>"}',
   },
-  $numberLong: { check: isIntegerString, expects: "an integer written as a string" },
+  // bson wraps a value outside the range without complaint: 2^63 becomes -2^63.
+  $numberLong: {
+    check: (value) => isIntegerString(value) && BigInt(value) >= MIN_INT64 && BigInt(value) <= MAX_INT64,
+    expects: "a signed 64-bit integer written as a string",
+  },
   $numberInt: {
     check: (value) => isIntegerString(value) && Number(value) >= -0x80000000 && Number(value) <= 0x7fffffff,
     expects: "a 32-bit integer written as a string",
@@ -147,7 +153,9 @@ function replaceInt64s(value: unknown): unknown {
   if (typeof value === "bigint") {
     return exactInt64(value);
   }
-  if (value instanceof BSON.Long) {
+  // By its own type tag, not `instanceof`: a Timestamp extends Long, and must
+  // reach the serializer as it is to come out as `$timestamp`.
+  if (value instanceof BSON.Long && value._bsontype === "Long") {
     return exactInt64(value.toBigInt());
   }
   if (Array.isArray(value)) {

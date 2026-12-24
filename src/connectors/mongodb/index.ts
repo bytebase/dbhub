@@ -30,7 +30,12 @@ import {
   type TableIndex,
 } from "../interface.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-import { CommandInputError, commandName, isCursorCommand } from "../../utils/mongodb-command-policy.js";
+import {
+  CommandInputError,
+  commandName,
+  isCursorCommand,
+  MongoWriteError,
+} from "../../utils/mongodb-command-policy.js";
 import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
 import { decodeCommand, serializeDocument } from "./extended-json.js";
 import { inferFields } from "./field-sample.js";
@@ -51,8 +56,10 @@ export const FIELD_SAMPLE_MAX_TIME_MS = 5000;
 const REPLY_ENVELOPE_FIELDS = ["ok", "$clusterTime", "operationTime", "electionId", "opTime"];
 
 // The driver does not apply the client's BSON options to a raw command, so
-// they are given with each one.
-const COMMAND_BSON_OPTIONS = { useBigInt64: true } as const;
+// they are given with each one. bsonRegExp keeps a stored regular expression
+// as it is: converted to a JavaScript RegExp it loses the `x` option, and one
+// with `s` fails the whole read.
+const COMMAND_BSON_OPTIONS = { useBigInt64: true, bsonRegExp: true } as const;
 
 class MongoDBDSNParser implements DSNParser {
   async parse(dsn: string): Promise<ParsedMongodbDsn> {
@@ -227,6 +234,7 @@ export class MongoDBConnector implements DocumentConnector {
         maxTimeMS,
         promoteValues: false,
         useBigInt64: false,
+        bsonRegExp: true,
       })
       .toArray();
     return inferFields(documents);
@@ -276,6 +284,7 @@ export class MongoDBConnector implements DocumentConnector {
         prepared.maxTimeMS = this.queryTimeoutMs;
       }
     }
+    assertAcknowledged(prepared);
     // The server rejects an aggregate without `cursor`, except with `explain`.
     if (commandName(prepared) === "aggregate" && isCursorCommand(prepared) && prepared.cursor === undefined) {
       prepared.cursor = {};
@@ -292,7 +301,7 @@ export class MongoDBConnector implements DocumentConnector {
     }
 
     const reply = await db.command(prepared, COMMAND_BSON_OPTIONS);
-    assertWriteSucceeded(commandName(prepared), reply);
+    assertWriteSucceeded(prepared, reply);
     for (const field of REPLY_ENVELOPE_FIELDS) {
       delete reply[field];
     }
@@ -323,25 +332,73 @@ export class MongoDBConnector implements DocumentConnector {
 }
 
 /**
+ * Refuse a write the server would not acknowledge. With `writeConcern.w` of 0
+ * the reply carries no result and no error, so a failed write would be
+ * reported as a success. The value is read after decoding, so a zero written
+ * as `{"$numberInt": "0"}` is caught too.
+ */
+function assertAcknowledged(command: Record<string, unknown>): void {
+  const writeConcern = command.writeConcern;
+  if (typeof writeConcern !== "object" || writeConcern === null) {
+    return;
+  }
+  const w = (writeConcern as Record<string, unknown>).w;
+  // A number, a bigint, or a BSON Int32, Double or Long; never a string such as "majority".
+  const isNumeric = typeof w === "number" || typeof w === "bigint" || (typeof w === "object" && w !== null);
+  if (isNumeric && Number(w) === 0) {
+    throw new CommandInputError(
+      "writeConcern { w: 0 } is not supported: the server does not acknowledge the write, so a failure could not be reported."
+    );
+  }
+}
+
+/** What `n` counts in each write command's reply. */
+const WRITE_COUNT_LABELS: Record<string, string> = {
+  insert: "inserted",
+  update: "matched",
+  delete: "deleted",
+};
+
+function describeAppliedWrites(name: string, reply: Document): string {
+  const label = WRITE_COUNT_LABELS[name];
+  if (label === undefined || (typeof reply.n !== "number" && typeof reply.n !== "bigint")) {
+    return "";
+  }
+  // An update's `n` counts documents matched, changed or not; nModified says how many changed.
+  const modified =
+    name === "update" && (typeof reply.nModified === "number" || typeof reply.nModified === "bigint")
+      ? `, ${reply.nModified} modified`
+      : "";
+  return ` Documents ${label} by the operations that succeeded: ${reply.n}${modified}.`;
+}
+
+/**
  * A write command can reply `ok: 1` and still have failed: insert, update and
  * delete report it in `writeErrors` or `writeConcernError`. Raise either, so
- * a failed write is not read as a successful one.
+ * a failed write is not read as a successful one. The message names each
+ * failed operation by its index, so a caller can tell what to retry.
  */
-function assertWriteSucceeded(name: string, reply: Document): void {
+function assertWriteSucceeded(command: Record<string, unknown>, reply: Document): void {
+  const name = commandName(command);
   const writeErrors = reply.writeErrors as { index?: number; code?: number; errmsg?: string }[] | undefined;
   if (Array.isArray(writeErrors) && writeErrors.length > 0) {
-    const first = writeErrors[0];
-    const applied = typeof reply.n === "number" || typeof reply.n === "bigint" ? ` ${reply.n} were applied.` : "";
-    throw new Error(
-      `${name} failed for ${writeErrors.length} of its operations.${applied} ` +
-        `First error (operation ${first.index ?? 0}, code ${first.code ?? "unknown"}): ${first.errmsg ?? "no message"}`
+    const failed = writeErrors
+      .map((error) => `operation ${error.index ?? "?"} (code ${error.code ?? "unknown"}): ${error.errmsg ?? "no message"}`)
+      .join("; ");
+    // Ordered is the default: the server stops at the first failure.
+    const unattempted =
+      command.ordered === false ? "" : " The command is ordered, so the operations after it were not attempted.";
+    throw new MongoWriteError(
+      `${name} failed at ${failed}.${unattempted}${describeAppliedWrites(name, reply)}`,
+      `${name} write error (code ${writeErrors.map((error) => error.code ?? "unknown").join(", ")})`
     );
   }
   const concernError = reply.writeConcernError as { code?: number; errmsg?: string } | undefined;
   if (concernError) {
-    throw new Error(
+    throw new MongoWriteError(
       `${name} was applied but its write concern was not met ` +
-        `(code ${concernError.code ?? "unknown"}): ${concernError.errmsg ?? "no message"}`
+        `(code ${concernError.code ?? "unknown"}): ${concernError.errmsg ?? "no message"}`,
+      `${name} write concern error (code ${concernError.code ?? "unknown"})`
     );
   }
 }

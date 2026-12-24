@@ -25,6 +25,39 @@ export class CommandInputError extends Error {
 }
 
 /**
+ * A write the server reported as failed inside an `ok: 1` reply. The message
+ * quotes the server, which can quote the document; `traceMessage` is the same
+ * failure with nothing from the document in it.
+ */
+export class MongoWriteError extends Error {
+  readonly traceMessage: string;
+
+  constructor(message: string, traceMessage: string) {
+    super(message);
+    this.name = "MongoWriteError";
+    this.traceMessage = traceMessage;
+  }
+}
+
+/**
+ * A failure as the request trace may record it. A server error message can
+ * quote the document it failed on (a duplicate key's value, the field a
+ * conversion choked on), so the trace keeps the error's code and code name
+ * and drops its text. The caller's response still carries the full message.
+ */
+export function traceSafeErrorMessage(error: unknown): string {
+  if (error instanceof MongoWriteError) {
+    return error.traceMessage;
+  }
+  if (typeof error !== "object" || error === null) {
+    return "Command failed";
+  }
+  const { name, code, codeName } = error as { name?: unknown; code?: unknown; codeName?: unknown };
+  const label = typeof codeName === "string" && codeName ? codeName : typeof name === "string" && name ? name : "Error";
+  return typeof code === "number" || typeof code === "string" ? `${label} (code ${code})` : label;
+}
+
+/**
  * Every command DBHub classifies. A command that is not here is `unknown`,
  * which read-only mode denies. mongodb-command-policy.test.ts has a row per
  * entry, typed so that adding one here without a row fails typecheck.

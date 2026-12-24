@@ -8,6 +8,7 @@ import {
   CommandInputError,
   describeCommand,
   MONGODB_READ_COMMANDS,
+  traceSafeErrorMessage,
 } from "../utils/mongodb-command-policy.js";
 import { policyFromReadonly } from "../utils/sql-access-policy.js";
 import { getToolRegistry } from "./registry.js";
@@ -68,6 +69,13 @@ export function createExecuteCommandToolHandler(sourceId?: string) {
         // password and an insert the documents themselves.
         sql: describeCommand(command, database ?? configuredDatabase(sourceId)),
         extra,
+        // The caller gets the server's message; the trace gets its code only,
+        // because the message can quote the document it failed on.
+        describeError: (error) => ({
+          message: (error as Error).message,
+          code: "EXECUTION_ERROR",
+          tracked: traceSafeErrorMessage(error),
+        }),
       },
       async (connect, effectiveSourceId) => {
         // Refused in every mode, before a (possibly lazy) connection is opened.

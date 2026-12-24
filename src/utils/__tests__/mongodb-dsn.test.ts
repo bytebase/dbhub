@@ -83,8 +83,20 @@ describe("MongoDB connection strings", () => {
       expect(obfuscateDSNPassword(dsn)).toBe(expected);
     });
 
-    it("fails closed on a string whose credentials are not encoded", () => {
-      expect(obfuscateDSNPassword("mongodb://u:pa/ss@host/db")).toBe(REDACTED_DSN);
+    it.each([
+      ["an unencoded /", "mongodb://u:pa/ss@host/db"],
+      // The ? ends the authority early, and the rest of the password reads as options
+      ["an unencoded ?", "mongodb://u:pa?ss@host/db"],
+      ["an unencoded ? in a seed list", "mongodb://u:pa?ss@a:27017,b:27017/db?replicaSet=rs0"],
+      ["an unencoded ? and no user", "mongodb://:pa?ss@host/db"],
+    ])("fails closed on a password with %s", (_label, dsn) => {
+      expect(obfuscateDSNPassword(dsn)).toBe(REDACTED_DSN);
+      expect(() => obfuscateMongodbDsn(dsn)).toThrow();
+    });
+
+    it("still shows a string whose options hold an encoded @", () => {
+      const dsn = "mongodb://u:p@host/db?appName=team%40example";
+      expect(obfuscateDSNPassword(dsn)).toBe("mongodb://u:*@host/db?appName=team%40example");
     });
   });
 

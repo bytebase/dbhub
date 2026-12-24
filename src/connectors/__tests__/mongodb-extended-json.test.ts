@@ -85,6 +85,15 @@ describe("MongoDB Extended JSON", () => {
       expect(second.n.$gt).toBe(1n);
     });
 
+    it("decodes both ends of the signed 64-bit range", () => {
+      const decoded = decodeCommand({
+        find: "c",
+        filter: { max: { $numberLong: "9223372036854775807" }, min: { $numberLong: "-9223372036854775808" } },
+      }).filter as Record<string, unknown>;
+      expect(decoded.max).toBe(9223372036854775807n);
+      expect(decoded.min).toBe(-9223372036854775808n);
+    });
+
     it("does not change the command it was given", () => {
       const command = { find: "c", filter: { _id: { $oid: "65f0c0ffee0000000000abcd" } } };
       decodeCommand(command);
@@ -98,6 +107,10 @@ describe("MongoDB Extended JSON", () => {
       ["a $numberInt that is not a number", { $numberInt: "x" }, "filter.a[0].b"],
       ["a $numberInt beyond 32 bits", { $numberInt: "2147483648" }, "filter.a[0].b"],
       ["a $numberLong written as a number", { $numberLong: 5 }, "filter.a[0].b"],
+      // bson wraps these: 2^63 becomes -2^63 and 2^64 becomes 0
+      ["a $numberLong one past the largest Int64", { $numberLong: "9223372036854775808" }, "filter.a[0].b"],
+      ["a $numberLong one past the smallest Int64", { $numberLong: "-9223372036854775809" }, "filter.a[0].b"],
+      ["a $numberLong of 2^64", { $numberLong: "18446744073709551616" }, "filter.a[0].b"],
       ["a $numberDouble that is not a number", { $numberDouble: "abc" }, "filter.a[0].b"],
       ["a $numberDecimal that is not a decimal", { $numberDecimal: "abc" }, "filter.a[0].b"],
       ["a $uuid that is not a UUID", { $uuid: "zz" }, "filter.a[0].b"],
@@ -156,6 +169,19 @@ describe("MongoDB Extended JSON", () => {
         long: { $numberLong: "9007199254740993" },
         smallLong: 7,
         nested: [{ big: { $numberLong: "9007199254740993" } }],
+      });
+    });
+
+    it("keeps a Timestamp, which extends Long, as a $timestamp", () => {
+      expect(serializeDocument({ ts: new Timestamp({ t: 1700000000, i: 2 }), in: [new Timestamp({ t: 1, i: 2 })] })).toEqual({
+        ts: { $timestamp: { t: 1700000000, i: 2 } },
+        in: [{ $timestamp: { t: 1, i: 2 } }],
+      });
+    });
+
+    it("keeps a regular expression's options", () => {
+      expect(serializeDocument({ re: new BSONRegExp("^a", "isx") })).toEqual({
+        re: { $regularExpression: { pattern: "^a", options: "isx" } },
       });
     });
 

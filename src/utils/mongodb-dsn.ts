@@ -185,6 +185,12 @@ function maskSecretOptions(query: string): string {
  */
 export function obfuscateMongodbDsn(dsn: string): string {
   const { scheme, userinfo, hostList, path, hasPath, query, hasQuery } = splitMongodbDsn(dsn);
+  // An unencoded `?` in the password ends the authority early, and the rest of
+  // the credentials then reads as options: `mongodb://u:pa?ss@host/db`. An
+  // `@` after the `?` cannot be told apart from that, so nothing is echoed.
+  if (query.includes("@")) {
+    throw new Error("the connection string has an unencoded @ after its ?, which may be part of a password");
+  }
   let credentials = "";
   if (userinfo !== null) {
     const colon = userinfo.indexOf(":");

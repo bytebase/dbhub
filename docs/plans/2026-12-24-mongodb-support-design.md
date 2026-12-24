@@ -506,6 +506,25 @@ above are otherwise as built.
   `{"$date": "nope"}` into an invalid date without complaint. Each recognized
   wrapper has a check of its own, and decoding is canonical
   (`relaxed: false`), so `$numberInt` and `$numberDouble` keep their types.
+- **More places where a value could change or a failure go unseen**, found
+  in review of the first implementation and fixed:
+  - `bson` wraps a `$numberLong` outside the signed 64-bit range (2<sup>63</sup>
+    becomes -2<sup>63</sup>), so the range is checked first.
+  - A `Timestamp` extends `Long` in the driver. The Int64 conversion tests
+    the type tag, or a timestamp comes back as an integer.
+  - A stored regular expression is read with `bsonRegExp: true`. As a
+    JavaScript `RegExp` it loses the `x` option, and one with `s` fails the
+    read.
+  - `writeConcern: { w: 0 }` is refused as `INVALID_INPUT`. The server sends
+    no result and no error for it, so a failed write read as a success.
+  - The write-error message labels its count by command (inserted, deleted,
+    matched and modified), names each failed operation's index, and says
+    when an ordered command skipped the rest.
+  - The request trace records a failure as its code and code name. The
+    server's message can quote the document (a duplicate key's value), so it
+    goes to the caller only.
+  - Redaction fails closed on an unencoded `?` in a password, which
+    otherwise hides the `@` and echoes the whole string.
 - **A replica set adds `electionId` and `opTime` to every write reply.** They
   are dropped with `ok`, `$clusterTime` and `operationTime`.
 - **The server does not interrupt server-side JavaScript at `maxTimeMS`.** A
