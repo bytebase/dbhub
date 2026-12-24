@@ -33,6 +33,37 @@ describe('OracleConnector.convertNumber', () => {
   });
 });
 
+describe('OracleConnector.formatWallClock', () => {
+  /** Run `fn` with the host timezone set to `tz`, which Date picks up at once. */
+  function inTimezone<R>(tz: string, fn: () => R): R {
+    const original = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  }
+
+  // The driver builds its Date from the stored fields in the host timezone.
+  it.each(['Asia/Tokyo', 'UTC', 'America/Chicago'])(
+    'returns the stored date and time on a host in %s',
+    (tz) => {
+      inTimezone(tz, () => {
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1))).toBe('2024-03-01 00:00:00');
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1, 12, 34, 56))).toBe('2024-03-01 12:34:56');
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1, 12, 34, 56, 7))).toBe('2024-03-01 12:34:56.007');
+        expect(OracleConnector.formatWallClock(new Date(987, 11, 31, 23, 59, 59))).toBe('0987-12-31 23:59:59');
+      });
+    }
+  );
+
+  it('keeps NULL', () => {
+    expect(OracleConnector.formatWallClock(null)).toBeNull();
+  });
+});
+
 describe('OracleConnector session tags', () => {
   afterEach(() => {
     vi.restoreAllMocks();

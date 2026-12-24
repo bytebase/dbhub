@@ -173,6 +173,7 @@ The result is a JSON object. Each statement in the call gets its own entry in `s
 - `messages` appears next to `statements` when the database sent informational messages (SQL Server `PRINT` output, for example, or the rows and bytes a ClickHouse statement read).
 - Columns that share a name within one result are suffixed `_1`, `_2`, … so no value is lost.
 - Binary values (`bytea`, `BLOB`, `VARBINARY`) are returned as a `0x`-prefixed hex string, such as `"0x48656c6c6f"`.
+- Date and time values are returned as stored rather than shifted into the DBHub host's timezone: PostgreSQL `date`, `timestamp`, `timestamptz` and `interval` as the server's text, MySQL and MariaDB `DATE` as `"2024-03-01"`, and Oracle `DATE` and `TIMESTAMP` as `"2024-03-01 12:34:56"`.
 
 Errors use the same envelope with `success: false`:
 
