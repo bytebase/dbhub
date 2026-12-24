@@ -23,7 +23,7 @@ scope, because Redis ships a server built for each:
 - **Retrieval over a search index.** This is RedisVL MCP, which binds to one
   existing index.
 
-**v1 is read-only (proposed 2026-12-24, after review).** A Redis source has
+**v1 is read-only (decided 2026-12-24, after review).** A Redis source has
 no write mode. See [Read-only mode](#read-only-mode).
 
 **Scope of v1.** The MongoDB rule applies unchanged: v1 holds only what
@@ -164,7 +164,7 @@ ignoring it would promise a limit that is not there.
 ## Read-only mode
 
 `execute_command` on a Redis source runs the commands on its read list and
-nothing else (proposed 2026-12-24, after review). There is no write mode in
+nothing else (decided 2026-12-24, after review). There is no write mode in
 v1, so `readonly` has nothing to switch: the handler never reads it, and the
 loader accepts it in either value without effect. A configuration that sets
 `readonly = true` on every execute tool keeps working, and one that sets
