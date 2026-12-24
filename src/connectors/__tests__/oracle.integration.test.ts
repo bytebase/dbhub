@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { OracleDbContainer, StartedOracleDbContainer } from '@testcontainers/oraclefree';
 import { OracleConnector } from '../oracle/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
+import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
 import type { Connector } from '../interface.js';
 
 // Oracle Database 23ai Free. The `faststart` variant ships with the database
@@ -36,6 +37,25 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       supportsComments: true,
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
+      valueFormat: {
+        expressions: {
+          // No date-only type: DATE carries a time of day, and is covered with
+          // TIMESTAMP in the Oracle-specific tests below.
+          date: null,
+          timestamp: "TIMESTAMP '2024-03-01 12:34:56'",
+          timestampMicros: "TIMESTAMP '2024-03-01 12:34:56.123456'",
+          instant: "TIMESTAMP '2024-03-01 12:34:56 +09:00'",
+          time: null,
+          bigInteger: '9007199254740993',
+          binary: "HEXTORAW('48656c6c6f')",
+          nullDate: 'CAST(NULL AS DATE)',
+        },
+        from: ' FROM dual',
+        knownGaps: {
+          timestampMicros: 'milliseconds only, which is all the driver keeps',
+          instant: 'an ISO 8601 instant in UTC, without the stored offset',
+        },
+      },
     };
     super(config);
   }
@@ -225,6 +245,21 @@ describe('Oracle Connector Integration Tests', () => {
       expect(result.resultSets[1].rows).toEqual([{ ONLY: 'one' }]);
     });
 
+    // The server's READ ONLY transaction does not stop DDL, so the read-only
+    // check has to see every statement the connector would send.
+    it('runs a batch divided by `/` lines, which the read-only check refuses when one is DDL', async () => {
+      const drop = 'SELECT 1 AS n FROM dual\n/\nDROP TABLE slash_victim';
+      await oracleTest.connector.executeSQL('CREATE TABLE slash_victim (id NUMBER)', {});
+
+      expect(sqlVerdict(policyFromReadonly(true), drop, 'oracle')).toBe('deny');
+
+      const result = await oracleTest.connector.executeSQL(drop, {});
+      expect(result.resultSets).toHaveLength(2);
+      await expect(
+        oracleTest.connector.executeSQL('SELECT * FROM slash_victim', {})
+      ).rejects.toMatchObject({ code: 'ORA-00942' });
+    });
+
     it('fetches BLOB columns as Buffers and preserves driver error codes', async () => {
       const blob = await oracleTest.connector.executeSQL(
         "SELECT TO_BLOB(HEXTORAW('DEADBEEF')) AS b FROM dual",
@@ -293,6 +328,36 @@ describe('Oracle Connector Integration Tests', () => {
         DEC: 1.5,
         NONE: null,
       });
+    });
+
+    it('returns DATE and TIMESTAMP as stored, whatever the host timezone', async () => {
+      const sql = `SELECT DATE '2024-03-01' AS d,
+          TO_DATE('2024-03-01 12:34:56', 'YYYY-MM-DD HH24:MI:SS') AS dt,
+          TIMESTAMP '2024-03-01 12:34:56.123' AS ts,
+          TIMESTAMP '2024-03-01 12:34:56 +09:00' AS tstz,
+          CAST(NULL AS DATE) AS missing
+        FROM dual`;
+      const originalTz = process.env.TZ;
+      try {
+        for (const tz of ['Asia/Tokyo', 'UTC', 'America/Chicago']) {
+          // The driver reads the host timezone when it builds each Date.
+          process.env.TZ = tz;
+          const result = await oracleTest.connector.executeSQL(sql, {});
+          expect(result.resultSets[0].rows).toEqual([
+            {
+              D: '2024-03-01 00:00:00',
+              DT: '2024-03-01 12:34:56',
+              TS: '2024-03-01 12:34:56.123',
+              // An instant, which stays a Date
+              TSTZ: new Date('2024-03-01T03:34:56.000Z'),
+              MISSING: null,
+            },
+          ]);
+        }
+      } finally {
+        if (originalTz === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTz;
+      }
     });
 
     it('keeps a q-quoted literal intact', async () => {

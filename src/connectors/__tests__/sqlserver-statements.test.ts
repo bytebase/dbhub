@@ -16,18 +16,21 @@ describe('SQLServerConnector: what reaches the driver', () => {
 
   let queries: string[];
   let batches: string[];
+  let bound: sql.IRequestParameters;
 
   beforeEach(() => {
     queries = [];
     batches = [];
-    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(async (text: unknown) => {
+    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(async function (this: sql.Request, text: unknown) {
       queries.push(text as string);
+      bound = this.parameters;
       return emptyResult;
-    });
-    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(async (text: unknown) => {
+    } as never);
+    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(async function (this: sql.Request, text: unknown) {
       batches.push(text as string);
+      bound = this.parameters;
       return emptyResult;
-    });
+    } as never);
     // `begin` is overloaded (callback and promise forms); the connector awaits it.
     const begin = async function (this: sql.Transaction): Promise<sql.Transaction> {
       return this;
@@ -81,6 +84,24 @@ describe('SQLServerConnector: what reaches the driver', () => {
     expect(await sentFor('SELECT 1;', { sqlComment })).toBe(`SELECT 1${tag};`);
     expect(await sentFor('SELECT 1 -- note', { sqlComment })).toBe(`SELECT 1 -- note${tag}`);
     expect(await sentFor('SELECT @p1 AS n', { sqlComment, readonly: true }, [7])).toBe(`SELECT @p1 AS n${tag}`);
+  });
+
+  it.each([
+    ['ASCII text', 'Tokyo', sql.VarChar],
+    ['text outside the code page', '東京', sql.NVarChar],
+    ['accented text', 'Zoë', sql.NVarChar],
+    ['an array as JSON', ['東京'], sql.NVarChar],
+    ['a 32-bit integer', 2147483647, sql.Int],
+    ['a larger integer', 2147483648, sql.BigInt],
+    ['a smaller integer', -2147483649, sql.BigInt],
+    ['a fraction', 1.5, sql.Float],
+    ['NULL', null, sql.VarChar],
+  ])('binds %s with a type that keeps the value', async (_name, value, type) => {
+    const sent = Array.isArray(value) ? JSON.stringify(value) : value;
+    for (const statement of ['SELECT @p1 AS v', 'EXPLAIN SELECT @p1 AS v']) {
+      await sentFor(statement, {}, [value]);
+      expect(bound.p1).toMatchObject({ type, value: sent });
+    }
   });
 
   it('tags each statement of a batch', async () => {

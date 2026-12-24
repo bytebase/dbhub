@@ -653,6 +653,8 @@ Sources define database connections. Each source represents a database that DBHu
 
   Passed through to the underlying driver's `timezone` connection option. `DATETIME` is timezone-naive, so the driver needs to know which timezone the stored values represent in order to build the correct `Date`. When unset, the driver defaults to `"local"` (the host's timezone), which yields an incorrect instant whenever the host timezone differs from the data's. Set this to the timezone the `DATETIME` values are stored in (e.g. `"+09:00"`) so they are converted to the correct UTC instant.
 
+  `DATE` values have no time or timezone, so they are returned as stored (`"2024-03-01"`) whatever this is set to.
+
   <Note>
   This option is **only available via TOML**. It is not supported as a DSN query parameter.
   </Note>
@@ -903,6 +905,10 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   <Warning>
   The number of parameters must match the number of placeholders in your SQL statement. Validation occurs at server startup.
   </Warning>
+
+  <Note>
+  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`.
+  </Note>
 
   **Basic Parameter:**
   ```toml

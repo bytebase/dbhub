@@ -21,6 +21,7 @@ import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import {
   LEADING_SQL_NOISE,
   blankCommentsAndStrings,
+  splitSQLStatements,
   stripCommentsAndStrings,
 } from "../../utils/sql-parser.js";
 import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
@@ -233,21 +234,6 @@ export class OracleConnector implements Connector {
   // Source ID is set by ConnectorManager after cloning
   private sourceId: string = "default";
 
-  /**
-   * Leading keywords of a statement whose body is PL/SQL. Such a statement
-   * ends at the semicolon that closes its outermost BEGIN ... END, not at
-   * the first semicolon (see splitStatements).
-   */
-  private static readonly PLSQL_BODY =
-    /^(?:begin|declare|create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:procedure|function|trigger))\b/i;
-
-  /**
-   * Package specs/bodies and type bodies: `IS ... END name;` with no BEGIN
-   * of their own at the top level, so the IS/AS opens the block.
-   */
-  private static readonly PLSQL_UNIT =
-    /^create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:package(?:\s+body)?|type\s+body)\b/i;
-
   getId(): string {
     return this.sourceId;
   }
@@ -370,6 +356,9 @@ export class OracleConnector implements Connector {
    *   become BigInt (the response serializer renders those as strings), and
    *   anything with a fraction or exponent becomes a number. The driver's
    *   default would round a NUMBER(20) identifier above 2^53 silently.
+   * - DATE and TIMESTAMP have no timezone, and come back as the text of what
+   *   is stored (see formatWallClock). TIMESTAMP WITH [LOCAL] TIME ZONE is an
+   *   instant, which the driver's Date already carries correctly.
    */
   private static fetchTypeHandler(metaData: oracledb.Metadata<unknown>): oracledb.FetchTypeResponse | undefined {
     if (metaData.dbType === oracledb.DB_TYPE_CLOB || metaData.dbType === oracledb.DB_TYPE_NCLOB) {
@@ -380,6 +369,9 @@ export class OracleConnector implements Connector {
     }
     if (metaData.dbType === oracledb.DB_TYPE_NUMBER) {
       return { type: oracledb.STRING, converter: OracleConnector.convertNumber };
+    }
+    if (metaData.dbType === oracledb.DB_TYPE_DATE || metaData.dbType === oracledb.DB_TYPE_TIMESTAMP) {
+      return { converter: OracleConnector.formatWallClock };
     }
     return undefined;
   }
@@ -399,6 +391,31 @@ export class OracleConnector implements Connector {
       return Number.isSafeInteger(asNumber) ? asNumber : BigInt(text);
     }
     return Number(text);
+  }
+
+  /**
+   * See fetchTypeHandler. Receives the driver's Date for a DATE or TIMESTAMP
+   * and returns the stored value as `YYYY-MM-DD HH:MM:SS[.mmm]`. Public for
+   * unit testing.
+   *
+   * The driver builds that Date from the stored year, month, ... in the
+   * host's timezone, so serialized as an instant it is off by the host's UTC
+   * offset: on a host in Asia/Tokyo `DATE '2024-03-01'` came back as
+   * `2024-02-29T15:00:00.000Z`. Reading the same fields back in the host's
+   * timezone undoes that whatever the timezone is. Two limits are the
+   * driver's: it keeps milliseconds only, and a time the host's timezone
+   * skips for daylight saving reads one hour later.
+   */
+  static formatWallClock<T>(value: T | null): string | null {
+    if (!(value instanceof Date)) {
+      return null;
+    }
+    const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
+    const year = value.getFullYear();
+    const date = `${year < 0 ? "-" : ""}${pad(Math.abs(year), 4)}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+    const time = `${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+    const millis = value.getMilliseconds();
+    return `${date} ${time}${millis === 0 ? "" : `.${pad(millis, 3)}`}`;
   }
 
   /**
@@ -853,7 +870,7 @@ export class OracleConnector implements Connector {
       );
     }
 
-    const statements = OracleConnector.splitStatements(afterNoise);
+    const statements = splitSQLStatements(sqlQuery, "oracle");
 
     const connection = await this.acquire({
       module: "execute_sql",
@@ -907,87 +924,6 @@ export class OracleConnector implements Connector {
     } finally {
       await connection.close();
     }
-  }
-
-  /**
-   * Split a batch into the statements Oracle executes one per round trip.
-   *
-   * Plain SQL ends at a top-level semicolon, which is stripped: Oracle
-   * rejects a trailing `;` on a SQL statement (ORA-00933). A PL/SQL block,
-   * or the DDL that creates one, *requires* its semicolons and is sent
-   * whole: it ends at the `;` that closes its outermost BEGIN ... END
-   * (depth-tracked over `begin`/`case` ... `end`, with `end if` / `end loop`
-   * neutral), or at a SQL*Plus `/` line, which is dropped either way. The
-   * scan runs on the comment/string-blanked text so nothing inside a
-   * literal or comment counts.
-   */
-  static splitStatements(sql: string): string[] {
-    const blanked = blankCommentsAndStrings(sql, "oracle");
-    const statements: string[] = [];
-    // Whitespace and SQL*Plus `/` terminator lines between statements.
-    const boundary = /(?:\s|\/(?=[ \t]*(?:\r?\n|$)))*/y;
-    // Plain SQL ends at a `;` or a `/` line.
-    const plainEnd = /;|^[ \t]*\/[ \t]*$/gm;
-    // PL/SQL block-depth tokens. `begin`, `case` and `compound trigger` open
-    // depth; `end if` / `end loop` close constructs that never opened depth,
-    // so they are neutral; every other `end` (bare, `end case`, a compound
-    // trigger's `end before statement` & co.) closes one level.
-    const token = /\b(begin|case|end|compound\s+trigger)\b(?:\s+(if|loop|case))?|;|^[ \t]*\/[ \t]*$/gim;
-
-    const push = (start: number, end: number) => {
-      const text = sql.slice(start, end).trim();
-      if (text) statements.push(text);
-    };
-
-    let i = 0;
-    while (i < blanked.length) {
-      boundary.lastIndex = i;
-      i += boundary.exec(blanked)![0].length;
-      if (i >= blanked.length) break;
-      const start = i;
-
-      const rest = blanked.slice(i);
-      const isUnit = OracleConnector.PLSQL_UNIT.test(rest);
-      if (!isUnit && !OracleConnector.PLSQL_BODY.test(rest)) {
-        plainEnd.lastIndex = i;
-        const m = plainEnd.exec(blanked);
-        const end = m?.index ?? blanked.length;
-        push(start, end);
-        i = end + (m?.[0] === ";" ? 1 : 0);
-        continue;
-      }
-
-      // PL/SQL: ends at the `;` closing the outermost block (kept), or at a
-      // `/` line or end of input.
-      let depth = isUnit ? 1 : 0;
-      let opened = isUnit;
-      let end = blanked.length;
-      token.lastIndex = i;
-      let m: RegExpExecArray | null;
-      while ((m = token.exec(blanked)) !== null) {
-        if (m[0] === ";") {
-          if (opened && depth === 0) {
-            end = m.index + 1;
-            break;
-          }
-        } else if (m[1] === undefined) {
-          end = m.index; // `/` terminator line
-          break;
-        } else {
-          const keyword = m[1].toLowerCase();
-          const closes = m[2]?.toLowerCase();
-          if (keyword !== "end") {
-            depth++;
-            opened = true;
-          } else if (closes === undefined || closes === "case") {
-            depth--;
-          }
-        }
-      }
-      push(start, end);
-      i = end;
-    }
-    return statements;
   }
 
   /**

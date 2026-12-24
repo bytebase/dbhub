@@ -2,112 +2,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import oracledb from 'oracledb';
 import { OracleConnector } from '../oracle/index.js';
 
-describe('OracleConnector.splitStatements', () => {
-  const split = OracleConnector.splitStatements;
-
-  it('splits plain SQL on top-level semicolons and drops the terminators', () => {
-    expect(split("INSERT INTO t VALUES (1); SELECT * FROM t;")).toEqual([
-      'INSERT INTO t VALUES (1)',
-      'SELECT * FROM t',
-    ]);
-  });
-
-  it('keeps an anonymous block whole, semicolons included', () => {
-    const block = 'BEGIN\n  UPDATE t SET x = 1;\n  DELETE FROM u;\nEND;';
-    expect(split(block)).toEqual([block]);
-  });
-
-  it('keeps a PL/SQL block whole inside a mixed batch', () => {
-    const block = 'BEGIN\n  UPDATE t SET x = 1;\nEND;';
-    expect(split(`INSERT INTO t VALUES (1);\n${block}\nSELECT * FROM t`)).toEqual([
-      'INSERT INTO t VALUES (1)',
-      block,
-      'SELECT * FROM t',
-    ]);
-  });
-
-  it('handles DECLARE sections, nested blocks, IF/LOOP/CASE and exception handlers', () => {
-    const block = [
-      'DECLARE',
-      '  n NUMBER := 0;',
-      'BEGIN',
-      '  FOR r IN (SELECT CASE WHEN x > 1 THEN 1 ELSE 0 END AS c FROM t) LOOP',
-      '    IF r.c = 1 THEN n := n + 1; END IF;',
-      '    CASE n WHEN 1 THEN NULL; ELSE NULL; END CASE;',
-      '  END LOOP;',
-      '  BEGIN',
-      '    NULL;',
-      '  EXCEPTION WHEN OTHERS THEN NULL;',
-      '  END;',
-      'END;',
-    ].join('\n');
-    expect(split(`${block}\nSELECT 1 FROM dual`)).toEqual([block, 'SELECT 1 FROM dual']);
-  });
-
-  it('keeps two routine definitions apart', () => {
-    const fn = 'CREATE OR REPLACE FUNCTION f RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND;';
-    const proc = 'CREATE OR REPLACE PROCEDURE p(x OUT NUMBER) IS\nBEGIN\n  x := 1;\nEND;';
-    expect(split(`${fn}\n/\n${proc}\n/`)).toEqual([fn, proc]);
-    expect(split(`${fn}\n${proc}`)).toEqual([fn, proc]);
-  });
-
-  it('treats a package spec as one unit even though it has no BEGIN', () => {
-    const pkg = 'CREATE PACKAGE pk IS\n  PROCEDURE a;\n  FUNCTION b RETURN NUMBER;\nEND pk;';
-    expect(split(`${pkg}\nSELECT 1 FROM dual`)).toEqual([pkg, 'SELECT 1 FROM dual']);
-  });
-
-  it('ignores keywords and semicolons inside strings and comments', () => {
-    const sql = "SELECT q'[begin; end;]' AS s, 'end' AS e FROM dual; -- begin\nSELECT 2 FROM dual";
-    // A comment between statements is boundary noise, not part of the next statement.
-    expect(split(sql)).toEqual([
-      "SELECT q'[begin; end;]' AS s, 'end' AS e FROM dual",
-      'SELECT 2 FROM dual',
-    ]);
-  });
-
-  it('drops SQL*Plus slash terminator lines', () => {
-    expect(split('SELECT 1 FROM dual;\n/\n')).toEqual(['SELECT 1 FROM dual']);
-    expect(split('BEGIN NULL; END;\n/')).toEqual(['BEGIN NULL; END;']);
-  });
-
-  it('honours a slash line as the boundary of plain SQL with no semicolon', () => {
-    expect(split('SELECT 1 FROM dual\n/\nSELECT 2 FROM dual')).toEqual([
-      'SELECT 1 FROM dual',
-      'SELECT 2 FROM dual',
-    ]);
-  });
-
-  it('ignores empty statements from consecutive separators', () => {
-    expect(split('SELECT 1 FROM dual;; SELECT 2 FROM dual;\n;\n')).toEqual([
-      'SELECT 1 FROM dual',
-      'SELECT 2 FROM dual',
-    ]);
-  });
-
-  it('keeps a compound trigger whole through its section terminators', () => {
-    const trigger = [
-      'CREATE OR REPLACE TRIGGER audit_t',
-      '  FOR INSERT OR UPDATE ON t',
-      '  COMPOUND TRIGGER',
-      '  n NUMBER := 0;',
-      '  BEFORE STATEMENT IS',
-      '  BEGIN',
-      '    n := 0;',
-      '  END BEFORE STATEMENT;',
-      '  AFTER EACH ROW IS',
-      '  BEGIN',
-      '    n := n + 1;',
-      '  END AFTER EACH ROW;',
-      '  AFTER STATEMENT IS',
-      '  BEGIN',
-      '    NULL;',
-      '  END AFTER STATEMENT;',
-      'END audit_t;',
-    ].join('\n');
-    expect(split(`${trigger}\nSELECT 1 FROM dual`)).toEqual([trigger, 'SELECT 1 FROM dual']);
-  });
-});
-
 describe('OracleConnector.bindsFor', () => {
   it('names each :N placeholder after parameters[N-1], once, in any order', () => {
     expect(OracleConnector.bindsFor('SELECT :2 AS a, :1 AS b, :1 AS c FROM dual', ['one', 'two'])).toEqual({
@@ -136,6 +30,37 @@ describe('OracleConnector.convertNumber', () => {
     expect(OracleConnector.convertNumber('1.5')).toBe(1.5);
     expect(OracleConnector.convertNumber('1E+125')).toBe(1e125);
     expect(OracleConnector.convertNumber(null)).toBeNull();
+  });
+});
+
+describe('OracleConnector.formatWallClock', () => {
+  /** Run `fn` with the host timezone set to `tz`, which Date picks up at once. */
+  function inTimezone<R>(tz: string, fn: () => R): R {
+    const original = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  }
+
+  // The driver builds its Date from the stored fields in the host timezone.
+  it.each(['Asia/Tokyo', 'UTC', 'America/Chicago'])(
+    'returns the stored date and time on a host in %s',
+    (tz) => {
+      inTimezone(tz, () => {
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1))).toBe('2024-03-01 00:00:00');
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1, 12, 34, 56))).toBe('2024-03-01 12:34:56');
+        expect(OracleConnector.formatWallClock(new Date(2024, 2, 1, 12, 34, 56, 7))).toBe('2024-03-01 12:34:56.007');
+        expect(OracleConnector.formatWallClock(new Date(987, 11, 31, 23, 59, 59))).toBe('0987-12-31 23:59:59');
+      });
+    }
+  );
+
+  it('keeps NULL', () => {
+    expect(OracleConnector.formatWallClock(null)).toBeNull();
   });
 });
 

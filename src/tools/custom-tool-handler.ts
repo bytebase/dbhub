@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import type { CustomToolConfig, ParameterConfig } from "../types/config.js";
-import { mapArgumentsToArray } from "../utils/parameter-mapper.js";
+import { mapArgumentsToArray, toDriverValues } from "../utils/parameter-mapper.js";
 import {
   createReadonlyViolationMessage,
   runToolRequest,
@@ -159,7 +159,11 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
         paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs);
 
         // 6. Execute SQL with parameters
-        const result = await connector.executeSQL(toolConfig.statement, executeOptions, paramValues);
+        const result = await connector.executeSQL(
+          toolConfig.statement,
+          executeOptions,
+          toDriverValues(toolConfig.parameters, paramValues, connector.id)
+        );
 
         // 7. A custom tool's statement is usually one SQL statement, but
         // isn't restricted to be - surface every statement's result rather

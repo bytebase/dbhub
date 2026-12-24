@@ -29,6 +29,25 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       expectedStoredProcedures: ['GetUserCount', 'CalculateTotalAge'],
       supportsComments: true,
       beginTransaction: 'BEGIN TRANSACTION',
+      valueFormat: {
+        expressions: {
+          date: "CAST('2024-03-01' AS DATE)",
+          timestamp: "CAST('2024-03-01 12:34:56' AS DATETIME2(0))",
+          timestampMicros: "CAST('2024-03-01 12:34:56.123456' AS DATETIME2(6))",
+          instant: "CAST('2024-03-01 12:34:56 +09:00' AS DATETIMEOFFSET(0))",
+          time: "CAST('12:34:56' AS TIME(0))",
+          bigInteger: 'CAST(9007199254740993 AS BIGINT)',
+          binary: '0x48656c6c6f',
+          nullDate: 'CAST(NULL AS DATE)',
+        },
+        knownGaps: {
+          date: 'an ISO 8601 instant at midnight UTC',
+          timestamp: 'an ISO 8601 instant marked as UTC',
+          timestampMicros: 'an ISO 8601 instant marked as UTC, with milliseconds only',
+          instant: 'an ISO 8601 instant in UTC, without the stored offset',
+          time: 'an ISO 8601 instant on 1970-01-01',
+        },
+      },
       // No readonlyWriteError: SQL Server has no READ ONLY transaction, so a
       // read-only write succeeds inside a transaction that is rolled back.
     };
@@ -463,6 +482,20 @@ describe('SQL Server Connector Integration Tests', () => {
       expect(result.resultSets[0].rows).toHaveLength(1);
       expect(result.resultSets[0].rows[0].id).toBeDefined();
       expect(result.resultSets[0].rows[0].name).toBe('Output Test');
+    });
+
+    it('should round-trip Unicode text and large integers in parameters', async () => {
+      const parameters = ['東京', 3000000000];
+      await execute('CREATE TABLE parameter_values (city NVARCHAR(20), big BIGINT)');
+      await execute('INSERT INTO parameter_values VALUES (@p1, @p2)', {}, parameters);
+
+      const result = await execute(
+        `SELECT city, CAST(big AS VARCHAR(20)) AS big FROM parameter_values
+         WHERE city = @p1 AND big = @p2`,
+        {},
+        parameters
+      );
+      expect(result.resultSets[0].rows).toEqual([{ city: '東京', big: '3000000000' }]);
     });
 
     it('should send a MERGE with the terminating semicolon it requires', async () => {

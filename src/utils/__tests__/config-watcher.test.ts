@@ -282,6 +282,38 @@ describe("startConfigWatcher", () => {
     expect(mockWatcher.close).toHaveBeenCalled();
   });
 
+  it("should keep reloading after the file is replaced by a rename", async () => {
+    vi.mocked(loadTomlConfig).mockReturnValue({ sources: [dbA], tools: [], source: "dbhub.toml" });
+    startConfigWatcher(createOptions(createMockManager()));
+
+    watchCallback("rename");
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(mockWatcher.close).toHaveBeenCalledTimes(1);
+    expect(fs.watch).toHaveBeenCalledTimes(2);
+    expect(loadTomlConfig).toHaveBeenCalledTimes(1);
+
+    await triggerReload();
+
+    expect(fs.watch).toHaveBeenCalledTimes(3);
+    expect(loadTomlConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it("should wait for a renamed file to be back in place before reloading", async () => {
+    vi.mocked(loadTomlConfig).mockReturnValue({ sources: [dbA], tools: [], source: "dbhub.toml" });
+    startConfigWatcher(createOptions(createMockManager()));
+    vi.mocked(fs.watch).mockImplementationOnce(() => {
+      throw new Error("ENOENT");
+    });
+
+    watchCallback("rename");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(loadTomlConfig).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(loadTomlConfig).toHaveBeenCalledTimes(1);
+  });
+
   it("should apply the diff and rebuild the tool registry after debounce", async () => {
     const newConfig = {
       sources: [dbA, dbB],

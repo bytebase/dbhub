@@ -20,6 +20,18 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
       expectedStoredProcedures: ['get_user_count', 'calculate_total_age'],
       supportsComments: true,
       readonlyWriteError: /read-only transaction/i,
+      valueFormat: {
+        expressions: {
+          date: "DATE '2024-03-01'",
+          timestamp: "TIMESTAMP '2024-03-01 12:34:56'",
+          timestampMicros: "TIMESTAMP '2024-03-01 12:34:56.123456'",
+          instant: "TIMESTAMPTZ '2024-03-01 12:34:56+09'",
+          time: "TIME '12:34:56'",
+          bigInteger: '9007199254740993::bigint',
+          binary: "decode('48656c6c6f', 'hex')",
+          nullDate: 'NULL::date',
+        },
+      },
     };
     super(config);
   }
@@ -373,6 +385,21 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(row.span_arr).toBe('{"1 day",-01:30:00}');
     });
 
+    it('known gap: date and time text follows the session DateStyle and IntervalStyle', async () => {
+      // The value-format contract (see createValueFormatTests) fixes the
+      // format whatever the session is set to. The connector passes the
+      // server's text through, so these settings still change it. Once the
+      // format is pinned, expect '2024-03-01' and '1 day 02:00:00' here.
+      const result = await postgresTest.connector.executeSQL(
+        `SET LOCAL datestyle TO 'SQL, DMY';
+         SET LOCAL intervalstyle TO 'iso_8601';
+         SELECT DATE '2024-03-01' AS d, INTERVAL '1 day 2 hours' AS span`,
+        {}
+      );
+
+      expect(result.resultSets.at(-1)!.rows).toEqual([{ d: '01/03/2024', span: 'P1DT2H' }]);
+    });
+
     it('should return comment for views via getTableComment', async () => {
       const comment = await postgresTest.connector.getTableComment!('active_users');
       expect(comment).toBe('Users aged 25 or older');
@@ -396,6 +423,50 @@ describe('PostgreSQL Connector Integration Tests', () => {
       // Foreign tables cannot have indexes; this must return empty rather than throw.
       const indexes = await postgresTest.connector.getTableIndexes('remote_users');
       expect(indexes).toEqual([]);
+    });
+
+    it('should list the parameters of a routine in order', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE FUNCTION monthly_sales(start_date date, end_date date, region text DEFAULT 'all')
+          RETURNS numeric LANGUAGE SQL AS 'SELECT 1::numeric';
+        CREATE PROCEDURE transfer(from_id integer, INOUT amount numeric)
+          LANGUAGE SQL AS 'SELECT amount';
+        CREATE FUNCTION add_unnamed(integer, integer)
+          RETURNS integer LANGUAGE SQL AS 'SELECT $1 + $2';
+        CREATE TYPE mood AS ENUM ('sad', 'happy');
+        CREATE FUNCTION by_mood(ids integer[], m mood, VARIADIC tags text[], OUT total bigint)
+          LANGUAGE SQL AS 'SELECT 1::bigint';
+      `, {});
+
+      const parameters = async (name: string) =>
+        (await connector.getStoredProcedureDetail(name)).parameter_list;
+      expect(await parameters('monthly_sales')).toBe('start_date IN date, end_date IN date, region IN text');
+      expect(await parameters('transfer')).toBe('from_id IN integer, amount INOUT numeric');
+      expect(await parameters('add_unnamed')).toBe('IN integer, IN integer');
+      expect(await parameters('by_mood')).toBe('ids IN integer[], m IN mood, tags IN text[], total OUT bigint');
+      expect(await parameters('get_user_count')).toBe('');
+    });
+
+    it('should describe one overload when the role cannot use the others', async () => {
+      await postgresTest.connector.executeSQL(`
+        CREATE FUNCTION overloaded(b integer) RETURNS integer LANGUAGE SQL AS 'SELECT b';
+        CREATE FUNCTION overloaded(a text) RETURNS text LANGUAGE SQL AS 'SELECT a';
+        REVOKE EXECUTE ON FUNCTION overloaded(integer) FROM PUBLIC;
+        CREATE ROLE overload_reader LOGIN PASSWORD 'testpass';
+      `, {});
+      const url = new URL(postgresTest.connectionString);
+      url.username = 'overload_reader';
+      const connector = new PostgresConnector();
+      try {
+        await connector.connect(url.toString());
+        const detail = await connector.getStoredProcedureDetail('overloaded');
+        expect(detail).toMatchObject({ parameter_list: 'a IN text', return_type: 'text' });
+        expect(detail.definition).toContain('overloaded(a text)');
+      } finally {
+        await connector.disconnect();
+        await postgresTest.connector.executeSQL('DROP ROLE overload_reader', {});
+      }
     });
 
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {

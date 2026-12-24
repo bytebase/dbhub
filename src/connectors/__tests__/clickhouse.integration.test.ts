@@ -43,6 +43,22 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
       supportsComments: true,
       // readonly = 1 makes the server itself reject the write.
       readonlyWriteError: /readonly mode/,
+      valueFormat: {
+        expressions: {
+          date: "toDate('2024-03-01')",
+          timestamp: "toDateTime('2024-03-01 12:34:56')",
+          timestampMicros: "toDateTime64('2024-03-01 12:34:56.123456', 6)",
+          instant: "toDateTime('2024-03-01 12:34:56', 'Asia/Tokyo')",
+          time: null,
+          bigInteger: 'toInt64(9007199254740993)',
+          // Bytes are a String, which has no binary form of its own.
+          binary: null,
+          nullDate: 'CAST(NULL AS Nullable(Date))',
+        },
+        knownGaps: {
+          instant: "the time of day in the column's timezone, without the offset",
+        },
+      },
     };
     super(config);
   }
@@ -186,6 +202,7 @@ describe('ClickHouse Connector Integration Tests', () => {
   clickhouseTest.createConnectionTests();
   clickhouseTest.createSchemaTests();
   clickhouseTest.createTableTests();
+  clickhouseTest.createValueFormatTests();
   clickhouseTest.createStoredProcedureTests();
   clickhouseTest.createCommentTests();
   clickhouseTest.createErrorHandlingTests();

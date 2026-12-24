@@ -28,10 +28,17 @@ import { getApplicationName } from "../../utils/app-identity.js";
 import { parseJsonColumn } from "../../utils/json-parser.js";
 
 /**
- * Decode JSON columns with parseJsonColumn instead of the driver's JSON.parse,
- * which rounds integers above 2^53. MySQL servers send a JSON column type;
- * MariaDB stores JSON as LONGTEXT and marks it with the `json` format instead.
- * Every other column keeps the driver's own decoding.
+ * Columns DBHub decodes itself. Every other column keeps the driver's decoding.
+ *
+ * JSON goes through parseJsonColumn instead of the driver's JSON.parse, which
+ * rounds integers above 2^53. MySQL servers send a JSON column type; MariaDB
+ * stores JSON as LONGTEXT and marks it with the `json` format instead.
+ *
+ * DATE is returned as the server's text. It has no time or zone, but the
+ * driver builds a JS Date at midnight in the host's timezone (whatever
+ * `timezone` is set to), which serializes as the previous day on hosts east of
+ * UTC. The driver's `dateStrings` option would also cover DATETIME and
+ * TIMESTAMP, which the `timezone` setting is for.
  */
 const castColumn: mariadb.TypeCastFunction = (column, next) => {
   const { dataTypeFormat } = column as { dataTypeFormat?: string };
@@ -39,7 +46,7 @@ const castColumn: mariadb.TypeCastFunction = (column, next) => {
     const text = column.string();
     return text === null ? null : parseJsonColumn(text);
   }
-  return next();
+  return column.type === "DATE" ? column.string() : next();
 };
 
 /**
