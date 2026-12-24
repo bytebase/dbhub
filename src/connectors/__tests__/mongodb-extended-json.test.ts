@@ -114,6 +114,32 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded.offset.toISOString()).toBe("2024-03-01T10:34:56.000Z");
     });
 
+    it("accepts leap day in a leap year, and the last day of each month length", () => {
+      const filter = {
+        leap: { $date: "2024-02-29" },
+        century: { $date: "2000-02-29T00:00:00Z" },
+        thirty: { $date: "2025-04-30T23:59:59.999Z" },
+        thirtyOne: { $date: "2025-12-31T23:00:00-05:00" },
+      };
+      const decoded = decodeCommand({ find: "c", filter }).filter as Record<string, Date>;
+      expect(decoded.leap.toISOString()).toBe("2024-02-29T00:00:00.000Z");
+      expect(decoded.century.toISOString()).toBe("2000-02-29T00:00:00.000Z");
+      expect(decoded.thirty.toISOString()).toBe("2025-04-30T23:59:59.999Z");
+      // The offset carries it into the next year, which is what was asked for
+      expect(decoded.thirtyOne.toISOString()).toBe("2026-01-01T04:00:00.000Z");
+    });
+
+    it("decodes a binary value of several megabytes", () => {
+      // A regular expression with a repeated group overflows the stack here
+      const base64 = Buffer.alloc(4 * 1024 * 1024, 4).toString("base64");
+      const decoded = decodeCommand({ find: "c", filter: { blob: { $binary: { base64, subType: "00" } } } })
+        .filter as Record<string, any>;
+      expect(decoded.blob.length()).toBe(4 * 1024 * 1024);
+      for (const padded of ["AQ==", "AQI=", "AQID", ""]) {
+        expect(() => decodeCommand({ find: "c", filter: { b: { $binary: { base64: padded, subType: "00" } } } })).not.toThrow();
+      }
+    });
+
     it("decodes doubles in decimal syntax, the non-finite values, and empty binary", () => {
       const decoded = decodeCommand({
         insert: "c",
@@ -166,6 +192,16 @@ describe("MongoDB Extended JSON", () => {
       // Read in the host's own timezone
       ["a $date with a time and no zone", { $date: "2024-03-01T12:00:00" }, "filter.a[0].b"],
       ["a $date that is not ISO-8601", { $date: "March 1, 2024" }, "filter.a[0].b"],
+      // Date.parse rolls these forward to March 1 and May 1
+      ["a $date of February 29 in a common year", { $date: "2025-02-29" }, "filter.a[0].b"],
+      ["a $date of April 31", { $date: "2025-04-31T12:00:00Z" }, "filter.a[0].b"],
+      ["a $date of February 29 in 1900, not a leap year", { $date: "1900-02-29" }, "filter.a[0].b"],
+      ["a $date in month 13", { $date: "2025-13-01" }, "filter.a[0].b"],
+      ["a $date on day 0", { $date: "2025-01-00" }, "filter.a[0].b"],
+      // The day is judged as written, before the offset moves it
+      ["a $date of February 30 with an offset", { $date: "2024-02-30T23:00:00+05:00" }, "filter.a[0].b"],
+      ["a $binary with padding in the middle", { $binary: { base64: "AA==AAEC", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with three padding characters", { $binary: { base64: "A===", subType: "00" } }, "filter.a[0].b"],
       // bson decodes this to empty binary
       ["a $binary that is not base64", { $binary: { base64: "!", subType: "00" } }, "filter.a[0].b"],
       ["a $binary with unpadded base64", { $binary: { base64: "AAE", subType: "00" } }, "filter.a[0].b"],

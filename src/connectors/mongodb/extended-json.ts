@@ -23,13 +23,63 @@ const INTEGER_STRING = /^-?\d+$/;
 const MAX_DATE_MS = 8_640_000_000_000_000n;
 // An ISO-8601 date, or a date and time with its zone. A time without a zone
 // would be read in the server host's own timezone.
-const ISO_DATE = /^[+-]?\d{4,6}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;
+const ISO_DATE = /^([+-]?\d{4,6})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;
 const DECIMAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const MAX_UINT32 = 0xffffffff;
 
 function isDateMilliseconds(value: bigint): boolean {
   return value >= -MAX_DATE_MS && value <= MAX_DATE_MS;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/**
+ * An ISO-8601 date string that names a real calendar day. `Date.parse` takes
+ * "2025-02-29" and rolls it forward to March 1, so the day is checked against
+ * the year and month as written, before any zone offset applies.
+ */
+function isIsoDateString(value: string): boolean {
+  const match = ISO_DATE.exec(value);
+  if (!match) {
+    return false;
+  }
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * Padded base64, checked by a scan. A regular expression with a repeated
+ * group overflows the stack on a value of a few megabytes, and a binary
+ * field read from a document can be that large.
+ */
+function isBase64(value: string): boolean {
+  if (value.length % 4 !== 0) {
+    return false;
+  }
+  let end = value.length;
+  if (end > 0 && value[end - 1] === "=") end--;
+  if (end > 0 && value[end - 1] === "=" && end === value.length - 1) end--;
+  for (let i = 0; i < end; i++) {
+    const code = value.charCodeAt(i);
+    const isAlphabet =
+      (code >= 65 && code <= 90) || // A-Z
+      (code >= 97 && code <= 122) || // a-z
+      (code >= 48 && code <= 57) || // 0-9
+      code === 43 || // +
+      code === 47; // /
+    if (!isAlphabet) {
+      return false;
+    }
+  }
+  return true;
 }
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
@@ -52,7 +102,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
   },
   $date: {
     check: (value) =>
-      (typeof value === "string" && ISO_DATE.test(value) && !Number.isNaN(Date.parse(value))) ||
+      (typeof value === "string" && isIsoDateString(value)) ||
       (typeof value === "number" && Number.isInteger(value) && isDateMilliseconds(BigInt(value))) ||
       (isPlainObject(value) &&
         Object.keys(value).length === 1 &&
@@ -85,7 +135,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     check: (value) =>
       isPlainObject(value) &&
       typeof value.base64 === "string" &&
-      BASE64.test(value.base64) &&
+      isBase64(value.base64) &&
       typeof value.subType === "string" &&
       /^[0-9a-fA-F]{1,2}$/.test(value.subType),
     expects: '{"base64": "<padded base64>", "subType": "<one or two hex digits>"}',

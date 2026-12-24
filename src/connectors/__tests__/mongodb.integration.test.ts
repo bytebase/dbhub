@@ -381,6 +381,33 @@ describe("MongoDB connector", () => {
       await seed.db("shop").collection("dates").drop();
     });
 
+    it("filters on a multi-megabyte binary value it read back", async () => {
+      await seed.db("shop").collection("blobs").insertOne({ _id: "big" as any, blob: Buffer.alloc(4 * 1024 * 1024, 4) });
+      const read = await run("rw", { find: "blobs", filter: { _id: "big" } });
+      expect(read.data.rows[0].blob.$binary.base64.length).toBeGreaterThan(5_000_000);
+
+      const found = await run("rw", { find: "blobs", filter: { blob: read.data.rows[0].blob }, projection: { _id: 1 } });
+      expect(found.data.rows).toEqual([{ _id: "big" }]);
+      await seed.db("shop").collection("blobs").drop();
+    });
+
+    it.each([
+      ["February 29 in a common year", "2025-02-29"],
+      ["April 31", "2025-04-31T12:00:00Z"],
+    ])("refuses %s, which would be stored as the day after", async (_label, date) => {
+      const result = await run("rw", { insert: "dates", documents: [{ at: { $date: date } }] });
+      expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
+    });
+
+    it("stores leap day in a leap year", async () => {
+      await run("rw", { insert: "dates", documents: [{ _id: "leap", at: { $date: "2024-02-29" } }] });
+      expect((await run("rw", { find: "dates", filter: { _id: "leap" } })).data.rows).toEqual([
+        { _id: "leap", at: { $date: "2024-02-29T00:00:00Z" } },
+      ]);
+      await seed.db("shop").collection("dates").drop();
+    });
+
     it.each([
       ["base64 that is not base64", { $binary: { base64: "!", subType: "00" } }],
       ["a double in hexadecimal", { $numberDouble: "0x1a" }],

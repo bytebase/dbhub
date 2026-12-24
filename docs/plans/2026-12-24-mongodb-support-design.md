@@ -531,8 +531,11 @@ above are otherwise as built.
   - More wrapper values `bson` changes without complaint are refused: a
     `$date` outside the JavaScript Date range (stored as the epoch), a
     `$date` time with no zone (read in the host's timezone), base64 that is
-    not base64 (empty binary), a hexadecimal `$numberDouble` (0). `$date` is
-    built directly from the checked value.
+    not base64 (empty binary), a hexadecimal `$numberDouble` (0), and a
+    calendar day that does not exist (`2025-02-29`, rolled forward to March
+    1). `$date` is built directly from the checked value. Base64 is checked
+    by a scan: a regular expression with a repeated group overflows the
+    stack on a 4 MiB value.
   - An update's partial-failure count separates upserts from matches.
 - **A replica set adds `electionId` and `opTime` to every write reply.** They
   are dropped with `ok`, `$clusterTime` and `operationTime`.
