@@ -52,7 +52,7 @@
     "dsn": {
       "type": "string",
       "title": "Database connection string (DSN)",
-      "description": "Use a read-only account. Example: postgres://user:password@localhost:5432/dbname. See https://dbhub.ai/docs/mcpb for bundle compatibility.",
+      "description": "Use a read-only account. Example: postgres://user:password@localhost:5432/dbname. See https://dbhub.ai/docs/supported-databases for other connection strings.",
       "sensitive": true,
       "required": true
     }
