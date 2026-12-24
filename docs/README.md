@@ -15,6 +15,14 @@ cd docs
 mint dev
 ```
 
+## Site search
+
+Mintlify search is limited to `/docs/`. Add `searchable: false` to the frontmatter
+of every marketing page and blog post, including new sections outside `docs/docs/`.
+Keep `searchable: true` on the hidden Blog group in `docs.json` so posts stay in
+the sitemap and remain eligible for external indexing. Run `pnpm check:docs-search`
+from the repository root to check the same rule as CI.
+
 ## Featured blog post
 
 The landing-page pill links to the newest post with `featured: true`, sorted by
@@ -24,6 +32,7 @@ are featured, the pill is hidden.
 
 ```yaml
 title: "DBHub 2.0.0"
+searchable: false
 date: "2026-11-21"
 featured: true
 ```

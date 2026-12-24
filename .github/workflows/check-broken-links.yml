@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      - 'scripts/check-docs-search.mjs'
       - 'scripts/sync-featured-blog*'
       - '.github/workflows/check-broken-links.yml'
   push:
@@ -11,6 +12,7 @@ on:
       - main
     paths:
       - 'docs/**'
+      - 'scripts/check-docs-search.mjs'
       - 'scripts/sync-featured-blog*'
       - '.github/workflows/check-broken-links.yml'
   workflow_dispatch:
@@ -33,6 +35,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check Mintlify search scope
+        run: pnpm check:docs-search
 
       - name: Check featured blog
         run: |
