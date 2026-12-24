@@ -1,0 +1,78 @@
+---
+title: "DBHub 2.6.0 adds MongoDB"
+searchable: false
+date: "2026-12-24"
+featured: true
+description: "DBHub 2.6.0 adds MongoDB in 681 tokens of tool definitions, against 14,892 for MongoDB's own MCP server. Why we built it, and when to use theirs."
+mode: "center"
+hideFooterPagination: true
+contextual:
+  options: []
+---
+
+*December 24, 2026*
+
+On December 21, @lerothias opened [issue #603](https://github.com/bytebase/dbhub/issues/603) asking us to support MongoDB. We replied with a question: "what's wrong with Mongo's own MCP?"
+
+Nothing is wrong with it. [MongoDB's MCP server](https://github.com/mongodb-js/mongodb-mcp-server) is built by the people who build the database, and it does things DBHub won't, like managing Atlas clusters.
+
+Three days later, **DBHub 2.6.0 adds MongoDB** anyway. It's our ninth engine and the first that doesn't speak SQL. This post answers our own question.
+
+## Why build it when MongoDB already has one
+
+> Why was this customer charged twice?
+
+The subscription lives in PostgreSQL. The payment events live in MongoDB. With [two sources configured](/docs/config/toml), one DBHub process reads both.
+
+For a team that runs both databases, that means one server to run. The same process, TOML file and HTTP endpoint serve PostgreSQL and MongoDB, and you set `readonly` and `max_rows` the same way for each.
+
+It also keeps the tool list short. Every source adds two tools, whichever engine it is. A PostgreSQL source and a MongoDB source together register four tools in 959 tokens.
+
+If MongoDB is your only database, and especially if you run it on Atlas, use MongoDB's server. It manages clusters and users, builds vector search indexes and exports results to files. DBHub does none of that.
+
+## Two tools per source, again
+
+A MongoDB source gets [`execute_command`](/docs/tools/execute-command) in place of `execute_sql`, and the same [`search_objects`](/docs/tools/search-objects#mongodb) every other engine has.
+
+`execute_command` takes the document MongoDB's own `runCommand` takes:
+
+```json
+{ "command": { "find": "orders", "filter": { "status": "open" }, "sort": { "created": -1 }, "limit": 20 } }
+```
+
+`search_objects` lists databases, collections, views and indexes. MongoDB has no column catalog, so DBHub infers fields from a sample of up to 100 documents per collection.
+
+## 681 tokens against 14,892
+
+We counted both servers' tool definitions with the [same method as our November benchmark](/blog/database-mcp-server-token-benchmark-2026): each tool's name, description and input schema, tokenized with `cl100k_base`.
+
+| MCP server | Configuration | Tools | Definition tokens |
+| --- | --- | ---: | ---: |
+| **DBHub 2.6.0** | One MongoDB source | 2 | **681** |
+| MongoDB MCP Server 3.6.0 | Default, no Atlas credentials | 31 | 14,892 (21.9×) |
+| **DBHub 2.6.0** | One MongoDB source, read-only | 2 | **704** |
+| MongoDB MCP Server 3.6.0 | `--readOnly` | 20 | 10,796 (15.3×) |
+
+Most of the difference comes from four tools. `aggregate`, `explain`, `export` and `create-index` take 10,872 of the 14,892 tokens, mostly schemas and usage rules for vector search and Atlas Search. An agent gets that guidance from MongoDB's server and not from DBHub, which passes the command through.
+
+DBHub's MongoDB tools aren't free either. They cost about 2.6× what a SQL source does, 681 tokens against 261, because `execute_command` spells out the shape of the eight most common commands.
+
+These are exact counts for one tokenizer, not Claude token counts or a whole session. A client that [defers tool definitions](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search) may load only some of them. The MongoDB server's counts include the Atlas Local and knowledge-base tools it registers by default. Atlas administration tools need API credentials and aren't counted.
+
+## Read-only mode
+
+`readonly = true` on `execute_command` allows eight read commands and refuses everything else, including a pipeline that contains `$out` or `$merge`. MongoDB has no read-only session to back that check, so connect with a user that holds only the `read` role. The [read-only guide](/docs/config/read-only-mode#mongodb) has the details.
+
+## Try it
+
+```bash
+claude mcp add --transport stdio dbhub -- npx -y @bytebase/dbhub@2.6.0 \
+  --dsn "mongodb://reader:password@localhost:27017/shop"
+```
+
+The [MongoDB guide](/docs/mongodb) covers connection strings and source options. Two limits in this release:
+
+- The [MCP Bundle](/docs/mcpb) and the Claude Code and Codex plugins are configured for SQL and don't accept a MongoDB connection string yet. Use `--dsn` or your own TOML file.
+- SSH tunnels, `health_check` and custom tools aren't available on a MongoDB source.
+
+If there's a database you'd like to see next, [tell us what you'd use it for](https://github.com/bytebase/dbhub/issues/146).
