@@ -60,7 +60,12 @@ A Redis source gets `execute_command`, the tool a MongoDB source has. Its
 { "command": ["SCAN", "0", "MATCH", "session:*", "COUNT", "200"] }
 ```
 
-Each argument is a string or a number; a number is sent as its decimal text.
+Each argument is a string, or an integer within ±2<sup>53</sup> that is sent
+as its decimal text. Any other number is rejected with a message to pass it
+as a string. JSON parsing has rounded it before the tool sees it:
+`9007199254740993` arrives as `9007199254740992` and `1.10` as `1.1`, and
+`GET` with the rounded text reads another key.
+
 One call runs one command. Multi-source configurations name the tool
 `execute_command_{source_id}`, as today.
 
@@ -89,10 +94,10 @@ One command, so one reply, in a flat payload:
 
 `max_rows` applies to the commands whose reply is one list of elements:
 `HGETALL`, `HKEYS`, `HVALS`, `LRANGE`, `SMEMBERS`, `ZRANGE`, `XRANGE`,
-`XREVRANGE` and `SLOWLOG GET`. That list or map is trimmed to `max_rows`
-elements, with `"truncated": true`. Every other reply is returned whole. The
-server has already sent the whole reply by then, so the cap bounds what the
-agent reads and not what Redis does.
+`XREVRANGE` and `SLOWLOG GET`. That list is trimmed to `max_rows` elements,
+or that map to `max_rows` fields, with `"truncated": true`. Every other
+reply is returned whole. The server has already sent the whole reply by
+then, so the cap bounds what the agent reads and not what Redis does.
 
 The four scan commands are never trimmed. Their reply is a cursor and a
 batch, and a caller that advances the cursor after a trimmed batch would
@@ -113,7 +118,8 @@ the SQL engines use. The connection speaks RESP3, so replies are typed:
 | Double | A JSON number |
 | Null | `null` |
 | Array, set | A JSON array |
-| Map (`HGETALL`, `XINFO`) | A JSON object, its keys by the two string rows |
+| Map (`HGETALL`, `XINFO`), every name valid UTF-8 | A JSON object |
+| Map with a name that is not valid UTF-8 | A JSON array of names and values, as Redis sent them |
 
 The client's defaults give three of these rows wrong. Measured on
 `@redis/client` 6.4.0:
@@ -127,9 +133,10 @@ The client's defaults give three of these rows wrong. Measured on
 
 With a type mapping of blob strings to `Buffer`, numbers to `String` and
 maps to `Array`, all three arrive exact. A map then comes as a flat list of
-names and values, and the connector builds the object itself, converting
-each name by the string rows, so the two fields above stay apart as `0xfe`
-and `0xff`.
+names and values, and the connector builds the object itself. It does so
+only when every name is valid UTF-8. Otherwise it returns the list, each
+element converted by the string rows, because an object could not keep a
+field named with the byte `ff` apart from one named with the text `0xff`.
 
 A stored text value that happens to begin with `0x` is indistinguishable
 from hex in the output. The docs page says so.
@@ -262,8 +269,10 @@ are refused by the server.
 `SLOWLOG GET` is server-wide. It returns the arguments of every client's
 slow commands, in every logical database, which can include stored values.
 Measured: a user connected to database 1 read the key and value of a `SET`
-run in database 0. It is the one command on the list that reaches past the
-source's own database. It stays on the list (decided 2026-12-24), the docs
+run in database 0. It is the one command on the list that shows another
+database's data. `INFO` also looks past the source's database, but at
+statistics: its keyspace section lists every database's key count. It stays
+on the list (decided 2026-12-24), the docs
 page says what it shows, and the ACL rule is where an operator leaves it
 out. A setting in DBHub to turn it on is [deferred](#deferred).
 
@@ -331,6 +340,12 @@ same namespaces.
 The response carries a `note` that namespaces, estimated counts and fields
 are inferred from a sample, and that a namespace name is not a pattern.
 
+A sample that fails is an error, not an empty result. `search_objects`
+skips a schema it cannot read, which suits an engine with many. Redis has
+one, so a user who may not run `SCAN` would see a successful response with
+no results, and an agent would take the database for empty. For a Redis
+source the handler returns the error.
+
 ## Configuration
 
 ```toml
@@ -383,6 +398,11 @@ A connection is one attempt with one deadline. `lazy` works as elsewhere.
 DBHub [connects eager sources one after another](../../src/connectors/manager.ts)
 and stops at the first that fails, so without both, one Redis source could
 hold startup open with no error to read.
+
+The connector keeps the attempt in flight as one promise. Calls that arrive
+meanwhile wait on it, so they share its deadline and its mode check.
+Measured without that: two calls that each connected a client that was not
+ready gave `PONG` and "Socket already opened".
 
 A connection that drops leaves the client closed, and the next tool call
 connects again, once. Measured: after the server killed the connection, the
@@ -446,7 +466,8 @@ Each with a message naming the alternative:
    whatever the setting says.
 6. **Namespaces.** `src/connectors/redis/namespace-sample.ts` holds the
    grouping as a pure function over sampled keys, so it is tested without a
-   server. `search_objects` adds the `note` for a Redis source.
+   server. For a Redis source `search_objects` adds the `note` and returns
+   a failed sample as an error where it skips a schema today.
 7. **Trace.** `/api/requests` records the command name and, for a command on
    the read list, its first argument (a key, a cursor or a subcommand). A
    refused command is recorded by name only, since an attempted `AUTH` or
@@ -501,17 +522,23 @@ against this client and Redis 8.12.2. `ioredis` 6.2.0 was not tried.
 - **Values**: `9007199254740993` read back with every digit as an integer
   reply and inside a `JSON.GET` document, a value that is not UTF-8 as hex,
   `MGET` with a missing key as `null` in place, `HGETALL` as an object, and
-  `HGETALL` of a hash with fields named `fe` and `ff` returning both.
+  `HGETALL` of a hash with a field named by the byte `ff` and one named by
+  the text `0xff` returning both, as a list.
+- **Arguments**: `["GET", 9007199254740993]` and `["ZCOUNT", "z", 1.5, 2]`
+  rejected with the pass-it-as-a-string message, and the same values as
+  strings accepted.
 - **Connecting**: a wrong password, a user who may not `SELECT`, an
   unreachable address and a server that accepts and never answers each fail
   within the timeout, once, with the cause in the error; a call after a
-  dropped connection succeeds; a cluster-mode server is refused.
+  dropped connection succeeds, and so do two made at once; a cluster-mode
+  server is refused.
 - **Namespaces**: the grouping function on keys with numeric, UUID and named
   segments, a prefix with more than 20 values, keys without `:`, a key
   given twice, and the `user:1`, `user:settings`, `user:1:events` case.
   Against a server: a database smaller than the sample reports counted
   totals, a larger one reports estimates within a stated margin of the
-  seeded truth, and every listed field is nullable.
+  seeded truth, and every listed field is nullable. An empty database
+  returns no results, and a user who may not `SCAN` returns an error.
 - **Trace**: a refused `SET` and a failed read leave no value and no message
   in `/api/requests`.
 - **Loader**: each rejection above with its message, and DSN redaction for
@@ -540,6 +567,22 @@ One suggestion was not taken as written. Review asked for `SLOWLOG GET` to
 be opt-in. It stays on the read list, as decided earlier the same day, with
 its reach across logical databases stated and the opt-in placed in the ACL
 rule. A DBHub setting for it is deferred.
+
+Reviewed again at commit `f069961`, with each finding reproduced the same
+way and given the smallest change that fixes it.
+
+| Finding | Change |
+| --- | --- |
+| A user who may not `SCAN` got a successful, empty `search_objects` response | A failed sample is an error. See [Schema exploration](#schema-exploration) |
+| Two calls reconnecting at once: one failed with "Socket already opened" | One in-flight connect per connector. See [Connecting](#connecting) |
+| A field named by the byte `ff` and one named by the text `0xff` became the same object key | A map with a name that is not UTF-8 is returned as a list. See [Results](#results) |
+| `["GET", 9007199254740993]` read key `9007199254740992` | Numbers are integers within ±2<sup>53</sup>; anything else is passed as a string. See [Query surface](#query-surface) |
+| "`SLOWLOG GET` alone reaches past the source's database" was wrong: `INFO` lists other databases' key counts | Statement corrected |
+
+Not taken: rejecting `readonly = false` at load. The setting is accepted
+without effect, as decided after the first review. A configuration that
+says `false` has asked for writes, so getting them when a write mode ships
+is what it says.
 
 ## Deferred
 
