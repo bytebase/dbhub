@@ -350,6 +350,34 @@ describe('PostgreSQL Connector Integration Tests', () => {
       ]);
     });
 
+    it('should name the type of array, enum and other user-defined columns', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE TYPE ticket_status AS ENUM ('open', 'closed');
+        CREATE TYPE test_schema.address AS (street text, city text);
+        CREATE TABLE tickets (
+          id bigint,
+          title varchar(200),
+          status ticket_status,
+          tags text[],
+          codes varchar(20)[],
+          history ticket_status[],
+          address test_schema.address
+        );
+      `, {});
+
+      const columns = await connector.getTableSchema('tickets');
+      expect(columns.map((c) => [c.column_name, c.data_type])).toEqual([
+        ['id', 'bigint'],
+        ['title', 'character varying'],
+        ['status', 'ticket_status'],
+        ['tags', 'text[]'],
+        ['codes', 'character varying(20)[]'],
+        ['history', 'ticket_status[]'],
+        ['address', 'test_schema.address'],
+      ]);
+    });
+
     it('should return date/timestamp values verbatim, not shifted by the host timezone', async () => {
       // Regression test for https://github.com/bytebase/dbhub/issues/416
       const result = await postgresTest.connector.executeSQL(
@@ -403,6 +431,83 @@ describe('PostgreSQL Connector Integration Tests', () => {
     it('should return comment for views via getTableComment', async () => {
       const comment = await postgresTest.connector.getTableComment!('active_users');
       expect(comment).toBe('Users aged 25 or older');
+    });
+
+    it('should list and describe materialized views as views', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE MATERIALIZED VIEW user_ages AS SELECT id, name, ARRAY[age] AS ages FROM users;
+        CREATE UNIQUE INDEX user_ages_id_idx ON user_ages (id);
+        COMMENT ON COLUMN user_ages.name IS 'Name at refresh time';
+      `, {});
+
+      expect(await connector.getViews()).toEqual(['active_users', 'user_ages']);
+      expect(await connector.getTables()).not.toContain('user_ages');
+
+      const column = { is_nullable: 'YES', column_default: null, description: null };
+      expect(await connector.getTableSchema('user_ages')).toEqual([
+        { ...column, column_name: 'id', data_type: 'integer' },
+        { ...column, column_name: 'name', data_type: 'character varying', description: 'Name at refresh time' },
+        { ...column, column_name: 'ages', data_type: 'integer[]' },
+      ]);
+
+      expect(await connector.getTableIndexes('user_ages')).toEqual([
+        { index_name: 'user_ages_id_idx', column_names: ['id'], is_unique: true, is_primary: false },
+      ]);
+    });
+
+    // Runs `run` with a connector signed in as `role`, created with the password 'testpass'.
+    async function withRole(role: string, run: (limited: PostgresConnector) => Promise<void>): Promise<void> {
+      const uri = new URL(postgresTest.connectionString);
+      uri.username = role;
+      uri.password = 'testpass';
+      const limited = new PostgresConnector();
+      try {
+        await limited.connect(uri.toString());
+        await run(limited);
+      } finally {
+        await limited.disconnect();
+      }
+    }
+
+    it('should leave out materialized views the user cannot read', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE SCHEMA reports;
+        CREATE MATERIALIZED VIEW reports.payroll AS SELECT 1 AS salary;
+        CREATE ROLE no_reports LOGIN PASSWORD 'testpass';
+        GRANT USAGE ON SCHEMA reports TO no_reports;
+      `, {});
+
+      await withRole('no_reports', async (limited) => {
+        expect(await limited.getViews('reports')).toEqual([]);
+        expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
+      });
+      expect(await connector.getViews('reports')).toEqual(['payroll']);
+    });
+
+    it('should list a materialized view the user can read some columns of, with those columns', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE SCHEMA staffing;
+        CREATE MATERIALIZED VIEW staffing.headcount AS SELECT 1 AS team_id, 2 AS salary_total;
+        CREATE ROLE team_reader LOGIN PASSWORD 'testpass';
+        GRANT USAGE ON SCHEMA staffing TO team_reader;
+        GRANT SELECT (team_id) ON staffing.headcount TO team_reader;
+      `, {});
+
+      await withRole('team_reader', async (limited) => {
+        // The role can query the granted column, so discovery has to show it
+        const read = await limited.executeSQL('SELECT team_id FROM staffing.headcount', {});
+        expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
+
+        expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        const columns = await limited.getTableSchema('headcount', 'staffing');
+        expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
+      });
+
+      const columns = await connector.getTableSchema('headcount', 'staffing');
+      expect(columns.map((c) => c.column_name)).toEqual(['team_id', 'salary_total']);
     });
 
     it('should list foreign tables as tables, not views', async () => {

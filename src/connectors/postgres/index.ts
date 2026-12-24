@@ -395,12 +395,23 @@ export class PostgresConnector implements Connector {
     try {
       const schemaToUse = schema || this.defaultSchema;
 
+      // information_schema leaves materialized views out, so they are read from
+      // pg_class. Like information_schema, a grant on a single column is enough
+      // to list one: has_any_column_privilege also holds for a grant on the
+      // whole relation.
       const result = await client.query(
         `
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = $1
         AND table_type = 'VIEW'
+        UNION ALL
+        SELECT c.relname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1
+        AND c.relkind = 'm'
+        AND has_any_column_privilege(c.oid, 'SELECT')
         ORDER BY table_name
       `,
         [schemaToUse]
@@ -438,7 +449,7 @@ export class PostgresConnector implements Connector {
         JOIN pg_class i ON i.oid = ix.indexrelid
         CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, position)
         LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-        WHERE t.relkind IN ('r','p')
+        WHERE t.relkind IN ('r','p','m')
           AND t.relname = $1
           AND ns.nspname = $2
         GROUP BY i.oid, i.relname, ix.indisunique, ix.indisprimary
@@ -467,11 +478,16 @@ export class PostgresConnector implements Connector {
 
       // Get table columns with comments from pg_catalog
       // Use pg_class + pg_namespace directly (more efficient than pg_statio_all_tables)
+      // information_schema gives no type name for an array ('ARRAY') or for an
+      // enum, composite or extension type ('USER-DEFINED'); format_type does.
       const result = await client.query(
         `
         SELECT
           c.column_name,
-          c.data_type,
+          CASE
+            WHEN c.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(att.atttypid, att.atttypmod)
+            ELSE c.data_type
+          END as data_type,
           c.is_nullable,
           c.column_default,
           pgd.description
@@ -481,6 +497,9 @@ export class PostgresConnector implements Connector {
         LEFT JOIN pg_catalog.pg_class cls
           ON cls.relnamespace = nsp.oid
           AND cls.relname = c.table_name
+        LEFT JOIN pg_catalog.pg_attribute att
+          ON att.attrelid = cls.oid
+          AND att.attnum = c.ordinal_position
         LEFT JOIN pg_catalog.pg_description pgd
           ON pgd.objoid = cls.oid
           AND pgd.objsubid = c.ordinal_position
@@ -490,8 +509,35 @@ export class PostgresConnector implements Connector {
       `,
         [schemaToUse, tableName]
       );
+      if (result.rows.length > 0) {
+        return result.rows;
+      }
 
-      return result.rows;
+      // information_schema has no columns for a materialized view. As there,
+      // only the columns the user may read are returned.
+      const materializedView = await client.query(
+        `
+        SELECT
+          a.attname as column_name,
+          format_type(a.atttypid, NULL) as data_type,
+          CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END as is_nullable,
+          NULL as column_default,
+          col_description(a.attrelid, a.attnum) as description
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1
+        AND c.relname = $2
+        AND c.relkind = 'm'
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+        AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+        ORDER BY a.attnum
+      `,
+        [schemaToUse, tableName]
+      );
+
+      return materializedView.rows;
     } finally {
       client.release();
     }
