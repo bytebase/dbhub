@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { quoteIdentifier, quoteQualifiedIdentifier } from "../identifier-quoter.js";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 
 describe("quoteIdentifier", () => {
   // quoteIdentifier has four quoting branches (double quotes, backticks, backticks
   // with backslash escapes, square brackets). Each dialect gets one plain row and one row exercising its escape
   // rule; spaces, dots and reserved words take the same path as a plain name.
-  it.each<[ConnectorType, string, string]>([
+  it.each<[SqlConnectorType, string, string]>([
     ["postgres", "users", '"users"'],
     ["postgres", 'table"name', '"table""name"'],
     ["sqlite", "users", '"users"'],

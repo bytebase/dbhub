@@ -8,6 +8,7 @@ import type { CustomToolConfig, ParameterConfig } from "../types/config.js";
 import { mapArgumentsToArray, toDriverValues } from "../utils/parameter-mapper.js";
 import {
   createReadonlyViolationMessage,
+  requireSqlDialect,
   runToolRequest,
   ToolError,
   toStatementsPayload,
@@ -131,6 +132,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
 
         // 2. Connect to the tool's source (handles lazy connections)
         const connector = await connect();
+        const dialect = requireSqlDialect(connector);
 
         // 3. Build execute options from the tool's access policy (compiled
         // from the per-tool readonly config); the engine-level read-only
@@ -143,12 +145,12 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
         };
 
         // 4. Gate the statement through the policy
-        if (sqlVerdict(policy, toolConfig.statement, connector.id) === "deny") {
+        if (sqlVerdict(policy, toolConfig.statement, dialect) === "deny") {
           throw new ToolError(
             createReadonlyViolationMessage(
               toolConfig.name,
               toolConfig.source,
-              connector.id,
+              dialect,
               toolConfig.statement
             ),
             "READONLY_VIOLATION"
@@ -162,7 +164,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
         const result = await connector.executeSQL(
           toolConfig.statement,
           executeOptions,
-          toDriverValues(toolConfig.parameters, paramValues, connector.id)
+          toDriverValues(toolConfig.parameters, paramValues, dialect)
         );
 
         // 7. A custom tool's statement is usually one SQL statement, but

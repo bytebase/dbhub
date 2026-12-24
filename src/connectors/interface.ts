@@ -1,17 +1,31 @@
 import type { SessionSettings } from "../utils/session-settings.js";
 
 /**
+ * The connectors that speak SQL. SQL-only tables (read-only rules, dialect
+ * scanners, the parameter mapper, the identifier quoter) are keyed by this
+ * type, so a document database cannot be handed to them by mistake.
+ */
+export const SQL_CONNECTOR_TYPES = [
+  "postgres",
+  "mysql",
+  "mariadb",
+  "sqlite",
+  "sqlserver",
+  "oracle",
+  "clickhouse",
+  "duckdb",
+] as const;
+
+export type SqlConnectorType = (typeof SQL_CONNECTOR_TYPES)[number];
+
+/**
  * Type definition for supported database connector types
  */
-export type ConnectorType =
-  | "postgres"
-  | "mysql"
-  | "mariadb"
-  | "sqlite"
-  | "sqlserver"
-  | "oracle"
-  | "clickhouse"
-  | "duckdb";
+export type ConnectorType = SqlConnectorType | "mongodb";
+
+export function isSqlConnectorType(type: string | undefined): type is SqlConnectorType {
+  return (SQL_CONNECTOR_TYPES as readonly string[]).includes(type as string);
+}
 
 /**
  * Database Connector Interface
@@ -364,6 +378,42 @@ export interface Connector {
    * rather than a partial/fabricated result.
    */
   getHealthCheck?(): Promise<HealthCheckResult>;
+}
+
+/** What one database command returned (see DocumentConnector). */
+export interface CommandResult {
+  /** A cursor command's documents, or a plain command's reply as a single row. */
+  rows: any[];
+  rowCount: number;
+  /** Set only when max_rows cut the result off, as on SQLResultSet. */
+  truncated?: boolean;
+}
+
+export interface ExecuteCommandOptions {
+  /** Maximum number of documents to read from a cursor command. */
+  maxRows?: number;
+  /** Database to run the command against; defaults to the one named in the DSN. */
+  database?: string;
+}
+
+/**
+ * A connector for a database that takes command documents instead of SQL
+ * (MongoDB). Introspection goes through the Connector methods, so
+ * search_objects works unchanged; executeSQL throws.
+ */
+export interface DocumentConnector extends Connector {
+  id: "mongodb";
+
+  /**
+   * Run one database command, given as the document `runCommand` takes with
+   * its values in Extended JSON. Rows come back in relaxed Extended JSON.
+   * Read-only enforcement happens before this call (mongodb-command-policy.ts).
+   */
+  executeCommand(command: Record<string, unknown>, options: ExecuteCommandOptions): Promise<CommandResult>;
+}
+
+export function isDocumentConnector(connector: Connector): connector is DocumentConnector {
+  return connector.id === "mongodb";
 }
 
 /**

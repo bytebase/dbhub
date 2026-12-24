@@ -10,9 +10,9 @@ import {
   readExplainOptionList,
 } from "../utils/allowed-keywords.js";
 import { validatePostgresExplain } from "../utils/postgres-sql.js";
-import type { ConnectorType } from "../connectors/interface.js";
+import type { SqlConnectorType } from "../connectors/interface.js";
 import { BUILTIN_TOOL_EXPLAIN_SQL } from "./builtin-tools.js";
-import { resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
+import { requireSqlDialect, resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
 
 // Schema for explain_sql tool. See execute-sql.ts for why the raw shape is
 // exported separately from the wrapped z.object().
@@ -28,7 +28,7 @@ export const explainSqlInputSchema = z.object(explainSqlSchema);
  * statement) - explain_sql is meant to always be side-effect free, regardless
  * of the source's readonly/write configuration.
  */
-function buildExplainStatement(connectorType: ConnectorType, sql: string): string {
+function buildExplainStatement(connectorType: SqlConnectorType, sql: string): string {
   // Bare EXPLAIN on SQLite returns raw VDBE bytecode, not a query plan.
   // EXPLAIN QUERY PLAN is the human-readable form.
   if (connectorType === "sqlite") {
@@ -57,7 +57,7 @@ const ANALYZE_NOT_SUPPORTED =
  * our prefix to form "EXPLAIN ANALYZE ..."), or that smuggles multiple
  * statements past the single EXPLAIN we emit.
  */
-function validateExplainInput(sql: string, connectorType: ConnectorType): string | null {
+function validateExplainInput(sql: string, connectorType: SqlConnectorType): string | null {
   if (connectorType === "postgres") return validatePostgresExplain(sql);
   // Every reading of the dialect's string syntax must see one statement, since
   // the server's setting (e.g. MySQL NO_BACKSLASH_ESCAPES) is not known here.
@@ -128,7 +128,9 @@ export function createExplainSqlToolHandler(sourceId?: string) {
       async (connect, effectiveSourceId, attribution) => {
         const connector = await connect();
 
-        const validationError = validateExplainInput(sql, connector.id);
+        const dialect = requireSqlDialect(connector);
+
+        const validationError = validateExplainInput(sql, dialect);
         if (validationError) {
           throw new ToolError(validationError, "INVALID_INPUT");
         }
@@ -136,7 +138,7 @@ export function createExplainSqlToolHandler(sourceId?: string) {
         // Always readonly: plain EXPLAIN never executes the target statement
         // on any supported engine, so this is safe regardless of the source's
         // own execute_sql readonly/max_rows configuration.
-        const explainStatement = buildExplainStatement(connector.id, sql);
+        const explainStatement = buildExplainStatement(dialect, sql);
         const result = await connector.executeSQL(explainStatement, { readonly: true, ...attribution });
 
         // explain_sql only ever accepts a single statement (validateExplainInput

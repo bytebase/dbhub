@@ -1,4 +1,4 @@
-import type { ConnectorType } from "../connectors/interface.js";
+import type { SqlConnectorType } from "../connectors/interface.js";
 
 /**
  * What a read-only tool may run, per engine: the one place the classifiers
@@ -96,7 +96,7 @@ const mysqlFamilyFunctions = [
   "keyring_key_generate",
 ] as const;
 
-export const readOnlyRules: Record<ConnectorType, ReadOnlyRules> = {
+export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
   // Classified from the parser's AST (postgres-sql.ts), which matches
   // `functions` against the name as PostgreSQL resolves it.
   postgres: {

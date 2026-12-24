@@ -771,7 +771,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### name
 
 <ParamField path="name" type="string" required>
-  **Required.** Tool name. Built-in tools are `execute_sql`, `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/docs/tools/explain-sql)) and `health_check` (see [health_check](/docs/tools/health-check)); any other name defines a [custom tool](/docs/tools/custom-tools).
+  **Required.** Tool name. Built-in tools are `execute_sql` (`execute_command` on a [MongoDB](/docs/mongodb) source), `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/docs/tools/explain-sql)) and `health_check` (see [health_check](/docs/tools/health-check)); any other name defines a [custom tool](/docs/tools/custom-tools).
 
   ```toml
   [[tools]]
@@ -799,7 +799,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### readonly
 
 <ParamField path="readonly" type="boolean" default="false">
-  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/docs/config/read-only-mode#how-it-is-enforced).
+  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/docs/config/read-only-mode#how-it-is-enforced). On `execute_command` it restricts a MongoDB source to [read commands](/docs/config/read-only-mode#mongodb).
 
   ```toml
   [[tools]]
@@ -818,7 +818,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### max_rows
 
 <ParamField path="max_rows" type="number">
-  Maximum number of rows to return from SELECT queries. Queries returning more rows will be truncated.
+  Maximum number of rows to return from SELECT queries. Queries returning more rows will be truncated. On `execute_command` it caps the documents a command returns.
 
   ```toml
   [[tools]]

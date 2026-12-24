@@ -8,7 +8,7 @@ import {
   toDriverValues,
 } from "../parameter-mapper.js";
 import type { ParameterConfig } from "../../types/config.js";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 
 const idParam: ParameterConfig = { name: "id", type: "integer", description: "User ID" };
 const statusParam: ParameterConfig = { name: "status", type: "string", description: "User status" };
@@ -45,7 +45,7 @@ describe("Parameter Mapper", () => {
   });
 
   describe("validateParameterStyle", () => {
-    it.each<[string, ConnectorType]>([
+    it.each<[string, SqlConnectorType]>([
       ["SELECT * FROM users WHERE id = $1", "postgres"],
       ["SELECT * FROM users WHERE id = ?", "mysql"],
       ["SELECT * FROM users WHERE id = @p1", "sqlserver"],
@@ -60,7 +60,7 @@ describe("Parameter Mapper", () => {
       expect(() => validateParameterStyle(sql, connector)).not.toThrow();
     });
 
-    it.each<[string, ConnectorType, RegExp]>([
+    it.each<[string, SqlConnectorType, RegExp]>([
       ["SELECT * FROM users WHERE id = ?", "postgres", /Invalid parameter syntax for postgres/],
       ["SELECT * FROM users WHERE id = $1", "mysql", /Invalid parameter syntax for mysql/],
       ["SELECT * FROM users WHERE id = ?", "oracle", /Expected colon style \(:1, :2, :3\)/],

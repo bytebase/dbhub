@@ -1,7 +1,7 @@
 import mysql from "mysql2/promise";
 import {
   Connector,
-  ConnectorType,
+  SqlConnectorType,
   ConnectorRegistry,
   DSNParser,
   SQLResult,
@@ -306,7 +306,7 @@ export async function getConnectionWithin(
  * MySQL Connector Implementation
  */
 export class MySQLConnector extends MySQLFamilyConnector {
-  id: ConnectorType = "mysql";
+  id: SqlConnectorType = "mysql";
   name = "MySQL";
   dsnParser = new MySQLDSNParser();
 

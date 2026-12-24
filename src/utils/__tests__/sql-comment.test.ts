@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appendSqlComment, buildSqlComment, prepareSqlBatch, removeSqlComment } from "../sql-comment.js";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 
 describe("buildSqlComment", () => {
   it("serializes sorted key='value' pairs", () => {
@@ -56,7 +56,7 @@ describe("appendSqlComment", () => {
   });
 });
 
-function tagFor(sql: string, dialect: ConnectorType) {
+function tagFor(sql: string, dialect: SqlConnectorType) {
   return prepareSqlBatch(sql, dialect, "tag").sqlComment;
 }
 

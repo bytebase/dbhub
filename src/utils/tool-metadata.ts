@@ -4,11 +4,13 @@ import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { normalizeSourceId } from "./normalize-id.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
+import { executeCommandSchema } from "../tools/execute-command.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
 import { healthCheckSchema } from "../tools/health-check.js";
 import { searchDatabaseObjectsSchema } from "../tools/search-objects.js";
 import { getToolRegistry } from "../tools/registry.js";
 import {
+  BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
   BUILTIN_TOOL_EXPLAIN_SQL,
   BUILTIN_TOOL_HEALTH_CHECK,
@@ -103,7 +105,7 @@ export function zodToParameters(schema: Record<string, z.ZodType<any>>): ToolPar
       type = "boolean";
     } else if (zodType instanceof z.ZodArray) {
       type = "array";
-    } else if (zodType instanceof z.ZodObject) {
+    } else if (zodType instanceof z.ZodObject || zodType instanceof z.ZodRecord) {
       type = "object";
     }
 
@@ -204,9 +206,16 @@ export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
     "Search Database Objects"
   );
 
+  // A document source maps onto the same object types; say how, and that its
+  // columns are read off a sample rather than a declared schema.
+  const documentNote =
+    dbType === "mongodb"
+      ? ". A schema is a database, a table is a collection and a column is a field path, " +
+        "inferred from a sample of up to 100 documents per collection (dotted paths, at most 4 levels)"
+      : "";
   const description = isSingleSource
-    ? `${userDescPrefix}Search and list database objects on the ${dbType} database`
-    : `${userDescPrefix}Search and list database objects on the '${sourceId}' ${dbType} database`;
+    ? `${userDescPrefix}Search and list database objects on the ${dbType} database${documentNote}`
+    : `${userDescPrefix}Search and list database objects on the '${sourceId}' ${dbType} database${documentNote}`;
 
   const annotations = {
     title,
@@ -220,6 +229,58 @@ export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
     name,
     description,
     schema: searchDatabaseObjectsSchema,
+    annotations,
+  };
+}
+
+const EXECUTE_COMMAND_USAGE = [
+  "Takes one command document; its first key names the command. Values are Extended JSON, in and out " +
+    '({"$oid": "..."} for an ObjectId, {"$date": "..."} for a date, {"$numberLong": "..."} for a 64-bit integer). ' +
+    "Project the fields you need: documents can be large.",
+  'find: {"find": "<collection>", "filter": {...}, "projection": {...}, "sort": {...}, "limit": 20}',
+  'aggregate: {"aggregate": "<collection>", "pipeline": [{...}]}',
+  'count: {"count": "<collection>", "query": {...}}',
+  'distinct: {"distinct": "<collection>", "key": "<field>", "query": {...}}',
+  'insert: {"insert": "<collection>", "documents": [{...}]}',
+  'update: {"update": "<collection>", "updates": [{"q": {...}, "u": {"$set": {...}}, "multi": false}]}',
+  'delete: {"delete": "<collection>", "deletes": [{"q": {...}, "limit": 1}]} (limit 0 deletes every match)',
+  'explain: {"explain": {"find": "<collection>", "filter": {...}}, "verbosity": "queryPlanner"}',
+].join("\n");
+
+/**
+ * Get execute_command tool metadata for a specific source
+ * @param sourceId - The source ID to get tool metadata for
+ * @returns Tool metadata with name, description, and Zod schema
+ */
+export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
+  const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
+    sourceId,
+    BUILTIN_TOOL_EXECUTE_COMMAND,
+    "Execute Command"
+  );
+
+  const toolConfig = getToolRegistry().getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
+  const readonlyNote = toolConfig?.readonly ? " [READ-ONLY MODE]" : "";
+  const maxRowsNote = toolConfig?.max_rows
+    ? ` (limited to ${toolConfig.max_rows} documents; capped results carry "truncated": true)`
+    : "";
+  const target = isSingleSource ? `the ${dbType} database` : `the '${sourceId}' ${dbType} database`;
+  const description = `${userDescPrefix}Run a database command on ${target}${readonlyNote}${maxRowsNote}\n${EXECUTE_COMMAND_USAGE}`;
+
+  // Derived from the same access policy that gates execution
+  const isReadonly = isReadOnlyPolicy(policyFromReadonly(toolConfig?.readonly));
+  const annotations = {
+    title,
+    readOnlyHint: isReadonly,
+    destructiveHint: !isReadonly,
+    idempotentHint: false,
+    openWorldHint: false,
+  };
+
+  return {
+    name,
+    description,
+    schema: executeCommandSchema,
     annotations,
   };
 }
@@ -319,6 +380,7 @@ const BUILTIN_TOOL_METADATA: Record<BuiltinToolName, (sourceId: string) => ToolM
   [BUILTIN_TOOL_SEARCH_OBJECTS]: getSearchObjectsMetadata,
   [BUILTIN_TOOL_EXPLAIN_SQL]: getExplainSqlMetadata,
   [BUILTIN_TOOL_HEALTH_CHECK]: getHealthCheckMetadata,
+  [BUILTIN_TOOL_EXECUTE_COMMAND]: getExecuteCommandMetadata,
 };
 
 /**
@@ -389,7 +451,7 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
   if (isAlwaysReadOnlyTool(name)) {
     tool.readonly = true;
   } else {
-    // execute_sql: read-only and row-capped only as configured
+    // execute_sql and execute_command: read-only and row-capped only as configured
     tool.readonly = "readonly" in toolConfig ? toolConfig.readonly : undefined;
     tool.max_rows = "max_rows" in toolConfig ? toolConfig.max_rows : undefined;
   }

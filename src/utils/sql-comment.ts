@@ -1,5 +1,5 @@
 import { toUSVString } from "node:util";
-import type { ConnectorType } from "../connectors/interface.js";
+import type { SqlConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
 import { hasConsistentSplit, splitSQLStatements, stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
 
@@ -61,7 +61,7 @@ const STORED_CODE = /\b(?:create|alter)\b[^(]*?\b(?:proc|procedure|function|trig
 const SQL_SERVER_LEGACY_MODULE = /^\s*create\s+(?:rule|default)\b/i;
 const END_MARKER = "dbhub_end_of_statement";
 
-function canTag(statement: string, dialect: ConnectorType): boolean {
+function canTag(statement: string, dialect: SqlConnectorType): boolean {
   // An open quote or comment swallows the marker. The tag could close it
   // and change what executes. A newline also ends any trailing line comment.
   const readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);
@@ -78,7 +78,7 @@ function canTag(statement: string, dialect: ConnectorType): boolean {
 }
 
 /** Keep the original split for result attribution. Only tag a batch if every statement is safe. */
-export function prepareSqlBatch(sql: string, dialect: ConnectorType, comment?: string) {
+export function prepareSqlBatch(sql: string, dialect: SqlConnectorType, comment?: string) {
   const statements = splitSQLStatements(sql, dialect);
   const consistentSplit = hasConsistentSplit(sql, statements, dialect);
   const sqlComment = comment && consistentSplit && statements.length > 0 && statements.every((s) => canTag(s, dialect))

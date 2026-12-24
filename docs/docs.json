@@ -26,11 +26,13 @@
       },
       "docs/quickstart",
       "docs/supported-databases",
+      "docs/mongodb",
       {
         "group": "MCP Tools",
         "pages": [
           "docs/tools/overview",
           "docs/tools/execute-sql",
+          "docs/tools/execute-command",
           "docs/tools/search-objects",
           "docs/tools/explain-sql",
           "docs/tools/health-check",

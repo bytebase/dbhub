@@ -34,6 +34,12 @@ const NETWORK_CODES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>>
   oracle: new Set(["NJS-503"]),
 };
 
+// Drivers that report "could not reach the source" by the error's class, with
+// no code on it: the MongoDB driver's server-selection and network errors.
+const NETWORK_ERROR_NAMES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>> = {
+  mongodb: new Set(["MongoServerSelectionError", "MongoNetworkError", "MongoNetworkTimeoutError"]),
+};
+
 // Per-connector authentication failure signals. Keyed by code or errno.
 const AUTH_CODES: Record<ConnectorType, ReadonlyArray<string | number>> = {
   postgres: ["28P01", "28000"],
@@ -47,6 +53,10 @@ const AUTH_CODES: Record<ConnectorType, ReadonlyArray<string | number>> = {
   clickhouse: ["516", "192", "193", "194"],
   sqlite: [], // no network/auth layer
   duckdb: [], // embedded engine; remote targets report through DuckDB's own errors
+  // 18 AuthenticationFailed; 13 Unauthorized (the user may not run the
+  // command); 8000 AtlasError, how Atlas reports bad credentials. The driver
+  // reports the code as a number.
+  mongodb: [18, 13, 8000],
 };
 
 function unreachableMessage(sourceId: string): string {
@@ -92,11 +102,14 @@ export function classifyConnectionError(
   ) {
     return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
   }
+  if (typeof err.name === "string" && NETWORK_ERROR_NAMES_BY_TYPE[connectorType]?.has(err.name)) {
+    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
+  }
 
   const authCodes = AUTH_CODES[connectorType];
   const errno = err.errno;
   if (
-    (typeof code === "string" && authCodes.includes(code)) ||
+    ((typeof code === "string" || typeof code === "number") && authCodes.includes(code)) ||
     (typeof errno === "number" && authCodes.includes(errno))
   ) {
     return { code: "AUTH_FAILED", message: authMessage(sourceId) };

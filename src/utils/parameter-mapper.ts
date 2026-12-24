@@ -3,7 +3,7 @@
  * Maps tool parameters to connector-specific parameter syntax
  */
 
-import { ConnectorType } from "../connectors/interface.js";
+import { SqlConnectorType } from "../connectors/interface.js";
 import { ParameterConfig } from "../types/config.js";
 import { stripCommentsAndStrings } from "./sql-parser.js";
 
@@ -55,7 +55,7 @@ function blankBracketGroups(sql: string): string {
  * (`{'n': 1}`), never a bind placeholder, so that text is blanked for those
  * connectors.
  */
-function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType): string {
+function colonPlaceholderText(cleanedSQL: string, connectorType?: SqlConnectorType): string {
   return connectorType === "postgres" || connectorType === "duckdb"
     ? blankBracketGroups(cleanedSQL)
     : cleanedSQL;
@@ -69,7 +69,7 @@ function colonPlaceholderText(cleanedSQL: string, connectorType?: ConnectorType)
  */
 export function detectParameterStyle(
   statement: string,
-  connectorType?: ConnectorType
+  connectorType?: SqlConnectorType
 ): "numbered" | "positional" | "named" | "colon" | "braced" | "none" {
   // Strip comments and strings (with the dialect's quoting rules, e.g. Oracle
   // q'[...]' literals) to avoid matching parameters inside them
@@ -115,7 +115,7 @@ export function detectParameterStyle(
  */
 export function validateParameterStyle(
   statement: string,
-  connectorType: ConnectorType
+  connectorType: SqlConnectorType
 ): void {
   const detectedStyle = detectParameterStyle(statement, connectorType);
   const expectedStyle = PARAMETER_STYLES[connectorType];
@@ -149,7 +149,7 @@ export function validateParameterStyle(
  * @returns Number of parameter placeholders required (highest index for numbered/named)
  * @throws Error if numbered/named parameters are not sequential starting from 1
  */
-export function countParameters(statement: string, connectorType?: ConnectorType): number {
+export function countParameters(statement: string, connectorType?: SqlConnectorType): number {
   const style = detectParameterStyle(statement, connectorType);
   // Strip comments and strings to avoid matching parameters inside them
   const cleanedSQL = stripCommentsAndStrings(statement, connectorType);
@@ -222,7 +222,7 @@ function countIndexedParameters(
 export function validateParameters(
   statement: string,
   parameters: ParameterConfig[] | undefined,
-  connectorType: ConnectorType
+  connectorType: SqlConnectorType
 ): void {
   // Validate parameter style matches connector
   validateParameterStyle(statement, connectorType);
@@ -266,7 +266,7 @@ export function mapArgumentsToArray(
 export function toDriverValues(
   parameters: ParameterConfig[] | undefined,
   values: unknown[],
-  connectorType: ConnectorType
+  connectorType: SqlConnectorType
 ): unknown[] {
   if (connectorType !== "sqlite") {
     return values;

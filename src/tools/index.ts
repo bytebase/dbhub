@@ -4,7 +4,9 @@ import { createExecuteSqlToolHandler, executeSqlInputSchema } from "./execute-sq
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema } from "./search-objects.js";
 import { createExplainSqlToolHandler, explainSqlInputSchema } from "./explain-sql.js";
 import { createHealthCheckToolHandler, healthCheckInputSchema } from "./health-check.js";
+import { createExecuteCommandToolHandler, executeCommandInputSchema } from "./execute-command.js";
 import { ConnectorManager } from "../connectors/manager.js";
+import { isSqlConnectorType } from "../connectors/interface.js";
 import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
 import type { ToolResponse } from "../utils/tool-handler-helpers.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
@@ -12,6 +14,7 @@ import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool
 import type { CustomToolConfig } from "../types/config.js";
 import { getToolRegistry } from "./registry.js";
 import {
+  BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
   BUILTIN_TOOL_SEARCH_OBJECTS,
   BUILTIN_TOOL_EXPLAIN_SQL,
@@ -49,6 +52,10 @@ export const BUILTIN_TOOL_HANDLERS: Record<
   [BUILTIN_TOOL_HEALTH_CHECK]: {
     inputSchema: healthCheckInputSchema,
     createHandler: createHealthCheckToolHandler,
+  },
+  [BUILTIN_TOOL_EXECUTE_COMMAND]: {
+    inputSchema: executeCommandInputSchema,
+    createHandler: createExecuteCommandToolHandler,
   },
 };
 
@@ -106,6 +113,10 @@ function registerCustomTool(
 ): void {
   const sourceConfig = ConnectorManager.getSourceConfig(sourceId)!;
   const dbType = sourceConfig.type;
+  // The registry rejects a custom tool on a document source at load.
+  if (!isSqlConnectorType(dbType)) {
+    throw new Error(`Custom tool '${toolConfig.name}' needs a SQL source; '${sourceId}' is ${dbType}.`);
+  }
 
   // Annotations reflect what the statement actually does, not the tool's
   // readonly config: a SELECT-backed custom tool is read-only regardless.

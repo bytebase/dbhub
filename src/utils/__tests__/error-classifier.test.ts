@@ -44,6 +44,23 @@ describe("classifyConnectionError", () => {
     expect(classifyConnectionError({ code: "ORA-00942" }, "oracle", "o")).toBeNull();
   });
 
+  it("classifies mongodb errors: numeric auth codes, and unreachable by error class", () => {
+    // The driver reports the server's code as a number
+    expect(classifyConnectionError({ code: 18 }, "mongodb", "m")?.code).toBe("AUTH_FAILED");
+    expect(classifyConnectionError({ code: 13 }, "mongodb", "m")?.code).toBe("AUTH_FAILED");
+    expect(classifyConnectionError({ code: 8000 }, "mongodb", "m")?.code).toBe("AUTH_FAILED");
+    for (const name of ["MongoServerSelectionError", "MongoNetworkError", "MongoNetworkTimeoutError"]) {
+      expect(classifyConnectionError({ name }, "mongodb", "m")?.code).toBe("SOURCE_UNREACHABLE");
+    }
+    // A command error is the caller's to fix: 2 BadValue, 50 MaxTimeMSExpired, 11000 DuplicateKey
+    for (const code of [2, 50, 11000]) {
+      expect(classifyConnectionError({ name: "MongoServerError", code }, "mongodb", "m")).toBeNull();
+    }
+    // Another engine's error of the same class name or code is not MongoDB's
+    expect(classifyConnectionError({ name: "MongoNetworkError" }, "postgres", "p")).toBeNull();
+    expect(classifyConnectionError({ code: 18 }, "postgres", "p")).toBeNull();
+  });
+
   it("classifies marked SSH tunnel errors as TUNNEL_FAILED, ahead of network code", () => {
     const err: any = { code: "ECONNREFUSED" };
     err[TUNNEL_ERROR_MARKER] = true;

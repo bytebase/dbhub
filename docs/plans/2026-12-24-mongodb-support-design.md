@@ -1,6 +1,7 @@
 # MongoDB support
 
-**Proposed, 2026-12-24.** Unscheduled. Responds to
+**v1 implemented, 2026-12-24** (steps 1 to 9; see [As built](#as-built) for
+where the code departs from this text). Responds to
 [bytebase/dbhub#603](https://github.com/bytebase/dbhub/issues/603). This adds
 DBHub's first non-SQL connector and one built-in tool. Existing sources and
 configurations keep their current behavior.
@@ -489,6 +490,78 @@ when DBHub raises its Node floor for its own reasons.
 - By hand: a `find`, an `aggregate` and a refused `delete` from Claude Code
   against a local container, and the SQL bundle started with a MongoDB
   connection string to read the rejection as a user would.
+
+## As built
+
+What the implementation found that this document did not say. The sections
+above are otherwise as built.
+
+- **The driver does not apply the client's BSON options to raw commands.**
+  `useBigInt64` on the `MongoClient` reaches `find()` and the other helpers,
+  but `db.command` and `runCursorCommand` hand back a `Long`. The option is
+  passed with each command, and the serializer converts a `Long` as well as a
+  `bigint`, so an Int64 stays exact whichever arrives.
+- **Wrapper values are checked before `bson` decodes them.**
+  `EJSON.deserialize` turns `{"$numberInt": "x"}` into `0` and
+  `{"$date": "nope"}` into an invalid date without complaint. Each recognized
+  wrapper has a check of its own, and decoding is canonical
+  (`relaxed: false`), so `$numberInt` and `$numberDouble` keep their types.
+- **More places where a value could change or a failure go unseen**, found
+  in review of the first implementation and fixed:
+  - `bson` wraps a `$numberLong` outside the signed 64-bit range (2<sup>63</sup>
+    becomes -2<sup>63</sup>), so the range is checked first.
+  - A `Timestamp` extends `Long` in the driver. The Int64 conversion tests
+    the type tag, or a timestamp comes back as an integer.
+  - A stored regular expression is read with `bsonRegExp: true`. As a
+    JavaScript `RegExp` it loses the `x` option, and one with `s` fails the
+    read.
+  - `writeConcern: { w: 0 }` is refused as `INVALID_INPUT`. The server sends
+    no result and no error for it, so a failed write read as a success.
+  - The write-error message labels its count by command (inserted, deleted,
+    matched and modified), names each failed operation's index, and says
+    when an ordered command skipped the rest.
+  - The request trace records a failure as its code and code name. The
+    server's message can quote the document (a duplicate key's value), so it
+    goes to the caller only.
+  - Redaction fails closed on an unencoded `?` in a password, which
+    otherwise hides the `@` and echoes the whole string.
+  - The trace's sanitized error applies on every failure path
+    (`ToolRequest.traceError`), including a classified `AUTH_FAILED`: the
+    server's error 13 quotes the whole rejected command.
+  - More wrapper values `bson` changes without complaint are refused: a
+    `$date` outside the JavaScript Date range (stored as the epoch), a
+    `$date` time with no zone (read in the host's timezone), base64 that is
+    not base64 (empty binary), a hexadecimal `$numberDouble` (0), and a
+    calendar day that does not exist (`2025-02-29`, rolled forward to March
+    1). `$date` is built directly from the checked value. Base64 is checked
+    by a scan: a regular expression with a repeated group overflows the
+    stack on a 4 MiB value.
+  - An update's partial-failure count separates upserts from matches.
+- **A replica set adds `electionId` and `opTime` to every write reply.** They
+  are dropped with `ok`, `$clusterTime` and `operationTime`.
+- **The server does not interrupt server-side JavaScript at `maxTimeMS`.** A
+  view that sleeps in `$function` ran for 24 s under a 1 s limit; a view slow
+  through real work (a self-join) stopped at 1.0 s and at 5.0 s. The sample
+  limit therefore holds for the case it was added for, and not for a view
+  that blocks in JavaScript. The timeout tests use the self-join.
+- **Field types are read unpromoted.** The sample is fetched with
+  `promoteValues: false`, so an Int32 and a Double are told apart
+  (`int | double`). Types use the names of the `$type` operator.
+- **"Fields are inferred" is said twice**: in the tool description, and in a
+  `note` on any `search_objects` response that lists fields. The note says
+  "up to 100 documents"; the number actually sampled per collection is not
+  carried through `TableColumn`.
+- **The field form needs only `host`.** `user`, `password` and `database`
+  are optional for `type = "mongodb"`, as they are in a connection string.
+  `DB_TYPE=mongodb` keeps the five variables the other engines require.
+- **Error code 13 (`Unauthorized`) is classified `AUTH_FAILED`**, as step 6
+  says. A user who lacks the privilege for one command is therefore told to
+  check the source's credentials and access.
+- **The workbench shows `execute_command` with the placeholder
+  `search_objects` has**, not the SQL form, which would send the command as a
+  string.
+- **SSH tunnels are refused twice**: by the loader for a TOML source, and by
+  `ConnectorManager` for `--dsn` with `--ssh-host`.
 
 ## Deferred
 

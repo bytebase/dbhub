@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 import {
   stripCommentsAndStrings,
   stripCommentsAndStringsVariants,
@@ -49,7 +49,7 @@ describe("stripCommentsAndStrings", () => {
   });
 
   describe("dialect-specific syntax", () => {
-    it.each<[string, ConnectorType, string, string]>([
+    it.each<[string, SqlConnectorType, string, string]>([
       // Block comments
       ["nested block comments", "postgres", "SELECT /* outer /* inner */ still comment */ 1", "SELECT   1"],
       // The non-nested scanner closes at the first */, leaving "still comment */" as plain text
@@ -167,7 +167,7 @@ describe("splitSQLStatements", () => {
     // The scanners themselves are pinned under stripCommentsAndStrings; here
     // only the split-specific behaviour matters: no split inside a quoted
     // block, and splitting resumes once it closes.
-    it.each<[string, ConnectorType, string, string[]]>([
+    it.each<[string, SqlConnectorType, string, string[]]>([
       ["semicolons inside a $$ block", "postgres", "DO $$ BEGIN RAISE NOTICE 'test'; END; $$", ["DO $$ BEGIN RAISE NOTICE 'test'; END; $$"]],
       ["a statement after a dollar-quoted block ends", "postgres", "DO $$ BEGIN NULL; END; $$; SELECT 1", ["DO $$ BEGIN NULL; END; $$", "SELECT 1"]],
       [
@@ -218,7 +218,7 @@ describe("splitSQLStatements", () => {
   });
 
   describe("compound bodies (SQLite triggers, PostgreSQL BEGIN ATOMIC)", () => {
-    it.each<[string, ConnectorType, string, string[]]>([
+    it.each<[string, SqlConnectorType, string, string[]]>([
       [
         "a trigger body with several statements",
         "sqlite",
@@ -342,7 +342,7 @@ describe("splitSQLStatements", () => {
   });
 
   describe("MySQL/MariaDB dialect-aware -- comments", () => {
-    it.each<[string, ConnectorType, string, number]>([
+    it.each<[string, SqlConnectorType, string, number]>([
       // `--1;DROP...` is not a comment in MySQL, so the ; still splits.
       ["does not treat -- as a comment unless followed by whitespace/control/EOL", "mysql", "SELECT 1--1;DROP TABLE t", 2],
       ["does not treat -- as a comment unless followed by whitespace/control/EOL", "mariadb", "SELECT 1--1;DROP TABLE t", 2],

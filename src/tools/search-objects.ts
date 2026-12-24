@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Connector } from "../connectors/interface.js";
+import { isSqlConnectorType, type Connector } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { BUILTIN_TOOL_SEARCH_OBJECTS } from "./builtin-tools.js";
 import { resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
@@ -99,6 +99,11 @@ async function getTableRowCount(
   try {
     if (connector.getTableRowCount) {
       return await connector.getTableRowCount(tableName, schemaName);
+    }
+
+    // A document source has no SQL to count with.
+    if (!isSqlConnectorType(connector.id)) {
+      return null;
     }
 
     // Fallback: COUNT(*) for connectors without a statistics-based implementation
@@ -717,6 +722,14 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
 
         const truncated = results.length > limit;
         const page = truncated ? results.slice(0, limit) : results;
+        // A document source has no declared columns: whenever fields are
+        // part of the answer, say where they come from.
+        const listsFields =
+          object_type === "column" || ((object_type === "table" || object_type === "view") && detail_level !== "names");
+        const note =
+          connector.id === "mongodb" && listsFields
+            ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
+            : undefined;
         return {
           object_type,
           pattern,
@@ -726,6 +739,7 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
           count: page.length,
           results: page,
           truncated,
+          ...(note ? { note } : {}),
         };
       }
     );

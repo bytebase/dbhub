@@ -1,0 +1,152 @@
+/**
+ * Field paths and types inferred from sampled documents, for search_objects.
+ * A collection has no declared columns, so what it holds is read off a sample.
+ */
+
+import type { TableColumn } from "../interface.js";
+
+/** Paths deeper than this are reported as their parent object, not descended into. */
+export const MAX_FIELD_DEPTH = 4;
+
+interface FieldStats {
+  types: Set<string>;
+  /** Element types, when the path held an array */
+  elementTypes: Set<string>;
+  /** Documents in which the path held a value other than null */
+  present: number;
+}
+
+/**
+ * The BSON type of a value read with `promoteValues: false`, by the names
+ * MongoDB's own `$type` operator uses.
+ */
+export function bsonTypeName(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "string") return "string";
+  if (typeof value === "boolean") return "bool";
+  if (typeof value === "number") return Number.isInteger(value) ? "int" : "double";
+  if (typeof value === "bigint") return "long";
+  if (Array.isArray(value)) return "array";
+  if (value instanceof Date) return "date";
+  if (value instanceof RegExp) return "regex";
+  const bsonType = (value as { _bsontype?: string })._bsontype;
+  switch (bsonType) {
+    case "ObjectId":
+      return "objectId";
+    case "Int32":
+      return "int";
+    case "Double":
+      return "double";
+    case "Long":
+      return "long";
+    case "Decimal128":
+      return "decimal";
+    case "Binary":
+    case "UUID":
+      return "binData";
+    case "Timestamp":
+      return "timestamp";
+    case "BSONRegExp":
+      return "regex";
+    case "MinKey":
+      return "minKey";
+    case "MaxKey":
+      return "maxKey";
+    case "Code":
+      return "javascript";
+    case "BSONSymbol":
+      return "symbol";
+    case "DBRef":
+      return "dbPointer";
+    default:
+      return "object";
+  }
+}
+
+function isDocument(value: unknown): value is Record<string, unknown> {
+  return bsonTypeName(value) === "object";
+}
+
+class FieldCollector {
+  readonly fields = new Map<string, FieldStats>();
+
+  private stats(path: string): FieldStats {
+    let stats = this.fields.get(path);
+    if (!stats) {
+      stats = { types: new Set(), elementTypes: new Set(), present: 0 };
+      this.fields.set(path, stats);
+    }
+    return stats;
+  }
+
+  /** Record one document's fields; `seen` collects the paths it holds a value for. */
+  addDocument(document: Record<string, unknown>): void {
+    const seen = new Set<string>();
+    this.addFields(document, "", 1, seen);
+    for (const path of seen) {
+      this.stats(path).present++;
+    }
+  }
+
+  private addFields(document: Record<string, unknown>, prefix: string, depth: number, seen: Set<string>): void {
+    for (const [key, value] of Object.entries(document)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      const type = bsonTypeName(value);
+      const stats = this.stats(path);
+      stats.types.add(type);
+      if (type !== "null") {
+        seen.add(path);
+      }
+      if (type === "array") {
+        this.addElements(value as unknown[], path, depth, stats, seen);
+      } else if (type === "object" && depth < MAX_FIELD_DEPTH) {
+        this.addFields(value as Record<string, unknown>, path, depth + 1, seen);
+      }
+    }
+  }
+
+  /**
+   * An array contributes its element types and the paths inside its elements,
+   * never one path per index.
+   */
+  private addElements(elements: unknown[], path: string, depth: number, stats: FieldStats, seen: Set<string>): void {
+    for (const element of elements) {
+      stats.elementTypes.add(bsonTypeName(element));
+      if (Array.isArray(element)) {
+        this.addElements(element, path, depth, stats, seen);
+      } else if (isDocument(element) && depth < MAX_FIELD_DEPTH) {
+        this.addFields(element, path, depth + 1, seen);
+      }
+    }
+  }
+}
+
+/** `string`, `objectId | null`, `array<object | string>`: null last, the rest as first seen. */
+function describeTypes(stats: FieldStats): string {
+  const names = [...stats.types]
+    .filter((type) => type !== "null")
+    .map((type) => (type === "array" && stats.elementTypes.size > 0 ? `array<${[...stats.elementTypes].join(" | ")}>` : type));
+  if (stats.types.has("null")) {
+    names.push("null");
+  }
+  return names.join(" | ");
+}
+
+/**
+ * One TableColumn per distinct field path in the sample, in the order first
+ * seen. `is_nullable` is YES when a sampled document lacks the path or holds
+ * null there.
+ */
+export function inferFields(documents: Record<string, unknown>[]): TableColumn[] {
+  const collector = new FieldCollector();
+  for (const document of documents) {
+    collector.addDocument(document);
+  }
+  return [...collector.fields].map(([path, stats]) => ({
+    column_name: path,
+    data_type: describeTypes(stats),
+    is_nullable: stats.present < documents.length ? "YES" : "NO",
+    column_default: null,
+    description: null,
+  }));
+}

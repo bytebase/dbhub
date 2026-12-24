@@ -3,7 +3,13 @@
  * Shared utilities for MCP tool handlers to reduce boilerplate
  */
 
-import type { Connector, ConnectorType, SQLResultSet } from "../connectors/interface.js";
+import {
+  isSqlConnectorType,
+  type Connector,
+  type ConnectorType,
+  type SqlConnectorType,
+  type SQLResultSet,
+} from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
@@ -75,7 +81,7 @@ export function resolveTrackedToolName(sourceId: string | undefined, baseName: s
  * dialects are classified by keyword and have no parser to fail. Without it a
  * typo reads as a blocked write and gives the caller nothing to correct.
  */
-export function unparsedSQLReason(sql: string, connectorType: ConnectorType): string | null {
+export function unparsedSQLReason(sql: string, connectorType: SqlConnectorType): string | null {
   return connectorType === "postgres" ? postgresSyntaxError(sql) : null;
 }
 
@@ -90,7 +96,7 @@ export function unparsedSQLReason(sql: string, connectorType: ConnectorType): st
 export function createReadonlyViolationMessage(
   toolName: string,
   sourceId: string,
-  connectorType: ConnectorType,
+  connectorType: SqlConnectorType,
   statement?: string
 ): string {
   const prefix = `Tool '${toolName}' cannot execute in readonly mode for source '${sourceId}'.`;
@@ -160,6 +166,20 @@ export function tryClassifyConnectionError(
 }
 
 /**
+ * The SQL dialect of the connector a SQL tool is running on. The loader keeps
+ * SQL tools off document sources, so the refusal is a backstop.
+ */
+export function requireSqlDialect(connector: Connector): SqlConnectorType {
+  if (!isSqlConnectorType(connector.id)) {
+    throw new ToolError(
+      `Source '${connector.getId()}' is ${connector.name}, which does not run SQL. Use the execute_command tool.`,
+      "UNSUPPORTED"
+    );
+  }
+  return connector.id;
+}
+
+/**
  * A failure a tool reports itself — invalid input, a read-only violation, an
  * unsupported database. Thrown from a runToolRequest body, it is returned to
  * the client under `code` as-is, skipping connection-error classification.
@@ -221,6 +241,14 @@ export interface ToolRequest {
    * error message otherwise).
    */
   describeError?: (error: unknown) => { message: string; code: string; tracked?: string };
+  /**
+   * What the request trace records for an error the tool did not raise
+   * itself, in place of its raw message. Applied on every such path,
+   * including the early return for a classified connection or access failure,
+   * so a tool whose driver errors can quote the request (MongoDB) keeps that
+   * out of the trace whichever way the error is reported.
+   */
+  traceError?: (error: unknown) => string;
 }
 
 /** What a handler passes to executeSQL so the database can attribute the call. */
@@ -278,13 +306,17 @@ export async function runToolRequest<T>(
       return createToolErrorResponse(error.message, error.code);
     }
 
+    if (request.traceError) {
+      errorMessage = request.traceError(error);
+    }
+
     // A connection/access failure is not a problem with the request itself —
     // classify and return it cleanly, ahead of any tool-specific shaping.
     const classified = tryClassifyConnectionError(error, request.sourceId, effectiveSourceId);
     if (classified) return classified;
 
     const described = request.describeError?.(error) ?? {
-      message: errorMessage,
+      message: (error as Error).message,
       code: "EXECUTION_ERROR",
     };
     errorMessage = described.tracked ?? errorMessage;

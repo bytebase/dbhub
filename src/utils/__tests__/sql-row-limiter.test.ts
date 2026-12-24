@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SQLRowLimiter } from "../sql-row-limiter.js";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 
 /**
  * One statement through a plain entry point and its truncation-probe twin, both
@@ -647,7 +647,7 @@ describe("SQLRowLimiter", () => {
 
   describe("top-level LIMIT and FETCH clauses", () => {
     // Keep the inner query intact when the row count cannot be tightened in place.
-    it.each<[ConnectorType | undefined, string]>([
+    it.each<[SqlConnectorType | undefined, string]>([
       [undefined, "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
       ["postgres", "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
       ["mariadb", "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
@@ -678,7 +678,7 @@ describe("SQLRowLimiter", () => {
     });
 
     // A nested clause, qualified column, parameter or alias leaves the outer query uncapped.
-    it.each<[ConnectorType | undefined, string]>([
+    it.each<[SqlConnectorType | undefined, string]>([
       [undefined, "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x"],
       ["mysql", "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id"],
       ["postgres", "SELECT a.limit FROM a"],
@@ -707,7 +707,7 @@ describe("SQLRowLimiter", () => {
       });
     });
 
-    it.each<[ConnectorType | undefined, string]>([
+    it.each<[SqlConnectorType | undefined, string]>([
       [undefined, "SELECT * FROM users LIMIT  \n "],
       [undefined, "SELECT * FROM (SELECT * FROM t LIMIT ALL) a LIMIT "],
       ["sqlite", "SELECT 1_000. LIMIT "],

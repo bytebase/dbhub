@@ -336,6 +336,29 @@ This page covers command-line flags and environment variables. For TOML configur
       connection, shared by every client, so a `BEGIN` must be committed or
       rolled back in the same call, or DBHub rolls it back and reports an error.
     </Tab>
+
+    <Tab title="MongoDB">
+      ```bash
+      mongodb://reader:password@localhost:27017/shop
+
+      # A replica set, by its seed list
+      mongodb://reader:password@a.example.com:27017,b.example.com:27017/shop?replicaSet=rs0
+
+      # Atlas
+      mongodb+srv://reader:password@cluster0.example.mongodb.net/shop
+
+      # TLS with a private CA
+      mongodb://reader:password@localhost:27017/shop?tls=true&tlsCAFile=/etc/ssl/ca.pem
+      ```
+
+      The connection string goes to the MongoDB driver as written, with
+      every option the driver supports. `sslmode` and SSH tunnels do not
+      apply: use the connection string's own TLS options.
+
+      The database in the path is the default for both tools. A MongoDB
+      source gets [`execute_command`](/docs/tools/execute-command) in place
+      of `execute_sql`. See [MongoDB](/docs/mongodb).
+    </Tab>
   </Tabs>
 
   **DSN Query Parameters:**
