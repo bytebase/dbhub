@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { PostgresConnector } from '../postgres/index.js';
+import { ConnectorManager } from '../manager.js';
 import { IntegrationTestBase, type DatabaseTestConfig } from './shared/integration-test-base.js';
 import { settle, waitFor } from './shared/query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
@@ -174,6 +175,17 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
   postgresTest.createCommonTests();
   postgresTest.createSSLTests();
+
+  it('connects directly through ConnectorManager without an SSH tunnel', async () => {
+    const manager = new ConnectorManager();
+    try {
+      await manager.connectWithSources([{ id: 'test', type: 'postgres', dsn: postgresTest.connectionString }]);
+      const result = await manager.getConnector().executeSQL('SELECT 1 AS test', {});
+      expect(result.resultSets[0].rows).toEqual([{ test: 1 }]);
+    } finally {
+      await manager.disconnect();
+    }
+  });
 
   describe('index metadata', () => {
     it.each([

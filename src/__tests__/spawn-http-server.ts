@@ -23,9 +23,6 @@ export interface SpawnedHttpServer {
  */
 export async function spawnHttpServer(bindHost?: string, dsn?: string): Promise<SpawnedHttpServer> {
   const host = bindHost ?? 'localhost';
-  // Randomize the port to avoid conflicts with other test files and stray servers
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const baseUrl = `http://${host}:${port}`;
   const dbPath = path.join(os.tmpdir(), `dbhub_http_test_${Date.now()}_${Math.random().toString(36).slice(2, 11)}.db`);
 
   // The server discovers ./dbhub.toml relative to its own cwd, and TOML config
@@ -47,7 +44,7 @@ export async function spawnHttpServer(bindHost?: string, dsn?: string): Promise<
     env: {
       ...process.env,
       DSN: dsn ?? `sqlite://${dbPath}`,
-      PORT: port.toString(),
+      PORT: '0', // Let the OS allocate a free port at bind time.
       NODE_ENV: 'test',
       ...(bindHost ? { DBHUB_HOST: bindHost } : {}),
     },
@@ -84,6 +81,12 @@ export async function spawnHttpServer(bindHost?: string, dsn?: string): Promise<
   // Wait for /healthz to respond on the expected host (poll every 250ms, ~30s total)
   for (let i = 0; i < 120; i++) {
     await new Promise((resolve) => setTimeout(resolve, 250));
+    if (serverProcess.exitCode !== null || serverProcess.signalCode !== null) break;
+    // Wait for the complete line in case the port spans two stderr chunks.
+    const bound = logs.join('').match(/HTTP server listening on \S+:(\d+)\r?\n/);
+    if (!bound) continue;
+    const port = Number(bound[1]);
+    const baseUrl = `http://${host}:${port}`;
     try {
       const res = await fetch(`${baseUrl}/healthz`);
       if (res.status === 200) {
@@ -95,5 +98,5 @@ export async function spawnHttpServer(bindHost?: string, dsn?: string): Promise<
   }
 
   await stop();
-  throw new Error(`Server did not answer on ${host}:${port} within timeout. Logs:\n${logs.join('')}`);
+  throw new Error(`Server did not answer on ${host}. Logs:\n${logs.join('')}`);
 }

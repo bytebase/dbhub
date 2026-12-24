@@ -92,6 +92,18 @@ describe("ConnectorManager SSH config resolution", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["postgres", 5432],
+    ["mysql", 3306],
+    ["mariadb", 3306],
+    ["sqlserver", 1433],
+  ] as const)("targets the default %s port when the DSN omits it", async (type, targetPort) => {
+    mocks.looksLikeSSHAlias.mockReturnValue(false);
+    const source = sshSource({ ...BASTION, type, dsn: `${type}://user:pass@db.internal/mydb` });
+    await expect(new ConnectorManager().connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    expect(establishSpy.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort });
+  });
+
   it("should resolve an alias from ~/.ssh/config and let explicit TOML fields override its values", async () => {
     mocks.looksLikeSSHAlias.mockReturnValue(true);
     mocks.parseSSHConfig.mockReturnValue({
@@ -184,13 +196,18 @@ describe("ConnectorManager SSH config resolution", () => {
     expect(establishSpy.mock.calls[1][0].privateKeyDiscovered).toBeFalsy();
   });
 
-  it("should skip SSH config resolution for a direct hostname and pass ssh_agent as the only auth method", async () => {
+  it.each([
+    ["an agent", { ssh_agent: "/tmp/configured.sock" }, { agent: "/tmp/configured.sock", port: 22 }],
+    ["a key", { ssh_key: "/custom/key", ssh_port: 2222 }, { privateKey: "/custom/key", port: 2222 }],
+    ["a password", { ssh_password: "secret" }, { password: "secret", port: 22 }],
+  ] as const)("opens a tunnel to the DSN host and port via a direct bastion using %s", async (_, ssh, expected) => {
     mocks.looksLikeSSHAlias.mockReturnValue(false);
 
     const source = sshSource({
+      dsn: "postgres://user:pass@db.internal:6543/mydb",
       ssh_host: "bastion.example.com",
       ssh_user: "ubuntu",
-      ssh_agent: "/tmp/configured.sock",
+      ...ssh,
     });
 
     // Fails at tunnel establishment, not at config resolution
@@ -198,11 +215,10 @@ describe("ConnectorManager SSH config resolution", () => {
     expect(mocks.looksLikeSSHAlias).toHaveBeenCalledWith("bastion.example.com");
     expect(mocks.parseSSHConfig).not.toHaveBeenCalled();
     expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(establishSpy.mock.calls[0][0]).toMatchObject({
-      host: "bastion.example.com",
-      username: "ubuntu",
-      agent: "/tmp/configured.sock",
-    });
+    expect(establishSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "bastion.example.com", username: "ubuntu", ...expected }),
+      { targetHost: "db.internal", targetPort: 6543 }
+    );
   });
 
   it("should pass ssh_host_key_fingerprint to the tunnel as parsed fingerprints", async () => {

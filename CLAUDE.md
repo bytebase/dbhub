@@ -215,7 +215,7 @@ Key points:
 - Integration tests using Testcontainers for real database testing
 - All connectors have comprehensive integration test coverage
 - Test specific databases: `pnpm test src/connectors/__tests__/{db-type}.integration.test.ts`
-- SSH tunnel tests: `pnpm test postgres-ssh.integration.test.ts`
+- SSH tunnel tests: `pnpm test:unit manager.test.ts ssh-tunnel`
 
 ## SSH Tunnel Support
 

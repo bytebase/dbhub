@@ -56,7 +56,6 @@ This means the naming convention matters — integration tests MUST have `integr
 
 Need Docker (Testcontainers):
 - `src/connectors/__tests__/postgres.integration.test.ts`
-- `src/connectors/__tests__/postgres-ssh.integration.test.ts`
 - `src/connectors/__tests__/postgres-client-cert.integration.test.ts`
 - `src/connectors/__tests__/mysql.integration.test.ts`
 - `src/connectors/__tests__/mariadb.integration.test.ts`

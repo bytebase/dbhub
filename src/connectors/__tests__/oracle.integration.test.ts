@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { OracleDbContainer, StartedOracleDbContainer } from '@testcontainers/oraclefree';
 import { OracleConnector } from '../oracle/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
@@ -148,6 +148,18 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
         SELECT NVL(SUM(age), 0) INTO p_total FROM users WHERE age IS NOT NULL;
       END;
     `, {});
+
+    // A READ ONLY snapshot can briefly predate the users DDL (ORA-01466).
+    // Wait for the fixture to be readable before testing read-only enforcement.
+    await vi.waitUntil(async () => {
+      try {
+        await connector.executeSQL("SELECT id FROM users WHERE email = 'john@example.com'", { readonly: true });
+        return true;
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ORA-01466') return false;
+        throw error;
+      }
+    }, { timeout: 5000, interval: 100 });
   }
 }
 
