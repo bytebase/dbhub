@@ -21,11 +21,11 @@ The versions below come from [DBHub's integration tests](https://github.com/byte
 | Oracle | `oracle://` | 23 (Free) |
 | ClickHouse | `clickhouse://` | 25.8 |
 | DuckDB | `duckdb://` | 2.0.1 |
-| MongoDB | `mongodb://`, `mongodb+srv://` | 8 |
+| [MongoDB](/docs/mongodb) | `mongodb://`, `mongodb+srv://` | 8 |
 
 - **Oracle** uses the service name after the port. The [default Thin driver](https://node-oracledb.readthedocs.io/en/latest/user_guide/installation.html) requires Oracle Database 12.1 or later. With [Thick mode](/docs/config/command-line#param-oracle-thick), compatibility depends on the installed Oracle Client.
 - **ClickHouse** uses the HTTP interface. See [connection options](/docs/config/command-line#param-dsn) for HTTPS and ClickHouse Cloud.
-- **MongoDB** is not a SQL database: it gets [`execute_command`](/docs/tools/execute-command) in place of `execute_sql`. See [MongoDB](/docs/mongodb). The MCP Bundle and plugins do not accept a MongoDB connection string.
+- For **MongoDB**, use `--dsn` or a TOML file. The MCP Bundle and plugins only support SQL databases.
 - **SQLite and DuckDB** resolve relative paths from the TOML file’s directory or the working directory when using `--dsn`. DuckDB also supports [Quack servers and remote files](/docs/config/command-line#param-dsn). The [MCP Bundle](/docs/mcpb#install) omits DuckDB.
 
 ## Compatible databases

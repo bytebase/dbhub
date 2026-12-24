@@ -1,33 +1,20 @@
 ---
 title: "MongoDB"
-description: "Connect DBHub to MongoDB: the execute_command tool, schema exploration by sampling, read-only mode and connection strings."
+description: "Configure a MongoDB source in DBHub, run database commands, and explore collections and fields."
 ---
 
-DBHub connects to MongoDB next to your SQL databases, from the same server, TOML file and HTTP deployment. A MongoDB source gets two tools:
-
-| Tool | Purpose |
-| --- | --- |
-| [`execute_command`](/docs/tools/execute-command) | Run one database command: `find`, `aggregate`, `insert`, `update` and the rest. Takes the place of `execute_sql`. |
-| [`search_objects`](/docs/tools/search-objects#mongodb) | List databases, collections, views and indexes, and the fields of a collection, inferred from a sample. |
-
-[`health_check`](/docs/tools/health-check#mongodb) is opt-in, as on a SQL source: it reports connections and the WiredTiger cache from `serverStatus`.
-
-Tested against MongoDB 8. For Atlas administration (clusters, users, access lists), use [MongoDB's own MCP server](https://github.com/mongodb-js/mongodb-mcp-server).
+MongoDB sources use [`execute_command`](/docs/tools/execute-command) in place of `execute_sql`. [`search_objects`](/docs/tools/search-objects#mongodb) lists collections and indexes and samples documents to infer fields.
 
 ## Connect
 
-Pass a MongoDB connection string to [`--dsn`](/docs/config/command-line#param-dsn):
+Run DBHub with [`--dsn`](/docs/config/command-line#param-dsn) for the default tools or use [`dbhub.toml`](/docs/config/toml) to set limits. If you started with the MCP Bundle or a plugin, [configure your MCP client directly](/docs/installation#client-integration).
 
-```bash
-npx @bytebase/dbhub@latest --dsn "mongodb://reader:password@localhost:27017/shop"
-```
-
-Or set it in [`dbhub.toml`](/docs/config/toml):
+For read-only access, set `MONGODB_URI` to the [connection string](/docs/supported-databases#example-connection-strings) for a user with only the MongoDB `read` role. This example sets a 30-second timeout and returns up to 200 documents per command.
 
 ```toml dbhub.toml
 [[sources]]
 id = "orders"
-dsn = "mongodb+srv://reader:${MONGO_PASSWORD}@cluster0.example.mongodb.net/shop"
+dsn = "${MONGODB_URI}"
 query_timeout = 30
 
 [[tools]]
@@ -41,58 +28,20 @@ name = "search_objects"
 source = "orders"
 ```
 
-The connection string goes to the MongoDB driver as written, so everything it supports works: `mongodb://` and `mongodb+srv://`, several hosts, `replicaSet`, `authSource`, `tls`, and authentication by X.509 or `MONGODB-AWS`.
-
-```text
-mongodb://user:pass@localhost:27017/shop
-mongodb://user:pass@a.example.com:27017,b.example.com:27017/shop?replicaSet=rs0
-mongodb+srv://user:pass@cluster0.example.mongodb.net/shop
-mongodb://user:pass@localhost:27017/shop?tls=true&tlsCAFile=/etc/ssl/ca.pem
+```bash
+npx @bytebase/dbhub@latest --config ./dbhub.toml
 ```
 
-The database in the connection string is the default for both tools. A call can name another one, and must name one when the connection string has none.
-
-Percent-encode `: / ? # [ ] @` in a username or password. To avoid encoding, use separate fields for a single host:
-
-```toml
-[[sources]]
-id = "orders"
-type = "mongodb"
-host = "localhost"
-port = 27017
-database = "shop"
-user = "reader"
-password = "${MONGO_PASSWORD}"
-```
+DBHub [checks each command](/docs/config/read-only-mode#mongodb) because MongoDB has no read-only session.
 
 ## Source options
 
-| Option | On a MongoDB source |
-| --- | --- |
-| [`query_timeout`](/docs/config/toml#query_timeout) | Sent as `maxTimeMS` with every command, so the server stops the work. See [Timeouts](/docs/tools/execute-command#timeouts). |
-| [`connection_timeout`](/docs/config/toml#connection_timeout) | Sets the driver's `serverSelectionTimeoutMS` and `connectTimeoutMS`. |
-| [`lazy`](/docs/config/toml#lazy), [`description`](/docs/config/toml#description) | As for other sources. |
-| [`sslmode`](/docs/config/toml#sslmode) | Rejected. Use the connection string's own TLS options, such as `tls=true`. |
-| SSH tunnel options | Rejected. A tunnel forwards one port, and a replica-set client connects to each member's own address. |
-| `init_script`, `search_path`, `timezone`, `charset`, `collation`, `[sources.session]` | Rejected. They belong to SQL engines. |
+- For replica sets, authentication and TLS, use [MongoDB connection string options](/docs/config/command-line#param-dsn). DBHub rejects `sslmode` and SSH tunnel settings.
+- [`query_timeout`](/docs/tools/execute-command#timeouts) sets `maxTimeMS` on commands. [`connection_timeout`](/docs/config/toml#connection_timeout) sets the driver’s `serverSelectionTimeoutMS` and `connectTimeoutMS`.
+- Omit SQL-specific settings such as `init_script`, `search_path`, `timezone`, `charset`, `collation` and `[sources.session]`.
 
-## Tools that do not apply
+## Tools
 
-`execute_sql`, [`explain_sql`](/docs/tools/explain-sql) and [custom tools](/docs/tools/custom-tools) run SQL, and DBHub refuses to start when one is configured on a MongoDB source. `execute_command` on a SQL source is refused the same way. To see a query plan, [run `explain` as a command](/docs/tools/execute-command#explain).
-
-The [MCP Bundle](/docs/mcpb), the [Claude Code Plugin](/docs/claude-code-plugin) and the [Codex Plugin](/docs/codex-plugin) are configured with `execute_sql`, so they do not accept a MongoDB connection string. Run DBHub with `--dsn` or your own TOML file instead:
-
-```json
-{
-  "mcpServers": {
-    "dbhub-mongodb": {
-      "command": "npx",
-      "args": ["-y", "@bytebase/dbhub@latest", "--config", "/path/to/dbhub.toml"]
-    }
-  }
-}
-```
-
-## Read-only mode
-
-`readonly = true` on `execute_command` allows eight read commands and refuses everything else. MongoDB has no read-only session, so nothing in the database backs this check up: connect with a user that holds only the `read` role. See [Read-Only Mode](/docs/config/read-only-mode#mongodb).
+- To inspect a query plan, [run `explain`](/docs/tools/execute-command#explain) through `execute_command`. DBHub rejects `explain_sql` and SQL [custom tools](/docs/tools/custom-tools) on MongoDB sources.
+- Enable [`health_check`](/docs/tools/health-check#mongodb) to inspect connections and the WiredTiger cache.
+- For Atlas administration, use [MongoDB’s own MCP server](https://github.com/mongodb-js/mongodb-mcp-server).
