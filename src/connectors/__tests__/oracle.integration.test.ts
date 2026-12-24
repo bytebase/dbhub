@@ -37,6 +37,25 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       supportsComments: true,
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
+      valueFormat: {
+        expressions: {
+          // No date-only type: DATE carries a time of day, and is covered with
+          // TIMESTAMP in the Oracle-specific tests below.
+          date: null,
+          timestamp: "TIMESTAMP '2024-03-01 12:34:56'",
+          timestampMicros: "TIMESTAMP '2024-03-01 12:34:56.123456'",
+          instant: "TIMESTAMP '2024-03-01 12:34:56 +09:00'",
+          time: null,
+          bigInteger: '9007199254740993',
+          binary: "HEXTORAW('48656c6c6f')",
+          nullDate: 'CAST(NULL AS DATE)',
+        },
+        from: ' FROM dual',
+        knownGaps: {
+          timestampMicros: 'milliseconds only, which is all the driver keeps',
+          instant: 'an ISO 8601 instant in UTC, without the stored offset',
+        },
+      },
     };
     super(config);
   }

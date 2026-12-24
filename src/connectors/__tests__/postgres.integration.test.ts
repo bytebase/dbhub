@@ -20,6 +20,18 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
       expectedStoredProcedures: ['get_user_count', 'calculate_total_age'],
       supportsComments: true,
       readonlyWriteError: /read-only transaction/i,
+      valueFormat: {
+        expressions: {
+          date: "DATE '2024-03-01'",
+          timestamp: "TIMESTAMP '2024-03-01 12:34:56'",
+          timestampMicros: "TIMESTAMP '2024-03-01 12:34:56.123456'",
+          instant: "TIMESTAMPTZ '2024-03-01 12:34:56+09'",
+          time: "TIME '12:34:56'",
+          bigInteger: '9007199254740993::bigint',
+          binary: "decode('48656c6c6f', 'hex')",
+          nullDate: 'NULL::date',
+        },
+      },
     };
     super(config);
   }
@@ -354,6 +366,21 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(row.span).toBe('1 year 2 mons 3 days 04:05:06');
       expect(row.zero).toBe('00:00:00');
       expect(row.span_arr).toBe('{"1 day",-01:30:00}');
+    });
+
+    it('known gap: date and time text follows the session DateStyle and IntervalStyle', async () => {
+      // The value-format contract (see createValueFormatTests) fixes the
+      // format whatever the session is set to. The connector passes the
+      // server's text through, so these settings still change it. Once the
+      // format is pinned, expect '2024-03-01' and '1 day 02:00:00' here.
+      const result = await postgresTest.connector.executeSQL(
+        `SET LOCAL datestyle TO 'SQL, DMY';
+         SET LOCAL intervalstyle TO 'iso_8601';
+         SELECT DATE '2024-03-01' AS d, INTERVAL '1 day 2 hours' AS span`,
+        {}
+      );
+
+      expect(result.resultSets.at(-1)!.rows).toEqual([{ d: '01/03/2024', span: 'P1DT2H' }]);
     });
 
     it('should return comment for views via getTableComment', async () => {
