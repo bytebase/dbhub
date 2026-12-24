@@ -25,13 +25,7 @@
         ]
       },
       "docs/quickstart",
-      {
-        "group": "Supported Databases",
-        "root": "docs/supported-databases",
-        "pages": [
-          "docs/mongodb"
-        ]
-      },
+      "docs/supported-databases",
       {
         "group": "MCP Tools",
         "pages": [

@@ -21,11 +21,10 @@ The versions below come from [DBHub's integration tests](https://github.com/byte
 | Oracle | `oracle://` | 23 (Free) |
 | ClickHouse | `clickhouse://` | 25.8 |
 | DuckDB | `duckdb://` | 2.0.1 |
-| [MongoDB](/docs/mongodb) | `mongodb://`, `mongodb+srv://` | 8 |
+| [MongoDB](#mongodb) | `mongodb://`, `mongodb+srv://` | 8 |
 
 - **Oracle** uses the service name after the port. The [default Thin driver](https://node-oracledb.readthedocs.io/en/latest/user_guide/installation.html) requires Oracle Database 12.1 or later. With [Thick mode](/docs/config/command-line#param-oracle-thick), compatibility depends on the installed Oracle Client.
 - **ClickHouse** uses the HTTP interface. See [connection options](/docs/config/command-line#param-dsn) for HTTPS and ClickHouse Cloud.
-- For **MongoDB**, use `--dsn` or a TOML file. The MCP Bundle and plugins only support SQL databases.
 - **SQLite and DuckDB** resolve relative paths from the TOML file’s directory or the working directory when using `--dsn`. DuckDB also supports [Quack servers and remote files](/docs/config/command-line#param-dsn). The [MCP Bundle](/docs/mcpb#install) omits DuckDB.
 
 ## Compatible databases
@@ -96,3 +95,41 @@ dsn = "duckdb:///./analytics.duckdb"
 ```bash
 npx @bytebase/dbhub@latest --config ./dbhub.toml
 ```
+
+## MongoDB
+
+The MCP Bundle and plugins only support SQL databases. For MongoDB, [configure your MCP client directly](/docs/installation#client-integration) with `--dsn` or [`dbhub.toml`](/docs/config/toml).
+
+Use the [connection string](/docs/config/command-line#param-dsn) to configure replica sets, authentication and TLS. DBHub rejects `sslmode`, SSH tunnels and SQL session settings. [`connection_timeout`](/docs/config/toml#connection_timeout) sets the driver’s `serverSelectionTimeoutMS` and `connectTimeoutMS`.
+
+MongoDB sources expose two tools by default.
+
+- [`execute_command`](/docs/tools/execute-command) runs MongoDB commands such as `find`, `aggregate` and [`explain`](/docs/tools/execute-command#explain). It replaces `execute_sql`. SQL custom tools and `explain_sql` are unavailable.
+- [`search_objects`](/docs/tools/search-objects#mongodb) lists collections and indexes and samples documents to infer fields.
+
+Enable [`health_check`](/docs/tools/health-check#mongodb) to inspect connections and the WiredTiger cache. For Atlas administration, use [MongoDB’s own MCP server](https://github.com/mongodb-js/mongodb-mcp-server).
+
+<Accordion title="Read-only MongoDB configuration">
+  Set `MONGODB_URI` to the connection string for a user with only the MongoDB `read` role. MongoDB has no read-only session, so DBHub [checks each command](/docs/config/read-only-mode#mongodb). This example limits results to 200 documents and sets a [30-second timeout](/docs/tools/execute-command#timeouts) through `maxTimeMS`.
+
+  ```toml dbhub.toml
+  [[sources]]
+  id = "orders"
+  dsn = "${MONGODB_URI}"
+  query_timeout = 30
+
+  [[tools]]
+  name = "execute_command"
+  source = "orders"
+  readonly = true
+  max_rows = 200
+
+  [[tools]]
+  name = "search_objects"
+  source = "orders"
+  ```
+
+  ```bash
+  npx @bytebase/dbhub@latest --config ./dbhub.toml
+  ```
+</Accordion>

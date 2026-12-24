@@ -43,7 +43,7 @@ Full tool definitions, not session usage. See the [November 2026 benchmark](http
 ## MCP Tools
 
 - **[execute_sql](https://dbhub.ai/docs/tools/execute-sql)**: Execute SQL queries with transaction support and safety controls
-- **[execute_command](https://dbhub.ai/docs/tools/execute-command)**: Run database commands on [MongoDB](https://dbhub.ai/docs/mongodb), in place of `execute_sql`
+- **[execute_command](https://dbhub.ai/docs/tools/execute-command)**: Run database commands on [MongoDB](https://dbhub.ai/docs/supported-databases#mongodb), in place of `execute_sql`
 - **[search_objects](https://dbhub.ai/docs/tools/search-objects)**: Search and explore database schemas, tables, columns, indexes, and procedures with progressive disclosure
 - **[explain_sql](https://dbhub.ai/docs/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
 - **[health_check](https://dbhub.ai/docs/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio

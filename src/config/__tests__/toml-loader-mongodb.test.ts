@@ -166,7 +166,7 @@ ${extra}
       }
       expect(message).toContain('Source "default" is MongoDB, which has no execute_sql tool. Use execute_command.');
       expect(message).toContain(
-        "The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: https://dbhub.ai/docs/mongodb"
+        "The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: https://dbhub.ai/docs/supported-databases#mongodb"
       );
     });
 

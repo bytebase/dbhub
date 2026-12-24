@@ -70,7 +70,7 @@ claude mcp add --transport stdio dbhub -- npx -y @bytebase/dbhub@2.6.0 \
   --dsn "mongodb://reader:password@localhost:27017/shop"
 ```
 
-The [MongoDB guide](/docs/mongodb) covers connection strings and source options. Two limits in this release:
+See [Supported Databases](/docs/supported-databases#mongodb) for MongoDB connection options. Two limits in this release:
 
 - The [MCP Bundle](/docs/mcpb) and the Claude Code and Codex plugins are configured for SQL and don't accept a MongoDB connection string yet. Use `--dsn` or your own TOML file.
 - SSH tunnels and custom tools aren't available on a MongoDB source.

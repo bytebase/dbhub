@@ -293,7 +293,7 @@ function validateToolsConfig(
 }
 
 /** Where a user who gave a SQL-configured DBHub a MongoDB connection string should go. */
-const MONGODB_DOCS_URL = "https://dbhub.ai/docs/mongodb";
+const MONGODB_DOCS_URL = "https://dbhub.ai/docs/supported-databases#mongodb";
 
 /**
  * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB source,

@@ -367,7 +367,7 @@ message is what the user sees, so it says where to go:
 
 ```
 Source "default" is MongoDB, which has no execute_sql tool. Use execute_command.
-The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: https://dbhub.ai/docs/mongodb
+The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: https://dbhub.ai/docs/supported-databases#mongodb
 ```
 
 `connection_timeout` sets `serverSelectionTimeoutMS` and `connectTimeoutMS`.
@@ -430,8 +430,8 @@ connection string.
    "no connector skipped" check covers it. Its native add-ons (Kerberos,
    compression, client-side encryption) are optional peers and stay out.
 9. **Docs.** `docs/docs/tools/execute-command.mdx` with the command shapes
-   and value table, a `docs/docs/mongodb.mdx` landing page the loader's
-   message links to, MongoDB sections in `toml.mdx`, `read-only-mode.mdx`
+   and value table, a MongoDB section in `docs/docs/supported-databases.mdx`
+   that the loader's message links to, MongoDB sections in `toml.mdx`, `read-only-mode.mdx`
    and `search-objects.mdx`, `dbhub.toml.example`, the README database list
    and `CLAUDE.md`.
 
@@ -697,7 +697,7 @@ docs page:
 
 ```
 Source "default" is MongoDB, which has no execute_sql tool. Use execute_command.
-The DBHub bundle and plugin are configured for SQL databases. For MongoDB, install DBHub for MongoDB: https://dbhub.ai/docs/mongodb
+The DBHub bundle and plugin are configured for SQL databases. For MongoDB, install DBHub for MongoDB: https://dbhub.ai/docs/supported-databases#mongodb
 ```
 
 The MongoDB artifacts reject a SQL connection string the same way.

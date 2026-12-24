@@ -335,7 +335,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 
 # The connection string goes to the MongoDB driver as written: mongodb:// and
 # mongodb+srv://, several hosts, replicaSet, authSource, tls and the rest.
-# sslmode and SSH tunnels do not apply. See https://dbhub.ai/docs/mongodb
+# sslmode and SSH tunnels do not apply. See https://dbhub.ai/docs/supported-databases#mongodb
 # [[sources]]
 # id = "orders"
 # dsn = "mongodb+srv://reader:${MONGO_PASSWORD}@cluster0.example.mongodb.net/shop"
