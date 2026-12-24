@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { ConnectorType } from "../../connectors/interface.js";
+import type { SqlConnectorType } from "../../connectors/interface.js";
 import { readOnlyRules } from "../read-only-rules.js";
 import { policyFromReadonly, sqlVerdict } from "../sql-access-policy.js";
 
@@ -10,7 +10,7 @@ import { policyFromReadonly, sqlVerdict } from "../sql-access-policy.js";
  * must be refused, or the reason the engine has no such thing.
  */
 type Cell = readonly string[] | { notApplicable: string };
-type Row = Record<ConnectorType, Cell>;
+type Row = Record<SqlConnectorType, Cell>;
 
 const none = (reason: string): Cell => ({ notApplicable: reason });
 const every = (...sql: string[]): Row => ({
@@ -302,7 +302,7 @@ const attacks: Record<string, Row> = {
 };
 
 /** Reads that look like one of the attacks above and must keep working. */
-const reads: Record<ConnectorType, readonly string[]> = {
+const reads: Record<SqlConnectorType, readonly string[]> = {
   postgres: [
     "SELECT load_file, dblink FROM t",
     "SELECT 1 DELETE FROM t",
@@ -363,13 +363,13 @@ const reads: Record<ConnectorType, readonly string[]> = {
   duckdb: ["SELECT read_csv FROM t", "FROM t", 'SELECT "query" FROM t', "SUMMARIZE t"],
 };
 
-const verdict = (dialect: ConnectorType, sql: string) =>
+const verdict = (dialect: SqlConnectorType, sql: string) =>
   sqlVerdict(policyFromReadonly(true), sql, dialect);
 
 describe("read-only mode refuses what", () => {
   describe.each(Object.entries(attacks))("%s", (_attack, row) => {
     const cases = Object.entries(row).flatMap(([dialect, cell]) =>
-      "notApplicable" in cell ? [] : cell.map((sql) => [dialect as ConnectorType, sql] as const)
+      "notApplicable" in cell ? [] : cell.map((sql) => [dialect as SqlConnectorType, sql] as const)
     );
     it.each(cases)("%s: %s", (dialect, sql) => {
       expect(verdict(dialect, sql)).toBe("deny");
@@ -379,7 +379,7 @@ describe("read-only mode refuses what", () => {
   // Every listed name, so an entry that cannot match (a typo in the pattern
   // building, a name with a stray character) fails here.
   it.each(Object.entries(readOnlyRules))("%s: calls every name its rules list", (type, rules) => {
-    const dialect = type as ConnectorType;
+    const dialect = type as SqlConnectorType;
     const calls = [
       ...rules.functions.flatMap((name) => [`${name}('x')`, `${name.toUpperCase()} ('x')`]),
       ...rules.packages.flatMap((name) => [`${name}.f('x')`, `"${name.toUpperCase()}"."F"('x')`]),
@@ -391,7 +391,7 @@ describe("read-only mode refuses what", () => {
 
 describe("read-only mode allows", () => {
   const cases = Object.entries(reads).flatMap(([dialect, sqls]) =>
-    sqls.map((sql) => [dialect as ConnectorType, sql] as const)
+    sqls.map((sql) => [dialect as SqlConnectorType, sql] as const)
   );
   it.each(cases)("%s: %s", (dialect, sql) => {
     expect(verdict(dialect, sql)).toBe("allow");

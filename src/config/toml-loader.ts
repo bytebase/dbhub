@@ -3,7 +3,7 @@ import path from "path";
 import toml from "@iarna/toml";
 import type { SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
-import { parseConnectionInfoFromDSN, getDefaultPortForType } from "../utils/dsn-obfuscate.js";
+import { parseConnectionInfoFromDSN, getDefaultPortForType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { SafeURL } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
@@ -26,7 +26,16 @@ import {
 } from "../utils/duckdb-dsn.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
-import { BUILTIN_TOOL_EXECUTE_SQL, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
+import {
+  BUILTIN_TOOL_EXECUTE_COMMAND,
+  BUILTIN_TOOL_EXECUTE_SQL,
+  BUILTIN_TOOL_EXPLAIN_SQL,
+  BUILTIN_TOOL_HEALTH_CHECK,
+  isBuiltinToolName,
+  isExecuteTool,
+  toolsAreReadOnly,
+} from "../tools/builtin-tools.js";
+import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
 
 /**
  * Load and parse TOML configuration file
@@ -235,9 +244,12 @@ function validateToolsConfig(
       );
     }
 
+    // A MongoDB source runs commands, not SQL; the tools are not interchangeable.
+    const source = sources.find((s) => s.id === tool.source)!;
+    validateToolFitsSource(tool, source, configPath);
+
     // Validate based on tool type (built-in vs custom)
     const isBuiltin = isBuiltinToolName(tool.name);
-    const isExecuteSql = tool.name === BUILTIN_TOOL_EXECUTE_SQL;
 
     if (isBuiltin) {
       // Built-in tools should NOT have custom tool fields
@@ -247,11 +259,11 @@ function validateToolsConfig(
         );
       }
 
-      // Only execute_sql can have readonly and max_rows
-      if (!isExecuteSql && (tool.readonly !== undefined || tool.max_rows !== undefined)) {
+      // Only execute_sql and execute_command can have readonly and max_rows
+      if (!isExecuteTool(tool.name) && (tool.readonly !== undefined || tool.max_rows !== undefined)) {
         throw new Error(
           `Configuration file ${configPath}: tool '${tool.name}' cannot have readonly or max_rows fields ` +
-            `(these are only valid for ${BUILTIN_TOOL_EXECUTE_SQL} tool)`
+            `(these are only valid for the ${BUILTIN_TOOL_EXECUTE_SQL} and ${BUILTIN_TOOL_EXECUTE_COMMAND} tools)`
         );
       }
     } else {
@@ -278,6 +290,50 @@ function validateToolsConfig(
         `Configuration file ${configPath}: tool '${tool.name}' has invalid readonly. Must be a boolean (true or false).`
       );
     }
+  }
+}
+
+/** Where a user who gave a SQL-configured DBHub a MongoDB connection string should go. */
+const MONGODB_DOCS_URL = "https://dbhub.ai/docs/mongodb";
+
+/**
+ * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB source,
+ * and execute_command on a SQL source. There is no alias between execute_sql
+ * and execute_command, so each message names the tool to use instead.
+ */
+function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
+  if (source.type !== "mongodb") {
+    if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND) {
+      throw new Error(
+        `Configuration file ${configPath}: Source "${source.id}" is ${source.type}, which has no ${BUILTIN_TOOL_EXECUTE_COMMAND} tool. ` +
+          `Use ${BUILTIN_TOOL_EXECUTE_SQL}.`
+      );
+    }
+    return;
+  }
+
+  const prefix = `Configuration file ${configPath}: Source "${source.id}" is MongoDB, which has no`;
+  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
+    // The bundle and plugin ship a fixed TOML with execute_sql, so this is
+    // what a user who gave one of them a MongoDB connection string reads.
+    throw new Error(
+      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
+        `The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: ${MONGODB_DOCS_URL}`
+    );
+  }
+  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
+    throw new Error(
+      `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool. Explain is itself a command: ` +
+        `run {"explain": {"find": ...}} through ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
+    );
+  }
+  if (tool.name === BUILTIN_TOOL_HEALTH_CHECK) {
+    throw new Error(`${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool.`);
+  }
+  if (!isBuiltinToolName(tool.name)) {
+    throw new Error(
+      `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
+    );
   }
 }
 
@@ -440,6 +496,13 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
     return;
   }
 
+  // A MongoDB connection string can list several hosts, which SafeURL cannot
+  // read, and has none of the dual-home query fields.
+  if (isMongodbDsn(source.dsn!)) {
+    validateMongodbDSNFieldConflicts(source, info, conflict, configPath);
+    return;
+  }
+
   let url: SafeURL;
   try {
     url = new SafeURL(source.dsn!);
@@ -578,6 +641,51 @@ function validateDSNFieldConflicts(source: SourceConfig, configPath: string): vo
   }
 }
 
+/** The identity fields of a MongoDB source against its connection string. */
+function validateMongodbDSNFieldConflicts(
+  source: SourceConfig,
+  info: ParsedConnectionInfo | null,
+  conflict: (field: string, fieldValue: string, dsnValue: string) => never,
+  configPath: string
+): void {
+  let dsnPassword: string | undefined;
+  try {
+    dsnPassword = parseMongodbDsn(source.dsn!).password;
+  } catch {
+    // The connector reports a connection string it cannot read
+    return;
+  }
+  if (info) {
+    if (source.host && info.host && source.host.toLowerCase() !== info.host.toLowerCase()) {
+      conflict("host", source.host, info.host);
+    }
+    if (source.port !== undefined && info.port !== undefined && source.port !== info.port) {
+      conflict("port", String(source.port), String(info.port));
+    }
+    if (source.database && info.database && source.database !== info.database) {
+      conflict("database", source.database, info.database);
+    }
+    if (source.database && !info.database) {
+      throw new Error(
+        `Configuration file ${configPath}: source '${source.id}' has a 'database' field but the DSN names no database. ` +
+          `The field is ignored at connection time — add the database to the DSN, or use individual connection parameters instead of a DSN.`
+      );
+    }
+    if (source.user && info.user && source.user !== info.user) {
+      conflict("user", source.user, info.user);
+    }
+  }
+  if (source.password && source.password !== dsnPassword) {
+    throw new Error(
+      dsnPassword
+        ? `Configuration file ${configPath}: source '${source.id}' has a 'password' field that conflicts ` +
+            `with the password in the DSN. Set the password in only one place.`
+        : `Configuration file ${configPath}: source '${source.id}' has a 'password' field but the DSN has no password. ` +
+            `The field is ignored at connection time — add the password to the DSN, or use individual connection parameters instead of a DSN.`
+    );
+  }
+}
+
 /**
  * Validate a single source configuration
  */
@@ -598,7 +706,7 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
 
   // Validate type if provided
   if (source.type) {
-    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb"];
+    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb", "mongodb"];
     if (!validTypes.includes(source.type)) {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has invalid type '${source.type}'. ` +
@@ -750,6 +858,10 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
           (error instanceof Error ? error.message : String(error))
       );
     }
+  }
+
+  if (source.type === "mongodb") {
+    validateMongodbSource(source, configPath);
   }
 
   // Validate sslmode if provided
@@ -1073,6 +1185,35 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
 }
 
 /**
+ * What a MongoDB source cannot carry: DBHub's sslmode (the connection string
+ * has TLS options of its own), a SQL init_script, and an SSH tunnel. Options
+ * that belong to one SQL engine (search_path, timezone, charset, collation,
+ * [sources.session], ...) are rejected by their own checks.
+ */
+function validateMongodbSource(source: SourceConfig, configPath: string): void {
+  const prefix = `Configuration file ${configPath}: source '${source.id}'`;
+  const dsnHasSslmode = source.dsn !== undefined && getRawDSNQueryParam(source.dsn, "sslmode") !== null;
+  if (source.sslmode !== undefined || dsnHasSslmode) {
+    throw new Error(
+      `${prefix} has sslmode but it is not a MongoDB option. ` +
+        `Remove it and use the connection string's own TLS options (e.g. tls=true, tlsCAFile=...).`
+    );
+  }
+  if (source.init_script !== undefined) {
+    throw new Error(`${prefix} has init_script but it is a SQL script and is not supported for MongoDB sources.`);
+  }
+  const sshFields = Object.keys(source).filter((key) => key.startsWith("ssh_"));
+  if (sshFields.length > 0) {
+    // A tunnel forwards one port; a replica-set client dials the members'
+    // advertised addresses around it.
+    throw new Error(
+      `${prefix} has ${sshFields.join(", ")} but SSH tunnels are not supported for MongoDB sources. ` +
+        `Remove the SSH settings and connect to the deployment directly.`
+    );
+  }
+}
+
+/**
  * Resolve a SQLite source's `database` field to a concrete absolute path.
  *
  * A relative path is resolved against the directory holding the config file
@@ -1195,20 +1336,24 @@ function processSourceConfigs(
         }
       }
 
-      try {
-        const url = new SafeURL(processed.dsn);
-        const dsnSslmode = url.getSearchParam("sslmode");
-        if (processed.sslmode === undefined && dsnSslmode) {
-          processed.sslmode = dsnSslmode as SourceConfig["sslmode"];
-        }
-        for (const field of ["sslrootcert", "sslcert", "sslkey"] as const) {
-          const dsnValue = url.getSearchParam(field);
-          if (!processed[field] && dsnValue) {
-            processed[field] = dsnValue;
+      // A MongoDB connection string has none of these parameters; one that
+      // carries sslmode is rejected by validation.
+      if (!isMongodbDsn(processed.dsn)) {
+        try {
+          const url = new SafeURL(processed.dsn);
+          const dsnSslmode = url.getSearchParam("sslmode");
+          if (processed.sslmode === undefined && dsnSslmode) {
+            processed.sslmode = dsnSslmode as SourceConfig["sslmode"];
           }
+          for (const field of ["sslrootcert", "sslcert", "sslkey"] as const) {
+            const dsnValue = url.getSearchParam(field);
+            if (!processed[field] && dsnValue) {
+              processed[field] = dsnValue;
+            }
+          }
+        } catch {
+          // DSN parsing for query params is best-effort; connector will handle errors
         }
-      } catch {
-        // DSN parsing for query params is best-effort; connector will handle errors
       }
 
       // Oracle wallet options given only in the DSN go through the same checks
@@ -1340,8 +1485,8 @@ const SQLSERVER_QUERY_FIELDS = ["instanceName", "authentication", "domain", "app
  * skips the ones that DSN already carries.
  */
 function dualHomeQueryParams(source: SourceConfig): SourceQueryParam[] {
-  // SQLite and DuckDB DSNs never carry these parameters
-  if (source.type === "sqlite" || source.type === "duckdb") {
+  // SQLite, DuckDB and MongoDB DSNs never carry these parameters
+  if (source.type === "sqlite" || source.type === "duckdb" || source.type === "mongodb") {
     return [];
   }
   const params: SourceQueryParam[] = [];
@@ -1445,6 +1590,16 @@ export function buildDSNFromSource(source: SourceConfig): string {
       );
     }
     return buildDuckdbDSN(source.database);
+  }
+
+  // MongoDB: one host. Credentials and the database are optional, as they
+  // are in a connection string; anything more (a replica set, options) is
+  // written as a DSN.
+  if (source.type === "mongodb") {
+    if (!source.host) {
+      throw new Error(`Source '${source.id}': 'host' field is required for MongoDB`);
+    }
+    return buildMongodbDSN(source as SourceConfig & { host: string });
   }
 
   // For other databases, require host, user, database

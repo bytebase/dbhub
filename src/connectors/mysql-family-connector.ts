@@ -1,7 +1,7 @@
 import type {
   Connector,
   ConnectorConfig,
-  ConnectorType,
+  SqlConnectorType,
   DSNParser,
   ExecuteOptions,
   HealthCheckResult,
@@ -46,7 +46,7 @@ export function castMySQLJson(field: MySQLField, next: () => unknown): any {
  * callback of `executeStatements`.
  */
 export abstract class MySQLFamilyConnector implements Connector {
-  abstract id: ConnectorType;
+  abstract id: SqlConnectorType;
   abstract name: string;
   abstract dsnParser: DSNParser;
 

@@ -1,13 +1,12 @@
 import type {
-  ExecuteSqlToolConfig,
   ParameterConfig,
-  SearchObjectsToolConfig,
   SourceConfig,
   TomlConfig,
   ToolConfig,
   UnvalidatedToolConfig,
 } from "../types/config.js";
-import { ALL_BUILTIN_TOOL_NAMES, BUILTIN_TOOLS, isBuiltinToolName, type BuiltinToolName } from "./builtin-tools.js";
+import { ALL_BUILTIN_TOOL_NAMES, defaultBuiltinTools, isBuiltinToolName, type BuiltinToolName } from "./builtin-tools.js";
+import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
 
 export class ToolRegistry {
@@ -31,10 +30,9 @@ export class ToolRegistry {
       this.toolsBySource.set(tool.source, tools);
     }
 
-    for (const source of sourceTypes.keys()) {
+    for (const [source, type] of sourceTypes) {
       if (!this.toolsBySource.has(source)) {
-        const defaults: (ExecuteSqlToolConfig | SearchObjectsToolConfig)[] =
-          BUILTIN_TOOLS.map(name => ({ name, source }));
+        const defaults = defaultBuiltinTools(type).map((name) => ({ name, source }) as ToolConfig);
         this.toolsBySource.set(source, defaults);
       }
     }
@@ -98,6 +96,13 @@ export class ToolRegistry {
             `Custom tools cannot use names starting with: ${ALL_BUILTIN_TOOL_NAMES.join(", ")}`
         );
       }
+    }
+
+    if (!isSqlConnectorType(connectorType)) {
+      throw new Error(
+        `Tool '${toolConfig.name}': custom tools are SQL statements and are not supported on a ${connectorType} source ('${toolConfig.source}'). ` +
+          `Use execute_command.`
+      );
     }
 
     try {

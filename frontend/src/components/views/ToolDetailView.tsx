@@ -85,9 +85,10 @@ export default function ToolDetailView() {
   }, [sourceId, toolName, loadAttempt]);
 
   // Determine tool type
-  const getToolType = useCallback((): 'execute_sql' | 'search_objects' | 'custom' => {
+  const getToolType = useCallback((): 'execute_sql' | 'execute_command' | 'search_objects' | 'custom' => {
     if (!tool) return 'custom';
     if (tool.name.startsWith('execute_sql')) return 'execute_sql';
+    if (tool.name.startsWith('execute_command')) return 'execute_command';
     if (tool.name.startsWith('search_objects')) return 'search_objects';
     return 'custom';
   }, [tool]);
@@ -332,8 +333,9 @@ export default function ToolDetailView() {
     return <Navigate to="/404" replace />;
   }
 
-  // search_objects placeholder
-  if (toolType === 'search_objects') {
+  // search_objects and execute_command (MongoDB) placeholder: the form below
+  // runs SQL, and a command document has no input here yet.
+  if (toolType === 'search_objects' || toolType === 'execute_command') {
     return (
       <div className="container mx-auto px-4 py-6 sm:px-8 sm:py-10 max-w-4xl">
         <div className="space-y-4">
@@ -341,7 +343,7 @@ export default function ToolDetailView() {
             <h1 className="min-w-0 text-page text-foreground [overflow-wrap:anywhere]">{tool.name}</h1>
             <ToolAccessBadge readonly={tool.readonly} />
           </div>
-          <p className="text-body text-muted-foreground max-w-prose text-pretty [overflow-wrap:anywhere]">{tool.description}</p>
+          <p className="text-body text-muted-foreground max-w-prose text-pretty whitespace-pre-line [overflow-wrap:anywhere]">{tool.description}</p>
           <div className="border border-border rounded-lg bg-card p-8 text-center">
             <p className="text-muted-foreground">
               Interactive UI for this tool is coming soon.

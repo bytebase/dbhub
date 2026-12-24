@@ -61,6 +61,31 @@ On DuckDB sources that need external access, a view or macro can read files whil
 Engine-level enforcement was added in **0.22.6**. Earlier versions relied on the keyword classifier alone.
 </Note>
 
+## MongoDB
+
+On a [MongoDB](/docs/mongodb) source, `readonly = true` goes on [`execute_command`](/docs/tools/execute-command):
+
+```toml
+[[tools]]
+name = "execute_command"
+source = "orders"
+readonly = true
+```
+
+A command's name is its first key, which is what the server dispatches on. A read-only tool runs these eight and refuses every other command, including any DBHub does not know:
+
+`find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `explain`
+
+A command on that list is still refused when it:
+
+- has a `$out` or `$merge` key anywhere in it, since those stages write
+- has a `$where`, `$function` or `$accumulator` key anywhere in it, since those run JavaScript on the server
+- is an `explain` of a command that is not on the list
+
+<Warning>
+MongoDB has no read-only session or transaction, so there is **no engine-level backstop** behind this check. Connect a read-only tool with a user that holds only the [`read`](https://www.mongodb.com/docs/manual/reference/built-in-roles/#mongodb-authrole-read) role.
+</Warning>
+
 ## What It Does Not Cover
 
 Read-only mode prevents data modification (DML/DDL). It cannot constrain everything a **privileged database role** can do through *functions*. Every supported engine has functions or packages that a plain `SELECT` can call to read or write server files, open network connections or reach other servers — for example `lo_export` and `dblink` on PostgreSQL, `LOAD_FILE` on MySQL/MariaDB, `OPENROWSET` on SQL Server, and `UTL_HTTP` on Oracle. These are gated by database privileges, not by transaction mode, so a read-only transaction does not stop them.

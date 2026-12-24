@@ -29,6 +29,7 @@ export default defineConfig({
     'oracledb',
     '@clickhouse/client',
     '@duckdb/node-api', // Native addon (platform-specific binary package).
+    'mongodb',
     '@aws-sdk/credential-providers',
     '@aws-sdk/rds-signer',
     '@azure/identity',

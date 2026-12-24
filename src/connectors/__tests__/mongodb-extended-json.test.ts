@@ -1,0 +1,189 @@
+import { describe, expect, it } from "vitest";
+import { BSON } from "mongodb";
+import { decodeCommand, serializeDocument } from "../mongodb/extended-json.js";
+import { inferFields } from "../mongodb/field-sample.js";
+import { CommandInputError } from "../../utils/mongodb-command-policy.js";
+
+const { ObjectId, Long, Int32, Double, Decimal128, Binary, UUID, Timestamp, BSONRegExp, MinKey, MaxKey } = BSON;
+
+describe("MongoDB Extended JSON", () => {
+  describe("decoding a command", () => {
+    it("decodes each recognized wrapper to its BSON type", () => {
+      const decoded = decodeCommand({
+        insert: "c",
+        documents: [
+          {
+            oid: { $oid: "65f0c0ffee0000000000abcd" },
+            date: { $date: "2024-03-01T12:34:56.123Z" },
+            early: { $date: { $numberLong: "-86400000" } },
+            long: { $numberLong: "9007199254740993" },
+            int: { $numberInt: "5" },
+            double: { $numberDouble: "5.0" },
+            decimal: { $numberDecimal: "12.50" },
+            binary: { $binary: { base64: "AAEC", subType: "00" } },
+            uuid: { $uuid: "00112233-4455-6677-8899-aabbccddeeff" },
+            timestamp: { $timestamp: { t: 1, i: 2 } },
+            regex: { $regularExpression: { pattern: "^a", options: "i" } },
+            min: { $minKey: 1 },
+            max: { $maxKey: 1 },
+          },
+        ],
+      });
+      const document = (decoded.documents as Record<string, unknown>[])[0];
+      expect(document.oid).toBeInstanceOf(ObjectId);
+      expect(document.date).toEqual(new Date("2024-03-01T12:34:56.123Z"));
+      expect(document.early).toEqual(new Date(-86400000));
+      // Every digit kept: a JavaScript number would round this to ...992
+      expect(document.long).toBe(9007199254740993n);
+      // The number types stay apart: 5.0 as a bare number would be stored as an Int32
+      expect(document.int).toBeInstanceOf(Int32);
+      expect(document.double).toBeInstanceOf(Double);
+      expect(document.decimal).toBeInstanceOf(Decimal128);
+      expect(document.binary).toBeInstanceOf(Binary);
+      expect(document.uuid).toBeInstanceOf(UUID);
+      expect(document.timestamp).toBeInstanceOf(Timestamp);
+      expect(document.regex).toBeInstanceOf(BSONRegExp);
+      expect(document.min).toBeInstanceOf(MinKey);
+      expect(document.max).toBeInstanceOf(MaxKey);
+    });
+
+    it("leaves a wrapper key beside another key as written", () => {
+      // EJSON.deserialize reads each of these as the wrapper and drops the other key
+      const filter = {
+        name: { $regex: "^acme", $nin: ["Acme"] },
+        _id: { $oid: "65f0c0ffee0000000000abcd", $exists: true },
+      };
+      expect(decodeCommand({ find: "c", filter }).filter).toEqual(filter);
+      expect(BSON.EJSON.deserialize({ $regex: "^acme", $nin: ["Acme"] })).not.toHaveProperty("$nin");
+    });
+
+    it("leaves $regex, the deprecated wrappers and a DBRef alone", () => {
+      const filter = {
+        a: { $regex: "^acme" },
+        b: { $code: "function() {}" },
+        c: { $undefined: true },
+        d: { $ref: "users", $id: { $oid: "65f0c0ffee0000000000abcd" } },
+      };
+      const decoded = decodeCommand({ find: "c", filter }).filter as Record<string, any>;
+      expect(decoded.a).toEqual({ $regex: "^acme" });
+      expect(decoded.b).toEqual({ $code: "function() {}" });
+      expect(decoded.c).toEqual({ $undefined: true });
+      // The DBRef's own $id is a wrapper and is decoded
+      expect(decoded.d.$ref).toBe("users");
+      expect(decoded.d.$id).toBeInstanceOf(ObjectId);
+    });
+
+    it("decodes at depth and inside arrays, keeping key order", () => {
+      const decoded = decodeCommand({
+        find: "c",
+        filter: { $or: [{ _id: { $in: [{ $oid: "65f0c0ffee0000000000abcd" }] } }, { n: { $gt: { $numberLong: "1" } } }] },
+        limit: 5,
+      });
+      expect(Object.keys(decoded)).toEqual(["find", "filter", "limit"]);
+      const [first, second] = (decoded.filter as any).$or;
+      expect(first._id.$in[0]).toBeInstanceOf(ObjectId);
+      expect(second.n.$gt).toBe(1n);
+    });
+
+    it("does not change the command it was given", () => {
+      const command = { find: "c", filter: { _id: { $oid: "65f0c0ffee0000000000abcd" } } };
+      decodeCommand(command);
+      expect(command.filter._id).toEqual({ $oid: "65f0c0ffee0000000000abcd" });
+    });
+
+    it.each<[string, unknown, string]>([
+      ["a malformed $oid", { $oid: "not-an-id" }, "filter.a[0].b"],
+      ["a $date that is not a date", { $date: "nope" }, "filter.a[0].b"],
+      // EJSON.deserialize reads this as 0
+      ["a $numberInt that is not a number", { $numberInt: "x" }, "filter.a[0].b"],
+      ["a $numberInt beyond 32 bits", { $numberInt: "2147483648" }, "filter.a[0].b"],
+      ["a $numberLong written as a number", { $numberLong: 5 }, "filter.a[0].b"],
+      ["a $numberDouble that is not a number", { $numberDouble: "abc" }, "filter.a[0].b"],
+      ["a $numberDecimal that is not a decimal", { $numberDecimal: "abc" }, "filter.a[0].b"],
+      ["a $uuid that is not a UUID", { $uuid: "zz" }, "filter.a[0].b"],
+      ["a legacy $binary", { $binary: "AAEC" }, "filter.a[0].b"],
+      ["a $minKey that is not 1", { $minKey: 2 }, "filter.a[0].b"],
+    ])("refuses %s, naming its path", (_label, wrapper, path) => {
+      const command = { find: "c", filter: { a: [{ b: wrapper }] } };
+      expect(() => decodeCommand(command)).toThrow(CommandInputError);
+      expect(() => decodeCommand(command)).toThrow(path);
+    });
+  });
+
+  describe("serializing a document", () => {
+    it("writes each type in relaxed Extended JSON", () => {
+      expect(
+        serializeDocument({
+          _id: new ObjectId("65f0c0ffee0000000000abcd"),
+          date: new Date("2024-03-01T12:34:56.123Z"),
+          early: new Date(-86400000),
+          int: 5,
+          double: 2.5,
+          decimal: Decimal128.fromString("12.50"),
+          binary: new Binary(Buffer.from([0, 1, 2])),
+          text: "plain",
+          nothing: null,
+        })
+      ).toEqual({
+        _id: { $oid: "65f0c0ffee0000000000abcd" },
+        date: { $date: "2024-03-01T12:34:56.123Z" },
+        early: { $date: { $numberLong: "-86400000" } },
+        int: 5,
+        double: 2.5,
+        decimal: { $numberDecimal: "12.50" },
+        binary: { $binary: { base64: "AAEC", subType: "00" } },
+        text: "plain",
+        nothing: null,
+      });
+    });
+
+    it("keeps an Int64 exact, as a bigint or as a Long, at any depth", () => {
+      expect(
+        serializeDocument({
+          small: 5n,
+          edge: 9007199254740991n,
+          big: 9007199254740993n,
+          negative: -9007199254740993n,
+          long: Long.fromString("9007199254740993"),
+          smallLong: Long.fromNumber(7),
+          nested: [{ big: 9007199254740993n }],
+        })
+      ).toEqual({
+        small: 5,
+        edge: 9007199254740991,
+        big: { $numberLong: "9007199254740993" },
+        negative: { $numberLong: "-9007199254740993" },
+        long: { $numberLong: "9007199254740993" },
+        smallLong: 7,
+        nested: [{ big: { $numberLong: "9007199254740993" } }],
+      });
+    });
+
+    it("what it writes decodes back to the same value", () => {
+      const original = { big: 9007199254740993n, at: new Date(-86400000), id: new ObjectId("65f0c0ffee0000000000abcd") };
+      const decoded = decodeCommand({ insert: "c", documents: [serializeDocument(original)] });
+      expect((decoded.documents as unknown[])[0]).toEqual(original);
+    });
+  });
+
+  describe("inferring fields from a sample", () => {
+    it("names types as $type does and marks a path some documents lack as nullable", () => {
+      const fields = inferFields([
+        { _id: new ObjectId(), n: new Int32(1), big: Long.fromNumber(1), tags: ["a"], sub: { x: new Double(1.5) } },
+        { _id: new ObjectId(), n: new Double(1.5), tags: [], sub: null },
+      ]);
+      expect(fields.map(({ column_name, data_type, is_nullable }) => [column_name, data_type, is_nullable])).toEqual([
+        ["_id", "objectId", "NO"],
+        ["n", "int | double", "NO"],
+        ["big", "long", "YES"],
+        ["tags", "array<string>", "NO"],
+        ["sub", "object | null", "YES"],
+        ["sub.x", "double", "YES"],
+      ]);
+    });
+
+    it("returns nothing for an empty sample", () => {
+      expect(inferFields([])).toEqual([]);
+    });
+  });
+});

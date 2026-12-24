@@ -9,6 +9,7 @@ export const BUILTIN_TOOL_EXECUTE_SQL = "execute_sql";
 export const BUILTIN_TOOL_SEARCH_OBJECTS = "search_objects";
 export const BUILTIN_TOOL_EXPLAIN_SQL = "explain_sql";
 export const BUILTIN_TOOL_HEALTH_CHECK = "health_check";
+export const BUILTIN_TOOL_EXECUTE_COMMAND = "execute_command";
 
 // The default pair every source gets when it has no [[tools]] entries of its
 // own. explain_sql and health_check are intentionally excluded — they're
@@ -18,8 +19,28 @@ export const BUILTIN_TOOLS = [
   BUILTIN_TOOL_SEARCH_OBJECTS,
 ] as const;
 
-// Built-in tools that never write. execute_sql and custom tools are read-only
-// only with `readonly = true`.
+// A document source (MongoDB) gets execute_command in place of execute_sql.
+// There is no alias between the two: a tool name in TOML is the name the
+// server registers.
+const DOCUMENT_SOURCE_BUILTIN_TOOLS = [
+  BUILTIN_TOOL_EXECUTE_COMMAND,
+  BUILTIN_TOOL_SEARCH_OBJECTS,
+] as const;
+
+/** The tools a source gets when it has no [[tools]] entries of its own. */
+export function defaultBuiltinTools(
+  sourceType: string | undefined
+): typeof BUILTIN_TOOLS | typeof DOCUMENT_SOURCE_BUILTIN_TOOLS {
+  return sourceType === "mongodb" ? DOCUMENT_SOURCE_BUILTIN_TOOLS : BUILTIN_TOOLS;
+}
+
+/** Built-in tools that take a statement to run, and so `readonly` and `max_rows`. */
+export function isExecuteTool(name: string): boolean {
+  return name === BUILTIN_TOOL_EXECUTE_SQL || name === BUILTIN_TOOL_EXECUTE_COMMAND;
+}
+
+// Built-in tools that never write. execute_sql, execute_command and custom
+// tools are read-only only with `readonly = true`.
 const ALWAYS_READ_ONLY_TOOL_NAMES: readonly string[] = [
   BUILTIN_TOOL_SEARCH_OBJECTS,
   BUILTIN_TOOL_EXPLAIN_SQL,
@@ -28,7 +49,7 @@ const ALWAYS_READ_ONLY_TOOL_NAMES: readonly string[] = [
 
 /**
  * Whether no tool configured for a source can write to it. A source with no
- * [[tools]] entries gets the default, writable execute_sql.
+ * [[tools]] entries gets the default, writable execute_sql (or execute_command).
  */
 export function toolsAreReadOnly(
   sourceId: string,
@@ -50,6 +71,7 @@ export const ALL_BUILTIN_TOOL_NAMES = [
   ...BUILTIN_TOOLS,
   BUILTIN_TOOL_EXPLAIN_SQL,
   BUILTIN_TOOL_HEALTH_CHECK,
+  BUILTIN_TOOL_EXECUTE_COMMAND,
 ] as const;
 
 export type BuiltinToolName = (typeof ALL_BUILTIN_TOOL_NAMES)[number];

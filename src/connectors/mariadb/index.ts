@@ -1,7 +1,7 @@
 import * as mariadb from "mariadb";
 import {
   Connector,
-  ConnectorType,
+  SqlConnectorType,
   ConnectorRegistry,
   DSNParser,
   SQLResult,
@@ -164,7 +164,7 @@ class MariadbDSNParser implements DSNParser {
  * MariaDB Connector Implementation
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
-  id: ConnectorType = "mariadb";
+  id: SqlConnectorType = "mariadb";
   name = "MariaDB";
   dsnParser = new MariadbDSNParser();
 

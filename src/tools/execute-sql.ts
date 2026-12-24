@@ -6,6 +6,7 @@ import { BUILTIN_TOOL_EXECUTE_SQL } from "./builtin-tools.js";
 import {
   resolveTrackedToolName,
   runToolRequest,
+  requireSqlDialect,
   ToolError,
   toStatementsPayload,
   unparsedSQLReason,
@@ -40,6 +41,7 @@ export function createExecuteSqlToolHandler(sourceId?: string) {
       async (connect, effectiveSourceId, attribution) => {
         const connector = await connect();
         const actualSourceId = connector.getId();
+        const dialect = requireSqlDialect(connector);
 
         // Get tool-specific configuration (tool is already registered, so it's enabled)
         const registry = getToolRegistry();
@@ -49,14 +51,14 @@ export function createExecuteSqlToolHandler(sourceId?: string) {
         // per-tool readonly config; multi-statement input takes the strictest
         // statement's verdict)
         const policy = policyFromReadonly(toolConfig?.readonly);
-        if (sqlVerdict(policy, sql, connector.id) === "deny") {
+        if (sqlVerdict(policy, sql, dialect) === "deny") {
           // SQL the parser cannot read is refused too; say so, or a typo reads
           // as a blocked write.
-          const unparsed = unparsedSQLReason(sql, connector.id);
+          const unparsed = unparsedSQLReason(sql, dialect);
           throw new ToolError(
             unparsed
               ? `Read-only mode is enabled, and this SQL could not be parsed as PostgreSQL, so it was not run: ${unparsed}`
-              : `Read-only mode is enabled. Only the following SQL operations are allowed: ${readOnlyRules[connector.id].keywords.join(", ")}`,
+              : `Read-only mode is enabled. Only the following SQL operations are allowed: ${readOnlyRules[dialect].keywords.join(", ")}`,
             "READONLY_VIOLATION"
           );
         }

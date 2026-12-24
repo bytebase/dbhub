@@ -1,5 +1,5 @@
 import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
-import { ConnectorType } from "../connectors/interface.js";
+import { SqlConnectorType } from "../connectors/interface.js";
 import { readOnlyRules, sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
 import {
   blankCommentsAndStrings,
@@ -73,21 +73,21 @@ export function findSqlServerWord(strippedSQL: string, words: readonly string[])
 }
 
 /** What may stand between a called name and its `(`: on Oracle, a database link too. */
-const callOpening: Partial<Record<ConnectorType, string>> = {
+const callOpening: Partial<Record<SqlConnectorType, string>> = {
   oracle: "\\s*(?:@[\\s\\w$#.@]*)?\\(",
 };
 
 /** Per engine, the function and package calls its rules refuse, or null when there are none. */
 const blockedCallPatterns = Object.fromEntries(
   Object.entries(readOnlyRules).map(([type, { functions, packages }]) => {
-    const open = callOpening[type as ConnectorType] ?? "\\s*\\(";
+    const open = callOpening[type as SqlConnectorType] ?? "\\s*\\(";
     const calls = [
       ...(functions.length ? [`(?:${functions.join("|")})${open}`] : []),
       ...(packages.length ? [`(?:${packages.join("|")})\\s*\\.\\s*[a-z_][a-z0-9_$#]*${open}`] : []),
     ];
     return [type, calls.length ? new RegExp(`\\b(?:${calls.join("|")})`, "i") : null];
   })
-) as Record<ConnectorType, RegExp | null>;
+) as Record<SqlConnectorType, RegExp | null>;
 
 /**
  * Whether stripped MySQL or MariaDB SQL still holds an executable comment, which
@@ -97,7 +97,7 @@ const blockedCallPatterns = Object.fromEntries(
  * function name from its `(`. No single reading is safe to check. The harmless
  * ones are already stripped (see selectModifierComment in sql-parser.ts).
  */
-function hasExecutableComment(stripped: string, connectorType: ConnectorType | string): boolean {
+function hasExecutableComment(stripped: string, connectorType: SqlConnectorType | string): boolean {
   return (connectorType === "mysql" || connectorType === "mariadb") && /\/\*m?!/i.test(stripped);
 }
 
@@ -108,7 +108,7 @@ function hasExecutableComment(stripped: string, connectorType: ConnectorType | s
  */
 export function hasBlockedCall(
   sql: string,
-  connectorType: ConnectorType,
+  connectorType: SqlConnectorType,
   { callsOnly = false }: { callsOnly?: boolean } = {}
 ): boolean {
   const calls = blockedCallPatterns[connectorType];
@@ -128,7 +128,7 @@ const mutatingPatternSqlServer = new RegExp(
 );
 
 /** Per-dialect mutating keyword pattern */
-const mutatingPatterns: Partial<Record<ConnectorType, RegExp>> = {
+const mutatingPatterns: Partial<Record<SqlConnectorType, RegExp>> = {
   mysql: mutatingPatternWithReplace,
   mariadb: mutatingPatternWithReplace,
   sqlite: mutatingPatternWithReplace,
@@ -146,9 +146,9 @@ const mutatingPatterns: Partial<Record<ConnectorType, RegExp>> = {
  */
 export function hasMutatingKeyword(
   strippedSQL: string,
-  connectorType?: ConnectorType | string
+  connectorType?: SqlConnectorType | string
 ): boolean {
-  return (mutatingPatterns[connectorType as ConnectorType] ?? mutatingPattern).test(strippedSQL);
+  return (mutatingPatterns[connectorType as SqlConnectorType] ?? mutatingPattern).test(strippedSQL);
 }
 
 /**
@@ -278,7 +278,7 @@ function statementExecutedByExplain(afterExplain: string): string | null {
  * 3. For WITH/SELECT statements, checks for mutating keywords and SELECT INTO.
  * 4. For EXPLAIN statements, rejects EXPLAIN ANALYZE with DML.
  */
-export function isReadOnlySQL(sql: string, connectorType: ConnectorType | string): boolean {
+export function isReadOnlySQL(sql: string, connectorType: SqlConnectorType | string): boolean {
   if (connectorType === "postgres") return classifyPostgresSQL(sql) === "read";
   if (connectorType === "duckdb") return isReadOnlyDuckdbSQL(sql);
   return checkReadOnlyKeywords(sql, connectorType);
@@ -290,14 +290,14 @@ export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: DuckdbBlockedNam
   return !hasDuckdbFileReference(sql, blockedNames) && checkReadOnlyKeywords(sql, "duckdb");
 }
 
-function checkReadOnlyKeywords(sql: string, connectorType: ConnectorType | string): boolean {
-  if (!(connectorType in readOnlyRules) || hasBlockedCall(sql, connectorType as ConnectorType)) {
+function checkReadOnlyKeywords(sql: string, connectorType: SqlConnectorType | string): boolean {
+  if (!(connectorType in readOnlyRules) || hasBlockedCall(sql, connectorType as SqlConnectorType)) {
     return false;
   }
-  return stripCommentsAndStringsVariants(sql, connectorType as ConnectorType).every(
+  return stripCommentsAndStringsVariants(sql, connectorType as SqlConnectorType).every(
     (cleaned) =>
       !hasExecutableComment(cleaned, connectorType) &&
-      checkReadOnly(cleaned.trim().toLowerCase(), connectorType as ConnectorType)
+      checkReadOnly(cleaned.trim().toLowerCase(), connectorType as SqlConnectorType)
   );
 }
 
@@ -550,7 +550,7 @@ export function hasDuckdbFileReference(sql: string, blockedNames?: DuckdbBlocked
   return false;
 }
 
-function checkReadOnly(cleanedSQL: string, connectorType: ConnectorType): boolean {
+function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boolean {
   // Empty after stripping → deny. Attacker-crafted inputs may reduce to
   // empty strings after comment/string removal to evade keyword checks.
   if (!cleanedSQL) {

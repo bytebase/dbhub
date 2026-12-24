@@ -1,4 +1,4 @@
-import type { ConnectorType } from "../connectors/interface.js";
+import type { SqlConnectorType } from "../connectors/interface.js";
 
 const TokenType = { Plain: 0, Comment: 1, QuotedBlock: 2 } as const;
 
@@ -404,7 +404,7 @@ function scanTokenClickHouse(sql: string, i: number): SQLToken {
 
 type TokenScanner = (sql: string, i: number) => SQLToken;
 
-const dialectScanners: Record<ConnectorType, TokenScanner> = {
+const dialectScanners: Record<SqlConnectorType, TokenScanner> = {
   postgres: scanTokenPostgres,
   mysql: scanTokenMySQL,
   mariadb: scanTokenMySQL,
@@ -418,7 +418,7 @@ const dialectScanners: Record<ConnectorType, TokenScanner> = {
   duckdb: scanTokenDuckdb,
 };
 
-function getScanner(dialect?: ConnectorType): TokenScanner {
+function getScanner(dialect?: SqlConnectorType): TokenScanner {
   return dialect ? (dialectScanners[dialect] ?? scanTokenAnsi) : scanTokenAnsi;
 }
 
@@ -427,12 +427,12 @@ function getScanner(dialect?: ConnectorType): TokenScanner {
  * that cannot be seen from the SQL text. The read-only checks scan every reading,
  * so a statement hidden inside a string under one setting is still seen.
  */
-const alternateScanners: Partial<Record<ConnectorType, TokenScanner[]>> = {
+const alternateScanners: Partial<Record<SqlConnectorType, TokenScanner[]>> = {
   mysql: [scanTokenMySQLNoBackslashEscapes, scanTokenMySQLAnsiQuotes],
   mariadb: [scanTokenMySQLNoBackslashEscapes, scanTokenMySQLAnsiQuotes],
 };
 
-function getAllScanners(dialect?: ConnectorType): TokenScanner[] {
+function getAllScanners(dialect?: SqlConnectorType): TokenScanner[] {
   return [getScanner(dialect), ...((dialect && alternateScanners[dialect]) || [])];
 }
 
@@ -477,7 +477,7 @@ function scanTokenSQLServerNestedComments(sql: string, i: number): SQLToken {
  * and those that differ only in where a comment ends. The read-only checks
  * have no use for the extra ones, which only ever hide more text.
  */
-function getAppendScanners(dialect?: ConnectorType): TokenScanner[] {
+function getAppendScanners(dialect?: SqlConnectorType): TokenScanner[] {
   const scanners = getAllScanners(dialect);
   if (dialect === "mysql" || dialect === "mariadb") {
     return [
@@ -498,7 +498,7 @@ function getAppendScanners(dialect?: ConnectorType): TokenScanner[] {
 // DuckDB treats these Unicode spaces as separators. Normalize before scanning
 // so an identifier cannot swallow the start of a dollar quote or E-string.
 // Offsets still refer to the original SQL, including inside quoted names.
-function scanText(sql: string, dialect?: ConnectorType): string {
+function scanText(sql: string, dialect?: SqlConnectorType): string {
   return dialect === "duckdb"
     ? sql.replace(/[\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/g, " ")
     : sql;
@@ -508,7 +508,7 @@ function scanText(sql: string, dialect?: ConnectorType): string {
  * Replace comments, string literals, and dialect-specific quoted blocks with a single space each.
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
-export function stripCommentsAndStrings(sql: string, dialect?: ConnectorType): string {
+export function stripCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
   return stripWith(scanText(sql, dialect), getScanner(dialect));
 }
 
@@ -517,7 +517,7 @@ export function stripCommentsAndStrings(sql: string, dialect?: ConnectorType): s
  * alternateScanners), the default reading first, duplicates removed. For
  * read-only checks: a keyword counts if it is plain text in any reading.
  */
-export function stripCommentsAndStringsVariants(sql: string, dialect?: ConnectorType): string[] {
+export function stripCommentsAndStringsVariants(sql: string, dialect?: SqlConnectorType): string[] {
   const text = scanText(sql, dialect);
   return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
 }
@@ -526,7 +526,7 @@ export function stripCommentsAndStringsVariants(sql: string, dialect?: Connector
  * stripCommentsAndStrings under every reading a server of the dialect might
  * apply (see getAppendScanners), duplicates removed.
  */
-export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: ConnectorType): string[] {
+export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: SqlConnectorType): string[] {
   const text = scanText(sql, dialect);
   return [...new Set(getAppendScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
 }
@@ -576,7 +576,7 @@ const NAME_QUOTES = new Set(['"', "`", "["]);
  * For read-only checks only: `"` counts as a name quote even where it opens a
  * string, so a kept word may be a string's.
  */
-export function stripKeepingQuotedNames(sql: string, dialect: ConnectorType): string[] {
+export function stripKeepingQuotedNames(sql: string, dialect: SqlConnectorType): string[] {
   const text = scanText(sql, dialect);
   const keepName = (block: string): string => {
     if (!NAME_QUOTES.has(block[0])) { return " "; }
@@ -595,7 +595,7 @@ export function stripKeepingQuotedNames(sql: string, dialect: ConnectorType): st
  * found via regex/scanning on the cleaned text (rather than just testing for
  * a match) should use this instead.
  */
-export function blankCommentsAndStrings(sql: string, dialect?: ConnectorType): string {
+export function blankCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
   sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
   let result = "";
@@ -622,7 +622,7 @@ export function blankCommentsAndStrings(sql: string, dialect?: ConnectorType): s
  */
 export function quotedRanges(
   sql: string,
-  dialect?: ConnectorType
+  dialect?: SqlConnectorType
 ): { start: number; end: number; quote: string }[] {
   sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
@@ -654,7 +654,7 @@ export const LEADING_SQL_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/;
  * Oracle has further boundaries (see splitOracleStatements).
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
-export function splitSQLStatements(sql: string, dialect?: ConnectorType): string[] {
+export function splitSQLStatements(sql: string, dialect?: SqlConnectorType): string[] {
   return splitWith(sql, getScanner(dialect), dialect);
 }
 
@@ -663,12 +663,12 @@ export function splitSQLStatements(sql: string, dialect?: ConnectorType): string
  * the default reading first. For read-only checks only: execution uses
  * splitSQLStatements.
  */
-export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType): string[][] {
+export function splitSQLStatementVariants(sql: string, dialect?: SqlConnectorType): string[][] {
   return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
 }
 
 /** Rebuilding a batch is unsafe if a server setting can change which semicolons separate statements. */
-export function hasConsistentSplit(sql: string, statements: string[], dialect: ConnectorType): boolean {
+export function hasConsistentSplit(sql: string, statements: string[], dialect: SqlConnectorType): boolean {
   if (!sql.includes(";")) return true;
   // The caller already split with the default scanner.
   return getAppendScanners(dialect).slice(1).every((scanToken) => {
@@ -714,7 +714,7 @@ function newCompoundBody(): CompoundBody {
 
 const ROUTINES = new Set(["function", "procedure"]);
 
-function opensCompoundBody(body: CompoundBody, word: string, dialect: ConnectorType): boolean {
+function opensCompoundBody(body: CompoundBody, word: string, dialect: SqlConnectorType): boolean {
   const [verb, kind, third, fourth] = body.first;
   if (verb !== "create" || body.depth !== 0) { return false; }
   if (dialect === "sqlite") {
@@ -724,7 +724,7 @@ function opensCompoundBody(body: CompoundBody, word: string, dialect: ConnectorT
   return routine && word === "atomic" && body.previous === "begin";
 }
 
-function observeWord(body: CompoundBody, word: string, dialect: ConnectorType): void {
+function observeWord(body: CompoundBody, word: string, dialect: SqlConnectorType): void {
   const lower = word.toLowerCase();
   if (body.first.length < 4) { body.first.push(lower); }
   if (body.open) {
@@ -742,7 +742,7 @@ const WORD_CHAR = /[\w$.:@\u0080-\uFFFF]/;
 const WORD = /[A-Za-z_][\w$]*/y;
 
 /** Feed the token at `i` to the body tracker: comments and white space are skipped, words are read */
-function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToken, dialect: ConnectorType): void {
+function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToken, dialect: SqlConnectorType): void {
   if (token.type === TokenType.Comment) { return; }
   if (token.type === TokenType.Plain) {
     if (WORD_START.test(sql[i]) && !(i > 0 && WORD_CHAR.test(sql[i - 1]))) {
@@ -766,7 +766,7 @@ function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToke
 }
 
 /** Dialects whose compound bodies the splitter keeps whole (see CompoundBody) */
-function hasCompoundBodies(dialect?: ConnectorType): dialect is "sqlite" | "postgres" {
+function hasCompoundBodies(dialect?: SqlConnectorType): dialect is "sqlite" | "postgres" {
   return dialect === "sqlite" || dialect === "postgres";
 }
 
@@ -870,7 +870,7 @@ function splitOracleStatements(sql: string): string[] {
   return statements;
 }
 
-function splitWith(sql: string, scanToken: TokenScanner, dialect?: ConnectorType): string[] {
+function splitWith(sql: string, scanToken: TokenScanner, dialect?: SqlConnectorType): string[] {
   // Oracle has a single reading, so the scanner is always the dialect's own.
   if (dialect === "oracle") { return splitOracleStatements(sql); }
   const text = scanText(sql, dialect);

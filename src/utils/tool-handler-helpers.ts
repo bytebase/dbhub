@@ -3,7 +3,13 @@
  * Shared utilities for MCP tool handlers to reduce boilerplate
  */
 
-import type { Connector, ConnectorType, SQLResultSet } from "../connectors/interface.js";
+import {
+  isSqlConnectorType,
+  type Connector,
+  type ConnectorType,
+  type SqlConnectorType,
+  type SQLResultSet,
+} from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
@@ -75,7 +81,7 @@ export function resolveTrackedToolName(sourceId: string | undefined, baseName: s
  * dialects are classified by keyword and have no parser to fail. Without it a
  * typo reads as a blocked write and gives the caller nothing to correct.
  */
-export function unparsedSQLReason(sql: string, connectorType: ConnectorType): string | null {
+export function unparsedSQLReason(sql: string, connectorType: SqlConnectorType): string | null {
   return connectorType === "postgres" ? postgresSyntaxError(sql) : null;
 }
 
@@ -90,7 +96,7 @@ export function unparsedSQLReason(sql: string, connectorType: ConnectorType): st
 export function createReadonlyViolationMessage(
   toolName: string,
   sourceId: string,
-  connectorType: ConnectorType,
+  connectorType: SqlConnectorType,
   statement?: string
 ): string {
   const prefix = `Tool '${toolName}' cannot execute in readonly mode for source '${sourceId}'.`;
@@ -157,6 +163,20 @@ export function tryClassifyConnectionError(
   return createToolErrorResponse(classified.message, classified.code, {
     source_id: displaySourceId,
   });
+}
+
+/**
+ * The SQL dialect of the connector a SQL tool is running on. The loader keeps
+ * SQL tools off document sources, so the refusal is a backstop.
+ */
+export function requireSqlDialect(connector: Connector): SqlConnectorType {
+  if (!isSqlConnectorType(connector.id)) {
+    throw new ToolError(
+      `Source '${connector.getId()}' is ${connector.name}, which does not run SQL. Use the execute_command tool.`,
+      "UNSUPPORTED"
+    );
+  }
+  return connector.id;
 }
 
 /**

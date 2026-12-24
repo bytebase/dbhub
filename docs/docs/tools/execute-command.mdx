@@ -1,0 +1,195 @@
+---
+title: "execute_command"
+description: "Run MongoDB database commands through DBHub: command shapes, Extended JSON values, row limits, timeouts and read-only mode."
+---
+
+Run one database command on a [MongoDB](/docs/mongodb) source. `execute_command` takes the place of [`execute_sql`](/docs/tools/execute-sql) there and is enabled by default.
+
+## Parameters
+
+- `command` (required): The command, as the document MongoDB's own [`runCommand`](https://www.mongodb.com/docs/manual/reference/command/) takes. Its first key names the command.
+- `database` (optional): The database to run it against. Defaults to the one in the connection string, and is required when the connection string names none. Use `"admin"` for server-wide commands such as `listDatabases`.
+
+One call runs one command.
+
+## Commands
+
+<CodeGroup>
+```json find
+{
+  "command": {
+    "find": "orders",
+    "filter": { "status": "open" },
+    "projection": { "status": 1, "total": 1 },
+    "sort": { "created": -1 },
+    "limit": 20
+  }
+}
+```
+
+```json aggregate
+{
+  "command": {
+    "aggregate": "orders",
+    "pipeline": [
+      { "$match": { "status": "open" } },
+      { "$group": { "_id": "$customer", "total": { "$sum": "$total" } } }
+    ]
+  }
+}
+```
+
+```json count
+{ "command": { "count": "orders", "query": { "status": "open" } } }
+```
+
+```json distinct
+{ "command": { "distinct": "orders", "key": "status" } }
+```
+</CodeGroup>
+
+The write commands take a list of operations:
+
+<CodeGroup>
+```json insert
+{
+  "command": {
+    "insert": "orders",
+    "documents": [{ "status": "open", "total": 120 }]
+  }
+}
+```
+
+```json update
+{
+  "command": {
+    "update": "orders",
+    "updates": [
+      { "q": { "status": "open" }, "u": { "$set": { "status": "closed" } }, "multi": true }
+    ]
+  }
+}
+```
+
+```json delete
+{
+  "command": {
+    "delete": "orders",
+    "deletes": [{ "q": { "status": "closed" }, "limit": 0 }]
+  }
+}
+```
+</CodeGroup>
+
+In a `delete`, `limit` is `1` to delete one matching document and `0` to delete all of them.
+
+Any other command the server has works the same way, except those listed under [Refused commands](#refused-commands). An `aggregate` does not need its `cursor` field; DBHub adds it.
+
+### Explain
+
+`explain` is itself a command, so MongoDB sources have no `explain_sql` tool:
+
+```json
+{
+  "command": {
+    "explain": { "find": "orders", "filter": { "status": "open" } },
+    "verbosity": "queryPlanner"
+  }
+}
+```
+
+## Response Format
+
+```json
+{
+  "success": true,
+  "data": {
+    "rows": [
+      { "_id": { "$oid": "65f0c0ffee0000000000abcd" }, "status": "open", "total": 120 }
+    ],
+    "count": 1,
+    "source_id": "orders"
+  }
+}
+```
+
+`find`, `aggregate`, `listCollections` and `listIndexes` return one row per document. Any other command returns its reply as a single row, without the fields that describe the exchange (`ok`, `$clusterTime`, `operationTime`, `electionId`, `opTime`).
+
+A write that fails for some of its operations still gets `ok: 1` from the server, with the failures in `writeErrors`. DBHub reports that as an error, with the number of operations that were applied.
+
+## Value Formats
+
+Values are relaxed [Extended JSON](https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/), in results and in the command you send. What you read from a result can go back into a filter unchanged.
+
+| BSON type | Returned as |
+| --- | --- |
+| ObjectId | `{"$oid": "65f0c0ffee0000000000abcd"}` |
+| Date, 1970 through 9999 | `{"$date": "2024-03-01T12:34:56.123Z"}` |
+| Date outside that range | `{"$date": {"$numberLong": "-86400000"}}`, milliseconds since the epoch |
+| Int32, Double, Int64 within ±2<sup>53</sup> | A JSON number |
+| Int64 beyond ±2<sup>53</sup> | `{"$numberLong": "9007199254740993"}` |
+| Decimal128 | `{"$numberDecimal": "12.50"}` |
+| Binary, UUID | `{"$binary": {"base64": "...", "subType": "04"}}` |
+| Regular expression | `{"$regularExpression": {"pattern": "^a", "options": "i"}}` |
+
+This differs from the [value formats of `execute_sql`](/docs/tools/execute-sql#value-formats) on purpose. An ObjectId returned as a bare string would match nothing when sent back in `{"_id": "..."}`.
+
+In a command, DBHub decodes an object only when it has exactly one key and that key is `$oid`, `$date`, `$numberLong`, `$numberInt`, `$numberDouble`, `$numberDecimal`, `$binary`, `$uuid`, `$timestamp`, `$regularExpression`, `$minKey` or `$maxKey`. Everything else reaches the server as written:
+
+- `$regex` is always the query operator, so `{"$regex": "^acme", "$nin": ["Acme"]}` keeps both conditions. To store or compare a regular expression value, write `$regularExpression`.
+- A wrapper that does not parse, such as `{"$oid": "abc"}`, is refused as `INVALID_INPUT` with the path where it sits.
+
+<Note>
+A bare JSON number is stored as an Int32 or a Double, and is already rounded when it is larger than 2<sup>53</sup>. To write an Int64, use `{"$numberLong": "..."}`.
+</Note>
+
+## Row Limiting
+
+`max_rows` caps the number of documents a call returns. A result that was cut off carries `"truncated": true`.
+
+```toml
+[[tools]]
+name = "execute_command"
+source = "orders"
+max_rows = 200
+```
+
+The cap counts documents, not their size, and one document can be large. Project the fields you need.
+
+## Timeouts
+
+A source's [`query_timeout`](/docs/config/toml#query_timeout) is sent as `maxTimeMS` with every command, so the server stops the work when it expires. A `maxTimeMS` in the command is kept only when it is a positive number no larger than the limit. A missing value, a larger one and `0` (which asks for no limit) are replaced.
+
+A source without `query_timeout` sets no time limit.
+
+<Note>
+MongoDB does not interrupt server-side JavaScript (`$where`, `$function`) when `maxTimeMS` expires.
+</Note>
+
+## Read-Only Mode
+
+```toml
+[[tools]]
+name = "execute_command"
+source = "orders"
+readonly = true
+```
+
+A read-only tool runs `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases` and `explain`, and refuses every other command. See [Read-Only Mode](/docs/config/read-only-mode#mongodb) for the details and its limits.
+
+## Refused Commands
+
+These are refused in every mode, as `INVALID_INPUT`:
+
+- `$changeStream`, `tailable` and `awaitData`: their cursors never end, so the call would not return.
+- The `bulkWrite` command. Use `insert`, `update` or `delete`.
+- Any `$_internal` operator.
+
+## Request Trace
+
+The [request trace](/docs/workbench/request-trace) records the command name, the database and the collection, such as `find shop.orders`. It never records the command document, which can hold a password (`createUser`) or the documents themselves (`insert`).
+
+## See Also
+
+- [MongoDB](/docs/mongodb) - Connecting and configuration
+- [search_objects](/docs/tools/search-objects#mongodb) - Collections, indexes and sampled fields

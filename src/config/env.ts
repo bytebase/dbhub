@@ -13,6 +13,7 @@ import { SafeURL } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
 import { buildDuckdbDSN, isDuckdbRemoteTarget, normalizeDuckdbDsn } from "../utils/duckdb-dsn.js";
+import { isMongodbDsn } from "../utils/mongodb-dsn.js";
 
 // Create __dirname equivalent for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -192,7 +193,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   }
 
   // Validate supported database types
-  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb'];
+  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb', 'mongodb'];
   if (!supportedTypes.includes(dbType.toLowerCase())) {
     throw new Error(`Unsupported DB_TYPE: ${dbType}. Supported types: ${supportedTypes.join(', ')}`);
   }
@@ -239,6 +240,9 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
       case 'clickhouse':
         // The HTTP interface; DB_* variables carry no sslmode, so never 8443.
         port = '8123';
+        break;
+      case 'mongodb':
+        port = '27017';
         break;
       default:
         throw new Error(`Unknown database type for port determination: ${dbType}`);
@@ -833,20 +837,23 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
   // 2. Fallback to single DSN configuration (including demo mode)
   const dsnResult = resolveDSN();
   if (dsnResult) {
-    // Parse DSN to extract database type
-    let dsnUrl: SafeURL;
-    try {
-      dsnUrl = new SafeURL(dsnResult.dsn);
-    } catch (error) {
-      throw new Error(
-        `Invalid DSN format: ${obfuscateDSNPassword(dsnResult.dsn)}. Expected format: protocol://[user[:password]@]host[:port]/database`
-      );
+    // Parse DSN to extract database type. A MongoDB connection string can
+    // list several hosts, which SafeURL cannot read; its scheme is enough.
+    let protocol: string;
+    if (isMongodbDsn(dsnResult.dsn)) {
+      protocol = 'mongodb';
+    } else {
+      try {
+        protocol = new SafeURL(dsnResult.dsn).protocol.replace(':', '');
+      } catch (error) {
+        throw new Error(
+          `Invalid DSN format: ${obfuscateDSNPassword(dsnResult.dsn)}. Expected format: protocol://[user[:password]@]host[:port]/database`
+        );
+      }
     }
 
-    const protocol = dsnUrl.protocol.replace(':', '');
-
     // Map protocol to database type
-    let dbType: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb";
+    let dbType: SourceConfig["type"];
     if (protocol === 'postgresql' || protocol === 'postgres') {
       dbType = 'postgres';
     } else if (protocol === 'mysql') {
@@ -863,6 +870,8 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
       dbType = 'clickhouse';
     } else if (protocol === 'duckdb') {
       dbType = 'duckdb';
+    } else if (protocol === 'mongodb') {
+      dbType = 'mongodb';
     } else {
       throw new Error(`Unsupported database type in DSN: ${protocol}`);
     }

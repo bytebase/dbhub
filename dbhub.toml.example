@@ -330,10 +330,48 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # database = "./data/analytics.duckdb"
 
 # ============================================================================
+# MONGODB (commands instead of SQL: 'execute_command' takes the place of 'execute_sql')
+# ============================================================================
+
+# The connection string goes to the MongoDB driver as written: mongodb:// and
+# mongodb+srv://, several hosts, replicaSet, authSource, tls and the rest.
+# sslmode and SSH tunnels do not apply. See https://dbhub.ai/docs/mongodb
+# [[sources]]
+# id = "orders"
+# dsn = "mongodb+srv://reader:${MONGO_PASSWORD}@cluster0.example.mongodb.net/shop"
+# query_timeout = 30      # sent as maxTimeMS with every command
+
+# A replica set, by its seed list
+# [[sources]]
+# id = "orders_rs"
+# dsn = "mongodb://reader:${MONGO_PASSWORD}@a.example.com:27017,b.example.com:27017/shop?replicaSet=rs0"
+
+# MongoDB - Individual parameters (one host; user, password and database are optional)
+# [[sources]]
+# id = "local_mongodb"
+# type = "mongodb"
+# host = "localhost"
+# port = 27017
+# database = "shop"
+
+# A read-only MongoDB tool. MongoDB has no read-only session, so also connect
+# with a user that holds only the `read` role.
+# [[tools]]
+# name = "execute_command"
+# source = "orders"
+# readonly = true
+# max_rows = 200
+#
+# [[tools]]
+# name = "search_objects"
+# source = "orders"
+
+# ============================================================================
 # TOOL CONFIGURATION (Optional)
 # ============================================================================
 #
-# By default, all sources get 'execute_sql' and 'search_objects' tools enabled.
+# By default, all sources get 'execute_sql' and 'search_objects' tools enabled
+# ('execute_command' and 'search_objects' on a MongoDB source).
 # Use [[tools]] entries to customize behavior per source.
 
 # [[tools]]

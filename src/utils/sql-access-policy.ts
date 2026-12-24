@@ -15,7 +15,7 @@
  * derives from this module instead of re-interpreting the boolean.
  */
 
-import { ConnectorType } from "../connectors/interface.js";
+import { SqlConnectorType } from "../connectors/interface.js";
 import {
   isReadOnlySQL,
   findSqlServerWord,
@@ -53,11 +53,16 @@ const CLASS_SEVERITY: Record<StatementClass, number> = {
   unknown: 4,
 };
 
+/** The more privileged of two classes. */
+export function stricterClass(a: StatementClass, b: StatementClass): StatementClass {
+  return CLASS_SEVERITY[b] > CLASS_SEVERITY[a] ? b : a;
+}
+
 const ddlPattern = /\b(?:create|alter|drop|truncate|rename)\b/i;
 const dmlPattern = /\b(?:insert|update|delete|merge|replace\s+(?:(?:low_priority|delayed)\s+)?into)\b/i;
 const grantRevokePattern = /\b(?:grant|revoke)\b/i;
 
-function isAdminStatement(stripped: string, connectorType: ConnectorType): boolean {
+function isAdminStatement(stripped: string, connectorType: SqlConnectorType): boolean {
   if (grantRevokePattern.test(stripped)) return true;
   // SQL Server's dynamic SQL is a statement of its own, not a function call.
   return connectorType === "sqlserver" && findSqlServerWord(stripped, sqlServerDynamicSqlKeywords) !== null;
@@ -88,7 +93,7 @@ export function isReadOnlyPolicy(policy: AccessPolicy): boolean {
  * boundary (the dialect-sensitive part), then names the non-read class from
  * the first matching keyword family.
  */
-export function classifyStatement(sql: string, connectorType: ConnectorType): StatementClass {
+export function classifyStatement(sql: string, connectorType: SqlConnectorType): StatementClass {
   if (connectorType === "postgres") return classifyPostgresSQL(sql);
   if (isReadOnlySQL(sql, connectorType)) {
     return "read";
@@ -106,7 +111,7 @@ export function classifyStatement(sql: string, connectorType: ConnectorType): St
  * Classify a possibly multi-statement SQL string: the most privileged class
  * among its statements wins.
  */
-export function classifySQL(sql: string, connectorType: ConnectorType): StatementClass {
+export function classifySQL(sql: string, connectorType: SqlConnectorType): StatementClass {
   if (connectorType === "postgres") return classifyPostgresSQL(sql);
   let strictest: StatementClass = "read";
   for (const statements of splitSQLStatementVariants(sql, connectorType)) {
@@ -124,7 +129,7 @@ export function classifySQL(sql: string, connectorType: ConnectorType): Statemen
 export function sqlVerdict(
   policy: AccessPolicy,
   sql: string,
-  connectorType: ConnectorType
+  connectorType: SqlConnectorType
 ): AccessVerdict {
   return policy[classifySQL(sql, connectorType)];
 }

@@ -2,6 +2,7 @@ import type { ConnectorType } from '../connectors/interface.js';
 import { SafeURL } from './safe-url.js';
 import { parseSqliteDsnPath } from './sqlite-dsn.js';
 import { duckdbDsnDatabase, obfuscateDuckdbDsn } from './duckdb-dsn.js';
+import { MONGODB_DEFAULT_PORT, mongodbHostLabel, obfuscateMongodbDsn, parseMongodbDsn } from './mongodb-dsn.js';
 
 /**
  * Parsed connection information from a DSN string
@@ -47,6 +48,22 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
     if (type === 'duckdb') {
       const database = duckdbDsnDatabase(dsn);
       return database ? { type, database } : { type };
+    }
+
+    // MongoDB: a seed list of hosts is not a URL SafeURL can read
+    if (type === 'mongodb') {
+      const parsed = parseMongodbDsn(dsn);
+      const info: ParsedConnectionInfo = { type, host: mongodbHostLabel(parsed.hosts) };
+      if (parsed.hosts.length === 1 && parsed.hosts[0].port !== undefined) {
+        info.port = parsed.hosts[0].port;
+      }
+      if (parsed.database) {
+        info.database = parsed.database;
+      }
+      if (parsed.user) {
+        info.user = parsed.user;
+      }
+      return info;
     }
 
     // Parse other database DSNs using SafeURL
@@ -149,6 +166,11 @@ export function obfuscateDSNPassword(dsn: string): string {
       return dsn.startsWith('duckdb://') ? obfuscateDuckdbDsn(dsn) : REDACTED_DSN;
     }
 
+    // MongoDB: throws on a string it cannot read, which fails closed below
+    if (type === 'mongodb') {
+      return obfuscateMongodbDsn(dsn);
+    }
+
     // Parse DSN using SafeURL
     const url = new SafeURL(dsn);
 
@@ -230,7 +252,9 @@ function protocolToConnectorType(protocol: string): ConnectorType | undefined {
     'sqlite': 'sqlite',
     'oracle': 'oracle',
     'clickhouse': 'clickhouse',
-    'duckdb': 'duckdb'
+    'duckdb': 'duckdb',
+    'mongodb': 'mongodb',
+    'mongodb+srv': 'mongodb'
   };
   return mapping[protocol];
 }
@@ -252,6 +276,7 @@ export function getDefaultPortForType(type: ConnectorType, sslmode?: string): nu
     'clickhouse': sslmode === 'require' || sslmode === 'verify-full' ? 8443 : 8123,
     'sqlite': undefined,
     'duckdb': undefined,
+    'mongodb': MONGODB_DEFAULT_PORT,
   };
   return ports[type];
 }
