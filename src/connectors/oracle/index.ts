@@ -356,6 +356,9 @@ export class OracleConnector implements Connector {
    *   become BigInt (the response serializer renders those as strings), and
    *   anything with a fraction or exponent becomes a number. The driver's
    *   default would round a NUMBER(20) identifier above 2^53 silently.
+   * - DATE and TIMESTAMP have no timezone, and come back as the text of what
+   *   is stored (see formatWallClock). TIMESTAMP WITH [LOCAL] TIME ZONE is an
+   *   instant, which the driver's Date already carries correctly.
    */
   private static fetchTypeHandler(metaData: oracledb.Metadata<unknown>): oracledb.FetchTypeResponse | undefined {
     if (metaData.dbType === oracledb.DB_TYPE_CLOB || metaData.dbType === oracledb.DB_TYPE_NCLOB) {
@@ -366,6 +369,9 @@ export class OracleConnector implements Connector {
     }
     if (metaData.dbType === oracledb.DB_TYPE_NUMBER) {
       return { type: oracledb.STRING, converter: OracleConnector.convertNumber };
+    }
+    if (metaData.dbType === oracledb.DB_TYPE_DATE || metaData.dbType === oracledb.DB_TYPE_TIMESTAMP) {
+      return { converter: OracleConnector.formatWallClock };
     }
     return undefined;
   }
@@ -385,6 +391,31 @@ export class OracleConnector implements Connector {
       return Number.isSafeInteger(asNumber) ? asNumber : BigInt(text);
     }
     return Number(text);
+  }
+
+  /**
+   * See fetchTypeHandler. Receives the driver's Date for a DATE or TIMESTAMP
+   * and returns the stored value as `YYYY-MM-DD HH:MM:SS[.mmm]`. Public for
+   * unit testing.
+   *
+   * The driver builds that Date from the stored year, month, ... in the
+   * host's timezone, so serialized as an instant it is off by the host's UTC
+   * offset: on a host in Asia/Tokyo `DATE '2024-03-01'` came back as
+   * `2024-02-29T15:00:00.000Z`. Reading the same fields back in the host's
+   * timezone undoes that whatever the timezone is. Two limits are the
+   * driver's: it keeps milliseconds only, and a time the host's timezone
+   * skips for daylight saving reads one hour later.
+   */
+  static formatWallClock<T>(value: T | null): string | null {
+    if (!(value instanceof Date)) {
+      return null;
+    }
+    const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
+    const year = value.getFullYear();
+    const date = `${year < 0 ? "-" : ""}${pad(Math.abs(year), 4)}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+    const time = `${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+    const millis = value.getMilliseconds();
+    return `${date} ${time}${millis === 0 ? "" : `.${pad(millis, 3)}`}`;
   }
 
   /**

@@ -91,8 +91,9 @@ class MySQLDSNParser implements DSNParser {
         password: url.password,
         multipleStatements: true, // Enable native multi-statement support
         supportBigNumbers: true, // Return BIGINT as string when value exceeds Number.MAX_SAFE_INTEGER
-        // DATE has no time or zone. As a JS Date it becomes midnight in `timezone`,
-        // which serializes as the previous day on hosts east of UTC.
+        // DATE has no time or zone. As a JS Date it becomes midnight in `timezone`
+        // (the host's zone when unset), which serializes as the previous day
+        // when that zone is east of UTC.
         dateStrings: ["DATE"],
       };
 

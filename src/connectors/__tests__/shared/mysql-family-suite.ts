@@ -153,19 +153,6 @@ export abstract class MySQLFamilyIntegrationTest<
     this.createSSLTests(traits.ssl);
 
     describe('MySQL-family Features', () => {
-      it.each(['+09:00', 'Z', '-08:00'])(
-        'should return DATE as stored with timezone %s',
-        async (timezone) => {
-          await this.withConnector({ timezone }, async (connector) => {
-            const result = await connector.executeSQL(
-              "SELECT CAST('2024-03-01' AS DATE) AS d, CAST(NULL AS DATE) AS missing",
-              {}
-            );
-            expect(result.resultSets[0].rows).toEqual([{ d: '2024-03-01', missing: null }]);
-          });
-        }
-      );
-
       it('should exclude server-level system databases from getSchemas()', async () => {
         const schemas = await this.connector.getSchemas();
         expect(schemas).toContain('testdb');
@@ -448,6 +435,21 @@ export abstract class MySQLFamilyIntegrationTest<
           await this.connector.executeSQL(drop, {});
         }
       });
+    });
+
+    describe('timezone configuration', () => {
+      it.each(['+09:00', 'Z', '-08:00'])(
+        'should return DATE as stored with timezone %s',
+        async (timezone) => {
+          await this.withConnector({ timezone }, async (connector) => {
+            const result = await connector.executeSQL(
+              "SELECT CAST('2024-03-01' AS DATE) AS d, CAST(NULL AS DATE) AS missing",
+              {}
+            );
+            expect(result.resultSets[0].rows).toEqual([{ d: '2024-03-01', missing: null }]);
+          });
+        }
+      );
     });
 
     describe('charset / collation configuration', () => {

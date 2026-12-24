@@ -28,9 +28,10 @@ import { getApplicationName } from "../../utils/app-identity.js";
 
 /**
  * Return DATE columns as the server's text. DATE has no time or zone, but the
- * driver builds a JS Date at midnight in `timezone`, which serializes as the
- * previous day on hosts east of UTC. The driver's `dateStrings` option would
- * also cover DATETIME and TIMESTAMP, which the `timezone` setting is for.
+ * driver builds a JS Date at midnight in the host's timezone (whatever
+ * `timezone` is set to), which serializes as the previous day on hosts east of
+ * UTC. The driver's `dateStrings` option would also cover DATETIME and
+ * TIMESTAMP, which the `timezone` setting is for.
  */
 const castColumn: mariadb.TypeCastFunction = (column, next) =>
   column.type === "DATE" ? column.string() : next();

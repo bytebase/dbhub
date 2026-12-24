@@ -311,6 +311,36 @@ describe('Oracle Connector Integration Tests', () => {
       });
     });
 
+    it('returns DATE and TIMESTAMP as stored, whatever the host timezone', async () => {
+      const sql = `SELECT DATE '2024-03-01' AS d,
+          TO_DATE('2024-03-01 12:34:56', 'YYYY-MM-DD HH24:MI:SS') AS dt,
+          TIMESTAMP '2024-03-01 12:34:56.123' AS ts,
+          TIMESTAMP '2024-03-01 12:34:56 +09:00' AS tstz,
+          CAST(NULL AS DATE) AS missing
+        FROM dual`;
+      const originalTz = process.env.TZ;
+      try {
+        for (const tz of ['Asia/Tokyo', 'UTC', 'America/Chicago']) {
+          // The driver reads the host timezone when it builds each Date.
+          process.env.TZ = tz;
+          const result = await oracleTest.connector.executeSQL(sql, {});
+          expect(result.resultSets[0].rows).toEqual([
+            {
+              D: '2024-03-01 00:00:00',
+              DT: '2024-03-01 12:34:56',
+              TS: '2024-03-01 12:34:56.123',
+              // An instant, which stays a Date
+              TSTZ: new Date('2024-03-01T03:34:56.000Z'),
+              MISSING: null,
+            },
+          ]);
+        }
+      } finally {
+        if (originalTz === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTz;
+      }
+    });
+
     it('keeps a q-quoted literal intact', async () => {
       const result = await oracleTest.connector.executeSQL(`SELECT q'[it's; fine]' AS s FROM dual`, {});
       expect(result.resultSets[0].rows).toEqual([{ S: "it's; fine" }]);
