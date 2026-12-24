@@ -24,6 +24,7 @@ interface SSHHostAuth {
  */
 export class SSHTunnel {
   private sshClients: Client[] = []; // All SSH clients in the chain
+  private chain: Promise<Client> | null = null; // Current chain, or the attempt to open one
   private localServer: Server | null = null;
   private isConnected: boolean = false;
 
@@ -61,10 +62,11 @@ export class SSHTunnel {
       }
 
       // Establish the SSH connection chain
-      const finalClient = await this.establishChain(jumpHosts, config, privateKeyBuffer, agent);
+      const connect = () => this.establishChain(jumpHosts, config, privateKeyBuffer, agent);
+      await this.getChain(connect);
 
       // Create local server for the tunnel
-      return await this.createLocalTunnel(finalClient, options);
+      return await this.createLocalTunnel(() => this.getChain(connect), options);
     } catch (error) {
       this.cleanup();
       throw error;
@@ -145,6 +147,42 @@ export class SSHTunnel {
         throw new Error('SSH key is neither a valid file path nor a base64-encoded private key');
       }
     }
+  }
+
+  /**
+   * The client connected to the target host. Opens the chain when there is none:
+   * the first time, and again after the SSH connection was lost.
+   */
+  private getChain(connect: () => Promise<Client>): Promise<Client> {
+    if (this.chain) {
+      return this.chain;
+    }
+
+    const chain: Promise<Client> = connect().then(
+      (client) => {
+        if (this.chain !== chain) {
+          this.endClients();
+          throw new Error('SSH tunnel was closed while connecting');
+        }
+        client.on('close', () => {
+          if (this.chain === chain) {
+            console.error('SSH connection lost, reconnecting on the next database connection');
+            this.chain = null;
+            this.endClients();
+          }
+        });
+        return client;
+      },
+      (error) => {
+        if (this.chain === chain) {
+          this.chain = null;
+        }
+        this.endClients();
+        throw error;
+      }
+    );
+    this.chain = chain;
+    return chain;
   }
 
   /**
@@ -343,12 +381,19 @@ export class SSHTunnel {
       const onReady = () => {
         client.removeListener('error', onError);
         const desc = label || `${hostInfo.host}:${hostInfo.port}`;
+        client.on('error', (err: Error) => {
+          console.error(`SSH connection error (${desc}):`, err.message);
+        });
         console.error(`SSH connection established: ${desc}`);
         resolve(client);
       };
 
       client.on('error', onError);
       client.on('ready', onReady);
+      // The server can close the connection during login without an 'error' event
+      client.on('close', () => {
+        reject(new Error(`SSH connection closed before it was ready${label ? ` (${label})` : ''}`));
+      });
 
       client.connect(sshConfig);
     });
@@ -373,39 +418,39 @@ export class SSHTunnel {
    * Create the local server that tunnels connections to the database.
    */
   private createLocalTunnel(
-    sshClient: Client,
+    getClient: () => Promise<Client>,
     options: SSHTunnelOptions
   ): Promise<SSHTunnelInfo> {
     return new Promise((resolve, reject) => {
       let settled = false;
       
       this.localServer = createServer((localSocket) => {
-        sshClient.forwardOut(
-          '127.0.0.1',
-          0,
-          options.targetHost,
-          options.targetPort,
-          (err, stream) => {
-            if (err) {
-              console.error('SSH forward error:', err);
-              localSocket.end();
-              return;
-            }
+        localSocket.on('error', (err) => {
+          console.error('Local socket error:', err);
+        });
 
-            // Pipe data between local socket and SSH stream
-            localSocket.pipe(stream).pipe(localSocket);
-
+        getClient()
+          // forwardTo also rejects when ssh2 throws because the connection is gone
+          .then((client) => this.forwardTo(client, options.targetHost, options.targetPort))
+          .then((stream) => {
             stream.on('error', (err: Error) => {
               console.error('SSH stream error:', err);
               localSocket.end();
             });
 
-            localSocket.on('error', (err) => {
-              console.error('Local socket error:', err);
+            if (localSocket.destroyed) {
               stream.end();
-            });
-          }
-        );
+              return;
+            }
+            localSocket.on('error', () => stream.end());
+
+            // Pipe data between local socket and SSH stream
+            localSocket.pipe(stream).pipe(localSocket);
+          })
+          .catch((err) => {
+            console.error('SSH forward error:', err);
+            localSocket.destroy();
+          });
       });
 
       // Register error listener before calling listen() to catch all errors
@@ -466,7 +511,14 @@ export class SSHTunnel {
       this.localServer = null;
     }
 
-    // Close SSH clients in reverse order (innermost connection first)
+    this.chain = null;
+    this.endClients();
+
+    this.isConnected = false;
+  }
+
+  /** End every SSH client in reverse order (innermost connection first). */
+  private endClients(): void {
     for (let i = this.sshClients.length - 1; i >= 0; i--) {
       try {
         this.sshClients[i].end();
@@ -475,7 +527,5 @@ export class SSHTunnel {
       }
     }
     this.sshClients = [];
-
-    this.isConnected = false;
   }
 }
