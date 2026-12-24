@@ -23,51 +23,27 @@ interface SSHHostAuth {
  * Supports ProxyJump for multi-hop SSH connections through bastion/jump hosts.
  */
 export class SSHTunnel {
-  private sshClients: Client[] = []; // All SSH clients in the chain, connecting ones included
-  private readyClients = new WeakSet<Client>(); // Those that completed login
-  private chain: Promise<Client> | null = null; // Current chain, or the attempt to open one
+  private clients: { client: Client; ready: boolean }[] = [];
+  private chain: Promise<Client> | null = null;
   private localServer: Server | null = null;
-  private isConnected: boolean = false;
 
-  /**
-   * Establish an SSH tunnel, optionally through jump hosts (ProxyJump).
-   * @param config SSH connection configuration
-   * @param options Tunnel options including target host and port
-   * @returns Promise resolving to tunnel information including local port
-   */
-  async establish(
-    config: SSHTunnelConfig,
-    options: SSHTunnelOptions
-  ): Promise<SSHTunnelInfo> {
-    if (this.isConnected) {
+  async establish(config: SSHTunnelConfig, options: SSHTunnelOptions): Promise<SSHTunnelInfo> {
+    if (this.chain || this.localServer) {
       throw new Error('SSH tunnel is already established');
     }
 
-    // Set isConnected immediately to prevent concurrent calls
-    this.isConnected = true;
+    const jumpHosts = config.resolvedJumpHosts ?? (config.proxyJump ? parseJumpHosts(config.proxyJump) : []);
+    const privateKey = config.privateKey ? this.loadPrivateKey(config.privateKey) : undefined;
+    const agent = this.resolveAgent(config.agent);
+    if (!config.password && !privateKey && !agent) {
+      throw new Error('Either password, privateKey, or an SSH agent (agent or SSH_AUTH_SOCK) must be provided for SSH authentication');
+    }
 
+    const connect = () => this.establishChain(jumpHosts, config, privateKey, agent);
+    const getClient = () => this.getChain(connect);
+    await getClient();
     try {
-      // Use the fully-resolved jump-host chain when available (per-hop config/auth
-      // from ~/.ssh/config); otherwise fall back to literal ProxyJump parsing.
-      const jumpHosts = config.resolvedJumpHosts
-        ?? (config.proxyJump ? parseJumpHosts(config.proxyJump) : []);
-
-      // Read the target's private key once.
-      const privateKeyBuffer = config.privateKey ? this.loadPrivateKey(config.privateKey) : undefined;
-
-      const agent = this.resolveAgent(config.agent);
-
-      // Validate authentication (an SSH agent counts as an auth method)
-      if (!config.password && !privateKeyBuffer && !agent) {
-        throw new Error('Either password, privateKey, or an SSH agent (agent or SSH_AUTH_SOCK) must be provided for SSH authentication');
-      }
-
-      // Establish the SSH connection chain
-      const connect = () => this.establishChain(jumpHosts, config, privateKeyBuffer, agent);
-      await this.getChain(connect);
-
-      // Create local server for the tunnel
-      return await this.createLocalTunnel(() => this.getChain(connect), options);
+      return await this.createLocalTunnel(getClient, options);
     } catch (error) {
       this.cleanup();
       throw error;
@@ -130,30 +106,17 @@ export class SSHTunnel {
    */
   private loadPrivateKey(key: string): Buffer {
     try {
-      const resolvedKeyPath = resolveSymlink(key);
-      return readFileSync(resolvedKeyPath);
+      return readFileSync(resolveSymlink(key));
     } catch {
-      // Not a readable file — try base64 decode
-      try {
-        const decoded = Buffer.from(key, 'base64');
-        const text = decoded.toString('utf8');
-        if (text.includes('PRIVATE KEY')) {
-          return decoded;
-        }
-        throw new Error('SSH key is neither a valid file path nor a base64-encoded private key');
-      } catch (decodeError) {
-        if (decodeError instanceof Error && decodeError.message.includes('neither a valid file path')) {
-          throw decodeError;
-        }
+      const decoded = Buffer.from(key, 'base64');
+      if (!decoded.includes('PRIVATE KEY')) {
         throw new Error('SSH key is neither a valid file path nor a base64-encoded private key');
       }
+      return decoded;
     }
   }
 
-  /**
-   * The client connected to the target host. Opens the chain when there is none:
-   * the first time, and again after the SSH connection was lost.
-   */
+  // Concurrent database connections share one login, including during reconnect.
   private getChain(connect: () => Promise<Client>): Promise<Client> {
     if (this.chain) {
       return this.chain;
@@ -162,23 +125,19 @@ export class SSHTunnel {
     const chain: Promise<Client> = connect().then(
       (client) => {
         if (this.chain !== chain) {
-          this.endClients();
           throw new Error('SSH tunnel was closed while connecting');
         }
-        client.on('close', () => {
+        client.once('close', () => {
           if (this.chain === chain) {
             console.error('SSH connection lost, reconnecting on the next database connection');
-            this.chain = null;
             this.endClients();
           }
         });
         return client;
       },
       (error) => {
-        if (this.chain === chain) {
-          this.chain = null;
-        }
-        this.endClients();
+        // A cancelled login may settle after another establish() has started.
+        if (this.chain === chain) this.endClients();
         throw error;
       }
     );
@@ -201,9 +160,7 @@ export class SSHTunnel {
     // Connect through each jump host
     for (let i = 0; i < jumpHosts.length; i++) {
       const jumpHost = jumpHosts[i];
-      const nextHost = i + 1 < jumpHosts.length
-        ? jumpHosts[i + 1]
-        : { host: targetConfig.host, port: targetConfig.port || 22 };
+      const nextHost = jumpHosts[i + 1] ?? { host: targetConfig.host, port: targetConfig.port || 22 };
 
       // Per-hop credentials: use a hop's own resolved key when it has one, falling
       // back to the target's key otherwise. The target password is always offered as
@@ -273,20 +230,20 @@ export class SSHTunnel {
   ): Promise<Client> {
     return new Promise((resolve, reject) => {
       const client = new Client();
-      // Tracked from the start, so that close() also reaches a client that is still connecting
-      this.sshClients.push(client);
+      const connection = { client, ready: false };
+      this.clients.push(connection);
 
+      const hostDesc = label || `${hostInfo.host}:${hostInfo.port}`;
+      const { password, privateKey, passphrase, agent } = auth;
       const sshConfig: ConnectConfig = {
         host: hostInfo.host,
         port: hostInfo.port,
         username: hostInfo.username,
+        password: password || undefined,
+        agent,
+        sock,
       };
 
-      const { password, privateKey, passphrase, agent } = auth;
-
-      if (password) {
-        sshConfig.password = password;
-      }
       if (privateKey) {
         // ssh2 throws on a key it cannot parse (e.g. an encrypted key without a
         // passphrase) before trying any other method. A key picked up from
@@ -295,9 +252,8 @@ export class SSHTunnel {
         const canSkip = auth.privateKeyDiscovered && Boolean(password || agent);
         const unusableReason = canSkip ? this.unusableKeyReason(privateKey, passphrase) : undefined;
         if (unusableReason) {
-          const desc = label || `${hostInfo.host}:${hostInfo.port}`;
           console.warn(
-            `Skipping unusable SSH private key from ~/.ssh/config for ${desc} (${unusableReason}).`
+            `Skipping unusable SSH private key from ~/.ssh/config for ${hostDesc} (${unusableReason}).`
           );
         } else {
           sshConfig.privateKey = privateKey;
@@ -306,19 +262,7 @@ export class SSHTunnel {
           }
         }
       }
-      // Offer the SSH agent (ssh-agent, 1Password, etc.) when one is available.
-      // ssh2 tries it after any explicit password/key.
-      if (agent) {
-        sshConfig.agent = agent;
-      }
-      if (sock) {
-        sshConfig.sock = sock;
-      }
-      // Check the host key the server presents during the handshake. With expected
-      // fingerprints configured, any other key aborts the connection before any
-      // credential is sent; without them the key is accepted (the historical
-      // behavior) and its fingerprint is logged so it can be pinned.
-      const hostDesc = label || `${hostInfo.host}:${hostInfo.port}`;
+      // Reject a mismatched key during the handshake, before sending credentials.
       const expectedFingerprints = hostInfo.hostKeyFingerprints;
       let rejectedFingerprint: string | undefined;
       sshConfig.hostVerifier = (key: Buffer): boolean => {
@@ -337,9 +281,8 @@ export class SSHTunnel {
 
       if (keepaliveInterval !== undefined) {
         if (Number.isNaN(keepaliveInterval) || keepaliveInterval < 0) {
-          const desc = label || `${hostInfo.host}:${hostInfo.port}`;
           console.warn(
-            `Invalid SSH keepaliveInterval (${keepaliveInterval}) for ${desc}; ` +
+            `Invalid SSH keepaliveInterval (${keepaliveInterval}) for ${hostDesc}; ` +
             'keepalive configuration will be ignored.'
           );
         } else if (keepaliveInterval > 0) {
@@ -364,20 +307,19 @@ export class SSHTunnel {
 
       const onReady = () => {
         client.removeListener('error', onError);
-        this.readyClients.add(client);
-        const desc = label || `${hostInfo.host}:${hostInfo.port}`;
+        connection.ready = true;
         client.on('error', (err: Error) => {
-          console.error(`SSH connection error (${desc}):`, err.message);
+          console.error(`SSH connection error (${hostDesc}):`, err.message);
         });
-        console.error(`SSH connection established: ${desc}`);
+        console.error(`SSH connection established: ${hostDesc}`);
         resolve(client);
       };
 
       client.on('error', onError);
-      client.on('ready', onReady);
+      client.once('ready', onReady);
       // The server can close the connection during login without an 'error' event
-      client.on('close', () => {
-        reject(new Error(`SSH connection closed before it was ready${label ? ` (${label})` : ''}`));
+      client.once('close', () => {
+        if (!connection.ready) reject(new Error(`SSH connection closed before it was ready${label ? ` (${label})` : ''}`));
       });
 
       client.connect(sshConfig);
@@ -408,8 +350,8 @@ export class SSHTunnel {
   ): Promise<SSHTunnelInfo> {
     return new Promise((resolve, reject) => {
       let settled = false;
-      
-      this.localServer = createServer((localSocket) => {
+
+      const server = createServer((localSocket) => {
         localSocket.on('error', (err) => {
           console.error('Local socket error:', err);
         });
@@ -438,8 +380,8 @@ export class SSHTunnel {
           });
       });
 
-      // Register error listener before calling listen() to catch all errors
-      this.localServer.on('error', (err) => {
+      this.localServer = server;
+      server.on('error', (err) => {
         if (!settled) {
           settled = true;
           reject(new Error(`Local server error: ${err.message}`));
@@ -451,8 +393,8 @@ export class SSHTunnel {
       });
 
       const localPort = options.localPort || 0;
-      this.localServer.listen(localPort, '127.0.0.1', () => {
-        const address = this.localServer!.address();
+      server.listen(localPort, '127.0.0.1', () => {
+        const address = server.address();
         if (!address || typeof address === 'string') {
           if (!settled) {
             settled = true;
@@ -472,53 +414,29 @@ export class SSHTunnel {
     });
   }
 
-  /**
-   * Close the SSH tunnel and clean up resources
-   */
   async close(): Promise<void> {
-    if (!this.isConnected) {
-      return;
-    }
-
-    return new Promise((resolve) => {
-      this.cleanup();
-      console.error('SSH tunnel closed');
-      resolve();
-    });
+    if (!this.chain && !this.localServer) return;
+    this.cleanup();
+    console.error('SSH tunnel closed');
   }
 
-  /**
-   * Clean up resources. Closes all SSH clients in reverse order (innermost first).
-   */
   private cleanup(): void {
-    if (this.localServer) {
-      this.localServer.close();
-      this.localServer = null;
-    }
-
-    this.chain = null;
+    this.localServer?.close();
+    this.localServer = null;
     this.endClients();
-
-    this.isConnected = false;
   }
 
-  /**
-   * End every SSH client in reverse order (innermost connection first). One that is
-   * still connecting is destroyed: end() would wait for the server to answer.
-   */
+  // Close inner hops first. During login, end() would wait for a server reply.
   private endClients(): void {
-    for (let i = this.sshClients.length - 1; i >= 0; i--) {
+    this.chain = null;
+    for (const { client, ready } of this.clients.reverse()) {
       try {
-        const client = this.sshClients[i];
-        if (this.readyClients.has(client)) {
-          client.end();
-        } else {
-          client.destroy();
-        }
+        if (ready) client.end();
+        else client.destroy();
       } catch {
         // Ignore errors during cleanup
       }
     }
-    this.sshClients = [];
+    this.clients = [];
   }
 }

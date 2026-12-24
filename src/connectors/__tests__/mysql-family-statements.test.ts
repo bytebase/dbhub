@@ -1,49 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { MySQLFamilyConnector } from '../mysql-family-connector.js';
-import type { Connector, ConnectorType, DSNParser, ExecuteOptions, SQLResult } from '../interface.js';
-import type { MySQLFamilyQuery } from '../mysql-family-introspection.js';
+import { MySQLConnector } from '../mysql/index.js';
+import type { ExecuteOptions } from '../interface.js';
 
-/** Records the SQL executeStatements hands to the driver instead of running it. */
-class RecordingConnector extends MySQLFamilyConnector {
-  id: ConnectorType = 'mysql';
-  name = 'recording';
-  dsnParser = {} as DSNParser;
+class RecordingConnector extends MySQLConnector {
   sent: string[] = [];
 
-  clone(): Connector {
-    return new RecordingConnector();
-  }
-  async connect(): Promise<void> {}
-  async disconnect(): Promise<void> {}
-  protected requireQuery(): MySQLFamilyQuery {
-    throw new Error('not connected');
-  }
-
-  executeSQL(sql: string, options: ExecuteOptions): Promise<SQLResult> {
-    return this.executeStatements(sql, options, async (processedSQL) => {
-      this.sent.push(processedSQL);
-      return [[], []];
-    });
-  }
-}
-
-/** Answers every call with one result set of the given rows, as the drivers return them. */
-class RowsConnector extends RecordingConnector {
-  constructor(private readonly rows: unknown[][]) {
-    super();
-  }
-
-  executeSQL(sql: string, options: ExecuteOptions): Promise<SQLResult> {
-    return this.executeStatements(sql, options, async (processedSQL) => {
-      this.sent.push(processedSQL);
-      return [this.rows, [{ name: 'n' }]];
+  run(sql: string, options: ExecuteOptions, rows: number[][] = []) {
+    return this.executeStatements(sql, options, async (text) => {
+      this.sent.push(text);
+      return [rows, [{ name: 'n' }]];
     });
   }
 }
 
 async function sentFor(sql: string, options: ExecuteOptions): Promise<string> {
   const connector = new RecordingConnector();
-  await connector.executeSQL(sql, options);
+  await connector.run(sql, options);
   expect(connector.sent).toHaveLength(1);
   return connector.sent[0];
 }
@@ -93,21 +65,18 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(await sentFor(sql, { maxRows: 2, sqlComment })).toBe(sql);
   });
 
-  it('caps the rows of such a call itself, since the server was not asked to', async () => {
-    const connector = new RowsConnector([[1], [2], [3]]);
-    const result = await connector.executeSQL(`SELECT 'it\\'s'; SELECT 2`, { maxRows: 2 });
-    expect(connector.sent).toEqual([`SELECT 'it\\'s'; SELECT 2`]);
-    expect(result.resultSets).toHaveLength(1);
-    expect(result.resultSets[0].rows).toHaveLength(2);
-    expect(result.resultSets[0].rowCount).toBe(2);
-    expect(result.resultSets[0].truncated).toBe(true);
-  });
-
-  it('does not flag such a call when its rows fit the limit', async () => {
-    const connector = new RowsConnector([[1], [2]]);
-    const result = await connector.executeSQL(`SELECT 'it\\'s'; SELECT 2`, { maxRows: 2 });
-    expect(result.resultSets[0].rows).toHaveLength(2);
-    expect(result.resultSets[0].truncated).toBeUndefined();
+  it.each([
+    { rows: [[1], [2], [3]], truncated: true },
+    { rows: [[1], [2]], truncated: undefined },
+  ])('caps an ambiguous batch locally when the driver returns $rows', async ({ rows, truncated }) => {
+    const connector = new RecordingConnector();
+    const sql = `SELECT 'it\\'s'; SELECT 2`;
+    const { resultSets } = await connector.run(sql, { maxRows: 2 }, rows);
+    expect(connector.sent).toEqual([sql]);
+    expect(resultSets).toHaveLength(1);
+    expect(resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(resultSets[0].rowCount).toBe(2);
+    expect(resultSets[0].truncated).toBe(truncated);
   });
 
   it('tags a batch that every sql_mode splits the same way', async () => {

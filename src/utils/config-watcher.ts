@@ -1,4 +1,5 @@
 import fs from "fs";
+import { isDeepStrictEqual } from "node:util";
 import path from "path";
 import { loadTomlConfig, resolveTomlConfigPath } from "../config/toml-loader.js";
 import { ConnectorManager } from "../connectors/manager.js";
@@ -13,23 +14,18 @@ interface ConfigWatcherOptions {
   initialTools?: ToolConfig[];
 }
 
-/**
- * Stable, key-order-independent comparison of two source configs.
- *
- * With `keepsData`, the tools_read_only marker is left out for an in-memory
- * DuckDB source: reconnecting would discard its data, so its engine lockdown
- * stays as it was when it connected until the server restarts. A source not
- * yet connected (lazy) has no data to lose and takes the new marker.
- */
-export function sourceConfigEquals(
-  a: SourceConfig,
-  b: SourceConfig,
-  keepsData = true
-): boolean {
-  if (keepsData && a.tools_read_only !== b.tools_read_only && isDuckdbMemorySource(a)) {
-    return stableStringify({ ...a, tools_read_only: b.tools_read_only }) === stableStringify(b);
+// An omitted optional field and one explicitly set to undefined are equivalent.
+function definedFields(source: SourceConfig) {
+  return Object.fromEntries(Object.entries(source).filter(([, value]) => value !== undefined));
+}
+
+export function sourceConfigEquals(a: SourceConfig, b: SourceConfig): boolean {
+  // Reconnecting an in-memory DuckDB database would drop its data. The
+  // caller handles a marker-only change separately for still-lazy sources.
+  if (a.tools_read_only !== b.tools_read_only && isDuckdbMemorySource(a)) {
+    a = { ...a, tools_read_only: b.tools_read_only };
   }
-  return stableStringify(a) === stableStringify(b);
+  return isDeepStrictEqual(definedFields(a), definedFields(b));
 }
 
 function isDuckdbMemorySource(source: SourceConfig): boolean {
@@ -42,26 +38,6 @@ function isDuckdbMemorySource(source: SourceConfig): boolean {
   } catch {
     return false;
   }
-}
-
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(",")}]`;
-  }
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
-      .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
-    return `{${entries.join(",")}}`;
-  }
-  // A TOML integer beyond Number.MAX_SAFE_INTEGER (e.g. in [sources.session])
-  // is parsed as a bigint, which JSON.stringify rejects. The suffix keeps it
-  // distinct from a number of the same digits.
-  if (typeof value === "bigint") {
-    return `${value}n`;
-  }
-  return JSON.stringify(value);
 }
 
 /**
@@ -108,13 +84,12 @@ export async function applySourceDiff(
   newSources: SourceConfig[]
 ): Promise<SourceDiffResult> {
   const oldById = new Map(oldSources.map(s => [s.id, s]));
-  const newById = new Map(newSources.map(s => [s.id, s]));
-  const applied = new Map<string, SourceConfig>();
+  const newIds = new Set(newSources.map(s => s.id));
+  const applied: SourceConfig[] = [];
   const rolledBack = new Set<string>();
 
   for (const oldSource of oldSources) {
-    const newSource = newById.get(oldSource.id);
-    if (!newSource) {
+    if (!newIds.has(oldSource.id)) {
       console.error(`Config reload: removing source '${oldSource.id}'`);
       await connectorManager.removeSource(oldSource.id);
     }
@@ -123,7 +98,7 @@ export async function applySourceDiff(
     const oldSource = oldById.get(newSource.id);
     if (oldSource && sourceConfigEquals(oldSource, newSource)) {
       if (oldSource.tools_read_only === newSource.tools_read_only) {
-        applied.set(newSource.id, oldSource);
+        applied.push(oldSource);
         continue;
       }
       // Only an in-memory DuckDB marker change compares equal above. Check
@@ -135,7 +110,7 @@ export async function applySourceDiff(
           `Config reload: source '${newSource.id}' is an in-memory DuckDB database; its read-only lockdown ` +
             `stays ${oldSource.tools_read_only ? "on" : "off"} until restart, so its data is kept.`
         );
-        applied.set(newSource.id, oldSource);
+        applied.push(oldSource);
         continue;
       }
     }
@@ -148,13 +123,13 @@ export async function applySourceDiff(
 
     try {
       await connectorManager.addSource(newSource);
-      applied.set(newSource.id, newSource);
+      applied.push(newSource);
     } catch (error) {
       console.error(`Config reload: failed to connect source '${newSource.id}':`, error);
       if (oldSource) {
         try {
           await connectorManager.addSource(oldSource);
-          applied.set(oldSource.id, oldSource);
+          applied.push(oldSource);
           rolledBack.add(oldSource.id);
           console.error(`Config reload: rolled back source '${oldSource.id}' to its previous config.`);
         } catch (rollbackError) {
@@ -165,12 +140,8 @@ export async function applySourceDiff(
   }
 
   // Keep the default (first) source and tool ordering in line with the file.
-  const order = newSources.map(s => s.id);
-  connectorManager.reorderSources(order);
-  return {
-    sources: order.filter(id => applied.has(id)).map(id => applied.get(id)!),
-    rolledBack,
-  };
+  connectorManager.reorderSources([...newIds]);
+  return { sources: applied, rolledBack };
 }
 
 /**

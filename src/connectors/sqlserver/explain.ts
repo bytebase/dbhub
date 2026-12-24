@@ -45,7 +45,7 @@ const EXPLAIN_BARE_DISABLED = /^(?:=\s*)?(?:false|off|0)\b/i;
  * with SHOWPLAN enabled (which would return a plan instead of its results).
  *
  * `sqlComment` is the attribution tag for the explained batch, already
- * withheld by the caller where it must be (see taggableSqlComment); every
+ * withheld by the caller where it must be (see prepareSqlBatch); every
  * check here reads the query without it.
  */
 export async function explainQuery(

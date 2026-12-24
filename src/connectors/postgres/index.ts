@@ -19,8 +19,7 @@ import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
-import { splitSQLStatements } from "../../utils/sql-parser.js";
-import { appendSqlComment, isTaggable } from "../../utils/sql-comment.js";
+import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
@@ -762,7 +761,7 @@ export class PostgresConnector implements Connector {
     const backendPid = (client as unknown as { processID: number | null }).processID;
     let isClientDiscarded = false;
     try {
-      const statements = splitSQLStatements(sql, "postgres");
+      const { statements, sqlComment } = prepareSqlBatch(sql, "postgres", options.sqlComment);
       const isSingleStatement = statements.length === 1;
 
       // Parameters are not supported for multi-statement queries
@@ -781,18 +780,6 @@ export class PostgresConnector implements Connector {
       // setval()). Defense in depth, not a parser.
       const inTransaction = !isSingleStatement || options.readonly === true;
 
-      // A call that creates stored code goes untagged (see isTaggable). So
-      // does one with a statement that leaves a comment, string or quoted
-      // name open. A tag cannot make such a statement run here: block comments
-      // nest, so the tag's own cannot close an open one, and it holds an even
-      // number of quotes and no `"` or `$`, so whatever is open stays open.
-      // But its first quote would end an open string early, and the server
-      // would report a syntax error inside the tag rather than the string.
-      const sqlComment = isTaggable(sql, statements, "postgres") ? options.sqlComment : undefined;
-
-      // Each statement keeps its rows/rowCount as its own result set rather
-      // than being merged into one - a caller needs to tell "SELECT 1 AS a" and
-      // "SELECT 2 AS b" apart, not just see their rows concatenated.
       const resultSets: SQLResultSet[] = [];
 
       if (inTransaction) {

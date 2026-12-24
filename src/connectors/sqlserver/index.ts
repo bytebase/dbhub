@@ -20,9 +20,9 @@ import { SafeURL } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-import { appendSqlComment } from "../../utils/sql-comment.js";
+import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
 import { objectRows } from "../../utils/result-columns.js";
-import { LEADING_SQL_NOISE, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { LEADING_SQL_NOISE, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import {
   assertNoReadOnlyEscapes,
@@ -31,7 +31,6 @@ import {
   reportedErrorMessage,
   runOnOwnConnection,
   runRolledBack,
-  taggableSqlComment,
 } from "./request-helpers.js";
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
 
@@ -733,19 +732,15 @@ export class SQLServerConnector implements Connector {
       const { analyze, query } = parseExplainPrefix(
         afterNoise.slice("explain".length).trim()
       );
-      const sqlComment = taggableSqlComment(query, splitSQLStatements(query, "sqlserver"), options.sqlComment);
+      const { sqlComment } = prepareSqlBatch(query, "sqlserver", options.sqlComment);
       return analyze
         ? explainAnalyzeQuery(this.config, query, options, parameters, sqlComment)
         : explainQuery(this.config, query, options.readonly, parameters, sqlComment);
     }
 
     try {
-      // Computed once and threaded into buildResultSets below (directly, or via
-      // executeReadOnly) rather than re-derived from SQL text on every call.
-      const statements = splitSQLStatements(sqlQuery, "sqlserver");
+      const { statements, sqlComment } = prepareSqlBatch(sqlQuery, "sqlserver", options.sqlComment);
       const isSingleStatement = statements.length === 1;
-
-      const sqlComment = taggableSqlComment(sqlQuery, statements, options.sqlComment);
 
       // Apply maxRows limit (with a truncation probe row) to every row-returning
       // statement of the batch, so a SELECT after the leading statement is capped
@@ -776,7 +771,7 @@ export class SQLServerConnector implements Connector {
           // to the end of the batch. Rewriting from there on would bake TOP
           // into the stored definition, so segments from the first module
           // definition onward are sent as written. (A batch with one is never
-          // tagged at all; see taggableSqlComment.)
+          // tagged at all; see prepareSqlBatch.)
           const moduleStart = statements.findIndex((statement) =>
             SQLServerConnector.MODULE_DEFINITION.test(stripCommentsAndStrings(statement, "sqlserver"))
           );

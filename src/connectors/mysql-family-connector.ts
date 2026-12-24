@@ -15,8 +15,7 @@ import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
-import { appendSqlComment, isTaggable, splitsOneWay } from "../utils/sql-comment.js";
-import { splitSQLStatements } from "../utils/sql-parser.js";
+import { appendSqlComment, prepareSqlBatch } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
@@ -126,62 +125,27 @@ export abstract class MySQLFamilyConnector implements Connector {
     options: ExecuteOptions,
     runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
   ): Promise<SQLResult> {
-    // Split up front so the original statement text is available for
-    // attribution below, whether or not maxRows needs to rewrite it.
-    const statements = splitSQLStatements(sql, this.id);
-    // A call that creates stored code is sent exactly as it would be without a
-    // tag: the server stores a routine's text, and the call's statements are
-    // not told apart reliably enough to tag only the others. So is one that
-    // leaves a comment or string open, which the tag could otherwise close,
-    // and one whose statements a server in another sql_mode would divide
-    // differently: the tagged text is rebuilt from these.
-    const sqlComment = isTaggable(sql, statements, this.id) ? options.sqlComment : undefined;
-    // The row limit is written into each statement too, and the text sent is
-    // rebuilt from them. Where a server in another sql_mode would divide the
-    // call differently, that text is not the call the caller wrote: a line
-    // comment that hid a semicolon ends at the rebuilt statement's end, and
-    // what it hid starts to run. Such a call is sent as written and its rows
-    // are capped here instead, after the server has returned all of them.
-    const limitInSQL = Boolean(options.maxRows) && splitsOneWay(sql, this.id);
+    const { statements, consistentSplit, sqlComment } = prepareSqlBatch(sql, this.id, options.sqlComment);
+    // With ambiguous sql_mode boundaries, send the original batch and cap
+    // the returned rows locally. Rebuilding it could expose commented SQL.
+    const probes: boolean[] = [];
     let processedSQL = sql;
-    // Per-statement truncation-probe flags, index-aligned with `statements`.
-    // Left empty unless the limit is written into the SQL.
-    let probes: boolean[] = [];
-    if (limitInSQL || sqlComment) {
-      const rewrites = statements.map((statement) =>
-        limitInSQL && options.maxRows
-          ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id)
-          : { sql: statement, probeApplied: false }
-      );
-      if (limitInSQL) {
-        probes = rewrites.map((rewrite) => rewrite.probeApplied);
-      }
-
-      // The tag goes on last, after the row limit, one per statement: the
-      // server shows each statement of a batch with its own text.
-      processedSQL = rewrites.map((rewrite) => appendSqlComment(rewrite.sql, sqlComment)).join("; ");
-      if (sql.trim().endsWith(";")) {
-        processedSQL += ";";
-      }
+    if (consistentSplit && (options.maxRows || sqlComment)) {
+      processedSQL = statements.map((statement) => {
+        const rewrite = SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id);
+        probes.push(rewrite.probeApplied);
+        return appendSqlComment(rewrite.sql, sqlComment);
+      }).join("; ");
+      if (sql.trimEnd().endsWith(";")) processedSQL += ";";
     }
 
     const [results, fields] = await runQuery(processedSQL);
-
-    // Handles both single and multi-statement results
     const resultSets = parseQueryResultSets(results, statements, fields);
-
-    // Result sets are per statement in source order, so a length match
-    // means the pairing with the probe flags is exact (same reasoning as
-    // the sql attribution inside parseQueryResultSets).
-    if (options.maxRows && !limitInSQL) {
-      // Nothing was limited in the SQL, so every set is cut to the limit.
+    if (!consistentSplit) {
       resultSets.forEach((set) => SQLRowLimiter.flagTruncation(set, options.maxRows, true));
     } else if (resultSets.length === probes.length) {
-      resultSets.forEach((set, index) =>
-        SQLRowLimiter.flagTruncation(set, options.maxRows, probes[index])
-      );
+      resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, probes[i]));
     }
-
     return { resultSets };
   }
 }

@@ -4,19 +4,14 @@ import { startConfigWatcher, applySourceDiff, sourceConfigEquals, selectTools } 
 import type { ConnectorManager } from "../../connectors/manager.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 
-// Mock dependencies
+import { resolveTomlConfigPath, loadTomlConfig } from "../../config/toml-loader.js";
+import * as registry from "../../tools/registry.js";
+
 vi.mock("fs");
 vi.mock("../../config/toml-loader.js", () => ({
   resolveTomlConfigPath: vi.fn(),
   loadTomlConfig: vi.fn(),
 }));
-vi.mock("../../tools/registry.js", () => ({
-  initializeToolRegistry: vi.fn(),
-  ToolRegistry: vi.fn(),
-}));
-
-import { resolveTomlConfigPath, loadTomlConfig } from "../../config/toml-loader.js";
-import { initializeToolRegistry, ToolRegistry } from "../../tools/registry.js";
 
 function createMockManager(overrides: Partial<ConnectorManager> = {}) {
   return {
@@ -41,8 +36,6 @@ describe("sourceConfigEquals", () => {
     expect(sourceConfigEquals(memory, { ...memory, tools_read_only: true })).toBe(true);
     const file: SourceConfig = { id: "f", type: "duckdb", dsn: "duckdb:///tmp/x.duckdb" };
     expect(sourceConfigEquals(file, { ...file, tools_read_only: true })).toBe(false);
-    // A lazy source that never connected has no data to keep.
-    expect(sourceConfigEquals(memory, { ...memory, tools_read_only: true }, false)).toBe(false);
   });
 
   it("ignores key order and undefined fields", () => {
@@ -59,18 +52,12 @@ describe("sourceConfigEquals", () => {
     )).toBe(false);
   });
 
-  it("compares bigint session settings instead of throwing", () => {
-    // A TOML integer beyond Number.MAX_SAFE_INTEGER is parsed as a bigint,
-    // which JSON.stringify rejects.
-    const big = { id: "x", type: "mysql" as const, dsn: "mysql://h/d", session: { max_heap_table_size: 9223372036854775807n } };
-    expect(sourceConfigEquals(big, { ...big, session: { max_heap_table_size: 9223372036854775807n } })).toBe(true);
-    expect(sourceConfigEquals(big, { ...big, session: { max_heap_table_size: 9223372036854775806n } })).toBe(false);
-    expect(sourceConfigEquals(big, { ...big, session: { max_heap_table_size: 5 } })).toBe(false);
-    // Same digits, different type.
-    expect(sourceConfigEquals(
-      { ...big, session: { x: 5n } },
-      { ...big, session: { x: 5 } },
-    )).toBe(false);
+  it("compares session values by value and type, including bigint", () => {
+    const source = (x: number | bigint) => ({ id: "x", type: "mysql" as const, session: { x } });
+    const big = 9223372036854775807n;
+    expect(sourceConfigEquals(source(big), source(big))).toBe(true);
+    expect(sourceConfigEquals(source(big), source(big - 1n))).toBe(false);
+    expect(sourceConfigEquals(source(5n), source(5))).toBe(false);
   });
 });
 
@@ -248,6 +235,7 @@ describe("startConfigWatcher", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    vi.spyOn(registry, "initializeToolRegistry");
     manager = createMockManager();
     vi.mocked(resolveTomlConfigPath).mockReturnValue(configPath);
     vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => false } as fs.Stats);
@@ -343,7 +331,7 @@ describe("startConfigWatcher", () => {
     expect(loadTomlConfig).toHaveBeenCalledTimes(1);
     expect(manager.removeSource).not.toHaveBeenCalled();
     expect(manager.addSource).toHaveBeenCalledExactlyOnceWith(dbB);
-    expect(initializeToolRegistry).toHaveBeenCalledExactlyOnceWith({ sources: [dbA, dbB], tools: [oldToolB] });
+    expect(registry.initializeToolRegistry).toHaveBeenCalledExactlyOnceWith({ sources: [dbA, dbB], tools: [oldToolB] });
   });
 
   it("diffs successive reloads against the last applied config", async () => {
@@ -362,7 +350,7 @@ describe("startConfigWatcher", () => {
     setConfig([dbA, dbB], [toolA, oldToolB]);
     vi.mocked(manager.addSource).mockRejectedValueOnce(new Error("Connection refused"));
     await triggerReload();
-    expect(initializeToolRegistry).toHaveBeenCalledWith({ sources: [dbA], tools: [toolA] });
+    expect(registry.initializeToolRegistry).toHaveBeenCalledWith({ sources: [dbA], tools: [toolA] });
   });
 
   it("keeps a rolled-back source's previous tools", async () => {
@@ -370,7 +358,7 @@ describe("startConfigWatcher", () => {
     setConfig([dbA, changedB], [newToolB]);
     vi.mocked(manager.addSource).mockRejectedValueOnce(new Error("Connection refused"));
     await triggerReload();
-    expect(initializeToolRegistry).toHaveBeenCalledWith({ sources: [dbA, dbB], tools: [oldToolB] });
+    expect(registry.initializeToolRegistry).toHaveBeenCalledWith({ sources: [dbA, dbB], tools: [oldToolB] });
   });
 
   it("takes a rolled-back source offline if its previous tools conflict with the new file", async () => {
@@ -379,14 +367,11 @@ describe("startConfigWatcher", () => {
     start([dbA, dbB], [oldTool]);
     setConfig([dbA, changedB], [newTool]);
     vi.mocked(manager.addSource).mockRejectedValueOnce(new Error("Connection refused"));
-    vi.mocked(initializeToolRegistry).mockImplementationOnce(() => {
-      throw new Error("Duplicate tool name 'report'");
-    });
     await triggerReload();
 
-    expect(initializeToolRegistry).toHaveBeenNthCalledWith(1, { sources: [dbA, dbB], tools: [newTool, oldTool] });
+    expect(registry.initializeToolRegistry).toHaveBeenNthCalledWith(1, { sources: [dbA, dbB], tools: [newTool, oldTool] });
     expect(manager.removeSource).toHaveBeenLastCalledWith("b");
-    expect(initializeToolRegistry).toHaveBeenNthCalledWith(2, { sources: [dbA], tools: [newTool] });
+    expect(registry.initializeToolRegistry).toHaveBeenNthCalledWith(2, { sources: [dbA], tools: [newTool] });
 
     // Only a remained live, so the next reload must add b again.
     setConfig([dbA, dbB]);
@@ -403,19 +388,24 @@ describe("startConfigWatcher", () => {
     await triggerReload();
     expect(manager.removeSource).not.toHaveBeenCalled();
     expect(manager.addSource).not.toHaveBeenCalled();
-    expect(initializeToolRegistry).not.toHaveBeenCalled();
+    expect(registry.initializeToolRegistry).not.toHaveBeenCalled();
   });
 
-  it("validates the new registry before changing any connections", async () => {
+  it("validates custom tools against the incoming source before it connects", async () => {
+    const tool = { name: "report", source: "b", description: "Report", statement: "SELECT 1" };
     start([dbA]);
-    setConfig([dbA, dbB], [oldToolB]);
-    vi.mocked(ToolRegistry).mockImplementationOnce(() => {
-      throw new Error("Invalid tool");
-    });
+    setConfig([dbA, dbB], [tool]);
     await triggerReload();
-    expect(ToolRegistry).toHaveBeenCalledTimes(1);
+    expect(manager.addSource).toHaveBeenCalledExactlyOnceWith(dbB);
+    expect(registry.getToolRegistry().getEnabledToolConfigs("b")).toEqual([tool]);
+  });
+
+  it("rejects invalid custom tool parameters before changing any connections", async () => {
+    start([dbA]);
+    setConfig([dbB], [{ name: "report", source: "b", description: "Report", statement: "SELECT $1" }]);
+    await triggerReload();
     expect(manager.addSource).not.toHaveBeenCalled();
     expect(manager.removeSource).not.toHaveBeenCalled();
-    expect(initializeToolRegistry).not.toHaveBeenCalled();
+    expect(registry.initializeToolRegistry).not.toHaveBeenCalled();
   });
 });

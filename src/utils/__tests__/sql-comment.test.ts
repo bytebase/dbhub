@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  appendSqlComment,
-  buildSqlComment,
-  definesStoredCode,
-  endsUnterminated,
-  isTaggable,
-  removeSqlComment,
-  splitsOneWay,
-} from "../sql-comment.js";
-import { splitSQLStatements } from "../sql-parser.js";
+import { appendSqlComment, buildSqlComment, prepareSqlBatch, removeSqlComment } from "../sql-comment.js";
+import type { ConnectorType } from "../../connectors/interface.js";
 
 describe("buildSqlComment", () => {
   it("serializes sorted key='value' pairs", () => {
@@ -29,6 +21,8 @@ describe("buildSqlComment", () => {
     ["!50000 x", "%2150000%20x"],
     ["tab\there\u0000", "tabhere"],
     ["héllo", "h%C3%A9llo"],
+    ["(!)*'", "%28%21%29%2A%27"],
+    ["x".repeat(63) + "🌍", "x".repeat(63) + "%EF%BF%BD"],
   ])("percent-encodes %j", (client, encoded) => {
     expect(buildSqlComment({ action: "a", client })).toBe(`action='a',application='dbhub',client='${encoded}'`);
   });
@@ -48,17 +42,13 @@ describe("buildSqlComment", () => {
 describe("appendSqlComment", () => {
   const tag = "action='a',application='dbhub'";
 
-  it("appends on its own line", () => {
-    expect(appendSqlComment("SELECT 1", tag)).toBe(`SELECT 1\n/*${tag}*/`);
-  });
-
-  it("keeps a trailing semicolon after the tag", () => {
-    expect(appendSqlComment("SELECT 1;", tag)).toBe(`SELECT 1\n/*${tag}*/;`);
-    expect(appendSqlComment("SELECT 1 ;  \n", tag)).toBe(`SELECT 1\n/*${tag}*/;`);
-  });
-
-  it("is not swallowed by a trailing line comment", () => {
-    expect(appendSqlComment("SELECT 1 -- note", tag)).toBe(`SELECT 1 -- note\n/*${tag}*/`);
+  it.each([
+    ["SELECT 1", `SELECT 1\n/*${tag}*/`],
+    ["SELECT 1;", `SELECT 1\n/*${tag}*/;`],
+    ["SELECT 1 ;  \n", `SELECT 1\n/*${tag}*/;`],
+    ["SELECT 1 -- note", `SELECT 1 -- note\n/*${tag}*/`],
+  ])("tags %j on its own line before any terminator", (sql, expected) => {
+    expect(appendSqlComment(sql, tag)).toBe(expected);
   });
 
   it("returns the statement unchanged without a tag", () => {
@@ -66,20 +56,11 @@ describe("appendSqlComment", () => {
   });
 });
 
-describe("definesStoredCode", () => {
-  it.each([
-    "CREATE PROCEDURE p AS SELECT 1",
-    "create or alter proc p as select 1",
-    "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
-    "ALTER TRIGGER t ON x AFTER INSERT AS SELECT 1",
-    "CREATE DEFINER = `root`@`localhost` PROCEDURE p() SELECT 1",
-    "CREATE DEFINER = CURRENT_USER() PROCEDURE p() SELECT 1",
-    "CREATE OR REPLACE MATERIALIZED VIEW v AS SELECT 1",
-    "/* header */ CREATE VIEW v AS SELECT 1",
-  ])("detects %j", (sql) => {
-    expect(definesStoredCode(sql)).toBe(true);
-  });
+function tagFor(sql: string, dialect: ConnectorType) {
+  return prepareSqlBatch(sql, dialect, "tag").sqlComment;
+}
 
+describe("prepareSqlBatch: stored code", () => {
   it.each([
     "SELECT 1",
     "CREATE TABLE t (id int)",
@@ -93,12 +74,14 @@ describe("definesStoredCode", () => {
     "SELECT create_time, event FROM t",
     "UPDATE t SET trigger = 1",
   ])("ignores %j", (sql) => {
-    expect(definesStoredCode(sql)).toBe(false);
-    expect(definesStoredCode(sql, "mysql")).toBe(false);
-    expect(definesStoredCode(sql, "sqlserver")).toBe(false);
+    for (const dialect of ["postgres", "mysql", "sqlserver"] as const) {
+      expect(tagFor(sql, dialect), dialect).toBe("tag");
+    }
   });
 
   it.each([
+    "CREATE DEFINER = `root`@`localhost` PROCEDURE p() SELECT 1",
+    "CREATE DEFINER = CURRENT_USER() PROCEDURE p() SELECT 1",
     // mysqldump writes its definitions inside executable comments.
     "/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`%`*/ /*!50003 TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1 */",
     "/*!50106 CREATE*/ /*!50117 DEFINER=`root`@`%`*/ /*!50106 EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1 */",
@@ -112,11 +95,14 @@ describe("definesStoredCode", () => {
     // Hidden in a string by default, a definition with NO_BACKSLASH_ESCAPES.
     'CREATE DEFINER="a\\"@"b" PROCEDURE p() SELECT 1 -- "',
   ])("detects %j (mysql, mariadb)", (sql) => {
-    expect(definesStoredCode(sql, "mysql")).toBe(true);
-    expect(definesStoredCode(sql, "mariadb")).toBe(true);
+    expect(tagFor(sql, "mysql")).toBeUndefined();
+    expect(tagFor(sql, "mariadb")).toBeUndefined();
   });
 
   it.each([
+    "CREATE PROCEDURE p AS SELECT 1",
+    "create or alter proc p as select 1",
+    "ALTER TRIGGER t ON x AFTER INSERT AS SELECT 1",
     // The schema's views are created by the same statement.
     "CREATE SCHEMA s AUTHORIZATION dbo CREATE TABLE t (id int) CREATE VIEW v AS SELECT 1",
     "CREATE SCHEMA s CREATE TABLE t (id int, n int) GRANT SELECT ON t TO u CREATE VIEW v (a, b) AS SELECT id, n FROM t",
@@ -124,30 +110,33 @@ describe("definesStoredCode", () => {
     "ALTER PROC [dbo].[p] @a int AS SELECT @a",
     "CREATE TRIGGER t ON DATABASE FOR CREATE_TABLE AS PRINT 1",
   ])("detects %j (sqlserver)", (sql) => {
-    expect(definesStoredCode(sql, "sqlserver")).toBe(true);
+    expect(tagFor(sql, "sqlserver")).toBeUndefined();
   });
 
   it.each([
+    "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+    "CREATE OR REPLACE MATERIALIZED VIEW v AS SELECT 1",
+    "/* header */ CREATE VIEW v AS SELECT 1",
     "CREATE SCHEMA s CREATE TABLE t (id int) CREATE VIEW v AS SELECT 1",
     "CREATE CONSTRAINT TRIGGER t AFTER INSERT ON x FOR EACH ROW EXECUTE FUNCTION f()",
     "CREATE OR REPLACE TEMP RECURSIVE VIEW v (n) AS SELECT 1",
     "CREATE EVENT TRIGGER t ON ddl_command_start EXECUTE FUNCTION f()",
   ])("detects %j (postgres)", (sql) => {
-    expect(definesStoredCode(sql, "postgres")).toBe(true);
+    expect(tagFor(sql, "postgres")).toBeUndefined();
   });
 
-  // The rule errs towards true: these define nothing, and only lose their tag.
+  // False positives here only cost a tag.
   it.each([
     "CREATE TABLE t AS SELECT event FROM log",
     "ALTER TABLE t ADD event int",
     "GRANT CREATE VIEW ON db.* TO u",
     "SHOW CREATE PROCEDURE p",
-  ])("also takes %j for one", (sql) => {
-    expect(definesStoredCode(sql, "mysql")).toBe(true);
+  ])("conservatively leaves %j untagged", (sql) => {
+    expect(tagFor(sql, "mysql")).toBeUndefined();
   });
 });
 
-describe("endsUnterminated", () => {
+describe("prepareSqlBatch: quotes and comments", () => {
   it.each([
     ["SELECT 1 /* open", "mysql"],
     ["SELECT 1 /*+ open", "mysql"],
@@ -159,8 +148,12 @@ describe("endsUnterminated", () => {
     ["SELECT $$open", "postgres"],
     ["SELECT 1 /* outer /* inner */", "postgres"],
     ["SELECT [open", "sqlserver"],
-  ] as const)("is true for %s (%s)", (sql, dialect) => {
-    expect(endsUnterminated(sql, dialect)).toBe(true);
+    ["SELECT 1 /* outer /* inner */", "sqlserver"],
+    ["SELECT 'a\\'", "postgres"],
+    ["SELECT 'a\\''", "postgres"],
+    ["SELECT 'a\\'", "mysql"],
+  ] as const)("withholds the tag for %s (%s)", (sql, dialect) => {
+    expect(tagFor(sql, dialect)).toBeUndefined();
   });
 
   it.each([
@@ -172,10 +165,11 @@ describe("endsUnterminated", () => {
     ["SELECT 'closed', `name`", "mysql"],
     ["SELECT 'it''s'", "postgres"],
     ["SELECT $$closed$$", "postgres"],
+    ["SELECT 'a\\\\'", "postgres"],
+    ["SELECT 1 /* outer /* inner */ */", "sqlserver"],
     ["SELECT 1 /* outer /* inner */ */", "postgres"],
-    ["", "mysql"],
-  ] as const)("is false for %s (%s)", (sql, dialect) => {
-    expect(endsUnterminated(sql, dialect)).toBe(false);
+  ] as const)("tags %s (%s)", (sql, dialect) => {
+    expect(tagFor(sql, dialect)).toBe("tag");
   });
 
   // MySQL runs the text of /*! ... */ and MariaDB that of /*M! ... */ as well,
@@ -195,9 +189,9 @@ describe("endsUnterminated", () => {
     // rewritten, in the error for it.
     "SELECT 1 /*!999999 /* inner */",
     "SELECT 1 /*!50000 /* inner */",
-  ])("is true for %s, an executable comment left open (mysql, mariadb)", (sql) => {
-    expect(endsUnterminated(sql, "mysql")).toBe(true);
-    expect(endsUnterminated(sql, "mariadb")).toBe(true);
+  ])("withholds the tag for open executable comments in %s", (sql) => {
+    expect(tagFor(sql, "mysql")).toBeUndefined();
+    expect(tagFor(sql, "mariadb")).toBeUndefined();
   });
 
   it.each([
@@ -207,43 +201,27 @@ describe("endsUnterminated", () => {
     "SELECT 1 -- /*M!",
     "SELECT 1 # /*!",
     "SELECT '/*M!'",
-  ])("is false for %s, an executable comment that is closed or is not one (mysql, mariadb)", (sql) => {
-    expect(endsUnterminated(sql, "mysql")).toBe(false);
-    expect(endsUnterminated(sql, "mariadb")).toBe(false);
+  ])("tags %s on MySQL and MariaDB", (sql) => {
+    expect(tagFor(sql, "mysql")).toBe("tag");
+    expect(tagFor(sql, "mariadb")).toBe("tag");
   });
 
-  it("is true when an executable comment closes only what it holds as text", () => {
+  it("withholds the tag when only one reading closes a quote", () => {
     // Closed where /*! is run (the string ends, then the comment); where it is
     // a comment, it ends at the first terminator and leaves the quote open.
-    expect(endsUnterminated("SELECT 1 /*!50000 + '*/' */ + '", "mysql")).toBe(true);
-  });
-
-  it("is true for a SQL Server comment left open by nesting", () => {
-    expect(endsUnterminated("SELECT 1 /* outer /* inner */", "sqlserver")).toBe(true);
-    expect(endsUnterminated("SELECT 1 /* outer /* inner */ */", "sqlserver")).toBe(false);
-  });
-
-  it("is true for a PostgreSQL string left open with standard_conforming_strings off", () => {
-    expect(endsUnterminated("SELECT 'a\\'", "postgres")).toBe(true);
-    expect(endsUnterminated("SELECT 'a\\''", "postgres")).toBe(true);
-    expect(endsUnterminated("SELECT 'a\\\\'", "postgres")).toBe(false);
-  });
-
-  it("is true when any reading of a MySQL string leaves it open", () => {
-    // Closed with backslash escapes off, still open with them on (the default).
-    expect(endsUnterminated("SELECT 'a\\'", "mysql")).toBe(true);
+    expect(tagFor("SELECT 1 /*!50000 + '*/' */ + '", "mysql")).toBeUndefined();
   });
 });
 
-describe("splitsOneWay", () => {
+describe("prepareSqlBatch: statement boundaries", () => {
   it.each([
     ["SELECT 1; SELECT 2", "mysql"],
     ["SELECT 'a;b', \"c;d\", `e;f` -- g;h\n; SELECT 2 /* ; */ # ;", "mysql"],
     ["/*!40101 SET NAMES utf8mb4 */; SELECT 1", "mariadb"],
     ["SELECT 1 /* a */ ; SELECT [x;y], 'z;'", "sqlserver"],
     ["SELECT 'a\\' -- '; x", "sqlite"],
-  ] as const)("is true for %j (%s)", (sql, dialect) => {
-    expect(splitsOneWay(sql, dialect)).toBe(true);
+  ] as const)("splits %j consistently (%s)", (sql, dialect) => {
+    expect(prepareSqlBatch(sql, dialect).consistentSplit).toBe(true);
   });
 
   it.each([
@@ -257,29 +235,24 @@ describe("splitsOneWay", () => {
     ["SELECT 1 /* a /* b */ ; SELECT 2 */", "sqlserver"],
     // standard_conforming_strings off.
     ["SELECT 'a\\' -- '; x", "postgres"],
-  ] as const)("is false for %j (%s)", (sql, dialect) => {
-    expect(splitsOneWay(sql, dialect)).toBe(false);
-  });
-});
-
-describe("isTaggable", () => {
-  const taggable = (sql: string, dialect: "mysql" | "sqlserver" | "postgres") =>
-    isTaggable(sql, splitSQLStatements(sql, dialect), dialect);
-
-  it("is true for plain statements", () => {
-    expect(taggable("SELECT 1; UPDATE t SET a = 'x;y' WHERE id = 1;", "mysql")).toBe(true);
-    expect(taggable("SELECT 1", "sqlserver")).toBe(true);
-    expect(taggable("SELECT $$a;b$$; SELECT 2", "postgres")).toBe(true);
+  ] as const)("rejects ambiguous splits of %j (%s)", (sql, dialect) => {
+    expect(prepareSqlBatch(sql, dialect, "tag")).toMatchObject({ consistentSplit: false, sqlComment: undefined });
   });
 
   it.each([
-    ["SELECT 1; CREATE PROCEDURE p() SELECT 1", "mysql"],
-    ["SELECT 1; SELECT 'open", "mysql"],
-    ["SELECT 'a\\' -- '; x\n FROM dual", "mysql"],
-    ["SELECT 1 /* a /* b */", "sqlserver"],
-    ["SELECT 'open", "postgres"],
-  ] as const)("is false for %j (%s)", (sql, dialect) => {
-    expect(taggable(sql, dialect)).toBe(false);
+    ["mysql", "SELECT 1; UPDATE t SET a = 'x;y' WHERE id = 1;"],
+    ["postgres", "SELECT $$a;b$$; SELECT 2"],
+    ["sqlserver", "SELECT 1"],
+  ] as const)("tags a complete %s batch", (dialect, sql) => {
+    expect(tagFor(sql, dialect)).toBe("tag");
+  });
+
+  it.each([
+    "",
+    "SELECT 1; CREATE PROCEDURE p() SELECT 1",
+    "SELECT 1; SELECT 'open",
+  ])("leaves the whole batch untagged for %j", (sql) => {
+    expect(tagFor(sql, "mysql")).toBeUndefined();
   });
 });
 

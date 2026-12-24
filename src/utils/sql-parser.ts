@@ -667,12 +667,14 @@ export function splitSQLStatementVariants(sql: string, dialect?: ConnectorType):
   return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
 }
 
-/**
- * splitSQLStatements under every reading a server of the dialect might apply
- * (see getAppendScanners), the default reading first.
- */
-export function splitSQLStatementAppendReadings(sql: string, dialect?: ConnectorType): string[][] {
-  return getAppendScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
+/** Rebuilding a batch is unsafe if a server setting can change which semicolons separate statements. */
+export function hasConsistentSplit(sql: string, statements: string[], dialect: ConnectorType): boolean {
+  if (!sql.includes(";")) return true;
+  // The caller already split with the default scanner.
+  return getAppendScanners(dialect).slice(1).every((scanToken) => {
+    const other = splitWith(sql, scanToken, dialect);
+    return other.length === statements.length && other.every((statement, i) => statement === statements[i]);
+  });
 }
 
 /**

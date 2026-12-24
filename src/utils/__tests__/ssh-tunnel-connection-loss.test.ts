@@ -112,16 +112,26 @@ describe('SSHTunnel connection loss', () => {
     return (connection as unknown as { _sock: Socket })._sock;
   }
 
-  it.each([
-    ['is reset', (connection: ssh2.Connection) => transport(connection).resetAndDestroy()],
-    ['is closed by the server', (connection: ssh2.Connection) => connection.end()],
-  ])('reconnects after the SSH connection %s', async (_name, drop) => {
-    const localPort = await establish();
-    const socket = await openConnection(localPort);
+  it('can reopen while the previous login is being cancelled', async () => {
+    unansweredLogin = 1;
+    const cancelled = expect(establish()).rejects.toThrow();
+    await vi.waitFor(() => expect(sshConnections).toHaveLength(1));
+    await tunnel.close();
+    const [port] = await Promise.all([establish(), cancelled]);
+    (await openConnection(port)).destroy();
+  });
 
+  async function dropConnection(localPort: number, reason: 'reset' | 'close') {
+    const socket = await openConnection(localPort);
     const socketClosed = closed(socket);
-    drop(sshConnections[0]);
+    if (reason === 'reset') transport(sshConnections[0]).resetAndDestroy();
+    else sshConnections[0].end();
     await socketClosed;
+  }
+
+  it.each(['reset', 'close'] as const)('reconnects after an SSH %s', async (reason) => {
+    const localPort = await establish();
+    await dropConnection(localPort, reason);
 
     const connections = await Promise.all([openConnection(localPort), openConnection(localPort)]);
     connections.forEach((connection) => connection.destroy());
@@ -130,11 +140,7 @@ describe('SSHTunnel connection loss', () => {
 
   it('reopens the whole chain after a jump host drops', async () => {
     const localPort = await establish([{ host: '127.0.0.1', port: sshPort, username: 'dbhub' }]);
-    const socket = await openConnection(localPort);
-
-    const socketClosed = closed(socket);
-    transport(sshConnections[0]).resetAndDestroy();
-    await socketClosed;
+    await dropConnection(localPort, 'reset');
 
     (await openConnection(localPort)).destroy();
     expect(sshConnections).toHaveLength(4);
@@ -145,10 +151,7 @@ describe('SSHTunnel connection loss', () => {
     ['is cut off during login', 'disconnect' as const],
   ])('tries again when a reconnect %s', async (_name, failure) => {
     const localPort = await establish();
-    const socket = await openConnection(localPort);
-    const socketClosed = closed(socket);
-    sshConnections[0].end();
-    await socketClosed;
+    await dropConnection(localPort, 'close');
 
     onLogin = failure;
     await expect(openConnection(localPort)).rejects.toThrow();
@@ -163,10 +166,7 @@ describe('SSHTunnel connection loss', () => {
   ])('close() does not wait for %s to answer a reconnect', async (_name, jumpHosts) => {
     const jumpHost = { host: '127.0.0.1', port: sshPort, username: 'dbhub' };
     const localPort = await establish(jumpHosts ? [jumpHost] : undefined);
-    const socket = await openConnection(localPort);
-    const socketClosed = closed(socket);
-    transport(sshConnections[0]).resetAndDestroy();
-    await socketClosed;
+    await dropConnection(localPort, 'reset');
 
     // The reconnect stays at the last login of the chain
     const held = 2 * (jumpHosts + 1);
