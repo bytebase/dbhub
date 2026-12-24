@@ -14,20 +14,16 @@ describe('SQLServerConnector: what reaches the driver', () => {
   const tag = `\n/*${sqlComment}*/`;
   const emptyResult = { recordsets: [], rowsAffected: [] };
 
-  let queries: string[];
-  let batches: string[];
-  let bound: sql.IRequestParameters;
+  const requests: { text: string; parameters: sql.IRequestParameters }[] = [];
 
   beforeEach(() => {
-    queries = [];
-    batches = [];
-    const record = (target: string[]) => async function (this: sql.Request, text: string) {
-      target.push(text);
-      bound = this.parameters;
+    requests.length = 0;
+    const record = async function (this: sql.Request, text: string) {
+      requests.push({ text, parameters: this.parameters });
       return emptyResult;
     };
-    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(record(queries) as never);
-    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(record(batches) as never);
+    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(record as never);
+    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(record as never);
     // `begin` is overloaded (callback and promise forms); the connector awaits it.
     const begin = async function (this: sql.Transaction): Promise<sql.Transaction> {
       return this;
@@ -57,12 +53,10 @@ describe('SQLServerConnector: what reaches the driver', () => {
   }
 
   async function sentFor(statement: string, options: ExecuteOptions, parameters?: unknown[]): Promise<string> {
+    requests.length = 0;
     await connectedConnector().executeSQL(statement, options, parameters);
-    const sent = [...queries, ...batches];
-    queries.length = 0;
-    batches.length = 0;
-    // An EXPLAIN sends its session toggle first; the statement is the last batch.
-    return sent[sent.length - 1];
+    // EXPLAIN sends its session toggle first.
+    return requests.at(-1)!.text;
   }
 
   it.each([
@@ -87,19 +81,18 @@ describe('SQLServerConnector: what reaches the driver', () => {
     ['ASCII text', 'Tokyo', sql.VarChar],
     ['text outside the code page', '東京', sql.NVarChar],
     ['accented text', 'Zoë', sql.NVarChar],
-    ['an array as JSON', ['東京'], sql.NVarChar],
-    ['an object as JSON', { city: '東京' }, sql.NVarChar],
+    ['an array as JSON', ['東京'], sql.NVarChar, '["東京"]'],
+    ['an object as JSON', { city: '東京' }, sql.NVarChar, '{"city":"東京"}'],
     ['a boolean', false, sql.Bit],
     ['a 32-bit integer', 2147483647, sql.Int],
     ['a larger integer', 2147483648, sql.BigInt],
     ['a smaller integer', -2147483649, sql.BigInt],
     ['a fraction', 1.5, sql.Float],
     ['NULL', null, sql.VarChar],
-  ])('binds %s with a type that keeps the value', async (_name, value, type) => {
-    const expected = value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
+  ])('binds %s with a type that keeps the value', async (_name, value, type, encoded?: string) => {
     for (const statement of ['SELECT @p1 AS v', 'EXPLAIN SELECT @p1 AS v']) {
       await sentFor(statement, {}, [value]);
-      expect(bound.p1).toMatchObject({ type, value: expected });
+      expect(requests.at(-1)!.parameters.p1, statement).toMatchObject({ type, value: encoded ?? value });
     }
   });
 
@@ -154,7 +147,7 @@ describe('SQLServerConnector: what reaches the driver', () => {
     await expect(
       connectedConnector().executeSQL('EXPLAIN ANALYZE EXEC sp_who', { readonly: true, sqlComment })
     ).rejects.toThrow(/dynamic SQL/);
-    expect([...queries, ...batches]).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   // What the rolled-back transaction would not undo, refused before it opens
@@ -169,7 +162,7 @@ describe('SQLServerConnector: what reaches the driver', () => {
     ["SELECT * FROM [OPENQUERY](s, 'x')", /pass-through/],
   ])('refuses %s in read-only mode', async (statement, message) => {
     await expect(connectedConnector().executeSQL(statement, { readonly: true })).rejects.toThrow(message);
-    expect([...queries, ...batches]).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   describe('EXPLAIN', () => {

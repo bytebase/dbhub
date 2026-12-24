@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { loadTomlConfig, buildDSNFromSource, interpolateEnvVars, findUnresolvedEnvVars } from '../toml-loader.js';
-import type { CustomToolConfig, SourceConfig } from '../../types/config.js';
+import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../../utils/config-watcher.js';
 import { SQLiteConnector } from '../../connectors/sqlite/index.js';
 import { MAX_QUERY_TIMEOUT_SECONDS } from '../../utils/query-timeout.js';
@@ -967,34 +967,21 @@ domain = "MYDOMAIN"
         expect(result?.sources[0].domain).toBe('MYDOMAIN');
       });
 
-      it('should accept authentication = "azure-active-directory-access-token" without password', () => {
-        const result = loadToml(`
+      it.each([
+        ['azure-active-directory-access-token', 'myserver.database.windows.net', 'admin@tenant.onmicrosoft.com'],
+        ['entra-service-principal', 'myserver.datawarehouse.fabric.microsoft.com', '00000000-0000-0000-0000-000000000000'],
+      ])('accepts %s without a password', (authentication, host, user) => {
+        const source = loadToml(`
 [[sources]]
 id = "test_db"
 type = "sqlserver"
-host = "myserver.database.windows.net"
+host = "${host}"
 database = "testdb"
-user = "admin@tenant.onmicrosoft.com"
-authentication = "azure-active-directory-access-token"
-`);
-
-        expect(result?.sources[0].authentication).toBe('azure-active-directory-access-token');
-        expect(result?.sources[0].password).toBeUndefined();
-      });
-
-      it('should accept authentication = "entra-service-principal" without password', () => {
-        const result = loadToml(`
-[[sources]]
-id = "test_db"
-type = "sqlserver"
-host = "myserver.datawarehouse.fabric.microsoft.com"
-database = "testdb"
-user = "00000000-0000-0000-0000-000000000000"
-authentication = "entra-service-principal"
-`);
-
-        expect(result?.sources[0].authentication).toBe('entra-service-principal');
-        expect(result?.sources[0].password).toBeUndefined();
+user = "${user}"
+authentication = "${authentication}"
+`)!.sources[0];
+        expect(source.authentication).toBe(authentication);
+        expect(source.password).toBeUndefined();
       });
 
       it.each([
@@ -1343,145 +1330,85 @@ database = "~/databases/local.db"
     });
   });
 
-  describe('Custom Tool Configuration', () => {
-    const customTool = 'name = "test_tool"\ndescription = "Test tool"\nstatement = "SELECT 1"';
-
-    it('should accept custom tool with readonly and max_rows', () => {
-      const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/testdb"
-
+  describe('tool configuration', () => {
+    const loadTool = (name: string, fields = '') =>
+      loadDsnSource('postgres', `
 [[tools]]
-name = "get_active_users"
+name = "${name}"
 source = "test_db"
-description = "Get all active users"
-statement = "SELECT * FROM users WHERE active = true"
-readonly = true
-max_rows = 100
-`);
+${fields}
+`)!.tools;
 
-      expect(result?.tools).toHaveLength(1);
-      expect(result?.tools![0]).toMatchObject({
-        name: 'get_active_users',
+    const customFields = 'description = "Test tool"\nstatement = "SELECT 1"';
+
+    it('loads readonly and max_rows on a custom tool', () => {
+      expect(loadTool('test_tool', `${customFields}\nreadonly = true\nmax_rows = 100`)).toEqual([{
+        name: 'test_tool',
         source: 'test_db',
-        description: 'Get all active users',
-        statement: 'SELECT * FROM users WHERE active = true',
+        description: 'Test tool',
+        statement: 'SELECT 1',
         readonly: true,
         max_rows: 100,
-      });
+      }]);
     });
 
-    it('should accept custom tool without readonly or max_rows', () => {
-      const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/testdb"
-
-[[tools]]
-name = "update_status"
-source = "test_db"
+    it('preserves parameter order and leaves omitted limits unset', () => {
+      const tools = loadTool('update_status', `
 description = "Update user status"
 statement = "UPDATE users SET status = $1 WHERE id = $2"
-
 [[tools.parameters]]
 name = "status"
 type = "string"
 description = "New status"
 required = true
-
 [[tools.parameters]]
 name = "user_id"
 type = "integer"
 description = "User ID"
 required = true
 `);
-
-      expect(result?.tools).toHaveLength(1);
-      expect(result?.tools![0]).toMatchObject({
+      expect(tools).toEqual([{
         name: 'update_status',
-        description: 'Update user status',
-      });
-      const tool = result?.tools![0] as CustomToolConfig;
-      expect(tool.readonly).toBeUndefined();
-      expect(tool.max_rows).toBeUndefined();
-    });
-
-    // The max_rows check runs after the builtin/custom fork, so both kinds of
-    // tool share it.
-    it.each([
-      ['custom tool with a non-boolean readonly', `${customTool}\nreadonly = "yes"`, 'invalid readonly'],
-      ['custom tool with a negative max_rows', `${customTool}\nmax_rows = -50`, 'invalid max_rows'],
-      ['custom tool with a zero max_rows', `${customTool}\nmax_rows = 0`, 'invalid max_rows'],
-      ['execute_sql with a negative max_rows', 'name = "execute_sql"\nmax_rows = -100', 'invalid max_rows'],
-    ])('should throw error for %s', (_label, toolFields, message) => {
-      expect(() => loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/testdb"
-
-[[tools]]
-source = "test_db"
-${toolFields}
-`)).toThrow(message);
-    });
-  });
-
-  // Both are built-in tools other than execute_sql, so they share one
-  // validation path.
-  describe.each(['explain_sql', 'health_check'])('%s tool configuration', (toolName) => {
-    const toolToml = (extra = ''): string => `
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/testdb"
-
-[[tools]]
-name = "${toolName}"
-source = "test_db"
-${extra}
-`;
-
-    it(`should accept ${toolName} with just name and source`, () => {
-      const result = loadToml(toolToml());
-
-      expect(result?.tools).toHaveLength(1);
-      expect(result?.tools![0]).toMatchObject({
-        name: toolName,
         source: 'test_db',
+        description: 'Update user status',
+        statement: 'UPDATE users SET status = $1 WHERE id = $2',
+        parameters: [
+          { name: 'status', type: 'string', description: 'New status', required: true },
+          { name: 'user_id', type: 'integer', description: 'User ID', required: true },
+        ],
+      }]);
+    });
+
+    it.each([
+      ['test_tool', 'readonly = "yes"', 'invalid readonly'],
+      ['test_tool', 'max_rows = -50', 'invalid max_rows'],
+      ['test_tool', 'max_rows = 0', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = -100', 'invalid max_rows'],
+    ])('rejects %s with %s', (name, field, message) => {
+      const fields = name === 'test_tool' ? `${customFields}\n${field}` : field;
+      expect(() => loadTool(name, fields)).toThrow(message);
+    });
+
+    describe.each(['explain_sql', 'health_check'])('%s', (name) => {
+      it('requires only a name and source', () => {
+        expect(loadTool(name)).toEqual([{ name, source: 'test_db' }]);
       });
-    });
 
-    it(`should reject ${toolName} with description/statement/parameters`, () => {
-      expect(() => loadToml(toolToml('description = "not allowed"\nstatement = "SELECT 1"'))).toThrow(
-        `built-in tool '${toolName}' cannot have description, statement, or parameters fields`
+      it.each(['description = "custom"', 'statement = "SELECT 1"', 'parameters = []'])(
+        'rejects %s', (field) => {
+          expect(() => loadTool(name, field)).toThrow(
+            `built-in tool '${name}' cannot have description, statement, or parameters fields`
+          );
+        }
       );
-    });
 
-    it(`should reject ${toolName} with readonly or max_rows`, () => {
-      expect(() => loadToml(toolToml('readonly = true'))).toThrow(
-        `tool '${toolName}' cannot have readonly or max_rows fields`
-      );
-    });
+      it.each(['readonly = true', 'max_rows = 1'])('rejects %s', (field) => {
+        expect(() => loadTool(name, field)).toThrow(`tool '${name}' cannot have readonly or max_rows fields`);
+      });
 
-    it(`should pass a custom tool named ${toolName}_foo through as a non-builtin`, () => {
-      // toml-loader itself doesn't reject the naming collision (that's
-      // enforced by ToolRegistry.validateCustomTool), but it must at least
-      // parse the tool through unchanged as a non-builtin so the registry can
-      // catch it.
-      const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/testdb"
-
-[[tools]]
-name = "${toolName}_foo"
-source = "test_db"
-description = "Custom tool colliding with ${toolName} naming"
-statement = "SELECT 1"
-`);
-
-      expect(result?.tools).toHaveLength(1);
-      expect(result?.tools![0].name).toBe(`${toolName}_foo`);
+      it('leaves a custom tool with the same prefix for the registry to validate', () => {
+        expect(loadTool(`${name}_foo`, customFields)).toMatchObject([{ name: `${name}_foo` }]);
+      });
     });
   });
 

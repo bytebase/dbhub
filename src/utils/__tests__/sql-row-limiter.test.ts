@@ -530,204 +530,85 @@ describe("SQLRowLimiter", () => {
     });
   });
 
-  describe("applyMaxRowsForSQLServer - comments and CTEs", () => {
-    it("caps a query introduced by a leading comment", () => {
-      const sql = "-- tag\nSELECT * FROM users";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "-- tag\nSELECT TOP 100 * FROM users"
-      );
-    });
-
-    it("caps a CTE introduced by the T-SQL `;WITH` convention, on the statement's own SELECT", () => {
-      const sql = ";WITH x AS (SELECT id FROM t) SELECT * FROM x";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        ";WITH x AS (SELECT id FROM t) SELECT TOP 100 * FROM x"
-      );
-    });
-
-    it("keeps a leading CTE outside the wrapped subquery for a set operation", () => {
-      // T-SQL has no `SELECT ... FROM (WITH ...) AS subq` form, but a CTE
-      // declared before the SELECT is in scope inside the derived table.
-      const sql = "WITH x AS (SELECT id FROM t) SELECT id FROM x UNION ALL SELECT id FROM y";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "WITH x AS (SELECT id FROM t) SELECT TOP 100 * FROM (SELECT id FROM x UNION ALL SELECT id FROM y\n) AS subq"
-      );
+  describe("applyMaxRowsForSQLServer", () => {
+    it.each([
+      ["-- tag\nSELECT * FROM users", "-- tag\nSELECT TOP 100 * FROM users"],
+      [";WITH x AS (SELECT id FROM t) SELECT * FROM x", ";WITH x AS (SELECT id FROM t) SELECT TOP 100 * FROM x"],
+      [
+        "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT * FROM q",
+        "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT TOP 100 * FROM q",
+      ],
+      ["SELECT all_users FROM t", "SELECT TOP 100 all_users FROM t"],
+      ["SELECT 'top (3)' AS s FROM t", "SELECT TOP 100 'top (3)' AS s FROM t"],
+      ["SELECT 'union all' AS msg FROM users", "SELECT TOP 100 'union all' AS msg FROM users"],
+      ["SELECT TOP (3000) name FROM users", "SELECT TOP 100 name FROM users"],
+      ["SELECT DISTINCT TOP 3000 name FROM users", "SELECT DISTINCT TOP 100 name FROM users"],
+      [
+        "SELECT name FROM users ORDER BY name OFFSET 10 ROWS;",
+        "SELECT name FROM users ORDER BY name OFFSET 10 ROWS FETCH NEXT 100 ROWS ONLY;",
+      ],
+      [
+        "SELECT * FROM (SELECT name FROM users ORDER BY name OFFSET 5 ROWS) AS t",
+        "SELECT TOP 100 * FROM (SELECT name FROM users ORDER BY name OFFSET 5 ROWS) AS t",
+      ],
+    ])("caps the top-level SELECT in %j", (sql, expected) => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(expected);
     });
 
     it("does not cap a data-modifying CTE", () => {
       const sql = "WITH d AS (DELETE FROM t OUTPUT deleted.*) SELECT * FROM d";
       expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(sql);
     });
-  });
 
-  describe("applyMaxRowsForSQLServer - set operations", () => {
-    it("should wrap UNION ALL queries so TOP caps the combined result set (issue #387)", () => {
-      const sql =
-        "SELECT 1 AS dbhub_row_cap_probe\nUNION ALL SELECT 2\nUNION ALL SELECT 3\nUNION ALL SELECT 4";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 3);
-      expect(result).toBe(
-        "SELECT TOP 3 * FROM (SELECT 1 AS dbhub_row_cap_probe\nUNION ALL SELECT 2\nUNION ALL SELECT 3\nUNION ALL SELECT 4\n) AS subq"
-      );
+    // A branch-level TOP only limits that branch (#387). A window's ORDER BY
+    // stays inside its OVER clause when the combined result is wrapped.
+    it.each([
+      ["SELECT 1 AS dbhub_row_cap_probe\nUNION ALL SELECT 2\nUNION ALL SELECT 3\nUNION ALL SELECT 4", 3],
+      ["SELECT id FROM a INTERSECT SELECT id FROM b", 5],
+      ["SELECT id FROM a EXCEPT SELECT id FROM b", 5],
+      ["SELECT TOP 50 id FROM a UNION ALL SELECT id FROM b", 5],
+      [
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM a UNION ALL SELECT id, ROW_NUMBER() OVER (ORDER BY id) FROM b",
+        3,
+      ],
+      // OFFSET requires its ORDER BY inside the derived table (#453).
+      ["SELECT name FROM users ORDER BY name OFFSET 0 ROWS FETCH NEXT @p1 ROWS ONLY", 100],
+      ["SELECT name FROM users ORDER BY name OFFSET @p1 * 2 ROWS", 100],
+      ["SELECT x FROM t ORDER BY x OFFSET 0 ROWS FETCH NEXT (@p1) ROWS ONLY", 100],
+      ["SELECT TOP (COALESCE(NULLIF(@p, 0), 10)) x FROM t", 100],
+    ])("wraps the entire query %j", (sql, cap) => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, cap)).toBe(`SELECT TOP ${cap} * FROM (${sql}\n) AS subq`);
     });
 
-    it.each(["INTERSECT", "EXCEPT"])(
-      "should wrap %s queries so TOP caps the combined result set",
-      (operator) => {
-        const sql = `SELECT id FROM a ${operator} SELECT id FROM b`;
-        const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 5);
-        expect(result).toBe(`SELECT TOP 5 * FROM (SELECT id FROM a ${operator} SELECT id FROM b\n) AS subq`);
-      }
-    );
-
-    it("should preserve trailing semicolon when wrapping a set-operator query", () => {
-      const sql = "SELECT id FROM a UNION ALL SELECT id FROM b;";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 5);
-      expect(result).toBe("SELECT TOP 5 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b\n) AS subq;");
+    it("tightens the outer TOP without rewrapping a nested UNION", () => {
+      const derived = "(SELECT id FROM a UNION ALL SELECT id FROM b) AS t";
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer(`SELECT TOP 50 * FROM ${derived}`, 5))
+        .toBe(`SELECT TOP 5 * FROM ${derived}`);
     });
 
-    it("should not treat 'union' inside a string literal as a set operator", () => {
-      const sql = "SELECT 'union all' AS msg FROM users";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100);
-      expect(result).toBe("SELECT TOP 100 'union all' AS msg FROM users");
+    // T-SQL requires the CTE before the outer SELECT.
+    it.each([
+      ["WITH x AS (SELECT id FROM t)", "SELECT id FROM x UNION ALL SELECT id FROM y"],
+      ["WITH q AS (SELECT id FROM orders)", "SELECT TOP 10 PERCENT id FROM q"],
+    ])("keeps %j outside the derived table", (cte, query) => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer(`${cte} ${query}`, 100))
+        .toBe(`${cte} SELECT TOP 100 * FROM (${query}\n) AS subq`);
     });
 
-    it("should still cap the combined result when TOP is only on the first branch of a UNION", () => {
-      // A branch-level TOP only limits that branch's own rows, not the
-      // combined UNION output, so the whole statement must still be wrapped
-      // instead of just tightening the branch's TOP value.
-      const sql = "SELECT TOP 50 id FROM a UNION ALL SELECT id FROM b";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 5);
-      expect(result).toBe("SELECT TOP 5 * FROM (SELECT TOP 50 id FROM a UNION ALL SELECT id FROM b\n) AS subq");
-    });
-
-    it("should hoist a top-level trailing ORDER BY outside the wrapped subquery", () => {
-      // T-SQL disallows ORDER BY inside a derived table unless that derived
-      // table itself has TOP/OFFSET/FOR XML, so leaving it inside the wrap
-      // would break the query.
-      const sql = "SELECT id FROM a UNION ALL SELECT id FROM b ORDER BY id";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 3);
-      expect(result).toBe(
-        "SELECT TOP 3 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b\n) AS subq ORDER BY id"
-      );
-    });
-
-    it("should not mistake an ORDER BY inside a window function's OVER clause for a top-level ORDER BY", () => {
-      const sql =
-        "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM a UNION ALL SELECT id, ROW_NUMBER() OVER (ORDER BY id) FROM b";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 3);
-      expect(result).toBe(`SELECT TOP 3 * FROM (${sql}\n) AS subq`);
-    });
-
-    it("should not re-wrap a UNION already nested inside a derived table", () => {
-      // The union here is nested one level deep in parentheses, so the outer
-      // query is a plain SELECT with its own genuine top-level TOP — that
-      // TOP should just be tightened, not treated as a per-branch TOP.
-      const sql = "SELECT TOP 50 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b) AS t";
-      const result = SQLRowLimiter.applyMaxRowsForSQLServer(sql, 5);
-      expect(result).toBe("SELECT TOP 5 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b) AS t");
-    });
-  });
-
-  describe("applyMaxRowsForSQLServer - DISTINCT, TOP (n), OFFSET, PERCENT, WITH TIES (issue #453)", () => {
-    it("should insert TOP after the final SELECT DISTINCT of a CTE", () => {
-      const sql = "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT * FROM q";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT TOP 100 * FROM q"
-      );
-    });
-
-    it("should not mistake a column starting with 'all' for the ALL modifier", () => {
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT all_users FROM t", 100)).toBe(
-        "SELECT TOP 100 all_users FROM t"
-      );
-    });
-
-    it("should tighten a parenthesised TOP that exceeds the cap", () => {
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT TOP (3000) name FROM users", 100)).toBe(
-        "SELECT TOP 100 name FROM users"
-      );
-    });
-
-    it("should tighten a TOP that follows DISTINCT without disturbing DISTINCT", () => {
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT DISTINCT TOP 3000 name FROM users", 100)).toBe(
-        "SELECT DISTINCT TOP 100 name FROM users"
-      );
-    });
-
-    it("should append a FETCH to an OFFSET query that has none", () => {
-      expect(
-        SQLRowLimiter.applyMaxRowsForSQLServer("SELECT name FROM users ORDER BY name OFFSET 10 ROWS;", 100)
-      ).toBe("SELECT name FROM users ORDER BY name OFFSET 10 ROWS FETCH NEXT 100 ROWS ONLY;");
-    });
-
-    it("should wrap an OFFSET query whose FETCH count is a parameter, keeping ORDER BY inside", () => {
-      // The derived table's own OFFSET makes an inner ORDER BY legal, and the
-      // ORDER BY has to stay inside because OFFSET/FETCH is defined by it.
-      const sql = "SELECT name FROM users ORDER BY name OFFSET 0 ROWS FETCH NEXT @p1 ROWS ONLY";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        `SELECT TOP 100 * FROM (${sql}\n) AS subq`
-      );
-    });
-
-    it("should wrap an OFFSET query with an expression offset", () => {
-      const sql = "SELECT name FROM users ORDER BY name OFFSET @p1 * 2 ROWS";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        `SELECT TOP 100 * FROM (${sql}\n) AS subq`
-      );
-    });
-
-    it("should not treat an OFFSET inside a subquery as the statement's own", () => {
-      const sql = "SELECT * FROM (SELECT name FROM users ORDER BY name OFFSET 5 ROWS) AS t";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "SELECT TOP 100 * FROM (SELECT name FROM users ORDER BY name OFFSET 5 ROWS) AS t"
-      );
-    });
-
-    it("should wrap a TOP whose count is a parameter or expression", () => {
-      const sql = "SELECT TOP (@p1) id FROM orders ORDER BY id;";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "SELECT TOP 100 * FROM (SELECT TOP (@p1) id FROM orders ORDER BY id\n) AS subq;"
-      );
-    });
-
-    it("should keep a leading CTE outside the wrap of a PERCENT query", () => {
-      const sql = "WITH q AS (SELECT id FROM orders) SELECT TOP 10 PERCENT id FROM q";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        "WITH q AS (SELECT id FROM orders) SELECT TOP 100 * FROM (SELECT TOP 10 PERCENT id FROM q\n) AS subq"
-      );
-    });
-
-    it("should recognise a TOP expression with nested parentheses as the statement's own TOP", () => {
-      const sql = "SELECT TOP (COALESCE(NULLIF(@p, 0), 10)) x FROM t";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        `SELECT TOP 100 * FROM (${sql}\n) AS subq`
-      );
-    });
-
-    it("should wrap rather than append when the FETCH count is in an unparsed form", () => {
-      const sql = "SELECT x FROM t ORDER BY x OFFSET 0 ROWS FETCH NEXT (@p1) ROWS ONLY";
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
-        `SELECT TOP 100 * FROM (${sql}\n) AS subq`
-      );
-    });
-
-    it("should keep a statement-level OPTION hint outside the wrap", () => {
-      // OPTION is only allowed on the outermost statement.
-      expect(
-        SQLRowLimiter.applyMaxRowsForSQLServer("SELECT TOP (@p1) x FROM t ORDER BY x OPTION (RECOMPILE);", 100)
-      ).toBe("SELECT TOP 100 * FROM (SELECT TOP (@p1) x FROM t ORDER BY x\n) AS subq OPTION (RECOMPILE);");
-      expect(
-        SQLRowLimiter.applyMaxRowsForSQLServer("SELECT id FROM a UNION ALL SELECT id FROM b OPTION (MAXDOP 1)", 100)
-      ).toBe("SELECT TOP 100 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b\n) AS subq OPTION (MAXDOP 1)");
-      expect(
-        SQLRowLimiter.applyMaxRowsForSQLServer("SELECT id FROM a UNION ALL SELECT id FROM b ORDER BY id OPTION (MAXDOP 1)", 100)
-      ).toBe("SELECT TOP 100 * FROM (SELECT id FROM a UNION ALL SELECT id FROM b\n) AS subq ORDER BY id OPTION (MAXDOP 1)");
-    });
-
-    it("should not treat 'top (3)' inside a string literal as a TOP clause", () => {
-      expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT 'top (3)' AS s FROM t", 100)).toBe(
-        "SELECT TOP 100 'top (3)' AS s FROM t"
-      );
+    // A top-level ORDER BY on a UNION, OPTION and the terminator belong
+    // outside the wrapper. A parameterized TOP keeps its own ORDER BY.
+    const union = "SELECT id FROM a UNION ALL SELECT id FROM b";
+    const top = "SELECT TOP (@p1) id FROM orders ORDER BY id";
+    it.each([
+      [union, ";", 5],
+      [union, " ORDER BY id", 3],
+      [union, " OPTION (MAXDOP 1)", 100],
+      [union, " ORDER BY id OPTION (MAXDOP 1)", 100],
+      [top, ";", 100],
+      ["SELECT TOP (@p1) x FROM t ORDER BY x", " OPTION (RECOMPILE);", 100],
+    ])("wraps %j keeping %j outside", (query, suffix, cap) => {
+      expect(SQLRowLimiter.applyMaxRowsForSQLServer(query + suffix, cap))
+        .toBe(`SELECT TOP ${cap} * FROM (${query}\n) AS subq${suffix}`);
     });
   });
 

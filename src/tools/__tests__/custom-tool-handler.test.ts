@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
-import { parseToolResponse } from "./helpers.js";
+import { createMockConnector, parseToolResponse } from "./helpers.js";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
 } from "../custom-tool-handler.js";
+import type { Connector } from "../../connectors/interface.js";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
@@ -61,22 +62,15 @@ describe("Custom Tool Handler", () => {
       expect(schema.safeParse({ status: "active" }).success).toBe(true);
     });
 
-    it("should build schema with allowed_values for string", () => {
-      const schema = zodSchemaFor([
-        param("status", "string", { allowed_values: ["pending", "active", "completed"] }),
-      ]);
-
-      expect(schema.safeParse({ status: "pending" }).success).toBe(true);
-      expect(schema.safeParse({ status: "active" }).success).toBe(true);
-      expect(schema.safeParse({ status: "invalid" }).success).toBe(false);
-    });
-
-    it("should build schema with allowed_values for integer", () => {
-      const schema = zodSchemaFor([param("priority", "integer", { allowed_values: [1, 2, 3] })]);
-
-      expect(schema.safeParse({ priority: 1 }).success).toBe(true);
-      expect(schema.safeParse({ priority: 2 }).success).toBe(true);
-      expect(schema.safeParse({ priority: 4 }).success).toBe(false);
+    it.each([
+      ["string", ["pending", "active", "completed"], "invalid"],
+      ["integer", [1, 2, 3], 4],
+    ] as const)("enforces allowed_values for %s", (type, allowed, invalid) => {
+      const schema = zodSchemaFor([param("value", type, { allowed_values: [...allowed] })]);
+      for (const value of allowed) {
+        expect(schema.safeParse({ value }).success).toBe(true);
+      }
+      expect(schema.safeParse({ value: invalid }).success).toBe(false);
     });
 
     it.each([
@@ -88,35 +82,36 @@ describe("Custom Tool Handler", () => {
     });
   });
 
-  describe("createCustomToolHandler statement attribution", () => {
-    afterEach(() => {
-      vi.clearAllMocks();
-    });
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+  });
 
-    it("passes the tool's own name and statement tag to the connector", async () => {
+  describe("createCustomToolHandler", () => {
+    const tool: CustomToolConfig = {
+      name: "get_user",
+      source: "prod",
+      description: "Get a user",
+      statement: "SELECT * FROM users WHERE id = $1",
+      parameters: [param("id", "integer")],
+      readonly: true,
+      max_rows: 10,
+    };
+
+    const run = (executeSQL: Connector["executeSQL"]) => {
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(
+        createMockConnector("postgres", tool.source, { executeSQL })
+      );
+      return createCustomToolHandler(tool)({ id: 7 }, {});
+    };
+
+    it("passes the tool's name, statement tag and limits to the connector", async () => {
       const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue({
-        id: "postgres",
-        getId: () => "prod",
-        executeSQL,
-      } as any);
+      const response = await run(executeSQL);
 
-      const toolConfig: CustomToolConfig = {
-        name: "get_user",
-        source: "prod",
-        description: "Get a user",
-        statement: "SELECT * FROM users WHERE id = $1",
-        parameters: [param("id", "integer")],
-        readonly: true,
-        max_rows: 10,
-      };
-
-      const res: any = await createCustomToolHandler(toolConfig)({ id: 7 }, {});
-
-      expect(res.isError).toBeFalsy();
+      expect(response.isError).toBeFalsy();
       expect(executeSQL).toHaveBeenCalledWith(
-        toolConfig.statement,
+        tool.statement,
         {
           readonly: true,
           maxRows: 10,
@@ -126,6 +121,32 @@ describe("Custom Tool Handler", () => {
         [7]
       );
     });
+
+    it("keeps the statement tag out of errors and the request trace", async () => {
+      const executeSQL = vi.fn(async (sql: string, options: { sqlComment?: string }) => {
+        throw new Error(`syntax error near '${sql}\n/*${options.sqlComment}*/' at line 2`);
+      });
+      const addSpy = vi.spyOn(requestStore, "add");
+      const response = await run(executeSQL);
+
+      const expected = `syntax error near '${tool.statement}' at line 2\n\nSQL: ${tool.statement}\nParameters: [7]`;
+      expect(response.isError).toBe(true);
+      expect(parseToolResponse(response).error).toBe(expected);
+      expect(response.content[0].text).not.toMatch(/application=|\/\*action=/);
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
+    });
+
+    it("reports connection failures without SQL context", async () => {
+      const error = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
+      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValueOnce({ id: tool.source, type: "postgres" });
+      const response = await run(vi.fn().mockRejectedValue(error));
+      const payload = parseToolResponse(response);
+
+      expect(response.isError).toBe(true);
+      expect(payload.code).toBe("SOURCE_UNREACHABLE");
+      expect(payload.details.source_id).toBe(tool.source);
+      expect(payload.error).not.toContain("SQL:");
+    });
   });
 
   describe("createCustomToolHandler parameter types on SQLite", () => {
@@ -133,12 +154,10 @@ describe("Custom Tool Handler", () => {
 
     beforeAll(async () => {
       await connector.connect("sqlite:///:memory:");
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
       vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
     });
 
     afterAll(async () => {
-      vi.clearAllMocks();
       await connector.disconnect();
     });
 
@@ -170,79 +189,6 @@ describe("Custom Tool Handler", () => {
       });
       const response = await handler({ id: 7, active: true }, {});
       expect(parseToolResponse(response).error).toMatch(/no such table: missing[^]*Parameters: \[7,true\]/);
-    });
-  });
-
-  describe("createCustomToolHandler error text", () => {
-    afterEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it("keeps the statement tag a driver echoes out of the error and the request trace", async () => {
-      // Drivers echo the SQL they were sent, tag included.
-      const executeSQL = vi.fn(async (_sql: string, options: { sqlComment?: string }) => {
-        throw new Error(`syntax error near 'FORM users\n/*${options.sqlComment}*/' at line 2`);
-      });
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue({
-        id: "mysql",
-        getId: () => "prod",
-        executeSQL,
-      } as any);
-      const addSpy = vi.spyOn(requestStore, "add").mockClear();
-
-      const toolConfig: CustomToolConfig = {
-        name: "list_users",
-        source: "prod",
-        description: "List users",
-        statement: "SELECT * FORM users",
-      };
-      const res: any = await createCustomToolHandler(toolConfig)({}, {});
-
-      const expected = "syntax error near 'FORM users' at line 2\n\nSQL: SELECT * FORM users\nParameters: []";
-      expect(res.isError).toBe(true);
-      expect(parseToolResponse(res).error).toBe(expected);
-      expect(res.content[0].text).not.toMatch(/application=|\/\*action=/);
-      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
-    });
-  });
-
-  describe("createCustomToolHandler connection error classification", () => {
-    afterEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it("returns SOURCE_UNREACHABLE (not a SQL error) when the connector throws a network error", async () => {
-      const econn: any = new Error("connect ECONNREFUSED 127.0.0.1:5432");
-      econn.code = "ECONNREFUSED";
-
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue({
-        id: "postgres",
-        getId: () => "prod",
-        executeSQL: vi.fn().mockRejectedValue(econn),
-      } as any);
-      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({
-        id: "prod",
-        type: "postgres",
-      } as any);
-
-      const toolConfig: CustomToolConfig = {
-        name: "get_user",
-        source: "prod",
-        description: "Get users",
-        statement: "SELECT * FROM users",
-      };
-
-      const handler = createCustomToolHandler(toolConfig);
-      const res: any = await handler({}, {});
-      const payload = parseToolResponse(res);
-
-      expect(res.isError).toBe(true);
-      expect(payload.code).toBe("SOURCE_UNREACHABLE");
-      expect(payload.details.source_id).toBe(toolConfig.source);
-      // Connection failures must NOT be augmented with SQL-context debugging info
-      expect(payload.error).not.toContain("SQL:");
     });
   });
 });

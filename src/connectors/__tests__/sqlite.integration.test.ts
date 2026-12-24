@@ -132,6 +132,8 @@ describe("SQLite Connector Integration Tests", () => {
   sqliteTest.createOffsetCountLimitTests();
 
   describe("SQLite-specific Features", () => {
+    const execute = (sql: string) => sqliteTest.connector.executeSQL(sql, {});
+
     it("should ignore comments after the last semicolon", async () => {
       await sqliteTest.connector.executeSQL("CREATE TABLE trailing_comment (id INTEGER)", {});
       const line = await sqliteTest.connector.executeSQL(
@@ -440,57 +442,39 @@ describe("SQLite Connector Integration Tests", () => {
     });
 
     it("should report affected rowCount for CTE-prefixed DML while returning rows for CTE SELECT and RETURNING", async () => {
-      await sqliteTest.connector.executeSQL("CREATE TABLE cte_dml (a INTEGER)", {});
-
+      await execute("CREATE TABLE cte_dml (a INTEGER)");
       try {
-        const ins = await sqliteTest.connector.executeSQL(
-          "WITH c AS (SELECT 2 AS a) INSERT INTO cte_dml(a) SELECT a FROM c",
-          {}
-        );
-        expect(ins.resultSets[0].rows).toEqual([]);
-        expect(ins.resultSets[0].rowCount).toBe(1);
-
-        const recIns = await sqliteTest.connector.executeSQL(
-          "WITH RECURSIVE c(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM c WHERE x < 12) INSERT INTO cte_dml(a) SELECT x FROM c",
-          {}
-        );
-        expect(recIns.resultSets[0].rows).toEqual([]);
-        expect(recIns.resultSets[0].rowCount).toBe(3);
-
-        const upd = await sqliteTest.connector.executeSQL(
-          "WITH target AS MATERIALIZED (SELECT 10 AS v) UPDATE cte_dml SET a = 99 WHERE a IN (SELECT v FROM target)",
-          {}
-        );
-        expect(upd.resultSets[0].rows).toEqual([]);
-        expect(upd.resultSets[0].rowCount).toBe(1);
-
-        const del = await sqliteTest.connector.executeSQL(
-          "WITH target AS (SELECT 99 AS v) DELETE FROM cte_dml WHERE a IN (SELECT v FROM target)",
-          {}
-        );
-        expect(del.resultSets[0].rows).toEqual([]);
-        expect(del.resultSets[0].rowCount).toBe(1);
-
-        const ret = await sqliteTest.connector.executeSQL(
-          "WITH c AS (SELECT 77 AS a) INSERT INTO cte_dml(a) SELECT a FROM c RETURNING a",
-          {}
-        );
-        expect(ret.resultSets[0].rows).toEqual([{ a: 77n }]);
-        expect(ret.resultSets[0].rowCount).toBe(1);
-
-        const sel = await sqliteTest.connector.executeSQL(
-          "WITH c AS (SELECT a FROM cte_dml ORDER BY a) SELECT a FROM c",
-          {}
-        );
-        expect(sel.resultSets[0].rows).toEqual([{ a: 2n }, { a: 11n }, { a: 12n }, { a: 77n }]);
-        expect(sel.resultSets[0].rowCount).toBe(4);
+        const statements: [sql: string, rowCount: number, rows?: { a: bigint }[]][] = [
+          ["WITH c AS (SELECT 2 AS a) INSERT INTO cte_dml(a) SELECT a FROM c", 1],
+          [
+            "WITH RECURSIVE c(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM c WHERE x < 12) " +
+              "INSERT INTO cte_dml(a) SELECT x FROM c",
+            3,
+          ],
+          [
+            "WITH target AS MATERIALIZED (SELECT 10 AS v) UPDATE cte_dml SET a = 99 WHERE a IN (SELECT v FROM target)",
+            1,
+          ],
+          ["WITH target AS (SELECT 99 AS v) DELETE FROM cte_dml WHERE a IN (SELECT v FROM target)", 1],
+          ["WITH c AS (SELECT 77 AS a) INSERT INTO cte_dml(a) SELECT a FROM c RETURNING a", 1, [{ a: 77n }]],
+          [
+            "WITH c AS (SELECT a FROM cte_dml ORDER BY a) SELECT a FROM c",
+            4,
+            [{ a: 2n }, { a: 11n }, { a: 12n }, { a: 77n }],
+          ],
+        ];
+        for (const [sql, rowCount, rows = []] of statements) {
+          const { resultSets } = await execute(sql);
+          expect(resultSets[0].rows, sql).toEqual(rows);
+          expect(resultSets[0].rowCount, sql).toBe(rowCount);
+        }
       } finally {
-        await sqliteTest.connector.executeSQL("DROP TABLE cte_dml", {});
+        await execute("DROP TABLE cte_dml");
       }
     });
 
     it("should report affected rowCount for CTE-prefixed DML whatever the CTE is named", async () => {
-      await sqliteTest.connector.executeSQL("CREATE TABLE cte_names (a INTEGER)", {});
+      await execute("CREATE TABLE cte_names (a INTEGER)");
 
       try {
         const statements = [
@@ -502,19 +486,18 @@ describe("SQLite Connector Integration Tests", () => {
         ];
         const counts: number[] = [];
         for (const statement of statements) {
-          const result = await sqliteTest.connector.executeSQL(statement, {});
+          const result = await execute(statement);
           expect(result.resultSets[0].rows).toEqual([]);
           counts.push(result.resultSets[0].rowCount);
         }
         expect(counts).toEqual([1, 1, 1, 1, 2]);
 
-        const del = await sqliteTest.connector.executeSQL(
-          `WITH "to go" AS (SELECT a FROM cte_names WHERE a > 2) DELETE FROM cte_names WHERE a IN (SELECT a FROM "to go")`,
-          {}
+        const del = await execute(
+          `WITH "to go" AS (SELECT a FROM cte_names WHERE a > 2) DELETE FROM cte_names WHERE a IN (SELECT a FROM "to go")`
         );
         expect(del.resultSets[0].rowCount).toBe(4);
       } finally {
-        await sqliteTest.connector.executeSQL("DROP TABLE cte_names", {});
+        await execute("DROP TABLE cte_names");
       }
     });
 
@@ -731,10 +714,7 @@ describe("SQLite Connector Integration Tests", () => {
       ["on a runtime without DatabaseSync.isTransaction (Node 22.5 - 22.15)", true],
     ])("a batch that fails inside a transaction, %s", (_runtime, hideIsTransaction) => {
       const countRows = async () => {
-        const result = await sqliteTest.connector.executeSQL(
-          "SELECT COUNT(*) AS n FROM tx_check",
-          {}
-        );
+        const result = await execute("SELECT COUNT(*) AS n FROM tx_check");
         return Number(result.resultSets[0].rows[0].n);
       };
 
@@ -744,155 +724,60 @@ describe("SQLite Connector Integration Tests", () => {
           // each connection, so stand in for an older runtime at the connector's seam.
           vi.spyOn(sqliteTest.connector as any, "nativeInTransaction").mockReturnValue(undefined);
         }
-        await sqliteTest.connector.executeSQL(
-          "CREATE TABLE tx_check (a INTEGER); INSERT INTO tx_check VALUES (1);",
-          {}
-        );
+        await execute("CREATE TABLE tx_check (a INTEGER); INSERT INTO tx_check VALUES (1)");
       });
 
       afterEach(async () => {
-        await sqliteTest.connector.executeSQL("DROP TABLE tx_check", {});
         vi.restoreAllMocks();
+        await execute("DROP TABLE tx_check");
       });
 
-      it("should roll back a transaction still open after ROLLBACK TO a savepoint", async () => {
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "BEGIN; SAVEPOINT s; INSERT INTO tx_check VALUES (2); ROLLBACK TO s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
+      const callerWrite = "BEGIN; INSERT INTO tx_check VALUES (2)";
+      const failBatch = (sql: string) =>
+        expect(execute(`${sql}; SELECT * FROM no_such_table`)).rejects.toThrow(/no such table/);
 
-        expect(await countRows()).toBe(1);
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      // Only writes committed before the failing transaction should survive.
+      it.each([
+        // [earlier call, batch before the failing SELECT, surviving row count]
+        ["", "BEGIN; INSERT INTO tx_check VALUES (2)", 1],
+        ["", "SAVEPOINT s; INSERT INTO tx_check VALUES (2)", 1],
+        ["", "BEGIN; SAVEPOINT s; INSERT INTO tx_check VALUES (2); ROLLBACK TO s; INSERT INTO tx_check VALUES (3)", 1],
+        [callerWrite, "COMMIT; BEGIN; INSERT INTO tx_check VALUES (3)", 2],
+        [callerWrite, "COMMIT; SAVEPOINT s; INSERT INTO tx_check VALUES (3)", 2],
+        ["SAVEPOINT old", "RELEASE old; SAVEPOINT fresh; INSERT INTO tx_check VALUES (2)", 1],
+      ])("after %j, rolls back the transaction opened by %j", async (earlier, batch, rows) => {
+        if (earlier) await execute(earlier);
+        await failBatch(batch);
+        expect(await countRows()).toBe(rows);
+        // A new transaction can start on the same connection.
+        await execute("BEGIN");
+        await execute("ROLLBACK");
       });
 
-      it("should roll back the transaction the batch opened", async () => {
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "BEGIN; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(1);
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-      });
-
-      it("should roll back a transaction the batch opened after committing an earlier one", async () => {
-        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
-
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "COMMIT; BEGIN; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        // The caller's write was committed by the batch; the batch's own was not.
-        expect(await countRows()).toBe(2);
-        // The next caller gets a connection with no transaction left open.
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-      });
-
-      it("should roll back a transaction the batch opened with a SAVEPOINT", async () => {
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "SAVEPOINT s; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(1);
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-      });
-
-      it("should roll back a SAVEPOINT transaction the batch opened after committing an earlier one", async () => {
-        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
-
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "COMMIT; SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(2);
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-      });
-
-      it("should leave alone a SAVEPOINT inside a transaction an earlier call began", async () => {
-        await sqliteTest.connector.executeSQL("BEGIN; INSERT INTO tx_check VALUES (2);", {});
-
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "SAVEPOINT s; INSERT INTO tx_check VALUES (3); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(3);
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
+      it.each([
+        ["BEGIN", "INSERT INTO tx_check VALUES (2)", 2],
+        [callerWrite, "SAVEPOINT s; INSERT INTO tx_check VALUES (3)", 3],
+      ])("keeps the caller's %j open when %j fails", async (earlier, batch, rows) => {
+        await execute(earlier);
+        await failBatch(batch);
+        expect(await countRows()).toBe(rows);
+        await execute("ROLLBACK");
         expect(await countRows()).toBe(1);
       });
 
-      it("should roll back a SAVEPOINT transaction opened after releasing an earlier call's outermost savepoint", async () => {
-        await sqliteTest.connector.executeSQL("SAVEPOINT old", {});
-
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "RELEASE old; SAVEPOINT fresh; INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(1);
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-      });
-
-      it("should keep defer_foreign_keys that an earlier call set", async () => {
-        await sqliteTest.connector.executeSQL(
-          "PRAGMA foreign_keys = ON; CREATE TABLE fk_parent (id INTEGER PRIMARY KEY); CREATE TABLE fk_child (parent_id INTEGER REFERENCES fk_parent(id));",
-          {}
-        );
+      it("keeps defer_foreign_keys set by an earlier call", async () => {
+        await execute(`
+          PRAGMA foreign_keys = ON;
+          CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+          CREATE TABLE fk_child (parent_id INTEGER REFERENCES fk_parent(id))`);
         try {
-          await sqliteTest.connector.executeSQL("PRAGMA defer_foreign_keys = ON", {});
-          await sqliteTest.connector.executeSQL(
-            "BEGIN; INSERT INTO fk_child VALUES (1); INSERT INTO fk_parent VALUES (1); COMMIT;",
-            {}
-          );
-          const result = await sqliteTest.connector.executeSQL(
-            "SELECT COUNT(*) AS n FROM fk_child",
-            {}
-          );
+          await execute("PRAGMA defer_foreign_keys = ON");
+          await execute("BEGIN; INSERT INTO fk_child VALUES (1); INSERT INTO fk_parent VALUES (1); COMMIT");
+          const result = await execute("SELECT COUNT(*) AS n FROM fk_child");
           expect(Number(result.resultSets[0].rows[0].n)).toBe(1);
         } finally {
-          await sqliteTest.connector.executeSQL(
-            "DROP TABLE fk_child; DROP TABLE fk_parent; PRAGMA foreign_keys = OFF;",
-            {}
-          );
+          await execute("DROP TABLE fk_child; DROP TABLE fk_parent; PRAGMA foreign_keys = OFF");
         }
-      });
-
-      it("should leave open a transaction an earlier call began", async () => {
-        await sqliteTest.connector.executeSQL("BEGIN", {});
-
-        await expect(
-          sqliteTest.connector.executeSQL(
-            "INSERT INTO tx_check VALUES (2); SELECT * FROM no_such_table;",
-            {}
-          )
-        ).rejects.toThrow(/no such table/);
-
-        expect(await countRows()).toBe(2);
-        await sqliteTest.connector.executeSQL("ROLLBACK", {});
-        expect(await countRows()).toBe(1);
       });
     });
 
@@ -909,136 +794,84 @@ describe("SQLite Connector Integration Tests", () => {
     });
 
     describe("rowCount for DDL statements (bytebase/dbhub#568)", () => {
-      it("should report rowCount: 0 for CREATE TABLE after INSERTs in same batch", async () => {
-        await sqliteTest.connector.executeSQL("CREATE TABLE ddl_test (id INTEGER, name TEXT)", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test (name) VALUES ('a')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test (name) VALUES ('b')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test (name) VALUES ('c')", {});
+      // SQLite's changes() can still report the previous INSERT after DDL.
+      const rowCounts = async (sql: string) => {
+        const { resultSets } = await execute(sql);
+        return resultSets.map((set) => set.rowCount);
+      };
 
-        // CREATE TABLE in the same batch after INSERTs - rowCount should be 0
-        const result = await sqliteTest.connector.executeSQL(
-          "INSERT INTO ddl_test (name) VALUES ('d'); CREATE TABLE ddl_test2 (id INTEGER)",
-          {}
-        );
-        expect(result.resultSets).toHaveLength(2);
-        expect(result.resultSets[0].rowCount).toBe(1); // INSERT
-        expect(result.resultSets[1].rowCount).toBe(0); // CREATE TABLE
-
-        await sqliteTest.connector.executeSQL("DROP TABLE ddl_test; DROP TABLE ddl_test2", {});
+      it.each([
+        ["CREATE INDEX ddl_idx ON ddl_test (name)", [0]],
+        ["DROP TABLE ddl_test", [0]],
+        ["INSERT INTO ddl_test VALUES ('d'); CREATE TABLE ddl_copy (id INTEGER)", [1, 0]],
+      ])("does not carry an INSERT count into %s", async (sql, expected) => {
+        await execute("CREATE TABLE ddl_test (name TEXT)");
+        try {
+          await execute("INSERT INTO ddl_test VALUES ('a'), ('b'), ('c')");
+          expect(await rowCounts(sql)).toEqual(expected);
+        } finally {
+          await execute("DROP TABLE IF EXISTS ddl_test; DROP TABLE IF EXISTS ddl_copy");
+        }
       });
 
-      it("should report rowCount: 0 for CREATE INDEX after INSERTs in separate call", async () => {
-        await sqliteTest.connector.executeSQL(
-          "CREATE TABLE ddl_test_idx (id INTEGER, name TEXT)",
-          {}
-        );
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_idx (name) VALUES ('a')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_idx (name) VALUES ('b')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_idx (name) VALUES ('c')", {});
-
-        // CREATE INDEX in a separate executeSQL call after INSERTs - rowCount should be 0
-        const result = await sqliteTest.connector.executeSQL(
-          "CREATE INDEX ddl_test_idx_name ON ddl_test_idx (name)",
-          {}
-        );
-        expect(result.resultSets[0].rowCount).toBe(0); // CREATE INDEX
-
-        await sqliteTest.connector.executeSQL("DROP TABLE ddl_test_idx", {});
-      });
-
-      it("should report rowCount: 0 for DROP TABLE after INSERTs in separate call", async () => {
-        await sqliteTest.connector.executeSQL(
-          "CREATE TABLE ddl_test_drop (id INTEGER, name TEXT)",
-          {}
-        );
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_drop (name) VALUES ('a')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_drop (name) VALUES ('b')", {});
-        await sqliteTest.connector.executeSQL("INSERT INTO ddl_test_drop (name) VALUES ('c')", {});
-
-        // DROP TABLE in a separate executeSQL call after INSERTs - rowCount should be 0
-        const result = await sqliteTest.connector.executeSQL("DROP TABLE ddl_test_drop", {});
-        expect(result.resultSets[0].rowCount).toBe(0); // DROP TABLE
-      });
-
-      it("should report correct rowCount for INSERT after DDL", async () => {
-        await sqliteTest.connector.executeSQL(
-          "CREATE TABLE ddl_test_after (id INTEGER, name TEXT)",
-          {}
-        );
-        await sqliteTest.connector.executeSQL(
-          "CREATE INDEX ddl_test_after_name ON ddl_test_after (name)",
-          {}
-        );
-        await sqliteTest.connector.executeSQL("DROP INDEX ddl_test_after_name", {});
-        await sqliteTest.connector.executeSQL(
-          "ALTER TABLE ddl_test_after ADD COLUMN age INTEGER",
-          {}
-        );
-
-        // INSERT after DDL - should report correct rowCount (1)
-        const result = await sqliteTest.connector.executeSQL(
-          "INSERT INTO ddl_test_after (name) VALUES ('x')",
-          {}
-        );
-        expect(result.resultSets[0].rowCount).toBe(1); // INSERT
-
-        await sqliteTest.connector.executeSQL("DROP TABLE ddl_test_after", {});
+      it("counts an INSERT after DDL", async () => {
+        await execute("CREATE TABLE ddl_test (name TEXT)");
+        try {
+          await execute("CREATE INDEX ddl_idx ON ddl_test (name)");
+          await execute("DROP INDEX ddl_idx");
+          await execute("ALTER TABLE ddl_test ADD COLUMN age INTEGER");
+          expect(await rowCounts("INSERT INTO ddl_test (name) VALUES ('x')")).toEqual([1]);
+        } finally {
+          await execute("DROP TABLE ddl_test");
+        }
       });
 
       it("should report rowCount: 0 for every statement that changes no rows", async () => {
-        await sqliteTest.connector.executeSQL("CREATE TABLE no_rows (id INTEGER, name TEXT)", {});
+        await execute("CREATE TABLE no_rows (id INTEGER, name TEXT)");
 
         try {
-          const result = await sqliteTest.connector.executeSQL(
-            `INSERT INTO no_rows (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c');
-             CREATE TABLE no_rows_copy AS SELECT * FROM no_rows;
-             ALTER TABLE no_rows_copy RENAME COLUMN name TO label;
-             ANALYZE;
-             PRAGMA user_version = 7;
-             BEGIN;
-             UPDATE no_rows SET name = 'z' WHERE id = 99;
-             COMMIT;
-             DROP TABLE no_rows_copy`,
-            {}
-          );
-          expect(result.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
-            3, 0, 0, 0, 0, 0, 0, 0, 0,
-          ]);
+          const counts = await rowCounts(`
+            INSERT INTO no_rows (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+            CREATE TABLE no_rows_copy AS SELECT * FROM no_rows;
+            ALTER TABLE no_rows_copy RENAME COLUMN name TO label;
+            ANALYZE;
+            PRAGMA user_version = 7;
+            BEGIN;
+            UPDATE no_rows SET name = 'z' WHERE id = 99;
+            COMMIT;
+            DROP TABLE no_rows_copy`);
+          expect(counts).toEqual([3, 0, 0, 0, 0, 0, 0, 0, 0]);
         } finally {
-          await sqliteTest.connector.executeSQL(
-            "PRAGMA user_version = 0; DROP TABLE IF EXISTS no_rows_copy; DROP TABLE no_rows",
-            {}
+          await execute(
+            "PRAGMA user_version = 0; DROP TABLE IF EXISTS no_rows_copy; DROP TABLE no_rows"
           );
         }
       });
 
       it("should report rowCount: 0 for DDL that makes SQLite write rows on its behalf", async () => {
         // Creating an FTS5 table fills its shadow tables
-        const fts = await sqliteTest.connector.executeSQL(
-          `CREATE TABLE ddl_writes (id INTEGER);
-           INSERT INTO ddl_writes VALUES (1), (2), (3);
-           CREATE VIRTUAL TABLE ddl_fts USING fts5(body);
-           INSERT INTO ddl_fts (body) VALUES ('one two'), ('three four');
-           DELETE FROM ddl_fts WHERE rowid = 1;
-           DROP TABLE ddl_fts;
-           DROP TABLE ddl_writes`,
-          {}
-        );
-        expect(fts.resultSets.map((resultSet) => resultSet.rowCount)).toEqual([
-          0, 3, 0, 2, 1, 0, 0,
-        ]);
+        const counts = await rowCounts(`
+          CREATE TABLE ddl_writes (id INTEGER);
+          INSERT INTO ddl_writes VALUES (1), (2), (3);
+          CREATE VIRTUAL TABLE ddl_fts USING fts5(body);
+          INSERT INTO ddl_fts (body) VALUES ('one two'), ('three four');
+          DELETE FROM ddl_fts WHERE rowid = 1;
+          DROP TABLE ddl_fts;
+          DROP TABLE ddl_writes`);
+        expect(counts).toEqual([0, 3, 0, 2, 1, 0, 0]);
+      });
 
+      it("reports zero for DROP TABLE even when deletes cascade", async () => {
         // Dropping a parent table deletes its rows, which cascades to the children
         try {
-          const cascade = await sqliteTest.connector.executeSQL(
+          const cascade = await execute(
             `PRAGMA foreign_keys = ON;
              CREATE TABLE ddl_parent (id INTEGER PRIMARY KEY);
              CREATE TABLE ddl_child (id INTEGER PRIMARY KEY, parent_id REFERENCES ddl_parent (id) ON DELETE CASCADE);
              INSERT INTO ddl_parent VALUES (1), (2);
              INSERT INTO ddl_child VALUES (1, 1), (2, 1), (3, 2);
              DROP TABLE ddl_parent;
-             SELECT count(*) AS n FROM ddl_child`,
-            {}
+             SELECT count(*) AS n FROM ddl_child`
           );
           expect(cascade.resultSets.slice(0, 6).map((resultSet) => resultSet.rowCount)).toEqual([
             0, 0, 0, 2, 3, 0,
@@ -1046,36 +879,34 @@ describe("SQLite Connector Integration Tests", () => {
           // The cascade did run: this is the case where the counters move
           expect(Number(cascade.resultSets[6].rows[0].n)).toBe(0);
         } finally {
-          await sqliteTest.connector.executeSQL(
-            "PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS ddl_child; DROP TABLE IF EXISTS ddl_parent",
-            {}
+          await execute(
+            "PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS ddl_child; DROP TABLE IF EXISTS ddl_parent"
           );
         }
       });
 
       it("should count the rows a statement changed itself, not the ones its triggers changed", async () => {
-        await sqliteTest.connector.executeSQL(
+        await execute(
           `CREATE TABLE trg_src (id INTEGER);
            CREATE TABLE trg_log (id INTEGER);
            CREATE TRIGGER trg_src_ai AFTER INSERT ON trg_src BEGIN
              INSERT INTO trg_log VALUES (new.id);
              INSERT INTO trg_log VALUES (new.id);
-           END`,
-          {}
+           END`
         );
 
         try {
-          const result = await sqliteTest.connector.executeSQL(
-            "INSERT INTO trg_src VALUES (1), (2); SELECT count(*) AS n FROM trg_log",
-            {}
+          const result = await execute(
+            "INSERT INTO trg_src VALUES (1), (2); SELECT count(*) AS n FROM trg_log"
           );
           expect(result.resultSets[0].rowCount).toBe(2);
           expect(Number(result.resultSets[1].rows[0].n)).toBe(4);
         } finally {
-          await sqliteTest.connector.executeSQL("DROP TABLE trg_src; DROP TABLE trg_log", {});
+          await execute("DROP TABLE trg_src; DROP TABLE trg_log");
         }
       });
     });
+
     it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {
       const all = await sqliteTest.connector.executeSQL('SELECT name FROM users ORDER BY name', {});
       const skipped = all.resultSets[0].rows.length - 1;
@@ -1090,39 +921,21 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(skipped > 2 ? true : undefined);
     });
 
-    it.each(['-1, 1 + 100', '-(1)', "'10'"])('should apply maxRows to LIMIT %s', async (count) => {
-      const result = await sqliteTest.connector.executeSQL(
-        `SELECT name FROM users ORDER BY name LIMIT ${count}`,
+    it.each([
+      ["LIMIT -1, 1 + 100", 2, true],
+      ["LIMIT -(1)", 2, true],
+      ["LIMIT '10'", 2, true],
+      ["\uFEFFLIMIT 5", 2, true], // Standalone byte order mark before LIMIT.
+      ["LIMIT -1 = -1", 1, undefined], // Comparison, not a negative count.
+      ["LIMIT -0", 0, undefined],
+      ["LIMIT - 0 OFFSET 1", 0, undefined],
+    ])("applies maxRows to %j", async (clause, rows, truncated) => {
+      const { resultSets } = await sqliteTest.connector.executeSQL(
+        `SELECT name FROM users ORDER BY name ${clause}`,
         { maxRows: 2 }
       );
-
-      expect(result.resultSets[0].rows).toHaveLength(2);
-      expect(result.resultSets[0].truncated).toBe(true);
-    });
-
-    it('should recognize a standalone BOM before LIMIT with maxRows', async () => {
-      const result = await sqliteTest.connector.executeSQL(
-        'SELECT name FROM users ORDER BY name \uFEFFLIMIT 5',
-        { maxRows: 2 }
-      );
-      expect(result.resultSets[0].rows).toHaveLength(2);
-      expect(result.resultSets[0].truncated).toBe(true);
-    });
-
-    it('should not read a LIMIT expression that starts with a negative number as no limit', async () => {
-      const result = await sqliteTest.connector.executeSQL(
-        'SELECT name FROM users ORDER BY name LIMIT -1 = -1',
-        { maxRows: 2 }
-      );
-
-      expect(result.resultSets[0].rows).toHaveLength(1);
-    });
-
-    it('should keep LIMIT -0 at zero rows with maxRows', async () => {
-      for (const sql of ['SELECT name FROM users LIMIT -0', 'SELECT name FROM users LIMIT - 0 OFFSET 1']) {
-        const result = await sqliteTest.connector.executeSQL(sql, { maxRows: 2 });
-        expect(result.resultSets[0].rows).toHaveLength(0);
-      }
+      expect(resultSets[0].rows).toHaveLength(rows);
+      expect(resultSets[0].truncated).toBe(truncated);
     });
 
     it.each([
