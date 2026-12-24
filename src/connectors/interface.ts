@@ -18,13 +18,22 @@ export const SQL_CONNECTOR_TYPES = [
 
 export type SqlConnectorType = (typeof SQL_CONNECTOR_TYPES)[number];
 
+/** The engines that take commands instead of SQL, through execute_command. */
+export const COMMAND_CONNECTOR_TYPES = ["mongodb"] as const;
+
+export type CommandConnectorType = (typeof COMMAND_CONNECTOR_TYPES)[number];
+
 /**
  * Type definition for supported database connector types
  */
-export type ConnectorType = SqlConnectorType | "mongodb";
+export type ConnectorType = SqlConnectorType | CommandConnectorType;
 
 export function isSqlConnectorType(type: string | undefined): type is SqlConnectorType {
   return (SQL_CONNECTOR_TYPES as readonly string[]).includes(type as string);
+}
+
+export function isCommandConnectorType(type: string | undefined): type is CommandConnectorType {
+  return (COMMAND_CONNECTOR_TYPES as readonly string[]).includes(type as string);
 }
 
 /**
@@ -380,7 +389,7 @@ export interface Connector {
   getHealthCheck?(): Promise<HealthCheckResult>;
 }
 
-/** What one database command returned (see DocumentConnector). */
+/** What one database command returned (see CommandConnector). */
 export interface CommandResult {
   /** A cursor command's documents, or a plain command's reply as a single row. */
   rows: any[];
@@ -397,23 +406,24 @@ export interface ExecuteCommandOptions {
 }
 
 /**
- * A connector for a database that takes command documents instead of SQL
- * (MongoDB). Introspection goes through the Connector methods, so
- * search_objects works unchanged; executeSQL throws.
+ * A connector for a database that takes commands instead of SQL (MongoDB).
+ * Introspection goes through the Connector methods, so search_objects works
+ * unchanged; executeSQL throws.
  */
-export interface DocumentConnector extends Connector {
-  id: "mongodb";
+export interface CommandConnector extends Connector {
+  id: CommandConnectorType;
 
   /**
-   * Run one database command, given as the document `runCommand` takes with
-   * its values in Extended JSON. Rows come back in relaxed Extended JSON.
-   * Read-only enforcement happens before this call (mongodb-command-policy.ts).
+   * Run one database command, in the form the engine's execute_command schema
+   * takes (src/tools/command-engines.ts). For MongoDB that is the document
+   * `runCommand` takes with its values in Extended JSON; rows come back in
+   * relaxed Extended JSON. Read-only enforcement happens before this call.
    */
-  executeCommand(command: Record<string, unknown>, options: ExecuteCommandOptions): Promise<CommandResult>;
+  executeCommand(command: unknown, options: ExecuteCommandOptions): Promise<CommandResult>;
 }
 
-export function isDocumentConnector(connector: Connector): connector is DocumentConnector {
-  return connector.id === "mongodb";
+export function isCommandConnector(connector: Connector): connector is CommandConnector {
+  return isCommandConnectorType(connector.id);
 }
 
 /**

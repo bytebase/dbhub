@@ -11,7 +11,7 @@ import {
   type KnownMongodbCommand,
 } from "../mongodb-command-policy.js";
 import { policyFromReadonly, type StatementClass } from "../sql-access-policy.js";
-import { executeCommandInputSchema } from "../../tools/execute-command.js";
+import { mongodbCommandInputSchema } from "../../tools/command-engines.js";
 
 type Command = Record<string, unknown>;
 
@@ -133,7 +133,7 @@ describe("MongoDB command policy", () => {
   });
 
   it("keeps the key order of a command through the tool's input schema", () => {
-    const parsed = executeCommandInputSchema.parse({
+    const parsed = mongodbCommandInputSchema.parse({
       command: { delete: "orders", find: "orders", deletes: [] },
     });
     expect(Object.keys(parsed.command)).toEqual(["delete", "find", "deletes"]);

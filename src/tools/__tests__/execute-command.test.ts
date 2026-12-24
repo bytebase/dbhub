@@ -3,7 +3,7 @@ import { createExecuteCommandToolHandler } from '../execute-command.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 import { getToolRegistry } from '../registry.js';
 import { requestStore } from '../../requests/index.js';
-import type { DocumentConnector } from '../../connectors/interface.js';
+import type { CommandConnector } from '../../connectors/interface.js';
 import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 vi.mock('../../connectors/manager.js');
@@ -18,7 +18,7 @@ describe('execute-command tool', () => {
   beforeEach(() => {
     requestStore.clear();
     executeCommand = vi.fn().mockResolvedValue({ rows: [{ n: 1 }], rowCount: 1 });
-    const connector = createMockConnector('mongodb', 'orders', { executeCommand } as Partial<DocumentConnector>);
+    const connector = createMockConnector('mongodb', 'orders', { executeCommand } as Partial<CommandConnector>);
     vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(['orders']);
     vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
     vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'orders', type: 'mongodb', database: 'shop' });
@@ -40,6 +40,17 @@ describe('execute-command tool', () => {
   it('refuses the tool on a SQL source', async () => {
     vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(createMockConnector('postgres', 'orders'));
     expect(await run({ find: 'orders' })).toMatchObject({ success: false, code: 'UNSUPPORTED' });
+  });
+
+  // A stdio server keeps the handler across a config reload that turns the
+  // source into a SQL one.
+  it('refuses a source configured as SQL without connecting to it', async () => {
+    vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'orders', type: 'sqlite' });
+
+    const result = await run({});
+    expect(result).toMatchObject({ success: false, code: 'UNSUPPORTED' });
+    expect(result.error).toContain("Source 'orders' is sqlite");
+    expect(ConnectorManager.getCurrentConnector).not.toHaveBeenCalled();
   });
 
   describe('request trace on failure', () => {

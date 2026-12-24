@@ -3,6 +3,7 @@
  * Central location for built-in tool names used throughout the codebase
  */
 
+import { isCommandConnectorType } from "../connectors/interface.js";
 import type { CustomToolConfig, ToolConfig } from "../types/config.js";
 
 export const BUILTIN_TOOL_EXECUTE_SQL = "execute_sql";
@@ -19,10 +20,10 @@ export const BUILTIN_TOOLS = [
   BUILTIN_TOOL_SEARCH_OBJECTS,
 ] as const;
 
-// A document source (MongoDB) gets execute_command in place of execute_sql.
+// A command source (MongoDB) gets execute_command in place of execute_sql.
 // There is no alias between the two: a tool name in TOML is the name the
 // server registers.
-const DOCUMENT_SOURCE_BUILTIN_TOOLS = [
+const COMMAND_SOURCE_BUILTIN_TOOLS = [
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_SEARCH_OBJECTS,
 ] as const;
@@ -30,8 +31,8 @@ const DOCUMENT_SOURCE_BUILTIN_TOOLS = [
 /** The tools a source gets when it has no [[tools]] entries of its own. */
 export function defaultBuiltinTools(
   sourceType: string | undefined
-): typeof BUILTIN_TOOLS | typeof DOCUMENT_SOURCE_BUILTIN_TOOLS {
-  return sourceType === "mongodb" ? DOCUMENT_SOURCE_BUILTIN_TOOLS : BUILTIN_TOOLS;
+): typeof BUILTIN_TOOLS | typeof COMMAND_SOURCE_BUILTIN_TOOLS {
+  return isCommandConnectorType(sourceType) ? COMMAND_SOURCE_BUILTIN_TOOLS : BUILTIN_TOOLS;
 }
 
 /** Built-in tools that take a statement to run, and so `readonly` and `max_rows`. */
