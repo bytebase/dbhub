@@ -21,16 +21,13 @@ describe('SQLServerConnector: what reaches the driver', () => {
   beforeEach(() => {
     queries = [];
     batches = [];
-    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(async function (this: sql.Request, text: unknown) {
-      queries.push(text as string);
+    const record = (target: string[]) => async function (this: sql.Request, text: string) {
+      target.push(text);
       bound = this.parameters;
       return emptyResult;
-    } as never);
-    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(async function (this: sql.Request, text: unknown) {
-      batches.push(text as string);
-      bound = this.parameters;
-      return emptyResult;
-    } as never);
+    };
+    vi.spyOn(sql.Request.prototype, 'query').mockImplementation(record(queries) as never);
+    vi.spyOn(sql.Request.prototype, 'batch').mockImplementation(record(batches) as never);
     // `begin` is overloaded (callback and promise forms); the connector awaits it.
     const begin = async function (this: sql.Transaction): Promise<sql.Transaction> {
       return this;
@@ -62,8 +59,8 @@ describe('SQLServerConnector: what reaches the driver', () => {
   async function sentFor(statement: string, options: ExecuteOptions, parameters?: unknown[]): Promise<string> {
     await connectedConnector().executeSQL(statement, options, parameters);
     const sent = [...queries, ...batches];
-    queries = [];
-    batches = [];
+    queries.length = 0;
+    batches.length = 0;
     // An EXPLAIN sends its session toggle first; the statement is the last batch.
     return sent[sent.length - 1];
   }
@@ -91,16 +88,18 @@ describe('SQLServerConnector: what reaches the driver', () => {
     ['text outside the code page', '東京', sql.NVarChar],
     ['accented text', 'Zoë', sql.NVarChar],
     ['an array as JSON', ['東京'], sql.NVarChar],
+    ['an object as JSON', { city: '東京' }, sql.NVarChar],
+    ['a boolean', false, sql.Bit],
     ['a 32-bit integer', 2147483647, sql.Int],
     ['a larger integer', 2147483648, sql.BigInt],
     ['a smaller integer', -2147483649, sql.BigInt],
     ['a fraction', 1.5, sql.Float],
     ['NULL', null, sql.VarChar],
   ])('binds %s with a type that keeps the value', async (_name, value, type) => {
-    const sent = Array.isArray(value) ? JSON.stringify(value) : value;
+    const expected = value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
     for (const statement of ['SELECT @p1 AS v', 'EXPLAIN SELECT @p1 AS v']) {
       await sentFor(statement, {}, [value]);
-      expect(bound.p1).toMatchObject({ type, value: sent });
+      expect(bound.p1).toMatchObject({ type, value: expected });
     }
   });
 

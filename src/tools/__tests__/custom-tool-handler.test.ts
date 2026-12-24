@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
+import { parseToolResponse } from "./helpers.js";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
@@ -132,91 +133,43 @@ describe("Custom Tool Handler", () => {
 
     beforeAll(async () => {
       await connector.connect("sqlite:///:memory:");
-      await connector.executeSQL(
-        `CREATE TABLE users (id INTEGER PRIMARY KEY, zip TEXT, active BOOLEAN, age INTEGER);
-         INSERT INTO users VALUES (1, '60601', 1, 34), (2, '72712', 0, 37), (3, '60601', 1, 52)`,
-        {}
-      );
-    });
-
-    afterEach(() => {
-      vi.clearAllMocks();
+      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
+      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
     });
 
     afterAll(async () => {
+      vi.clearAllMocks();
       await connector.disconnect();
     });
 
-    it.each<[string, string, ParameterConfig, unknown, unknown[]]>([
-      [
-        "an integer against a TEXT column",
-        "SELECT id FROM users WHERE zip = ? ORDER BY id",
-        param("zip", "integer"),
-        60601,
-        [{ id: 1 }, { id: 3 }],
-      ],
-      [
-        "an integer in an integer division",
-        "SELECT id, age / ? AS bucket FROM users ORDER BY id",
-        param("size", "integer", { default: 10 }),
-        undefined,
-        [
-          { id: 1, bucket: 3 },
-          { id: 2, bucket: 3 },
-          { id: 3, bucket: 5 },
+    const tool = { name: "typed_tool", source: "app", description: "Typed parameters" };
+
+    it("binds integers and booleans as INTEGER and whole floats as REAL", async () => {
+      const handler = createCustomToolHandler({
+        ...tool,
+        statement: "SELECT CAST(? AS TEXT) AS zip, 34 / ? AS bucket, 34 / ? AS ratio, ? AS yes, ? AS no",
+        parameters: [
+          param("zip", "integer"),
+          param("size", "integer", { default: 10 }),
+          param("divisor", "float"),
+          param("enabled", "boolean"),
+          param("disabled", "boolean"),
         ],
-      ],
-      [
-        "a whole number for a float parameter",
-        "SELECT id, age / ? AS ratio FROM users WHERE id = 1",
-        param("divisor", "float"),
-        5,
-        [{ id: 1, ratio: 6.8 }],
-      ],
-      [
-        "true",
-        "SELECT id FROM users WHERE active = ? ORDER BY id",
-        param("active", "boolean"),
-        true,
-        [{ id: 1 }, { id: 3 }],
-      ],
-      [
-        "false",
-        "SELECT id FROM users WHERE active = ? ORDER BY id",
-        param("active", "boolean"),
-        false,
-        [{ id: 2 }],
-      ],
-    ])("binds %s as declared", async (_, statement, parameter, value, rows) => {
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
-
-      const res: any = await createCustomToolHandler({
-        name: "typed_tool",
-        source: "app",
-        description: "Typed parameter",
-        statement,
-        parameters: [parameter],
-      })({ [parameter.name]: value }, {});
-
-      const payload = JSON.parse(res.content[0].text);
-      expect(payload.error).toBeUndefined();
-      expect(payload.data.statements[0].rows).toEqual(rows);
+      });
+      const response = await handler({ zip: 60601, divisor: 5, enabled: true, disabled: false }, {});
+      expect(parseToolResponse(response).data.statements[0].rows).toEqual([
+        { zip: "60601", bucket: 3, ratio: 6.8, yes: 1, no: 0 },
+      ]);
     });
 
-    it("still reports the parameters of a failed statement", async () => {
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
-
-      const res: any = await createCustomToolHandler({
-        name: "typed_tool",
-        source: "app",
-        description: "Typed parameter",
-        statement: "SELECT * FROM missing WHERE id = ?",
-        parameters: [param("id", "integer")],
-      })({ id: 7 }, {});
-
-      expect(JSON.parse(res.content[0].text).error).toMatch(/no such table: missing[^]*Parameters: \[7\]/);
+    it("reports the original parameter values when a statement fails", async () => {
+      const handler = createCustomToolHandler({
+        ...tool,
+        statement: "SELECT * FROM missing WHERE id = ? AND active = ?",
+        parameters: [param("id", "integer"), param("active", "boolean")],
+      });
+      const response = await handler({ id: 7, active: true }, {});
+      expect(parseToolResponse(response).error).toMatch(/no such table: missing[^]*Parameters: \[7,true\]/);
     });
   });
 
@@ -248,7 +201,7 @@ describe("Custom Tool Handler", () => {
 
       const expected = "syntax error near 'FORM users' at line 2\n\nSQL: SELECT * FORM users\nParameters: []";
       expect(res.isError).toBe(true);
-      expect(JSON.parse(res.content[0].text).error).toBe(expected);
+      expect(parseToolResponse(res).error).toBe(expected);
       expect(res.content[0].text).not.toMatch(/application=|\/\*action=/);
       expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
     });
@@ -283,7 +236,7 @@ describe("Custom Tool Handler", () => {
 
       const handler = createCustomToolHandler(toolConfig);
       const res: any = await handler({}, {});
-      const payload = JSON.parse(res.content[0].text);
+      const payload = parseToolResponse(res);
 
       expect(res.isError).toBe(true);
       expect(payload.code).toBe("SOURCE_UNREACHABLE");

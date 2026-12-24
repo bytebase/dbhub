@@ -36,26 +36,21 @@ export const VERBATIM_DATE_TIME_OIDS: ReadonlySet<number> = new Set([
 
 const passthrough = (value: string): string => value;
 
-const JSON_OIDS: ReadonlySet<number> = new Set([
-  114, // json
-  3802, // jsonb
-]);
+// Let pg handle array dimensions, quoting, escapes and SQL NULLs as text[].
+// Only the leaves are JSON documents.
+type TextArray = (string | null | TextArray)[];
+const TEXT_ARRAY_OID: number = 1009;
 
-const JSON_ARRAY_OIDS: ReadonlySet<number> = new Set([
-  199, // json[]
-  3807, // jsonb[]
-]);
+function parseJsonArray(entries: TextArray): unknown[] {
+  return entries.map((entry) => {
+    if (entry === null) return null;
+    return Array.isArray(entry) ? parseJsonArray(entry) : parseJsonColumn(entry);
+  });
+}
 
-const TEXT_ARRAY_OID = 1009;
-
-const parseJsonElement = (entry: any): any => {
-  if (entry === null) return null;
-  return Array.isArray(entry) ? entry.map(parseJsonElement) : parseJsonColumn(entry);
-};
-
-/** Split the array with the text[] parser, then parse each element as JSON. */
-const parseJsonArrayColumn = (value: string): any[] =>
-  pg.types.getTypeParser(TEXT_ARRAY_OID as any, "text")(value).map(parseJsonElement);
+function parseJsonArrayColumn(value: string): unknown[] {
+  return parseJsonArray(pg.types.getTypeParser(TEXT_ARRAY_OID, "text")(value));
+}
 
 /**
  * Type parser configuration for the connection pool. Scoped to DBHub's pool
@@ -64,13 +59,12 @@ const parseJsonArrayColumn = (value: string): any[] =>
  * default behavior.
  */
 export const postgresTypeParsers: pg.CustomTypesConfig = {
-  getTypeParser(oid: number, format?: "text" | "binary"): any {
-    if (format === undefined || format === "text") {
+  getTypeParser(oid: number, format: "text" | "binary" = "text") {
+    if (format === "text") {
       if (VERBATIM_DATE_TIME_OIDS.has(oid)) return passthrough;
-      // pg-types uses plain JSON.parse here, which rounds integers above 2^53
-      if (JSON_OIDS.has(oid)) return parseJsonColumn;
-      if (JSON_ARRAY_OIDS.has(oid)) return parseJsonArrayColumn;
+      if (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) return parseJsonColumn;
+      if (oid === 199 || oid === 3807) return parseJsonArrayColumn; // json[], jsonb[]
     }
-    return pg.types.getTypeParser(oid, format as any);
+    return pg.types.getTypeParser(oid, format);
   },
 };

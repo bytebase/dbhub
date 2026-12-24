@@ -107,7 +107,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
   const zodSchema = getCustomToolInputSchema(toolConfig);
 
   return async (args: any, extra: any) => {
-    let paramValues: any[] = [];
+    let paramValues: unknown[] = [];
 
     return runToolRequest(
       {

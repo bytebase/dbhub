@@ -174,12 +174,12 @@ export abstract class MySQLFamilyIntegrationTest<
       it('should keep integers above 2^53 inside a JSON column exact', async () => {
         const result = await this.connector.executeSQL(
           `CREATE TEMPORARY TABLE json_ids (doc JSON);
-           INSERT INTO json_ids VALUES ('{"id": 9007199254740993, "n": 1}'), (NULL);
+           INSERT INTO json_ids VALUES ('{"id": 9007199254740993, "n": 1, "city": "東京"}'), (NULL);
            SELECT doc FROM json_ids ORDER BY doc IS NULL`,
           {}
         );
         expect(result.resultSets.at(-1)?.rows).toEqual([
-          { doc: { id: '9007199254740993', n: 1 } },
+          { doc: { id: '9007199254740993', n: 1, city: '東京' } },
           { doc: null },
         ]);
       });

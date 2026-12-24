@@ -247,59 +247,36 @@ export function validateParameters(
  */
 export function mapArgumentsToArray(
   parameters: ParameterConfig[] | undefined,
-  args: Record<string, any>
-): any[] {
-  if (!parameters || parameters.length === 0) {
-    return [];
-  }
-
-  return parameters.map((param) => {
+  args: Record<string, unknown>
+): unknown[] {
+  return (parameters ?? []).map((param) => {
     const value = args[param.name];
-
-    // Use provided value if available
-    if (value !== undefined) {
-      return value;
-    }
-
-    // Use default value if parameter is optional
-    if (param.default !== undefined) {
-      return param.default;
-    }
-
-    // This should be caught by Zod validation, but add a safety check
-    if (param.required !== false) {
-      throw new Error(
-        `Required parameter '${param.name}' is missing and has no default value.`
-      );
-    }
-
-    // Optional parameter with no default
-    return null;
+    if (value !== undefined) return value;
+    if (param.default !== undefined) return param.default;
+    if (param.required === false) return null;
+    throw new Error(`Required parameter '${param.name}' is missing and has no default value.`);
   });
 }
 
 /**
- * Convert mapped values to the form the connector's driver needs to bind them
- * as the type the parameter declares.
- *
- * Only SQLite needs this. node:sqlite binds every JavaScript number as REAL, so
- * an integer 5 becomes 5.0: `7 / ?` is not an integer division, and the value
- * reads '5.0' as text. On Node 22 it also rejects booleans. SQLite stores both
- * types as INTEGER, which node:sqlite binds from a BigInt. A float parameter
- * stays a number, whole or not.
+ * Keep the original values for error reporting. node:sqlite binds numbers as
+ * REAL and rejects booleans on Node 22. BigInt binds both declared integers
+ * and booleans as INTEGER, leaving whole-valued floats alone.
  */
 export function toDriverValues(
   parameters: ParameterConfig[] | undefined,
-  values: any[],
+  values: unknown[],
   connectorType: ConnectorType
-): any[] {
+): unknown[] {
   if (connectorType !== "sqlite") {
     return values;
   }
   return values.map((value, i) => {
     const type = parameters?.[i]?.type;
-    const isInteger = type === "integer" && Number.isSafeInteger(value);
-    const isBoolean = type === "boolean" && typeof value === "boolean";
-    return isInteger || isBoolean ? BigInt(value) : value;
+    if (type === "integer" && typeof value === "number" && Number.isSafeInteger(value)) {
+      return BigInt(value);
+    }
+    if (type === "boolean" && typeof value === "boolean") return BigInt(value);
+    return value;
   });
 }

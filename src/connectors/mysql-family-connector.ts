@@ -13,10 +13,28 @@ import type {
 import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
+import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { appendSqlComment, isTaggable, splitsOneWay } from "../utils/sql-comment.js";
 import { splitSQLStatements } from "../utils/sql-parser.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
+
+/** The part of the typeCast hook shared by mysql2 and mariadb. */
+interface MySQLField {
+  type: string;
+  dataTypeFormat?: string;
+  string(encoding?: string): string | null;
+}
+
+export function castMySQLJson(field: MySQLField, next: () => unknown): any {
+  // MySQL labels JSON as binary, so mysql2 needs an explicit UTF-8 encoding.
+  // MariaDB marks JSON as LONGTEXT with a format tag and uses the connection encoding.
+  if (field.type === "JSON" || field.dataTypeFormat === "json") {
+    const text = field.string("utf8");
+    return text === null ? null : parseJsonColumn(text);
+  }
+  return next();
+}
 
 /**
  * What the MySQL and MariaDB connectors have in common.

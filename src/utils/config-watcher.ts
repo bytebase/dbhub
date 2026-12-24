@@ -1,4 +1,5 @@
 import fs from "fs";
+import path from "path";
 import { loadTomlConfig, resolveTomlConfigPath } from "../config/toml-loader.js";
 import { ConnectorManager } from "../connectors/manager.js";
 import { initializeToolRegistry, ToolRegistry } from "../tools/registry.js";
@@ -199,30 +200,40 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
   let lastGoodTools: ToolConfig[] | undefined = initialTools;
 
   const scheduleReload = () => {
+    // A reload may finish with another change queued after cleanup closed the watcher.
+    if (!watcher) return;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
     }
-    debounceTimer = setTimeout(() => {
-      try {
-        watchFile();
-      } catch {
-        // The file is not in place yet; keep the current config until it is.
-        scheduleReload();
-        return;
-      }
-      void reload();
-    }, DEBOUNCE_MS);
+    debounceTimer = setTimeout(reload, DEBOUNCE_MS);
     debounceTimer.unref();
   };
 
-  // fs.watch follows the file it opened, not the path, so the path is watched again
-  // before every reload. The event type can't tell whether the file was replaced: on
-  // Linux, a rename over a file that is still open elsewhere is reported as "change".
+  // macOS can miss a rename over a file before the first event loop turn.
+  // Watch its directory entry there. Symlink targets and individual bind
+  // mounts need a direct file watch to see changes outside the directory.
+  const openWatcher = (): fs.FSWatcher => {
+    if (process.platform === "darwin" && !fs.lstatSync(configPath).isSymbolicLink()) {
+      const filename = path.basename(configPath);
+      try {
+        return fs.watch(path.dirname(configPath), (_event, name) => {
+          if (!name || name === filename) scheduleReload();
+        });
+      } catch {
+        // The file may be readable even when its directory cannot be listed.
+      }
+    }
+    return fs.watch(configPath, scheduleReload);
+  };
+
+  // A direct watch follows the old inode after replacement, even when Linux
+  // reports only a "change". Reopen the path before reading the new file.
   const watchFile = () => {
-    const next = fs.watch(configPath, scheduleReload);
-    next.unref?.();
+    const next = openWatcher();
+    next.unref();
     next.on("error", (err) => {
       console.error("Config file watcher error:", err);
+      scheduleReload();
     });
     watcher?.close();
     watcher = next;
@@ -233,8 +244,17 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
       reloadPending = true;
       return;
     }
+    try {
+      watchFile();
+    } catch (error) {
+      // A replacement may not be in place yet. Keep the last good config.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error("Could not watch config file:", error);
+      }
+      scheduleReload();
+      return;
+    }
     isReloading = true;
-    reloadPending = false;
 
     try {
       console.error(`\nDetected change in ${configPath}, reloading configuration...`);
@@ -316,5 +336,6 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
       clearTimeout(debounceTimer);
     }
     watcher?.close();
+    watcher = undefined;
   };
 }
