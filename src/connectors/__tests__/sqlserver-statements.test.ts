@@ -158,6 +158,21 @@ describe('SQLServerConnector: what reaches the driver', () => {
     expect([...queries, ...batches]).toEqual([]);
   });
 
+  // What the rolled-back transaction would not undo, refused before it opens
+  // even if the classifier in front of the connector let it through.
+  it.each([
+    ['SELECT 1DELETE FROM t SELECT 2COMMIT', /transaction control/],
+    ["SELECT 1.0e0exec('DROP TABLE t')", /dynamic SQL/],
+    ['SELECT 1 a USE master', /USE is not allowed/],
+    ['SELECT 1USE master', /USE is not allowed/],
+    ['SELECT 1 a DBCC FREEPROCCACHE', /DBCC is not allowed/],
+    ['SELECT NEXT VALUE FOR s', /NEXT VALUE FOR/],
+    ["SELECT * FROM [OPENQUERY](s, 'x')", /pass-through/],
+  ])('refuses %s in read-only mode', async (statement, message) => {
+    await expect(connectedConnector().executeSQL(statement, { readonly: true })).rejects.toThrow(message);
+    expect([...queries, ...batches]).toEqual([]);
+  });
+
   describe('EXPLAIN', () => {
     it.each(['EXPLAIN', 'EXPLAIN ANALYZE'])('%s tags the statement it sends', async (prefix) => {
       expect(await sentFor(`${prefix} SELECT 1 AS n`, {})).toBe('SELECT 1 AS n');

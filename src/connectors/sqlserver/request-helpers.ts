@@ -2,12 +2,12 @@ import sql from "mssql";
 import type { DatabaseMessage } from "../interface.js";
 import { isTaggable } from "../../utils/sql-comment.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { findSqlServerWord, hasBlockedCall } from "../../utils/allowed-keywords.js";
 import {
+  readOnlyRules,
   sqlServerDynamicSqlKeywords,
-  sqlServerDynamicSqlPattern,
   sqlServerPassThroughKeywords,
-  sqlServerPassThroughPattern,
-} from "../../utils/allowed-keywords.js";
+} from "../../utils/read-only-rules.js";
 
 /**
  * Request-level helpers shared by the SQL Server connector's execution paths
@@ -75,51 +75,61 @@ export function bindParameters(request: sql.Request, parameters?: any[]): void {
   });
 }
 
+const TRANSACTION_CONTROL: readonly string[] = ["commit", "rollback"];
+
 /**
  * Reject the constructs that escape SQL Server's read-only guards, for use by
  * both read-only execution paths.
  *
- * - Dynamic SQL (sqlServerDynamicSqlKeywords): can carry hidden COMMIT/ROLLBACK
- *   inside string literals that stripCommentsAndStrings removes
- * - Pass-through data sources (sqlServerPassThroughKeywords): execute on a
- *   remote or ad-hoc source, so a local rollback never reaches them
+ * - Dynamic SQL: can carry hidden COMMIT/ROLLBACK inside string literals that
+ *   stripCommentsAndStrings removes
+ * - Pass-through data sources: execute on a remote or ad-hoc source, so a local
+ *   rollback never reaches them
  * - COMMIT/ROLLBACK, when `transactionControl` is set: would end the wrapping
  *   transaction, letting writes persist. Only meaningful for the transaction
  *   path; the EXPLAIN path opens no transaction of its own.
+ * - NEXT VALUE FOR, on that path too: it uses up a sequence value for good
+ * - The other statements a rollback does not undo, such as USE and DBCC
  *
- * Both keyword lists are imported from the read-only classifier rather than
- * redeclared, so the classifier and these backstops cannot drift apart.
- *
- * Note the COMMIT/ROLLBACK check is SQL Server-only by design. MySQL/MariaDB
- * wrap batches in a transaction too, but there `commit`, `prepare` and
- * `execute` are absent from their allow-lists in allowedKeywords, and
- * execute-sql.ts requires every split statement to pass the classifier — so a
- * transaction-control statement can never reach their backstop.
+ * All come from readOnlyRules.sqlserver, which the classifier reads too, so the
+ * two cannot drift apart. Writes the rollback does undo are left to it.
  */
 export function assertNoReadOnlyEscapes(
   sqlText: string,
   { transactionControl = false }: { transactionControl?: boolean } = {},
 ): void {
-  const cleaned = stripCommentsAndStrings(sqlText, "sqlserver").toLowerCase();
+  const word = findSqlServerWord(
+    stripCommentsAndStrings(sqlText, "sqlserver"),
+    readOnlyRules.sqlserver.statementWords.uncontained.filter(
+      (w) => transactionControl || !TRANSACTION_CONTROL.includes(w)
+    ),
+  );
 
-  if (transactionControl && /\b(?:commit|rollback)\b/.test(cleaned)) {
+  if (word && TRANSACTION_CONTROL.includes(word)) {
     throw new Error(
       "Read-only mode: transaction control statements (COMMIT, ROLLBACK) are not allowed",
     );
   }
-  if (sqlServerDynamicSqlPattern.test(cleaned)) {
+  if (word && (sqlServerDynamicSqlKeywords as readonly string[]).includes(word)) {
     throw new Error(
       `Read-only mode: dynamic SQL execution (${sqlServerDynamicSqlKeywords
         .map((k) => k.toUpperCase())
         .join(", ")}) is not allowed`,
     );
   }
-  if (sqlServerPassThroughPattern.test(cleaned)) {
+  if (word) {
+    throw new Error(`Read-only mode: ${word.toUpperCase()} is not allowed`);
+  }
+  if (hasBlockedCall(sqlText, "sqlserver", { callsOnly: true })) {
     throw new Error(
       `Read-only mode: pass-through data sources (${sqlServerPassThroughKeywords
         .map((k) => k.toUpperCase())
         .join(", ")}) are not allowed`,
     );
+  }
+  // The one statement form in the rules. Planning it uses up no value.
+  if (transactionControl && hasBlockedCall(sqlText, "sqlserver")) {
+    throw new Error("Read-only mode: NEXT VALUE FOR is not allowed");
   }
 }
 

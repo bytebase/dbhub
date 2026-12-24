@@ -18,10 +18,11 @@
 import { ConnectorType } from "../connectors/interface.js";
 import {
   isReadOnlySQL,
-  hasEscapeHatchFunction,
-  sqlServerDynamicSqlPattern,
+  findSqlServerWord,
+  hasBlockedCall,
 } from "./allowed-keywords.js";
 import { classifyPostgresSQL } from "./postgres-sql.js";
+import { sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
 import { splitSQLStatementVariants, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 /**
@@ -58,12 +59,8 @@ const grantRevokePattern = /\b(?:grant|revoke)\b/i;
 
 function isAdminStatement(stripped: string, connectorType: ConnectorType): boolean {
   if (grantRevokePattern.test(stripped)) return true;
-  // Call-position escape-hatch functions (SQL Server OPENQUERY & co., the
-  // MySQL/MariaDB file/lock functions, PostgreSQL filesystem reads).
-  if (hasEscapeHatchFunction(stripped, connectorType)) return true;
-  // SQL Server dynamic-SQL primitives are statement-leading forms (not
-  // call-position), so they need their own whole-word pattern.
-  return connectorType === "sqlserver" && sqlServerDynamicSqlPattern.test(stripped);
+  // SQL Server's dynamic SQL is a statement of its own, not a function call.
+  return connectorType === "sqlserver" && findSqlServerWord(stripped, sqlServerDynamicSqlKeywords) !== null;
 }
 
 /**
@@ -96,6 +93,7 @@ export function classifyStatement(sql: string, connectorType: ConnectorType): St
   if (isReadOnlySQL(sql, connectorType)) {
     return "read";
   }
+  if (hasBlockedCall(sql, connectorType)) return "admin";
   // The most privileged class named by any reading of the string syntax wins.
   const variants = stripCommentsAndStringsVariants(sql, connectorType);
   if (variants.some((stripped) => isAdminStatement(stripped, connectorType))) return "admin";

@@ -44,7 +44,8 @@ src/
 ├── utils/               # Shared utilities
 │   ├── dsn-obfuscate.ts # DSN security
 │   ├── response-formatter.ts # Output formatting
-│   ├── allowed-keywords.ts  # Read-only SQL classification primitives
+│   ├── read-only-rules.ts   # What a read-only tool may run, one required entry per engine
+│   ├── allowed-keywords.ts  # Read-only SQL classification primitives (apply read-only-rules.ts)
 │   ├── result-columns.ts    # Unique column names for result rows (repeats → `_1`, `_2`; connectors fetch rows positionally)
 │   ├── sql-access-policy.ts # Statement class → verdict pipeline (single source of readonly semantics)
 │   ├── sql-comment.ts       # sqlcommenter tag for statement attribution (build, append, when to withhold)
@@ -183,6 +184,7 @@ outside TOML and follow the same order:
 - Implement the `Connector` and `DSNParser` interfaces from `src/connectors/interface.ts`
 - Register connector with `ConnectorRegistry.register(connector)`
 - Value formats: what a tool returns for a date, a timestamp (with or without a timezone), a time, a large integer and binary is one contract across engines, written in `docs/docs/tools/execute-sql.mdx` ("Value Formats") and checked for every connector by `createValueFormatTests` in `src/connectors/__tests__/shared/integration-test-base.ts`, with the host in two timezones. Each integration test supplies the engine's literals in `valueFormat.expressions`; a type the connector does not return in that format yet goes in `valueFormat.knownGaps` (the test then requires the mismatch, so a fix must remove the entry) and in the docs table. Drivers that hand back a JS `Date` are the usual cause: convert at the driver's hook (`postgres/type-parsers.ts`, mysql2 `dateStrings`, mariadb `typeCast`, Oracle `fetchTypeHandler`).
+- Give the engine its read-only rules in `src/utils/read-only-rules.ts` and a cell in every row of `src/utils/__tests__/read-only-matrix.test.ts` (attacks × engines); both are typed so that a missing entry fails `pnpm run typecheck`. A new way around read-only mode is a new row there. Splitting goes through `splitSQLStatements`, so the check sees what the connector sends
 - Shared connector code — reuse it rather than re-implementing per connector:
   - `src/connectors/mysql-family-connector.ts`: base class for MySQL and MariaDB (introspection, health check, and `executeStatements`, the split → row-cap → run → per-statement result-set flow). Only what differs by driver stays in the subclasses: pool setup, how a query is issued and timed out, and how a timed-out connection is discarded. The sibling `mysql-family-*.ts` files hold the shared catalog queries, health check and `sslmode` handling.
   - `src/connectors/sqlserver/request-helpers.ts`: parameter binding, read-only escape checks, `collectInfoMessages`, and `runRolledBack` — the always-rolled-back transaction every SQL Server read-only path (execute and `EXPLAIN ANALYZE`) goes through.

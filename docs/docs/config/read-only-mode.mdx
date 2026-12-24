@@ -51,7 +51,9 @@ A statement goes through two layers.
 | TiDB (`mysql://`) | Transaction that is always rolled back (TiDB rejects `READ ONLY` transactions) | DDL |
 | Apache Doris (`mysql://`) | None. Doris does not run queries inside a transaction; DBHub logs a warning when it connects | Everything |
 
-On SQL Server, statements that would end the transaction or run outside it are rejected before it opens: `COMMIT`/`ROLLBACK`, dynamic SQL such as `EXEC`, and pass-through data sources such as `OPENQUERY`.
+On MySQL and MariaDB, [executable comments](https://dev.mysql.com/doc/refman/8.0/en/comments.html) (`/*! ... */`, `/*M! ... */`) are rejected, since whether the server runs their contents depends on its version. The exception is a comment holding only `SELECT` modifiers such as `SQL_NO_CACHE` or `STRAIGHT_JOIN`. Optimizer hints (`/*+ ... */`) are unaffected.
+
+On SQL Server, statements that would end the transaction or that rolling it back does not undo are rejected before it opens: `COMMIT`/`ROLLBACK`, dynamic SQL such as `EXEC`, pass-through data sources such as `OPENQUERY`, `NEXT VALUE FOR`, and session or server commands such as `USE` and `DBCC`. T-SQL needs no `;` between statements, so these are looked for anywhere in the text.
 
 On DuckDB sources that need external access, a view or macro can read files while DuckDB prepares a query. Before preparation, DBHub checks read-only SQL against user-defined view and macro names across all attached catalogs. A matching identifier is rejected even if it refers to a different object, such as a column with the same name. Local sources with external access disabled can use views and macros under DuckDB's own restrictions.
 
@@ -63,7 +65,7 @@ Engine-level enforcement was added in **0.22.6**. Earlier versions relied on the
 
 Read-only mode prevents data modification (DML/DDL). It cannot constrain everything a **privileged database role** can do through *functions*. Every supported engine has functions or packages that a plain `SELECT` can call to read or write server files, open network connections or reach other servers — for example `lo_export` and `dblink` on PostgreSQL, `LOAD_FILE` on MySQL/MariaDB, `OPENROWSET` on SQL Server, and `UTL_HTTP` on Oracle. These are gated by database privileges, not by transaction mode, so a read-only transaction does not stop them.
 
-DBHub rejects a [per-dialect list of well-known ones](https://github.com/bytebase/dbhub/blob/main/src/utils/allowed-keywords.ts) by name, but that matching is best-effort and not exhaustive ([#377](https://github.com/bytebase/dbhub/issues/377)).
+DBHub rejects a [per-database list of well-known ones](https://github.com/bytebase/dbhub/blob/main/src/utils/read-only-rules.ts) by name, quoted or not, including those that take session locks or run SQL passed as text, but that matching is best-effort and not exhaustive ([#377](https://github.com/bytebase/dbhub/issues/377)).
 
 <Warning>
 For untrusted or agent-driven environments, **always connect DBHub with a least-privilege, read-only database user** scoped to the data it needs. Do not point a read-only tool at an admin/superuser DSN and rely on read-only mode alone.
