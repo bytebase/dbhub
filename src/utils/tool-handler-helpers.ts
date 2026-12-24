@@ -241,6 +241,14 @@ export interface ToolRequest {
    * error message otherwise).
    */
   describeError?: (error: unknown) => { message: string; code: string; tracked?: string };
+  /**
+   * What the request trace records for an error the tool did not raise
+   * itself, in place of its raw message. Applied on every such path,
+   * including the early return for a classified connection or access failure,
+   * so a tool whose driver errors can quote the request (MongoDB) keeps that
+   * out of the trace whichever way the error is reported.
+   */
+  traceError?: (error: unknown) => string;
 }
 
 /** What a handler passes to executeSQL so the database can attribute the call. */
@@ -298,13 +306,17 @@ export async function runToolRequest<T>(
       return createToolErrorResponse(error.message, error.code);
     }
 
+    if (request.traceError) {
+      errorMessage = request.traceError(error);
+    }
+
     // A connection/access failure is not a problem with the request itself —
     // classify and return it cleanly, ahead of any tool-specific shaping.
     const classified = tryClassifyConnectionError(error, request.sourceId, effectiveSourceId);
     if (classified) return classified;
 
     const described = request.describeError?.(error) ?? {
-      message: errorMessage,
+      message: (error as Error).message,
       code: "EXECUTION_ERROR",
     };
     errorMessage = described.tracked ?? errorMessage;

@@ -115,7 +115,7 @@ Any other command the server has works the same way, except those listed under [
 
 `find`, `aggregate`, `listCollections` and `listIndexes` return one row per document. Any other command returns its reply as a single row, without the fields that describe the exchange (`ok`, `$clusterTime`, `operationTime`, `electionId`, `opTime`).
 
-A write that fails for some of its operations still gets `ok: 1` from the server, with the failures in `writeErrors`. DBHub reports that as an error. The message names each failed operation by its index in the command, says whether later operations were skipped (they are, unless the command sets `ordered: false`), and gives the count the server reported for the operations that succeeded: documents inserted, deleted, or matched and modified.
+A write that fails for some of its operations still gets `ok: 1` from the server, with the failures in `writeErrors`. DBHub reports that as an error. The message names each failed operation by its index in the command, says whether later operations were skipped (they are, unless the command sets `ordered: false`), and gives the count the server reported for the operations that succeeded: documents inserted, deleted, or matched, modified and upserted.
 
 ## Value Formats
 
@@ -138,7 +138,8 @@ This differs from the [value formats of `execute_sql`](/docs/tools/execute-sql#v
 In a command, DBHub decodes an object only when it has exactly one key and that key is `$oid`, `$date`, `$numberLong`, `$numberInt`, `$numberDouble`, `$numberDecimal`, `$binary`, `$uuid`, `$timestamp`, `$regularExpression`, `$minKey` or `$maxKey`. Everything else reaches the server as written:
 
 - `$regex` is always the query operator, so `{"$regex": "^acme", "$nin": ["Acme"]}` keeps both conditions. To store or compare a regular expression value, write `$regularExpression`.
-- A wrapper that does not parse, such as `{"$oid": "abc"}` or a `$numberLong` outside the signed 64-bit range, is refused as `INVALID_INPUT` with the path where it sits.
+- A wrapper that does not parse is refused as `INVALID_INPUT` with the path where it sits. That covers a malformed value such as `{"$oid": "abc"}` and one the database could not store as written: a `$numberLong` outside the signed 64-bit range, a `$date` outside the range of a date, base64 that is not base64.
+- A `$date` string is an ISO-8601 date (`2024-03-01`) or a date and time with its zone (`2024-03-01T12:00:00Z`, `2024-03-01T12:00:00+02:00`). A time without a zone is refused.
 
 <Note>
 A bare JSON number is stored as an Int32 or a Double, and is already rounded when it is larger than 2<sup>53</sup>. To write an Int64, use `{"$numberLong": "..."}`.
@@ -191,7 +192,7 @@ These are refused in every mode, as `INVALID_INPUT`:
 
 The [request trace](/docs/workbench/request-trace) records the command name, the database and the collection, such as `find shop.orders`. It never records the command document, which can hold a password (`createUser`) or the documents themselves (`insert`).
 
-For a command that fails, the trace records the error's code and name, such as `DuplicateKey (code 11000)`. The server's full message goes to the caller only, because it can quote values from the document.
+For a command that fails, the trace records the error's code and name, such as `DuplicateKey (code 11000)` or `Unauthorized (code 13)`. The server's full message can quote values from the document, or the whole command, so it never reaches the trace.
 
 ## See Also
 

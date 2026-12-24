@@ -18,6 +18,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INTEGER_STRING = /^-?\d+$/;
+// The range of a JavaScript Date, in milliseconds either side of the epoch.
+// Outside it the decoded date is invalid, and BSON writes that as the epoch.
+const MAX_DATE_MS = 8_640_000_000_000_000n;
+// An ISO-8601 date, or a date and time with its zone. A time without a zone
+// would be read in the server host's own timezone.
+const ISO_DATE = /^[+-]?\d{4,6}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;
+const DECIMAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const MAX_UINT32 = 0xffffffff;
+
+function isDateMilliseconds(value: bigint): boolean {
+  return value >= -MAX_DATE_MS && value <= MAX_DATE_MS;
+}
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
 
@@ -39,10 +52,15 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
   },
   $date: {
     check: (value) =>
-      (typeof value === "string" && !Number.isNaN(Date.parse(value))) ||
-      (typeof value === "number" && Number.isFinite(value)) ||
-      (isPlainObject(value) && Object.keys(value).length === 1 && isIntegerString(value.$numberLong)),
-    expects: 'an ISO-8601 string, or {"$numberLong": "<milliseconds since the epoch>"}',
+      (typeof value === "string" && ISO_DATE.test(value) && !Number.isNaN(Date.parse(value))) ||
+      (typeof value === "number" && Number.isInteger(value) && isDateMilliseconds(BigInt(value))) ||
+      (isPlainObject(value) &&
+        Object.keys(value).length === 1 &&
+        isIntegerString(value.$numberLong) &&
+        isDateMilliseconds(BigInt(value.$numberLong))),
+    expects:
+      'an ISO-8601 date, or date and time with its zone ("2024-03-01T12:00:00Z"), ' +
+      'or {"$numberLong": "<milliseconds since the epoch>"} within 8,640,000,000,000,000 either side of it',
   },
   // bson wraps a value outside the range without complaint: 2^63 becomes -2^63.
   $numberLong: {
@@ -54,26 +72,32 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     expects: "a 32-bit integer written as a string",
   },
   $numberDouble: {
+    // Decimal syntax only: bson reads "0x1a" as 0.
     check: (value) =>
       typeof value === "string" &&
-      value.trim() !== "" &&
-      (["NaN", "Infinity", "-Infinity"].includes(value) || Number.isFinite(Number(value))),
-    expects: 'a number written as a string, or "NaN", "Infinity" or "-Infinity"',
+      (["NaN", "Infinity", "-Infinity"].includes(value) ||
+        (DECIMAL_NUMBER.test(value) && Number.isFinite(Number(value)))),
+    expects: 'a decimal number written as a string, or "NaN", "Infinity" or "-Infinity"',
   },
   $numberDecimal: { check: (value) => typeof value === "string", expects: "a decimal written as a string" },
   $binary: {
-    check: (value) => isPlainObject(value) && typeof value.base64 === "string" && typeof value.subType === "string",
-    expects: '{"base64": "...", "subType": "00"}',
+    // bson decodes base64 it cannot read to whatever it can salvage: "!" becomes empty.
+    check: (value) =>
+      isPlainObject(value) &&
+      typeof value.base64 === "string" &&
+      BASE64.test(value.base64) &&
+      typeof value.subType === "string" &&
+      /^[0-9a-fA-F]{1,2}$/.test(value.subType),
+    expects: '{"base64": "<padded base64>", "subType": "<one or two hex digits>"}',
   },
   $uuid: { check: (value) => typeof value === "string", expects: "a UUID string" },
   $timestamp: {
     check: (value) =>
       isPlainObject(value) &&
-      Number.isInteger(value.t) &&
-      Number.isInteger(value.i) &&
-      (value.t as number) >= 0 &&
-      (value.i as number) >= 0,
-    expects: '{"t": <seconds>, "i": <increment>}',
+      [value.t, value.i].every(
+        (part) => typeof part === "number" && Number.isInteger(part) && part >= 0 && part <= MAX_UINT32
+      ),
+    expects: '{"t": <seconds>, "i": <increment>}, each an unsigned 32-bit integer',
   },
   $regularExpression: {
     check: (value) => isPlainObject(value) && typeof value.pattern === "string" && typeof value.options === "string",
@@ -88,8 +112,15 @@ function decodeWrapper(key: string, wrapper: Record<string, unknown>, path: stri
   const fail = (): never => {
     throw new CommandInputError(`Invalid ${key} at ${path || "the top level"}: expected ${expects}.`);
   };
-  if (!check(wrapper[key])) {
+  const value = wrapper[key];
+  if (!check(value)) {
     fail();
+  }
+  // Built here, from the value just checked. bson's canonical decoder refuses
+  // the plain numeric form, and its date parsing is the leniency checked for.
+  if (key === "$date") {
+    if (typeof value === "string") return new Date(value);
+    return new Date(Number(typeof value === "number" ? value : (value as { $numberLong: string }).$numberLong));
   }
   try {
     // Canonical decoding keeps each number's type ($numberInt stays an Int32,

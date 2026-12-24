@@ -333,7 +333,7 @@ describe("MongoDB connector", () => {
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/update failed at operation 1 \(code \d+\)/);
       expect(result.error).toContain("the operations after it were not attempted");
-      expect(result.error).toContain("Documents matched by the operations that succeeded: 4, 2 modified.");
+      expect(result.error).toContain("Documents affected by the operations that succeeded: 4 matched, 2 modified.");
       expect(await seed.db("shop").collection("batch").countDocuments({ v: 3 })).toBe(0);
 
       // Unordered: the server goes on past the failure, and the message does not say otherwise
@@ -344,8 +344,50 @@ describe("MongoDB connector", () => {
       });
       expect(unordered.error).toMatch(/update failed at operation 0/);
       expect(unordered.error).not.toContain("not attempted");
-      expect(unordered.error).toContain("Documents matched by the operations that succeeded: 4, 4 modified.");
+      expect(unordered.error).toContain("Documents affected by the operations that succeeded: 4 matched, 4 modified.");
       await seed.db("shop").collection("batch").drop();
+    });
+
+    it("reports an upsert as an upsert, not as a match", async () => {
+      await seed.db("shop").collection("batch").insertOne({ _id: "existing" as any, v: 1 });
+      const result = await run("rw", {
+        update: "batch",
+        updates: [
+          { q: { _id: "existing" }, u: { $set: { v: 2 } } },
+          // Matches nothing and inserts a document; the reply's n counts it all the same
+          { q: { _id: "missing" }, u: { $set: { v: 1 } }, upsert: true },
+          { q: { _id: "existing" }, u: { $badOperator: {} } },
+        ],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/update failed at operation 2/);
+      expect(result.error).toContain(
+        "Documents affected by the operations that succeeded: 1 matched, 1 modified, 1 upserted (operation 1)."
+      );
+      expect(await seed.db("shop").collection("batch").countDocuments()).toBe(2);
+      await seed.db("shop").collection("batch").drop();
+    });
+
+    it("stores a date at the end of the Date range and refuses one past it", async () => {
+      const past = await run("rw", { insert: "dates", documents: [{ at: { $date: { $numberLong: "8640000000000001" } } }] });
+      expect(past).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(past.error).toContain("documents[0].at");
+      // Nothing was written: the invalid date would have been stored as the epoch
+      expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
+
+      const end = { _id: "end", at: { $date: { $numberLong: "8640000000000000" } } };
+      expect((await run("rw", { insert: "dates", documents: [end] })).success).toBe(true);
+      expect((await run("rw", { find: "dates", filter: { _id: "end" } })).data.rows).toEqual([end]);
+      await seed.db("shop").collection("dates").drop();
+    });
+
+    it.each([
+      ["base64 that is not base64", { $binary: { base64: "!", subType: "00" } }],
+      ["a double in hexadecimal", { $numberDouble: "0x1a" }],
+    ])("refuses %s, which the decoder would change silently", async (_label, value) => {
+      const result = await run("rw", { insert: "dates", documents: [{ value }] });
+      expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
     });
 
     it.each([

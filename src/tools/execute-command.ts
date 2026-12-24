@@ -70,12 +70,9 @@ export function createExecuteCommandToolHandler(sourceId?: string) {
         sql: describeCommand(command, database ?? configuredDatabase(sourceId)),
         extra,
         // The caller gets the server's message; the trace gets its code only,
-        // because the message can quote the document it failed on.
-        describeError: (error) => ({
-          message: (error as Error).message,
-          code: "EXECUTION_ERROR",
-          tracked: traceSafeErrorMessage(error),
-        }),
+        // because the message can quote the request: a duplicate key's value,
+        // or, in an authorization failure (code 13), the whole command.
+        traceError: traceSafeErrorMessage,
       },
       async (connect, effectiveSourceId) => {
         // Refused in every mode, before a (possibly lazy) connection is opened.

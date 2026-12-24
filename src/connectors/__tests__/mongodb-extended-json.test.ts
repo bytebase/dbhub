@@ -94,6 +94,48 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded.min).toBe(-9223372036854775808n);
     });
 
+    it("decodes both ends of the Date range, and each accepted date form", () => {
+      const decoded = decodeCommand({
+        find: "c",
+        filter: {
+          max: { $date: { $numberLong: "8640000000000000" } },
+          min: { $date: { $numberLong: "-8640000000000000" } },
+          numeric: { $date: 86400000 },
+          dateOnly: { $date: "2024-03-01" },
+          zulu: { $date: "2024-03-01T12:34:56.123Z" },
+          offset: { $date: "2024-03-01T12:34:56+02:00" },
+        },
+      }).filter as Record<string, Date>;
+      expect(decoded.max.getTime()).toBe(8640000000000000);
+      expect(decoded.min.getTime()).toBe(-8640000000000000);
+      expect(decoded.numeric.getTime()).toBe(86400000);
+      expect(decoded.dateOnly.toISOString()).toBe("2024-03-01T00:00:00.000Z");
+      expect(decoded.zulu.toISOString()).toBe("2024-03-01T12:34:56.123Z");
+      expect(decoded.offset.toISOString()).toBe("2024-03-01T10:34:56.000Z");
+    });
+
+    it("decodes doubles in decimal syntax, the non-finite values, and empty binary", () => {
+      const decoded = decodeCommand({
+        insert: "c",
+        documents: [
+          {
+            a: { $numberDouble: "-1.5e3" },
+            b: { $numberDouble: ".5" },
+            c: { $numberDouble: "NaN" },
+            d: { $numberDouble: "-Infinity" },
+            e: { $binary: { base64: "", subType: "0" } },
+            f: { $binary: { base64: "AQ==", subType: "80" } },
+          },
+        ],
+      }).documents as Record<string, any>[];
+      expect(decoded[0].a.valueOf()).toBe(-1500);
+      expect(decoded[0].b.valueOf()).toBe(0.5);
+      expect(decoded[0].c.valueOf()).toBeNaN();
+      expect(decoded[0].d.valueOf()).toBe(-Infinity);
+      expect(decoded[0].e.length()).toBe(0);
+      expect(decoded[0].f.sub_type).toBe(0x80);
+    });
+
     it("does not change the command it was given", () => {
       const command = { find: "c", filter: { _id: { $oid: "65f0c0ffee0000000000abcd" } } };
       decodeCommand(command);
@@ -112,6 +154,24 @@ describe("MongoDB Extended JSON", () => {
       ["a $numberLong one past the smallest Int64", { $numberLong: "-9223372036854775809" }, "filter.a[0].b"],
       ["a $numberLong of 2^64", { $numberLong: "18446744073709551616" }, "filter.a[0].b"],
       ["a $numberDouble that is not a number", { $numberDouble: "abc" }, "filter.a[0].b"],
+      // bson reads this as 0
+      ["a $numberDouble in hexadecimal", { $numberDouble: "0x1a" }, "filter.a[0].b"],
+      ["a $numberDouble that overflows to infinity", { $numberDouble: "1e999" }, "filter.a[0].b"],
+      ["an empty $numberDouble", { $numberDouble: "" }, "filter.a[0].b"],
+      // An invalid Date, which BSON writes as the epoch
+      ["a $date one millisecond past the Date range", { $date: { $numberLong: "8640000000000001" } }, "filter.a[0].b"],
+      ["a $date one millisecond before the Date range", { $date: { $numberLong: "-8640000000000001" } }, "filter.a[0].b"],
+      ["a numeric $date past the Date range", { $date: 8640000000000001 }, "filter.a[0].b"],
+      ["a fractional numeric $date", { $date: 1.5 }, "filter.a[0].b"],
+      // Read in the host's own timezone
+      ["a $date with a time and no zone", { $date: "2024-03-01T12:00:00" }, "filter.a[0].b"],
+      ["a $date that is not ISO-8601", { $date: "March 1, 2024" }, "filter.a[0].b"],
+      // bson decodes this to empty binary
+      ["a $binary that is not base64", { $binary: { base64: "!", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with unpadded base64", { $binary: { base64: "AAE", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with a subtype that is not hex", { $binary: { base64: "AAEC", subType: "zz" } }, "filter.a[0].b"],
+      ["a $binary with a subtype beyond one byte", { $binary: { base64: "AAEC", subType: "100" } }, "filter.a[0].b"],
+      ["a $timestamp beyond 32 bits", { $timestamp: { t: 4294967296, i: 1 } }, "filter.a[0].b"],
       ["a $numberDecimal that is not a decimal", { $numberDecimal: "abc" }, "filter.a[0].b"],
       ["a $uuid that is not a UUID", { $uuid: "zz" }, "filter.a[0].b"],
       ["a legacy $binary", { $binary: "AAEC" }, "filter.a[0].b"],

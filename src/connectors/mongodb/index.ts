@@ -361,15 +361,26 @@ const WRITE_COUNT_LABELS: Record<string, string> = {
 
 function describeAppliedWrites(name: string, reply: Document): string {
   const label = WRITE_COUNT_LABELS[name];
-  if (label === undefined || (typeof reply.n !== "number" && typeof reply.n !== "bigint")) {
+  const count = typeof reply.n === "bigint" ? Number(reply.n) : reply.n;
+  if (label === undefined || typeof count !== "number") {
     return "";
   }
-  // An update's `n` counts documents matched, changed or not; nModified says how many changed.
-  const modified =
-    name === "update" && (typeof reply.nModified === "number" || typeof reply.nModified === "bigint")
-      ? `, ${reply.nModified} modified`
-      : "";
-  return ` Documents ${label} by the operations that succeeded: ${reply.n}${modified}.`;
+  if (name !== "update") {
+    return ` Documents ${label} by the operations that succeeded: ${count}.`;
+  }
+  // An update's `n` counts documents matched, changed or not, plus one for
+  // each upsert, which matched nothing and inserted a document. nModified
+  // says how many matched documents changed.
+  const upserted = Array.isArray(reply.upserted) ? (reply.upserted as { index?: number }[]) : [];
+  const parts = [`${count - upserted.length} matched`];
+  if (typeof reply.nModified === "number" || typeof reply.nModified === "bigint") {
+    parts.push(`${reply.nModified} modified`);
+  }
+  if (upserted.length > 0) {
+    const operations = upserted.map(({ index }) => index ?? "?").join(", ");
+    parts.push(`${upserted.length} upserted (operation ${operations})`);
+  }
+  return ` Documents affected by the operations that succeeded: ${parts.join(", ")}.`;
 }
 
 /**

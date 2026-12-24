@@ -525,6 +525,15 @@ above are otherwise as built.
     goes to the caller only.
   - Redaction fails closed on an unencoded `?` in a password, which
     otherwise hides the `@` and echoes the whole string.
+  - The trace's sanitized error applies on every failure path
+    (`ToolRequest.traceError`), including a classified `AUTH_FAILED`: the
+    server's error 13 quotes the whole rejected command.
+  - More wrapper values `bson` changes without complaint are refused: a
+    `$date` outside the JavaScript Date range (stored as the epoch), a
+    `$date` time with no zone (read in the host's timezone), base64 that is
+    not base64 (empty binary), a hexadecimal `$numberDouble` (0). `$date` is
+    built directly from the checked value.
+  - An update's partial-failure count separates upserts from matches.
 - **A replica set adds `electionId` and `opTime` to every write reply.** They
   are dropped with `ok`, `$clusterTime` and `operationTime`.
 - **The server does not interrupt server-side JavaScript at `maxTimeMS`.** A
