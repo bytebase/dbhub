@@ -72,12 +72,18 @@ export function findSqlServerWord(strippedSQL: string, words: readonly string[])
   return null;
 }
 
+/** What may stand between a called name and its `(`: on Oracle, a database link too. */
+const callOpening: Partial<Record<ConnectorType, string>> = {
+  oracle: "\\s*(?:@[\\s\\w$#.@]*)?\\(",
+};
+
 /** Per engine, the function and package calls its rules refuse, or null when there are none. */
 const blockedCallPatterns = Object.fromEntries(
   Object.entries(readOnlyRules).map(([type, { functions, packages }]) => {
+    const open = callOpening[type as ConnectorType] ?? "\\s*\\(";
     const calls = [
-      ...(functions.length ? [`(?:${functions.join("|")})\\s*\\(`] : []),
-      ...(packages.length ? [`(?:${packages.join("|")})\\s*\\.\\s*[a-z_][a-z0-9_$#]*\\s*\\(`] : []),
+      ...(functions.length ? [`(?:${functions.join("|")})${open}`] : []),
+      ...(packages.length ? [`(?:${packages.join("|")})\\s*\\.\\s*[a-z_][a-z0-9_$#]*${open}`] : []),
     ];
     return [type, calls.length ? new RegExp(`\\b(?:${calls.join("|")})`, "i") : null];
   })

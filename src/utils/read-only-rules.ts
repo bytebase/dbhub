@@ -280,7 +280,11 @@ export const readOnlyRules: Record<ConnectorType, ReadOnlyRules> = {
         "revert",
         "open",
         "close",
-        // Act on the server or its files
+        // A cursor declared GLOBAL, or by a database that defaults to it, too
+        "cursor",
+        "deallocate",
+        // Act on the server or its files; RAISERROR WITH LOG writes its log
+        "raiserror",
         "dbcc",
         "backup",
         "restore",
@@ -329,8 +333,13 @@ export const readOnlyRules: Record<ConnectorType, ReadOnlyRules> = {
       "dbms_pipe",
       "dbms_alert",
     ],
-    // A sequence value is used up even in a READ ONLY transaction.
-    patterns: [/\.\s*nextval\b/i],
+    patterns: [
+      // A sequence value is used up even in a READ ONLY transaction.
+      /\.\s*nextval\b/i,
+      // Members of the packages above that are called without parentheses
+      /\butl_inaddr\s*\.\s*get_host_(?:name|address)\b/i,
+      /\bdbms_sql\s*\.\s*open_cursor\b/i,
+    ],
     statementWords: NO_STATEMENT_WORDS,
   },
   clickhouse: {
