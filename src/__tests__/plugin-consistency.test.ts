@@ -57,9 +57,20 @@ describe("Claude Code plugin consistency", () => {
     expect(tomlBody("plugin/dbhub.toml")).toBe(tomlBody("mcpb/dbhub.toml"));
   });
 
-  it("DSN prompt text matches the MCPB manifest's", () => {
+  it("DSN prompt text matches the MCPB manifest's, up to each one's closing pointer", () => {
+    // Both prompts give the same advice and example, then end in a "See ..."
+    // sentence of their own: the plugin points at the supported databases,
+    // the bundle at its compatibility page.
+    const advice = (description: string): string => {
+      const pointer = description.lastIndexOf(" See https://");
+      expect(pointer, `no closing "See https://..." pointer in: ${description}`).toBeGreaterThan(0);
+      return description.slice(0, pointer);
+    };
     const mcpbManifest = readJson("mcpb/manifest.json");
-    expect(manifest.userConfig.dsn.description).toBe(mcpbManifest.user_config.dsn.description);
+    const pluginAdvice = advice(manifest.userConfig.dsn.description);
+    expect(pluginAdvice).toBe(advice(mcpbManifest.user_config.dsn.description));
+    expect(pluginAdvice).toContain("read-only account");
+    expect(pluginAdvice).toMatch(/Example: \w+:\/\//);
   });
 });
 
