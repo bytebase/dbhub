@@ -15,7 +15,7 @@
  *   switch, so nothing here backs that decision up.
  */
 
-import { MongoClient, type Db, type Document } from "mongodb";
+import { MongoClient, MongoServerError, type Db, type Document } from "mongodb";
 import {
   ConnectorRegistry,
   type CommandResult,
@@ -24,6 +24,7 @@ import {
   type DocumentConnector,
   type DSNParser,
   type ExecuteCommandOptions,
+  type HealthCheckResult,
   type SQLResult,
   type StoredProcedure,
   type TableColumn,
@@ -39,6 +40,12 @@ import {
 import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
 import { decodeCommand, serializeDocument } from "./extended-json.js";
 import { inferFields } from "./field-sample.js";
+import {
+  healthFromServerStatus,
+  SERVER_STATUS_COMMAND,
+  UNAUTHORIZED_CODE,
+  UNAUTHORIZED_NOTE,
+} from "./health-check.js";
 
 /** Documents sampled per collection or view to infer its fields. */
 export const FIELD_SAMPLE_SIZE = 100;
@@ -266,6 +273,27 @@ export class MongoDBConnector implements DocumentConnector {
 
   async executeSQL(): Promise<SQLResult> {
     throw new Error("MongoDB does not run SQL. Use the execute_command tool.");
+  }
+
+  /**
+   * Connections and the WiredTiger cache, from one `serverStatus` (see
+   * health-check.ts for how its counters are read). The command needs a
+   * privilege that the roles which read data do not carry, so a user without
+   * it gets a note naming the role to grant, as on the SQL engines.
+   */
+  async getHealthCheck(): Promise<HealthCheckResult> {
+    let status: Document;
+    try {
+      status = await this.requireClient()
+        .db("admin")
+        .command({ ...SERVER_STATUS_COMMAND, ...this.timeoutOptions });
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === UNAUTHORIZED_CODE) {
+        return { notes: [UNAUTHORIZED_NOTE] };
+      }
+      throw error;
+    }
+    return healthFromServerStatus(status);
   }
 
   /**

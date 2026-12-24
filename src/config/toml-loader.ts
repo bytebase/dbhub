@@ -30,7 +30,6 @@ import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
   BUILTIN_TOOL_EXPLAIN_SQL,
-  BUILTIN_TOOL_HEALTH_CHECK,
   isBuiltinToolName,
   isExecuteTool,
   toolsAreReadOnly,
@@ -326,9 +325,6 @@ function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfi
       `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool. Explain is itself a command: ` +
         `run {"explain": {"find": ...}} through ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
     );
-  }
-  if (tool.name === BUILTIN_TOOL_HEALTH_CHECK) {
-    throw new Error(`${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool.`);
   }
   if (!isBuiltinToolName(tool.name)) {
     throw new Error(

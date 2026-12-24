@@ -135,6 +135,19 @@ ${extra}
       new ToolRegistry(config);
     });
 
+    it("accepts the opt-in health_check, which reads serverStatus and not SQL", () => {
+      const config = load(`${SOURCE}${tool("execute_command", "readonly = true")}${tool("health_check")}`);
+      expect(config.tools).toEqual([
+        { name: "execute_command", source: "orders", readonly: true },
+        { name: "health_check", source: "orders" },
+      ]);
+      expect(toolsAreReadOnly("orders", config.tools)).toBe(true);
+      expect(new ToolRegistry(config).getEnabledToolConfigs("orders").map(({ name }) => name)).toEqual([
+        "execute_command",
+        "health_check",
+      ]);
+    });
+
     it("gives a source with no [[tools]] execute_command and search_objects", () => {
       const config = load(SOURCE);
       const registry = new ToolRegistry(config);
@@ -159,7 +172,6 @@ ${extra}
 
     it.each([
       ["explain_sql", tool("explain_sql"), /has no explain_sql tool.*"explain"/],
-      ["health_check", tool("health_check"), /has no health_check tool/],
       [
         "a custom tool",
         tool("open_orders", 'description = "Open orders"\nstatement = "SELECT 1"'),

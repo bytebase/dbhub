@@ -352,8 +352,9 @@ the driver, which is an optional dependency loaded with the connector.
 
 The loader rejects, with a message naming the alternative:
 
-- `execute_sql`, `explain_sql`, `health_check` and custom tools on a MongoDB
-  source, and `execute_command` on a SQL source.
+- `execute_sql`, `explain_sql` and custom tools on a MongoDB source, and
+  `execute_command` on a SQL source. (`health_check` was on this list in v1;
+  see [Deferred](#deferred).)
 - Source options that belong to other engines: `init_script`, `search_path`,
   `session`, `timezone`, `charset`, `collation`. The loader already checks
   most of these against a per-engine allowlist.
@@ -598,7 +599,6 @@ MongoDB works without these:
   and any failure raised.
 - **Custom tools.** A `command` template with named placeholders, in place
   of `statement` and `$1`.
-- **`health_check`**, from `serverStatus`: connections and WiredTiger cache.
 - **Atlas Search and vector indexes** in `search_objects`, through
   `$listSearchIndexes`.
 - **Wire-compatible databases.** Amazon DocumentDB, Azure Cosmos DB for
@@ -606,6 +606,18 @@ MongoDB works without these:
   through this connector as is. None is tested or claimed.
 - **Interactive OIDC sign-in.** It needs a browser callback the server has
   no way to present, the same reason the DuckDB connector rejects `md:`.
+
+Done since v1:
+
+- **`health_check`**, from one `serverStatus`
+  ([health-check.ts](../../src/connectors/mongodb/health-check.ts)):
+  connections and the WiredTiger cache. `serverStatus` itself stays out of
+  the `execute_command` read list: its reply is over 100 KB, and the tool
+  returns the ten numbers an agent wants from it. Two things the reply does
+  not say outright: the server counts every driver's waiting `hello` as an
+  active connection, so `awaitingTopologyChanges` is subtracted; and
+  operation durations are not in it, so the two `longest_*` fields are
+  `null`. Those would need `$currentOp` and the `inprog` privilege.
 
 These would serve every engine, so they should not arrive as part of MongoDB
 support:

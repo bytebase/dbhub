@@ -10,6 +10,8 @@ DBHub connects to MongoDB next to your SQL databases, from the same server, TOML
 | [`execute_command`](/docs/tools/execute-command) | Run one database command: `find`, `aggregate`, `insert`, `update` and the rest. Takes the place of `execute_sql`. |
 | [`search_objects`](/docs/tools/search-objects#mongodb) | List databases, collections, views and indexes, and the fields of a collection, inferred from a sample. |
 
+[`health_check`](/docs/tools/health-check#mongodb) is opt-in, as on a SQL source: it reports connections and the WiredTiger cache from `serverStatus`.
+
 Tested against MongoDB 8. For Atlas administration (clusters, users, access lists), use [MongoDB's own MCP server](https://github.com/mongodb-js/mongodb-mcp-server).
 
 ## Connect
@@ -76,7 +78,7 @@ password = "${MONGO_PASSWORD}"
 
 ## Tools that do not apply
 
-`execute_sql`, [`explain_sql`](/docs/tools/explain-sql), [`health_check`](/docs/tools/health-check) and [custom tools](/docs/tools/custom-tools) run SQL, and DBHub refuses to start when one is configured on a MongoDB source. `execute_command` on a SQL source is refused the same way. To see a query plan, [run `explain` as a command](/docs/tools/execute-command#explain).
+`execute_sql`, [`explain_sql`](/docs/tools/explain-sql) and [custom tools](/docs/tools/custom-tools) run SQL, and DBHub refuses to start when one is configured on a MongoDB source. `execute_command` on a SQL source is refused the same way. To see a query plan, [run `explain` as a command](/docs/tools/execute-command#explain).
 
 The [MCP Bundle](/docs/mcpb), the [Claude Code Plugin](/docs/claude-code-plugin) and the [Codex Plugin](/docs/codex-plugin) are configured with `execute_sql`, so they do not accept a MongoDB connection string. Run DBHub with `--dsn` or your own TOML file instead:
 
