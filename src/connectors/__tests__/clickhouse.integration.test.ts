@@ -11,6 +11,8 @@ const CLICKHOUSE_IMAGE = 'clickhouse/clickhouse-server:25.8';
 const APP_USER = 'test';
 const APP_PASSWORD = 'test';
 const APP_DATABASE = 'test';
+// Format each block before the next one can throw, so the error follows the rows.
+const LATE_ERROR_SETTINGS = 'max_block_size = 1000, output_format_parallel_formatting = 0';
 
 class ClickHouseTestContainer implements TestContainer {
   constructor(private container: StartedClickHouseContainer) {}
@@ -172,7 +174,7 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
     // at a time, which keeps a slow response's socket busy.
     await connector.executeSQL(`
       CREATE USER ro1_errors_as_rows IDENTIFIED BY 'ro1pass'
-        SETTINGS http_write_exception_in_output_format = 1, max_block_size = 1000, readonly = 1;
+        SETTINGS http_write_exception_in_output_format = 1, ${LATE_ERROR_SETTINGS}, readonly = 1;
       CREATE USER ro1_row_at_a_time IDENTIFIED BY 'ro1pass' SETTINGS max_block_size = 1, readonly = 1;
       GRANT SELECT ON ${APP_DATABASE}.* TO ro1_errors_as_rows, ro1_row_at_a_time;
     `, {});
@@ -624,16 +626,17 @@ describe('ClickHouse Connector Integration Tests', () => {
   });
 
   describe('Errors raised after rows were sent', () => {
-    // Fails 300,000 rows in, long after the response outgrew the server's buffer.
-    const failsLate = (expression: string): string =>
-      `SELECT ${expression} FROM numbers(400000)`;
+    // Two blocks of 1,000 wide rows overflow the 1 MiB HTTP buffer before
+    // the third block fails, without parsing hundreds of thousands of rows.
+    const failsLate = (columns: string) => `
+      WITH repeat('x', 1024) AS pad, throwIf(number >= 2000, 'review exception') AS err
+      SELECT ${columns} FROM numbers(3000)`;
+    // A column that cannot hold an error string, and one that can.
+    const singleColumns = ['tuple(pad, err)', 'concat(pad, toString(err))'];
 
     it('should reject, whatever the number of columns', async () => {
-      for (const sql of [
-        failsLate("throwIf(number > 300000, 'review exception') AS n") + ' SETTINGS max_block_size = 1000',
-        failsLate("toString(throwIf(number > 300000, 'review exception')) AS s") + ' SETTINGS max_block_size = 1000',
-        failsLate("number, throwIf(number > 300000, 'review exception') AS n") + ' SETTINGS max_block_size = 1000',
-      ]) {
+      for (const columns of [...singleColumns, 'pad, err']) {
+        const sql = `${failsLate(columns)} SETTINGS ${LATE_ERROR_SETTINGS}`;
         await expect(clickhouseTest.connector.executeSQL(sql, {})).rejects.toThrow(/review exception/);
       }
     });
@@ -642,13 +645,9 @@ describe('ClickHouse Connector Integration Tests', () => {
       const connector = clickhouseTest.createConnector();
       try {
         await connector.connect(clickhouseTest.dsnFor('ro1_errors_as_rows', 'ro1pass'));
-        for (const expression of [
-          // A column that cannot hold text, and one that can
-          "throwIf(number > 300000, 'review exception') AS n",
-          "toString(throwIf(number > 300000, 'review exception')) AS s",
-        ]) {
+        for (const columns of singleColumns) {
           await expect(
-            connector.executeSQL(failsLate(expression), { readonly: true })
+            connector.executeSQL(failsLate(columns), { readonly: true })
           ).rejects.toThrow(/review exception/);
         }
 
