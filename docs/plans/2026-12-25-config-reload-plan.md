@@ -106,6 +106,14 @@ The manager's eight per-source collections become one
   default until the first reload put the file's order back.
 - An IAM refresh under way is the source's `connecting`, which is what
   `removeSource` waits for.
+- Until step 4 publishes in one step, the watcher still changes sources
+  one at a time while the old registry is live. Three rules keep that
+  window as it was:
+  - A source that is not `lazy` is registered only once it has connected.
+  - `removeSource` forgets the source before it awaits anything, then
+    closes whatever connection the source ends up with.
+  - Built-in tool names take their suffix from the registry's source
+    count, not from the number of sources connected at that moment.
 - `ensureConnected` returns when the source has a connection, throws when
   there is no such source, and otherwise connects, sharing
   `source.connecting` between callers.

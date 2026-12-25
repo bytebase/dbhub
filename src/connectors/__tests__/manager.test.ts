@@ -3,6 +3,9 @@ import { ConnectorManager, type Source } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
 import { SSHTunnel } from "../../utils/ssh-tunnel.js";
 import type { SourceConfig } from "../../types/config.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { buildToolDefinitions } from "../../tools/index.js";
+import { applySourceDiff } from "../../utils/config-watcher.js";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -811,6 +814,121 @@ describe("ConnectorManager per-source add/remove", () => {
 
     expect(instances).toHaveLength(2);
     expect(manager.getSourceIds()).toEqual(["b"]);
+  });
+});
+
+// What a client can list and call while a reload is replacing or removing a
+// source: the manager's sources, read through the registry that is still live.
+describe("ConnectorManager sources seen by tool registration during a reload", () => {
+  const stable: SourceConfig = { id: "stable", type: "postgres", dsn: "postgres://u:p@h/stable" };
+  const app: SourceConfig = { id: "app", type: "postgres", dsn: "postgres://u:p@old/app" };
+  const report = { name: "report", source: "app", description: "Report", statement: "SELECT 1" };
+
+  let instances: ReturnType<typeof stubConnectorRegistry>;
+  let manager: ConnectorManager;
+  let registry: ToolRegistry;
+
+  /** The names a client would be served now, as registerTools builds them. */
+  const servedToolNames = (): string[] =>
+    buildToolDefinitions({ sources: manager.getAllSourceConfigs(), registry }).map((definition) => definition.name);
+
+  /** Make the next connector's connect() wait until the returned function is called. */
+  function holdNextConnect(): () => void {
+    let release!: () => void;
+    const held = {
+      id: "postgres",
+      connect: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce({
+      id: "postgres",
+      clone: () => {
+        instances.push(held);
+        return held;
+      },
+    } as any);
+    return () => release();
+  }
+
+  beforeEach(async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    instances = stubConnectorRegistry("postgres");
+    manager = new ConnectorManager();
+    await manager.connectWithSources([stable, app]);
+    registry = new ToolRegistry({ sources: [stable, app], tools: [{ name: "execute_sql", source: "stable" }, report] });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a replacement out of sight until it has connected", async () => {
+    expect(servedToolNames()).toEqual(["execute_sql_stable", "report"]);
+    const release = holdNextConnect();
+
+    // The reload changes app's database and, in the same edit, drops `report`.
+    const changed = { ...app, dsn: "postgres://u:p@new/app" };
+    const diff = applySourceDiff(manager, [stable, app], [stable, changed]);
+    await vi.waitFor(() => expect(instances).toHaveLength(3));
+
+    // The old registry is still live. `report` must not be served against the
+    // new database, and a call that reaches for the source must not join the
+    // connection under way and run there.
+    expect(servedToolNames()).toEqual(["execute_sql_stable"]);
+    await expect(manager.ensureConnected("app")).rejects.toThrow("Source 'app' not found");
+    expect(instances).toHaveLength(3);
+
+    release();
+    await diff;
+    expect(manager.getSourceIds()).toEqual(["stable", "app"]);
+    expect(manager.getConnector("app")).toBe(instances[2]);
+    expect(instances[2].connect.mock.calls[0][0]).toContain("@new/");
+  });
+
+  it("keeps an unaffected source's tool names while another source is slow to close", async () => {
+    let closed!: () => void;
+    instances[1].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
+
+    const removal = manager.removeSource("app");
+    await vi.waitFor(() => expect(instances[1].disconnect).toHaveBeenCalled());
+
+    // One source is connected, but the configuration being served has two:
+    // the name keeps its suffix, where it would otherwise turn into `execute_sql`.
+    expect(manager.getSourceIds()).toEqual(["stable"]);
+    expect(servedToolNames()).toEqual(["execute_sql_stable"]);
+
+    closed();
+    await removal;
+  });
+
+  it("refuses a call made in the same step as the removal of an idle lazy source", async () => {
+    await manager.addSource({ id: "idle", type: "postgres", dsn: "postgres://u:p@h/idle", lazy: true });
+    expect(instances).toHaveLength(2);
+
+    const removal = manager.removeSource("idle");
+    const call = manager.ensureConnected("idle");
+
+    await expect(call).rejects.toThrow("Source 'idle' not found");
+    await removal;
+    expect(instances).toHaveLength(2);
+  });
+
+  it("closes a connection that was still opening when its source was removed", async () => {
+    await manager.addSource({ id: "slow", type: "postgres", dsn: "postgres://u:p@h/slow", lazy: true });
+    const release = holdNextConnect();
+    const connecting = manager.ensureConnected("slow");
+    await vi.waitFor(() => expect(instances).toHaveLength(3));
+
+    const removal = manager.removeSource("slow");
+    await expect(manager.ensureConnected("slow")).rejects.toThrow("Source 'slow' not found");
+    release();
+    await connecting;
+    await removal;
+
+    expect(instances[2].disconnect).toHaveBeenCalledTimes(1);
+    expect(manager.getSourceIds()).toEqual(["stable", "app"]);
+    await manager.disconnect();
+    expect(instances[2].disconnect).toHaveBeenCalledTimes(1);
   });
 });
 

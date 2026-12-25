@@ -48,8 +48,9 @@ export interface Tool {
  * those of a configuration file that is being validated and is not live yet.
  */
 export interface ToolContext {
-  /** In file order; the count decides whether built-in names carry a source suffix. */
+  /** The sources to build tools for, in order. */
   sources: SourceConfig[];
+  /** Their tools. Its source count decides whether built-in names carry a source suffix. */
   registry: ToolRegistry;
 }
 
@@ -145,7 +146,7 @@ export function zodToParameters(schema: Record<string, z.ZodType<any>>): ToolPar
 function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel: string, ctx: ToolContext) {
   const sourceConfig = ctx.sources.find((source) => source.id === sourceId)!;
   const dbType = sourceConfig.type;
-  const isSingleSource = ctx.sources.length === 1;
+  const { isSingleSource } = ctx.registry;
 
   const name = exposedBuiltinToolName(baseName, sourceId, isSingleSource);
   const title = isSingleSource

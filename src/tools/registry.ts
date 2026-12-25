@@ -12,8 +12,15 @@ import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
+  /**
+   * Whether the configuration has one source, which is what decides if
+   * built-in tool names carry a source suffix. Read from here and not from
+   * the connected sources, whose number changes while a reload replaces one.
+   */
+  readonly isSingleSource: boolean;
 
   constructor(config: TomlConfig) {
+    this.isSingleSource = config.sources.length === 1;
     // Reload validates the incoming configuration before any new source connects.
     const sourceTypes = new Map(config.sources.map(({ id, type }) => [id, type]));
     const customToolNames = new Set<string>();
@@ -47,12 +54,11 @@ export class ToolRegistry {
    * register two tools under one name.
    */
   private assertUniqueExposedNames(sources: SourceConfig[]): void {
-    const isSingleSource = sources.length === 1;
     const sourceByExposedName = new Map<string, string>();
     for (const { id } of sources) {
       for (const tool of this.getEnabledToolConfigs(id)) {
         const name = isBuiltinToolName(tool.name)
-          ? exposedBuiltinToolName(tool.name, id, isSingleSource)
+          ? exposedBuiltinToolName(tool.name, id, this.isSingleSource)
           : tool.name;
         const other = sourceByExposedName.get(name);
         if (other !== undefined) {

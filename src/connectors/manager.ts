@@ -98,7 +98,7 @@ export class ConnectorManager {
 
   /**
    * Register a source: a lazy one connects on first use, any other connects
-   * now and is not kept when that fails.
+   * now and is registered only once that succeeds.
    */
   private async register(config: SourceConfig): Promise<void> {
     const source: Source = { config };
@@ -109,15 +109,11 @@ export class ConnectorManager {
       return;
     }
 
+    // Connected before it is registered. While a reload replaces a source the
+    // old tools are still the ones being served, and a call to one of them
+    // must not find the new source and run its old statement there.
+    await this.connect(source);
     this.sources.set(config.id, source);
-    try {
-      await this.connect(source);
-    } catch (error) {
-      if (this.isLive(source)) {
-        this.sources.delete(config.id);
-      }
-      throw error;
-    }
   }
 
   /** Whether a source is registered and has neither connected nor started to. */
@@ -428,19 +424,22 @@ export class ConnectorManager {
     if (!source) {
       return;
     }
-    // Let an in-flight connection or IAM refresh settle first, so the connection we
-    // tear down is the one that ends up on the source, not a stale one that an
-    // outstanding reconnect would otherwise put there after we return.
-    await source.connecting?.catch(() => undefined);
+    // Forgotten in the step this is called in, before anything is awaited: a
+    // call that arrives while the source closes finds no such source, where it
+    // would otherwise start a connection on it that nothing would close.
+    this.sources.delete(sourceId);
+    clearTimeout(source.refreshTimer);
 
+    // Let an in-flight connection or IAM refresh settle, so the connection we
+    // tear down is the one that ends up on the source, not a stale one that an
+    // outstanding reconnect would otherwise leave open after we return.
+    if (source.connecting) {
+      await source.connecting.catch(() => undefined);
+    }
+    // A connect that finished meanwhile armed the timer again.
     clearTimeout(source.refreshTimer);
     source.refreshTimer = undefined;
 
-    // Forgotten before the connection is closed: a call that arrives while it
-    // closes finds no such source, where it would otherwise reconnect this one.
-    if (this.isLive(source)) {
-      this.sources.delete(sourceId);
-    }
     const connection = source.connection;
     source.connection = undefined;
     if (connection) {
