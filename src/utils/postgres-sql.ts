@@ -99,6 +99,28 @@ export function parsePostgresSQL(sql: string): ParseResult | null {
   return "parsed" in outcome ? outcome.parsed : null;
 }
 
+const questionMarkOperators: ReadonlySet<unknown> = new Set(["?", "?|", "?&", "@?"]);
+
+/**
+ * How many times `sql` uses a jsonb operator containing `?` with a left
+ * operand. The parser also reads a mistaken placeholder as an operator: a
+ * prefix one in `2 = ? + 1`, and `=?+` in `2=?+1`. Neither is counted. 0 when
+ * the parser cannot read the text.
+ */
+export function countQuestionMarkOperators(sql: string): number {
+  let count = 0;
+  JSON.stringify(parsePostgresSQL(sql), (key, value) => {
+    // `x ? ANY (SELECT ...)` is a SubLink, any other use an A_Expr.
+    const [left, name] =
+      key === "A_Expr" ? [value.lexpr, value.name]
+      : key === "SubLink" ? [value.testexpr, value.operName]
+      : [];
+    if (left && questionMarkOperators.has(name?.at(-1)?.String?.sval)) count++;
+    return value;
+  });
+  return count;
+}
+
 /**
  * Why the parser cannot read `sql` as the connector will run it, or null when
  * it can: the parser's message for the whole text (with the 1-based character

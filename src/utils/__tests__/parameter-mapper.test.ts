@@ -56,6 +56,7 @@ describe("Parameter Mapper", () => {
       // `?`, `?|` and `?&` are jsonb operators in PostgreSQL
       ["SELECT id FROM docs WHERE data ? 'tags'", "postgres"],
       ["SELECT id FROM docs WHERE data ?| array['a', 'b'] OR data ?& array['c']", "postgres"],
+      ["SELECT id FROM docs WHERE data @? '$.tags' AND data ? ANY (SELECT name FROM tags)", "postgres"],
       // SQL without parameters is valid for any connector: the style check
       // returns before the connector is consulted
       ["SELECT * FROM users", "postgres"],
@@ -66,6 +67,9 @@ describe("Parameter Mapper", () => {
     it.each<[string, SqlConnectorType, RegExp]>([
       ["SELECT * FROM users WHERE id = ?", "postgres", /Invalid parameter syntax for postgres/],
       ["SELECT id FROM docs WHERE data ? 'tags' AND id = ?", "postgres", /Invalid parameter syntax for postgres/],
+      // PostgreSQL's parser reads these placeholders as part of an operator
+      ["SELECT id FROM docs WHERE data ? 'tags' AND 2 = ? + 1", "postgres", /Invalid parameter syntax for postgres/],
+      ["SELECT 1 WHERE 2=?+1", "postgres", /Invalid parameter syntax for postgres/],
       ["SELECT * FROM users WHERE id = $1", "mysql", /Invalid parameter syntax for mysql/],
       ["SELECT * FROM users WHERE id = ?", "oracle", /Expected colon style \(:1, :2, :3\)/],
     ])("should reject %j for %s", (sql, connector, message) => {
