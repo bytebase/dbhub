@@ -1238,6 +1238,12 @@ function validateRedisSource(source: SourceConfig, configPath: string): void {
   if (source.sslmode !== undefined || dsnHasSslmode) {
     throw new Error(`${prefix} has sslmode but it is not a Redis option. Remove it and use a rediss:// DSN for TLS.`);
   }
+  if (source.dsn === undefined && source.user && !source.password) {
+    throw new Error(
+      `${prefix} has user '${source.user}' but no password, so the connection would run as the default user. ` +
+        `Add the password (any text for a user created with nopass).`
+    );
+  }
   if (source.database !== undefined && !/^\d+$/.test(String(source.database))) {
     throw new Error(`${prefix} has database '${source.database}' but a Redis database is a number (e.g. "0").`);
   }

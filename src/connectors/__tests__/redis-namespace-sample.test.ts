@@ -57,6 +57,18 @@ describe("Redis key namespaces", () => {
     expect(names(keys("hash", "user:1", "user:1", "user:2"))).toEqual([["user:{id}", 2]]);
   });
 
+  it("tells keys apart by their bytes when it has them, not by how they are shown", () => {
+    // The byte ff is shown as "0xff", which is also a key someone can name in text
+    const sample: SampledKey[] = [
+      { key: "0xff", type: "hash", raw: Buffer.from([0xff]) },
+      { key: "0xff", type: "string", raw: Buffer.from("0xff") },
+      { key: "0xff", type: "hash", raw: Buffer.from([0xff]) },
+    ];
+    const [ns] = groupKeyNamespaces(sample);
+    expect(ns.keys).toHaveLength(2);
+    expect(ns.keys.map((entry) => entry.raw?.length)).toEqual([1, 4]);
+  });
+
   it("treats {id} as exactly one segment, unlike a SCAN pattern", () => {
     // SCAN MATCH user:* returns all three
     expect(names(keys("hash", "user:1", "user:settings", "user:1:events"))).toEqual([

@@ -145,6 +145,18 @@ async function getTableComment(
 }
 
 /**
+ * The search functions skip a schema or table they cannot read, which suits
+ * an engine with many. Redis has one schema, and its tables and columns come
+ * from a sample: a user who may not run SCAN or HSCAN would get a successful,
+ * empty answer and take the database for empty. So a Redis failure is thrown.
+ */
+function rethrowSampleFailure(connector: Connector, error: unknown): void {
+  if (connector.id === "redis") {
+    throw error;
+  }
+}
+
+/**
  * Search for schemas
  */
 async function searchSchemas(
@@ -171,6 +183,7 @@ async function searchSchemas(
           table_count: tables.length,
         };
       } catch (error) {
+        rethrowSampleFailure(connector, error);
         return {
           name: schemaName,
           table_count: 0,
@@ -234,6 +247,7 @@ async function searchTables(
               ...(comment ? { comment } : {}),
             });
           } catch (error) {
+            rethrowSampleFailure(connector, error);
             results.push({
               name: tableName,
               schema: schemaName,
@@ -271,6 +285,7 @@ async function searchTables(
               })),
             });
           } catch (error) {
+            rethrowSampleFailure(connector, error);
             results.push({
               name: tableName,
               schema: schemaName,
@@ -280,6 +295,7 @@ async function searchTables(
         }
       }
     } catch (error) {
+      rethrowSampleFailure(connector, error);
       // Skip schemas we can't access
       continue;
     }
@@ -460,11 +476,13 @@ async function searchColumns(
             }
           }
         } catch (error) {
+          rethrowSampleFailure(connector, error);
           // Skip tables we can't access
           continue;
         }
       }
     } catch (error) {
+      rethrowSampleFailure(connector, error);
       // Skip schemas we can't access
       continue;
     }
@@ -686,14 +704,6 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
               "SCHEMA_NOT_FOUND"
             );
           }
-        }
-
-        // The search functions skip a schema they cannot read, which suits an
-        // engine with many. Redis has one: a user who may not SCAN would get a
-        // successful, empty answer and take the database for empty. So take
-        // the key sample first (the connector keeps it) and let it fail.
-        if (connector.id === "redis" && ["schema", "table", "column"].includes(object_type)) {
-          await connector.getTables();
         }
 
         let results: any[] = [];

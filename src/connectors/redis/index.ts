@@ -134,6 +134,8 @@ export class RedisConnector implements CommandConnector {
   /** The attempt in flight, shared by every call that arrives meanwhile. */
   private connecting: Promise<RedisClient> | null = null;
   private sample: Promise<KeySample> | null = null;
+  /** Counts disconnects, so an attempt that outlives one can tell. */
+  private generation = 0;
 
   private sourceId = "default";
 
@@ -158,6 +160,7 @@ export class RedisConnector implements CommandConnector {
 
   async disconnect(): Promise<void> {
     const client = this.client;
+    this.generation++;
     this.client = null;
     this.target = null;
     this.sample = null;
@@ -189,6 +192,7 @@ export class RedisConnector implements CommandConnector {
     this.client?.destroy();
     this.client = null;
 
+    const generation = this.generation;
     const timeoutMs = this.connectTimeoutMs;
     const client = newClient(target, timeoutMs);
     // Failures reach the caller through the rejected command; an 'error'
@@ -226,22 +230,34 @@ export class RedisConnector implements CommandConnector {
       clearTimeout(timer);
     }
 
+    // disconnect() ran while this attempt was in flight: it had no client to
+    // close, so close this one instead of handing the source a live connection.
+    if (generation !== this.generation) {
+      client.destroy();
+      throw new Error("Not connected to Redis database");
+    }
+
     this.client = client;
     return client;
   }
 
-  /** The `mode` field of HELLO: standalone, cluster or sentinel. An ACL user may not run INFO. */
+  /**
+   * The `mode` field of HELLO: standalone, cluster or sentinel. An ACL user
+   * may not run INFO. The version is given because Redis 6.0 requires it.
+   */
   private async serverMode(client: RedisClient): Promise<string | undefined> {
-    const hello = shapeReply("HGETALL", await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO"])).result;
+    const hello = shapeReply("HGETALL", await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO", "3"])).result;
     const mode = (hello as { mode?: unknown } | null)?.mode;
     return typeof mode === "string" ? mode : undefined;
   }
 
   /** Send one command and return its reply as the type mapping delivers it. */
-  private async send(args: RedisArguments): Promise<unknown> {
+  private async send(args: ReadonlyArray<string | number | Buffer>): Promise<unknown> {
     const client = await this.ready();
     try {
-      return await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(args.map(String));
+      return await client
+        .withTypeMapping(REPLY_TYPE_MAPPING)
+        .sendCommand(args.map((arg) => (Buffer.isBuffer(arg) ? arg : String(arg))));
     } catch (error) {
       throw named(error);
     }
@@ -313,18 +329,19 @@ export class RedisConnector implements CommandConnector {
     do {
       const [next, batch] = (await this.send(["SCAN", cursor, "COUNT", SAMPLE_SCAN_COUNT])) as [Buffer, Buffer[]];
       cursor = next.toString();
-      // SCAN may return a key twice
-      const fresh = batch.filter((key) => !sampled.has(convertBytes(key)));
+      // SCAN may return a key twice. Keys are told apart by their bytes: the
+      // name shown for the byte ff is the text of another possible key, "0xff".
+      const fresh = new Map<string, Buffer>();
+      for (const key of batch) {
+        const id = key.toString("hex");
+        if (!sampled.has(id)) {
+          fresh.set(id, key);
+        }
+      }
       // One batch: the client writes them in one go and reads the replies in order
-      const types = await Promise.all(
-        fresh.map(async (key) => {
-          const client = await this.ready();
-          return client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["TYPE", key]);
-        })
-      );
-      fresh.forEach((key, index) => {
-        const name = convertBytes(key);
-        sampled.set(name, { key: name, type: String(convertReply(types[index])) });
+      const types = await Promise.all([...fresh.values()].map((key) => this.send(["TYPE", key])));
+      [...fresh.entries()].forEach(([id, raw], index) => {
+        sampled.set(id, { key: convertBytes(raw), type: String(convertReply(types[index])), raw });
       });
       complete = cursor === "0";
     } while (!complete && sampled.size < SAMPLE_MAX_KEYS && Date.now() - startedAt < SAMPLE_MAX_MS);
@@ -412,7 +429,8 @@ export class RedisConnector implements CommandConnector {
 
   private async sampleFields(namespace: KeyNamespace): Promise<string[]> {
     const hashes = namespace.keys.filter((entry) => entry.type === "hash").slice(0, FIELD_SAMPLE_KEYS);
-    const replies = await Promise.all(hashes.map((entry) => this.send(["HSCAN", entry.key, "0"])));
+    // By the key's own bytes: the name shown for a key that is not UTF-8 is not the key
+    const replies = await Promise.all(hashes.map((entry) => this.send(["HSCAN", entry.raw ?? entry.key, "0"])));
     const fields = new Set<string>();
     for (const reply of replies) {
       const pairs = (reply as [Buffer, Buffer[]])[1];

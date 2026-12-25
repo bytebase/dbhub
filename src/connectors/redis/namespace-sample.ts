@@ -15,6 +15,12 @@ export interface SampledKey {
   key: string;
   /** What TYPE reports: string, hash, list, set, zset, stream, ReJSON-RL, ... */
   type: string;
+  /**
+   * The key's bytes, when `key` is only how they are shown: a key that is not
+   * UTF-8 is shown as hex, which is also the text of another possible key.
+   * Reads go by these bytes, and so does telling two keys apart.
+   */
+  raw?: Buffer;
 }
 
 export interface KeyNamespace {
@@ -38,15 +44,22 @@ function looksLikeId(segment: string): boolean {
   return /^\d+$/.test(segment) || UUID.test(segment) || /^[0-9a-f]{16,}$/i.test(segment);
 }
 
+/** What makes two sampled keys the same key. */
+function identity(entry: SampledKey): string {
+  return entry.raw ? `raw:${entry.raw.toString("hex")}` : `key:${entry.key}`;
+}
+
 /**
  * Group sampled keys into namespaces, largest first.
  * @param sample Keys with their types. A key given twice (SCAN may repeat one) is counted once.
  */
+
 export function groupKeyNamespaces(sample: readonly SampledKey[]): KeyNamespace[] {
   const unique = new Map<string, SampledKey>();
   for (const entry of sample) {
-    if (!unique.has(entry.key)) {
-      unique.set(entry.key, entry);
+    const id = identity(entry);
+    if (!unique.has(id)) {
+      unique.set(id, entry);
     }
   }
 

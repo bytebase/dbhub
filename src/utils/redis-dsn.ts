@@ -46,6 +46,14 @@ export function parseRedisDsn(dsn: string): ParsedRedisDsn {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("the port is not a number between 1 and 65535");
   }
+  // The client sends AUTH only with a password. Without one the connection
+  // would run as the default user, under that user's permissions.
+  if (url.username && !url.password) {
+    throw new Error(
+      `user '${url.username}' has no password, so the connection would run as the default user. ` +
+        `Add the password (any text for a user created with nopass)`
+    );
+  }
   return {
     host: url.hostname,
     port,

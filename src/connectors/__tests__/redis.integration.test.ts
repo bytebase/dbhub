@@ -40,6 +40,7 @@ describe("Redis connector", () => {
     { id: "capped", type: "redis", dsn: dsnFor(0) },
     { id: "acl", type: "redis", dsn: dsnFor(0, "inspector:s3cret") },
     { id: "noscan", type: "redis", dsn: dsnFor(0, "noscan:s3cret") },
+    { id: "nohscan", type: "redis", dsn: dsnFor(0, "nohscan:s3cret") },
     { id: "empty", type: "redis", dsn: dsnFor(1) },
     { id: "big", type: "redis", dsn: dsnFor(2) },
   ];
@@ -53,6 +54,7 @@ describe("Redis connector", () => {
     { name: "search_objects", source: "acl" },
     { name: "execute_command", source: "noscan" },
     { name: "search_objects", source: "noscan" },
+    { name: "search_objects", source: "nohscan" },
     { name: "search_objects", source: "empty" },
     { name: "search_objects", source: "big" },
   ];
@@ -87,6 +89,8 @@ describe("Redis connector", () => {
       "+select", "+slowlog|get", "+slowlog|len");
     await send("ACL", "SETUSER", "noselect", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info");
     await send("ACL", "SETUSER", "noscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-scan");
+    await send("ACL", "SETUSER", "nohscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-hscan");
+    await send("ACL", "SETUSER", "nopass", "on", "nopass", "~*", "+@read", "-@dangerous");
 
     for (let i = 1; i <= 30; i++) {
       await send("HSET", `user:${i}`, "name", `user${i}`, "age", String(20 + i));
@@ -105,6 +109,9 @@ describe("Redis connector", () => {
     await send("XGROUP", "CREATE", "events", "workers", "0");
     await send("JSON.SET", "doc:1", "$", `{"name":"ada","big":${BIG},"items":[1,2]}`);
     await send("HSET", "bytes", Buffer.from([0xfe]), "a", Buffer.from([0xff]), "b", "0xff", "c");
+    // A key that is one byte, and the key that byte is shown as
+    await send("HSET", Buffer.from([0xff]), "only", "field");
+    await send("SET", "0xff", "text");
 
     await send("SELECT", "2");
     for (let start = 0; start < 30_000; start += 5000) {
@@ -432,6 +439,57 @@ describe("Redis connector", () => {
       }
     });
 
+    it("refuses a named user with no password, which would connect as the default user", async () => {
+      await expect(new RedisConnector().connect(dsnFor(0, "nopass"))).rejects.toThrow(/would run as the default user/);
+
+      // With any password, a nopass user connects as itself
+      const connector = new RedisConnector();
+      await connector.connect(dsnFor(0, "nopass:anything"));
+      try {
+        expect(String(await send("CLIENT", "LIST"))).toContain("user=nopass");
+      } finally {
+        await connector.disconnect();
+      }
+    });
+
+    it("closes a reconnect that finishes after disconnect()", async () => {
+      const clients = async () =>
+        String(await send("CLIENT", "LIST")).split("\n").filter((line) => line.includes("name=late")).length;
+      const connector = new RedisConnector();
+      await connector.connect(dsnFor(0));
+      await connector.executeCommand(["CLIENT", "SETNAME", "late"], {});
+      expect(await clients()).toBe(1);
+
+      await send("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // The read starts a reconnect; disconnect() arrives while it is in flight
+      const read = connector.executeCommand(["CLIENT", "SETNAME", "late"], {}).then(
+        () => "answered",
+        (error: Error) => error.message
+      );
+      await connector.disconnect();
+
+      expect(await read).toContain("Not connected");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(await clients()).toBe(0);
+    });
+
+    it("connects to Redis 6.0, where HELLO requires its version", async () => {
+      const old = await new GenericContainer("redis:6.0")
+        .withExposedPorts(6379)
+        .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/))
+        .start();
+      const connector = new RedisConnector();
+      try {
+        await connector.connect(`redis://${old.getHost()}:${old.getMappedPort(6379)}/0`);
+        expect((await connector.executeCommand(["DBSIZE"], {})).rows).toEqual([0]);
+        expect(await connector.getTables()).toEqual([]);
+      } finally {
+        await connector.disconnect();
+        await old.stop();
+      }
+    }, 120_000);
+
     it("refuses a server in cluster mode, naming the mode", async () => {
       const cluster = await new GenericContainer(REDIS_IMAGE)
         .withExposedPorts(6379)
@@ -494,6 +552,25 @@ describe("Redis connector", () => {
       expect(byName["session:{id}"].row_count).toBeLessThan(25_000 * 1.1);
       expect(byName["job:{id}"].row_count).toBeGreaterThan(5000 * 0.8);
       expect(byName["job:{id}"].row_count).toBeLessThan(5000 * 1.2);
+    });
+
+    it("reads a key that is not UTF-8 by its bytes, and counts it apart from the key it is shown as", async () => {
+      const connector = ConnectorManager.getCurrentConnector("cache");
+      // Both are listed under the name "0xff"
+      expect(await connector.getTableRowCount!("0xff", "0")).toBe(2);
+      // HSCAN went to the byte ff, not to the four characters
+      expect((await connector.getTableSchema("0xff", "0")).map((column) => column.column_name)).toEqual(["only"]);
+    });
+
+    it.each([
+      ["column", "names"],
+      ["table", "summary"],
+      ["table", "full"],
+    ])("returns an error when the user may SCAN but not HSCAN (%s, %s)", async (object_type, detail_level) => {
+      // Listing names needs no fields, and still works
+      expect((await search("nohscan", { object_type: "table" })).success).toBe(true);
+      const result = await search("nohscan", { object_type, detail_level });
+      expect(result).toMatchObject({ success: false, code: "AUTH_FAILED" });
     });
 
     it("returns no results for an empty database", async () => {

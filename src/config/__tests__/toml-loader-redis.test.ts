@@ -90,6 +90,16 @@ ${extra}
       ["charset", `${SOURCE}charset = "utf8mb4"\n`, /only supported for MySQL and MariaDB/],
       ["collation", `${SOURCE}collation = "utf8mb4_bin"\n`, /only supported for MySQL and MariaDB/],
       ["[sources.session]", `${SOURCE}[sources.session]\nx = "1"\n`, /only supported for MySQL, PostgreSQL and ClickHouse/],
+      [
+        "a named user with no password in the DSN",
+        `[[sources]]\nid = "cache"\ndsn = "redis://inspector@localhost:6379/0"\n`,
+        /user 'inspector' has no password, so the connection would run as the default user/,
+      ],
+      [
+        "a named user with no password in the fields",
+        `[[sources]]\nid = "cache"\ntype = "redis"\nhost = "localhost"\nuser = "inspector"\n`,
+        /user 'inspector' but no password, so the connection would run as the default user/,
+      ],
       ["a database that is not a number", `[[sources]]\nid = "cache"\ndsn = "redis://localhost/shop"\n`, /database/],
       [
         "a database field that is not a number",
