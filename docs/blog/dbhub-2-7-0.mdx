@@ -1,0 +1,91 @@
+---
+title: "DBHub 2.7.0 adds Redis"
+searchable: false
+date: "2026-12-25"
+featured: true
+description: "DBHub 2.7.0 adds Redis in 906 tokens of tool definitions, against 7,137 for Redis's own MCP server. Why a Redis source only reads, and when to use theirs."
+mode: "center"
+hideFooterPagination: true
+contextual:
+  options: []
+---
+
+*December 25, 2026*
+
+On May 7, @xkaaaaaa asked on [our roadmap thread](https://github.com/bytebase/dbhub/issues/146#issuecomment-4397002942): "Is there a roadmap for Redis support?" We replied with one word: "no."
+
+We meant it. In February we had [declined a pull request](https://github.com/bytebase/dbhub/pull/248) that added Redis, to limit the number of engines we maintain.
+
+Seven months later, **DBHub 2.7.0 adds Redis**. It's our tenth engine, and it ships a day after [MongoDB](/blog/dbhub-2-6-0), the first one that doesn't speak SQL. MongoDB is what changed the answer. Supporting it meant building a tool that takes a database's own commands in place of SQL, and Redis uses the same tool.
+
+## Why build it when Redis already has one
+
+> Why does the app still show the old plan after this customer upgraded?
+
+The subscription lives in PostgreSQL. The copy the app reads lives in Redis. With [two sources configured](/docs/config/toml), one DBHub process reads the row, then the cached key and its time to live.
+
+That's the Redis DBHub is for: the cache, queue or session store that sits next to a database DBHub already connects to. The same process, TOML file and HTTP endpoint serve both.
+
+[Redis's MCP server](https://github.com/redis/mcp-redis) does a different job. Redis describes it as "designed for agentic applications to manage and search data in Redis." It writes every data type, publishes and subscribes, creates vector indexes, runs vector and hybrid search and connects to a cluster. DBHub does none of that. If Redis is where your agent keeps its own data, use Redis's server.
+
+## Two tools per source, again
+
+A Redis source gets the two tools a MongoDB source has: [`execute_command`](/docs/tools/execute-command#redis) in place of `execute_sql`, and the same [`search_objects`](/docs/tools/search-objects#redis) every other engine has.
+
+`execute_command` takes the argument list `redis-cli` would send:
+
+```json
+{ "command": ["HGETALL", "user:1"] }
+```
+
+Redis has no tables for `search_objects` to list, so it lists key namespaces. DBHub reads a sample of up to 10,000 keys with `SCAN` and groups them by shape, such as `user:{id}`. Each namespace comes with a key count, a sampled key to read and, for hashes, the sampled fields.
+
+## 906 tokens against 7,137
+
+We counted both servers' tool definitions with the [same method as our November benchmark](/blog/database-mcp-server-token-benchmark-2026): each tool's name, description and input schema, tokenized with `cl100k_base`.
+
+| MCP server | Configuration | Tools | Definition tokens |
+| --- | --- | ---: | ---: |
+| **DBHub 2.7.0** | One Redis source | 2 | **906** |
+| Redis MCP Server 0.5.1 | Default | 53 | 7,137 (7.9×) |
+
+No single tool is large. The biggest, `hybrid_search`, takes 441 tokens. The total comes from having one tool per operation, 53 of them at about 135 tokens each. DBHub's `execute_command` takes the argument list, so the 52 commands it runs share one definition.
+
+The two servers don't do the same work, so this isn't a like-for-like count. Of the Redis server's 53 tools, 26 write and 4 handle pub/sub, and DBHub has no counterpart for either. The 23 that only read take 3,159 tokens, 3.5× DBHub's two.
+
+DBHub's Redis tools aren't free either. They cost about 3.5× what a SQL source does, 906 tokens against 261, and more than MongoDB's 681. The extra goes to `execute_command`, which names every command it allows and shows how to scan for keys and read a large key in parts. A PostgreSQL source and a Redis source together register four tools in 1,180 tokens.
+
+These are exact counts for one tokenizer, not Claude token counts or a whole session. A client that [defers tool definitions](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search) may load only some of them. We counted the Redis server as installed from PyPI, running against Redis 8 with a connection URL and no other option.
+
+## No write mode
+
+A Redis source reads and never writes. `execute_command` runs [52 read commands](/docs/tools/execute-command#read-only) and refuses every other one, whatever `readonly` says.
+
+Every other engine's execute tool writes unless you configure it not to. On a Redis source given only a connection string, that default would put `FLUSHALL` within reach of a tool meant for looking.
+
+`KEYS` isn't on the list either, because it can stall every client of the server. Agents find keys with `SCAN`.
+
+Redis has no read-only session to back the list, so connect with an ACL user that can only read:
+
+```text
+ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
+```
+
+The [read-only guide](/docs/config/read-only-mode#redis) has the details.
+
+## Try it
+
+```bash
+claude mcp add --transport stdio dbhub -- npx -y @bytebase/dbhub@2.7.0 \
+  --dsn "redis://inspector:password@localhost:6379/0"
+```
+
+See [Supported Databases](/docs/supported-databases#redis) for Redis connection options. [Valkey](https://valkey.io/) works through the same connector. Three limits in this release:
+
+- A source is one logical database on a standalone server, Redis 6 or later. DBHub refuses a server in cluster or sentinel mode.
+- The [MCP Bundle](/docs/mcpb) and the Claude Code and Codex plugins are configured for SQL and don't accept a Redis connection string yet. Use `--dsn` or your own TOML file.
+- SSH tunnels, custom tools and `health_check` aren't available on a Redis source.
+
+2.7.0 also adds [`health_check`](/docs/tools/health-check#mongodb) for MongoDB.
+
+If there's a database you'd like to see next, [tell us what you'd use it for](https://github.com/bytebase/dbhub/issues/146).
