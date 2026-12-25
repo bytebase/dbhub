@@ -22,6 +22,7 @@ The versions below come from [DBHub's integration tests](https://github.com/byte
 | ClickHouse | `clickhouse://` | 25.8 |
 | DuckDB | `duckdb://` | 2.0.1 |
 | [MongoDB](#mongodb) | `mongodb://`, `mongodb+srv://` | 8 |
+| [Redis](#redis) | `redis://`, `rediss://` | 8 |
 
 - **Oracle** uses the service name after the port. The [default Thin driver](https://node-oracledb.readthedocs.io/en/latest/user_guide/installation.html) requires Oracle Database 12.1 or later. With [Thick mode](/docs/config/command-line#param-oracle-thick), compatibility depends on the installed Oracle Client.
 - **ClickHouse** uses the HTTP interface. See [connection options](/docs/config/command-line#param-dsn) for HTTPS and ClickHouse Cloud.
@@ -65,6 +66,7 @@ oracle://user:pass@localhost:1521/FREEPDB1
 clickhouse://default:@localhost:8123/default
 duckdb:///./analytics.duckdb
 mongodb://user:pass@localhost:27017/app
+redis://user:pass@localhost:6379/0
 
 # TiDB
 mysql://user:pass@localhost:4000/app
@@ -127,6 +129,48 @@ Enable [`health_check`](/docs/tools/health-check#mongodb) to inspect connections
   [[tools]]
   name = "search_objects"
   source = "orders"
+  ```
+
+  ```bash
+  npx @bytebase/dbhub@latest --config ./dbhub.toml
+  ```
+</Accordion>
+
+## Redis
+
+DBHub inspects a Redis that sits next to your database as a cache, queue or session store. It reads and never writes: a Redis source has no write mode. For Redis as an agent's own memory or for vector search, use [Redis's own MCP server](https://github.com/redis/mcp-redis).
+
+The MCP Bundle and plugins only support SQL databases. For Redis, [configure your MCP client directly](/docs/installation#client-integration) with `--dsn` or [`dbhub.toml`](/docs/config/toml).
+
+The DSN is `redis://`, or `rediss://` for TLS, with an optional [ACL user](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/) and password and the logical database as the path. A user named in the DSN needs its password, or the connection would run as the default user; DBHub rejects one without. A source is one logical database: add one source per database you use. DBHub supports a standalone server, Redis 6 or later, and refuses a server running in cluster or sentinel mode. It rejects `sslmode`, `query_timeout`, SSH tunnels and SQL session settings.
+
+Redis sources expose two tools by default.
+
+- [`execute_command`](/docs/tools/execute-command#redis) runs one read command, given as its argument list, such as `["HGETALL", "user:1"]`. It replaces `execute_sql`. SQL custom tools, `explain_sql` and `health_check` are unavailable.
+- [`search_objects`](/docs/tools/search-objects#redis) groups a sample of keys into namespaces such as `user:{id}`, with counts and hash fields.
+
+<Accordion title="Redis configuration with an ACL user">
+  Redis has no read-only session, so pair DBHub's [read list](/docs/tools/execute-command#read-only) with a user that can only read. Create it once on the server:
+
+  ```text
+  ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
+  ```
+
+  `+hello` lets DBHub check that the server is standalone; Redis 6.0 requires it. Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log. Then set `REDIS_PASSWORD` and start DBHub. This example trims list and hash replies to 200 elements.
+
+  ```toml dbhub.toml
+  [[sources]]
+  id = "cache"
+  dsn = "rediss://inspector:${REDIS_PASSWORD}@cache.example.com:6379/0"
+
+  [[tools]]
+  name = "execute_command"
+  source = "cache"
+  max_rows = 200
+
+  [[tools]]
+  name = "search_objects"
+  source = "cache"
   ```
 
   ```bash

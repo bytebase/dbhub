@@ -15,6 +15,7 @@ import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
 import { isMongodbDsn } from "../utils/mongodb-dsn.js";
+import { isRedisDsn } from "../utils/redis-dsn.js";
 import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
 
 // Singleton instance for global access
@@ -207,6 +208,12 @@ export class ConnectorManager {
       throw new Error(
         `Source '${sourceId}': SSH tunnels are not supported for MongoDB sources. ` +
           "Remove the SSH settings and connect to the deployment directly."
+      );
+    }
+    if (source.ssh_host && isRedisDsn(dsn)) {
+      throw new Error(
+        `Source '${sourceId}': SSH tunnels are not supported for Redis sources. ` +
+          "Remove the SSH settings and connect to the server directly."
       );
     }
     if (source.ssh_host) {

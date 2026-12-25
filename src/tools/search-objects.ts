@@ -145,6 +145,18 @@ async function getTableComment(
 }
 
 /**
+ * The search functions skip a schema or table they cannot read, which suits
+ * an engine with many. Redis has one schema, and its tables and columns come
+ * from a sample: a user who may not run SCAN or HSCAN would get a successful,
+ * empty answer and take the database for empty. So a Redis failure is thrown.
+ */
+function rethrowSampleFailure(connector: Connector, error: unknown): void {
+  if (connector.id === "redis") {
+    throw error;
+  }
+}
+
+/**
  * Search for schemas
  */
 async function searchSchemas(
@@ -171,6 +183,7 @@ async function searchSchemas(
           table_count: tables.length,
         };
       } catch (error) {
+        rethrowSampleFailure(connector, error);
         return {
           name: schemaName,
           table_count: 0,
@@ -234,6 +247,7 @@ async function searchTables(
               ...(comment ? { comment } : {}),
             });
           } catch (error) {
+            rethrowSampleFailure(connector, error);
             results.push({
               name: tableName,
               schema: schemaName,
@@ -271,6 +285,7 @@ async function searchTables(
               })),
             });
           } catch (error) {
+            rethrowSampleFailure(connector, error);
             results.push({
               name: tableName,
               schema: schemaName,
@@ -280,6 +295,7 @@ async function searchTables(
         }
       }
     } catch (error) {
+      rethrowSampleFailure(connector, error);
       // Skip schemas we can't access
       continue;
     }
@@ -460,11 +476,13 @@ async function searchColumns(
             }
           }
         } catch (error) {
+          rethrowSampleFailure(connector, error);
           // Skip tables we can't access
           continue;
         }
       }
     } catch (error) {
+      rethrowSampleFailure(connector, error);
       // Skip schemas we can't access
       continue;
     }
@@ -657,7 +675,9 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         }),
       },
       async (connect) => {
-        const connector = await connect();
+        const source = await connect();
+        // One view for the whole search, where the engine's objects come from a sample
+        const connector = source.beginSearch?.() ?? source;
 
         // Tool is already registered, so it's enabled (no need to check)
 
@@ -729,7 +749,11 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         const note =
           connector.id === "mongodb" && listsFields
             ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
-            : undefined;
+            : connector.id === "redis" && ["table", "column"].includes(object_type)
+              ? "Namespaces are inferred from a sample of up to 10,000 keys, and a comment says whether its count is counted or estimated. " +
+                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is, unless its comment says it is bytes shown as hex. " +
+                "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
+              : undefined;
         return {
           object_type,
           pattern,

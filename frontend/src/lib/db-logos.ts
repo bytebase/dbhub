@@ -8,6 +8,7 @@ import OracleLogo from '../assets/logos/oracle.svg';
 import ClickHouseLogo from '../assets/logos/clickhouse.svg';
 import DuckDBLogo from '../assets/logos/duckdb.svg';
 import MongoDBLogo from '../assets/logos/mongodb.svg';
+import RedisLogo from '../assets/logos/redis.svg';
 
 export const DB_LOGOS: Record<DatabaseType, string> = {
   postgres: PostgresLogo,
@@ -19,4 +20,5 @@ export const DB_LOGOS: Record<DatabaseType, string> = {
   clickhouse: ClickHouseLogo,
   duckdb: DuckDBLogo,
   mongodb: MongoDBLogo,
+  redis: RedisLogo,
 };

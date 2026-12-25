@@ -1,6 +1,7 @@
 # Redis support: implementation plan
 
-**Plan, 2026-12-24. Nothing here is implemented.** It carries out the
+**Plan, 2026-12-24. Both pull requests are written: the refactor merged as
+#635, and Redis follows it.** It carries out the
 [Redis design](2026-12-24-redis-support-design.md) and decides nothing new.
 Where the two disagree, the design is right and this file is the one to fix.
 

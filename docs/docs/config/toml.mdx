@@ -312,7 +312,7 @@ Sources define database connections. Each source represents a database that DBHu
 ### query_timeout
 
 <ParamField path="query_timeout" type="number">
-  Maximum time in seconds for a query to complete. SQL Server uses a driver request timeout and Oracle uses a per-call timeout. DuckDB interrupts the running statement when the timer expires. SQLite ignores this setting.
+  Maximum time in seconds for a query to complete. SQL Server uses a driver request timeout and Oracle uses a per-call timeout. DuckDB interrupts the running statement when the timer expires. SQLite ignores this setting. A [Redis](/docs/tools/execute-command#no-query-timeout) source rejects it: Redis cannot stop a command once it is sent.
 
   On PostgreSQL, MySQL, MariaDB and ClickHouse the limit is applied on the database server, so a timed-out statement stops running there and the connection stays usable:
 
@@ -771,7 +771,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### name
 
 <ParamField path="name" type="string" required>
-  **Required.** Tool name. Built-in tools are `execute_sql` (`execute_command` on a [MongoDB](/docs/supported-databases#mongodb) source), `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/docs/tools/explain-sql)) and `health_check` (see [health_check](/docs/tools/health-check)); any other name defines a [custom tool](/docs/tools/custom-tools).
+  **Required.** Tool name. Built-in tools are `execute_sql` (`execute_command` on a [MongoDB](/docs/supported-databases#mongodb) or [Redis](/docs/supported-databases#redis) source), `search_objects`, and the opt-in `explain_sql` (see [explain_sql](/docs/tools/explain-sql)) and `health_check` (see [health_check](/docs/tools/health-check)); any other name defines a [custom tool](/docs/tools/custom-tools).
 
   ```toml
   [[tools]]
@@ -799,7 +799,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 ### readonly
 
 <ParamField path="readonly" type="boolean" default="false">
-  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/docs/config/read-only-mode#how-it-is-enforced). On `execute_command` it restricts a MongoDB source to [read commands](/docs/config/read-only-mode#mongodb).
+  Restrict SQL execution to read-only statements. Write operations like INSERT, UPDATE, DELETE are blocked. The exact allow-list depends on the database — see [Read-Only Mode](/docs/config/read-only-mode#how-it-is-enforced). On `execute_command` it restricts a MongoDB source to [read commands](/docs/config/read-only-mode#mongodb). A Redis source is [always read-only](/docs/config/read-only-mode#redis), whatever this says.
 
   ```toml
   [[tools]]

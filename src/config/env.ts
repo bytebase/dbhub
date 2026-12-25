@@ -193,7 +193,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
   }
 
   // Validate supported database types
-  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb', 'mongodb'];
+  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb', 'mongodb', 'redis'];
   if (!supportedTypes.includes(dbType.toLowerCase())) {
     throw new Error(`Unsupported DB_TYPE: ${dbType}. Supported types: ${supportedTypes.join(', ')}`);
   }
@@ -243,6 +243,9 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
         break;
       case 'mongodb':
         port = '27017';
+        break;
+      case 'redis':
+        port = '6379';
         break;
       default:
         throw new Error(`Unknown database type for port determination: ${dbType}`);
@@ -872,6 +875,8 @@ export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[];
       dbType = 'duckdb';
     } else if (protocol === 'mongodb') {
       dbType = 'mongodb';
+    } else if (protocol === 'redis' || protocol === 'rediss') {
+      dbType = 'redis';
     } else {
       throw new Error(`Unsupported database type in DSN: ${protocol}`);
     }

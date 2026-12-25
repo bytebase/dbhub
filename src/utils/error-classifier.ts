@@ -38,6 +38,9 @@ const NETWORK_CODES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>>
 // no code on it: the MongoDB driver's server-selection and network errors.
 const NETWORK_ERROR_NAMES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>> = {
   mongodb: new Set(["MongoServerSelectionError", "MongoNetworkError", "MongoNetworkTimeoutError"]),
+  // @redis/client: the socket never opened, or closed under a command. The
+  // connector's own connect deadline reports itself by the first name.
+  redis: new Set(["ConnectionTimeoutError", "SocketTimeoutError", "SocketClosedUnexpectedlyError"]),
 };
 
 // Per-connector authentication failure signals. Keyed by code or errno.
@@ -57,6 +60,13 @@ const AUTH_CODES: Record<ConnectorType, ReadonlyArray<string | number>> = {
   // command); 8000 AtlasError, how Atlas reports bad credentials. The driver
   // reports the code as a number.
   mongodb: [18, 13, 8000],
+  redis: [], // an error reply carries no code; see AUTH_REPLY_PREFIXES_BY_TYPE
+};
+
+// Engines that report an authentication failure by the first word of the
+// error reply. NOPERM is the ACL user not being allowed the command or key.
+const AUTH_REPLY_PREFIXES_BY_TYPE: Partial<Record<ConnectorType, ReadonlyArray<string>>> = {
+  redis: ["WRONGPASS", "NOAUTH", "NOPERM"],
 };
 
 function unreachableMessage(sourceId: string): string {
@@ -113,6 +123,14 @@ export function classifyConnectionError(
     (typeof errno === "number" && authCodes.includes(errno))
   ) {
     return { code: "AUTH_FAILED", message: authMessage(sourceId) };
+  }
+
+  const replyPrefixes = AUTH_REPLY_PREFIXES_BY_TYPE[connectorType];
+  if (replyPrefixes && typeof err.message === "string") {
+    const prefix = err.message.split(/\s/, 1)[0];
+    if (replyPrefixes.includes(prefix)) {
+      return { code: "AUTH_FAILED", message: authMessage(sourceId) };
+    }
   }
 
   return null;

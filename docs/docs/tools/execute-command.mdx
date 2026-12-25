@@ -1,9 +1,11 @@
 ---
 title: "execute_command"
-description: "Run MongoDB database commands through DBHub: command shapes, Extended JSON values, row limits, timeouts and read-only mode."
+description: "Run MongoDB and Redis commands through DBHub: command shapes, value formats, row limits, timeouts and read-only mode."
 ---
 
-Run one database command on a [MongoDB](/docs/supported-databases#mongodb) source. `execute_command` takes the place of [`execute_sql`](/docs/tools/execute-sql) there and is enabled by default.
+Run one database command on a [MongoDB](/docs/supported-databases#mongodb) or [Redis](/docs/supported-databases#redis) source. `execute_command` takes the place of [`execute_sql`](/docs/tools/execute-sql) there and is enabled by default.
+
+The sections below describe a MongoDB source. A Redis source takes a different `command` and is always read-only: see [Redis](#redis).
 
 ## Parameters
 
@@ -194,8 +196,108 @@ The [request trace](/docs/workbench/request-trace) records the command name, the
 
 For a command that fails, the trace records the error's code and name, such as `DuplicateKey (code 11000)` or `Unauthorized (code 13)`. The server's full message can quote values from the document, or the whole command, so it never reaches the trace.
 
+## Redis
+
+On a [Redis](/docs/supported-databases#redis) source, `command` is the argument list `redis-cli` would send: the command name, then each argument. There is no `database` parameter; a source is one logical database.
+
+<CodeGroup>
+```json Read a hash
+{ "command": ["HGETALL", "user:1"] }
+```
+
+```json Find keys
+{ "command": ["SCAN", "0", "MATCH", "session:*", "COUNT", "200"] }
+```
+
+```json Expiry
+{ "command": ["TTL", "session:42"] }
+```
+
+```json Slow commands
+{ "command": ["SLOWLOG", "GET", "10"] }
+```
+</CodeGroup>
+
+Arguments reach the server as written. Nothing is parsed or quoted, so a value with a space in it is one argument. Pass numbers as strings. An integer within ±2<sup>53</sup> is also accepted. Any other number is refused as `INVALID_INPUT`, because JSON has already rounded it by the time DBHub reads it: `9007199254740993` arrives as `9007199254740992`, which names another key.
+
+One call runs one command, and its reply comes back as `result`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "result": { "name": "ada", "age": "36" },
+    "source_id": "cache"
+  }
+}
+```
+
+### Read-only
+
+A Redis source has no write mode. `execute_command` runs these commands and refuses every other one as `READONLY_VIOLATION`, whatever [`readonly`](/docs/config/toml#readonly) says:
+
+| Group | Commands |
+| --- | --- |
+| Keyspace | `SCAN`, `TYPE`, `TTL`, `PTTL`, `EXISTS`, `DBSIZE` |
+| Strings | `GET`, `MGET`, `STRLEN`, `GETRANGE` |
+| Hashes | `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HLEN`, `HEXISTS`, `HSCAN` |
+| Lists | `LRANGE`, `LLEN`, `LINDEX` |
+| Sets | `SMEMBERS`, `SCARD`, `SISMEMBER`, `SSCAN` |
+| Sorted sets | `ZRANGE`, `ZCARD`, `ZSCORE`, `ZRANK`, `ZCOUNT`, `ZSCAN` |
+| Streams | `XRANGE`, `XREVRANGE`, `XLEN`, `XPENDING`, `XINFO STREAM`, `XINFO GROUPS`, `XINFO CONSUMERS` |
+| JSON documents | `JSON.GET`, `JSON.MGET`, `JSON.TYPE`, `JSON.OBJKEYS`, `JSON.OBJLEN`, `JSON.ARRLEN`, `JSON.STRLEN` |
+| One key's cost | `MEMORY USAGE`, `OBJECT ENCODING`, `OBJECT IDLETIME`, `OBJECT FREQ` |
+| Server | `INFO`, `SLOWLOG GET`, `SLOWLOG LEN` |
+
+`KEYS` is not on the list because it can stall every client of the server. Use `SCAN`: repeat it with the cursor it returns until the cursor is `"0"`. Its `COUNT` is a hint, not a limit, and a reply can hold more or fewer entries.
+
+Redis has no read-only session, so nothing in the server backs this list up. Connect with an [ACL user](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/) that can only read:
+
+```text
+ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
+```
+
+`+hello` lets DBHub check that the server is standalone; Redis 6.0 requires it. Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log.
+
+<Warning>
+`SLOWLOG GET` is server-wide. It returns the arguments of slow commands from every client and every logical database, which can include stored values. `INFO` lists the key count of every database. Leave `+slowlog|get` out of the ACL rule to withhold the slow log.
+</Warning>
+
+### Values
+
+Replies follow the [value formats of `execute_sql`](/docs/tools/execute-sql#value-formats):
+
+| Reply | Returned as |
+| --- | --- |
+| String, valid UTF-8 | A JSON string |
+| String, not valid UTF-8 | `0x`-prefixed hex |
+| Integer within ±2<sup>53</sup> | A JSON number |
+| Integer beyond ±2<sup>53</sup> | A string with every digit |
+| Double | A JSON number; `inf`, `-inf` and `nan` as strings |
+| Null (a missing key) | `null` |
+| Array, set | A JSON array |
+| `HGETALL`, `XINFO` | A JSON object. When a field name is not valid UTF-8, a JSON array of names and values instead |
+
+A stored text value that begins with `0x` looks the same as hex in the result. `JSON.GET` returns the document as JSON text in one string, so a large number inside it keeps every digit. `INFO` is one string of `name:value` lines.
+
+### Trimmed replies
+
+`max_rows` trims the reply of `HGETALL`, `HKEYS`, `HVALS`, `LRANGE`, `SMEMBERS`, `ZRANGE`, `XRANGE`, `XREVRANGE` and `SLOWLOG GET` to that many elements or fields, and adds `"truncated": true`. Every other reply is returned whole. `SCAN`, `HSCAN`, `SSCAN` and `ZSCAN` are never trimmed: a cursor is only good for the whole batch it came with.
+
+Redis has sent the whole reply before DBHub trims it. To read part of a large key, use the command's own range or a scan: `["LRANGE", "queue", "0", "99"]`, `["HSCAN", "user:1", "0"]`.
+
+### No query timeout
+
+Redis has no per-command time limit and runs one command at a time, so DBHub cannot stop a command once it is sent. [`query_timeout`](/docs/config/toml#query_timeout) is rejected on a Redis source for that reason. [`connection_timeout`](/docs/config/toml#connection_timeout) bounds the connection attempt (5 seconds by default).
+
+### What the trace records
+
+The [request trace](/docs/workbench/request-trace) records a read by its name and first argument, such as `HGET user:1`. A refused command is recorded by name only, since an attempted `AUTH` carries a password and a `SET` a value. A failure is recorded by its error prefix, such as `WRONGTYPE` or `NOPERM`.
+
 ## See Also
 
 - [MongoDB](/docs/supported-databases#mongodb) - Connecting and configuration
 - [search_objects](/docs/tools/search-objects#mongodb) - Collections, indexes and sampled fields
 - [health_check](/docs/tools/health-check#mongodb) - Connections and the WiredTiger cache, from `serverStatus` (opt-in)
+- [Redis](/docs/supported-databases#redis) - Connecting and configuration
+- [search_objects](/docs/tools/search-objects#redis) - Key namespaces and sampled hash fields

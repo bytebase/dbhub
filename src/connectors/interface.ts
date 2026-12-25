@@ -19,7 +19,7 @@ export const SQL_CONNECTOR_TYPES = [
 export type SqlConnectorType = (typeof SQL_CONNECTOR_TYPES)[number];
 
 /** The engines that take commands instead of SQL, through execute_command. */
-export const COMMAND_CONNECTOR_TYPES = ["mongodb"] as const;
+export const COMMAND_CONNECTOR_TYPES = ["mongodb", "redis"] as const;
 
 export type CommandConnectorType = (typeof COMMAND_CONNECTOR_TYPES)[number];
 
@@ -286,6 +286,13 @@ export interface Connector {
 
   /** Close the connection */
   disconnect(): Promise<void>;
+
+  /**
+   * A view of the connector for one search_objects call, for an engine whose
+   * introspection reads a sample (Redis): every lookup made through the view
+   * describes the same sample. Absent where the catalog is the source.
+   */
+  beginSearch?(): Connector;
 
   /**
    * Get all schemas in the database

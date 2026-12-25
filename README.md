@@ -44,7 +44,7 @@ DBHub is a minimal MCP server that connects agents and applications to multiple 
 ## MCP Tools
 
 - **[execute_sql](https://dbhub.ai/docs/tools/execute-sql)**: Execute SQL queries with transaction support and safety controls
-- **[execute_command](https://dbhub.ai/docs/tools/execute-command)**: Run database commands on [MongoDB](https://dbhub.ai/docs/supported-databases#mongodb), in place of `execute_sql`
+- **[execute_command](https://dbhub.ai/docs/tools/execute-command)**: Run database commands on [MongoDB](https://dbhub.ai/docs/supported-databases#mongodb) and read commands on [Redis](https://dbhub.ai/docs/supported-databases#redis), in place of `execute_sql`
 - **[search_objects](https://dbhub.ai/docs/tools/search-objects)**: Search and explore database schemas, tables, columns, indexes, and procedures with progressive disclosure
 - **[explain_sql](https://dbhub.ai/docs/tools/explain-sql)** (opt-in): Show a query's execution plan without running it
 - **[health_check](https://dbhub.ai/docs/tools/health-check)** (opt-in): Report connection pool state and buffer cache hit ratio

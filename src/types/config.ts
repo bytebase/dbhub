@@ -42,7 +42,7 @@ export interface SSHConfig {
  * Database connection parameters (alternative to DSN)
  */
 export interface ConnectionParams {
-  type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb";
+  type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb" | "redis";
   host?: string;
   port?: number;
   database?: string;

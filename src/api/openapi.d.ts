@@ -64,7 +64,7 @@ export interface components {
              * @example postgres
              * @enum {string}
              */
-            type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb";
+            type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb" | "redis";
             /**
              * @description Database host (not present for SQLite)
              * @example localhost

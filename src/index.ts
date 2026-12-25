@@ -21,6 +21,7 @@ const connectorModules = [
   { load: () => import("./connectors/clickhouse/index.js"), name: "ClickHouse", driver: "@clickhouse/client", schemes: ["clickhouse"] },
   { load: () => import("./connectors/duckdb/index.js"), name: "DuckDB", driver: "@duckdb/node-api", schemes: ["duckdb"] },
   { load: () => import("./connectors/mongodb/index.js"), name: "MongoDB", driver: "mongodb", schemes: ["mongodb", "mongodb+srv"] },
+  { load: () => import("./connectors/redis/index.js"), name: "Redis", driver: "@redis/client", schemes: ["redis", "rediss"] },
 ];
 
 loadConnectors(connectorModules)
