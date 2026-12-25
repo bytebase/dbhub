@@ -53,6 +53,7 @@ describe("Parameter Mapper", () => {
       ["SELECT * FROM users WHERE id = {p1:UInt64}", "clickhouse"],
       // `?` and `:` are the conditional operator in ClickHouse, not placeholders
       ["SELECT x > 0 ? 1 : 2 FROM t", "clickhouse"],
+      ["SELECT '{}'::jsonb ? $\u00e9$?$\u00e9$", "postgres"],
       // `?`, `?|` and `?&` are jsonb operators in PostgreSQL
       ["SELECT id FROM docs WHERE data ? 'tags'", "postgres"],
       ["SELECT id FROM docs WHERE data ?| array['a', 'b'] OR data ?& array['c']", "postgres"],
@@ -70,6 +71,8 @@ describe("Parameter Mapper", () => {
       // PostgreSQL's parser reads these placeholders as part of an operator
       ["SELECT id FROM docs WHERE data ? 'tags' AND 2 = ? + 1", "postgres", /Invalid parameter syntax for postgres/],
       ["SELECT 1 WHERE 2=?+1", "postgres", /Invalid parameter syntax for postgres/],
+      // The comment ends at the carriage return, so the jsonb operator is not part of it
+      ["SELECT 2 = ? + 1 -- note\r AND '{}'::jsonb ? 'x'", "postgres", /Invalid parameter syntax for postgres/],
       ["SELECT * FROM users WHERE id = $1", "mysql", /Invalid parameter syntax for mysql/],
       ["SELECT * FROM users WHERE id = ?", "oracle", /Expected colon style \(:1, :2, :3\)/],
     ])("should reject %j for %s", (sql, connector, message) => {
