@@ -4,7 +4,7 @@ import toml from "@iarna/toml";
 import type { SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { parseConnectionInfoFromDSN, getDefaultPortForType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
-import { SafeURL } from "../utils/safe-url.js";
+import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import {
@@ -1744,7 +1744,7 @@ export function buildDSNFromSource(source: SourceConfig): string {
   const encodedDatabase = encodeURIComponent(source.database);
 
   // Build base DSN
-  let dsn = `${source.type}://${encodedUser}:${encodedPassword}@${source.host}:${port}/${encodedDatabase}`;
+  let dsn = `${source.type}://${encodedUser}:${encodedPassword}@${bracketIPv6(source.host)}:${port}/${encodedDatabase}`;
 
   const queryParams = dualHomeQueryParams(source).map(({ param }) => param);
 

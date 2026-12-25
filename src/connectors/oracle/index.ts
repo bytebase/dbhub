@@ -15,7 +15,7 @@ import {
 } from "../interface.js";
 import { computeHitRatioPct, toNullableNumber } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
-import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
+import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import {
@@ -157,7 +157,7 @@ export class OracleDSNParser implements DSNParser {
           `(DESCRIPTION=(ADDRESS=(PROTOCOL=${protocol})(HOST=${host})(PORT=${port}))` +
           `(CONNECT_DATA=(SID=${sid})))`;
       } else {
-        connectString = `${useTls ? "tcps://" : ""}${host}:${port}/${service}`;
+        connectString = `${useTls ? "tcps://" : ""}${bracketIPv6(host)}:${port}/${service}`;
       }
 
       const pool: oracledb.PoolAttributes = {
