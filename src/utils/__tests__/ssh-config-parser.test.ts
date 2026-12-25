@@ -133,6 +133,26 @@ Host *
       expect(result?.privateKeyDiscovered).toBe(true);
     });
 
+    it('should expand %h in HostName to the host alias', () => {
+      const result = parse('prod-db1', `
+Host prod-*
+  HostName %h.internal.example.com
+  User deploy
+`);
+
+      expect(result?.host).toBe('prod-db1.internal.example.com');
+    });
+
+    it('should read %% in HostName as a literal percent sign', () => {
+      const result = parse('percent', `
+Host percent
+  HostName 100%%.example.com
+  User deploy
+`);
+
+      expect(result?.host).toBe('100%.example.com');
+    });
+
     it('should handle wildcard patterns', () => {
       const result = parse('prod.example.com', `
 Host *.example.com
@@ -399,6 +419,17 @@ ProxyJump mybastion
 `);
     expect(resolveJumpHosts('mybastion', configPath)).toEqual([
       { host: 'bastion.example.com', port: 2200, username: 'ubuntu', privateKey: realpathSync(keyPath) },
+    ]);
+  });
+
+  it('expands %h in a jump alias HostName to that alias', () => {
+    writeFileSync(configPath, `
+Host bastion-*
+HostName %h.example.com
+User ubuntu
+`);
+    expect(resolveJumpHosts('bastion-eu', configPath)).toEqual([
+      { host: 'bastion-eu.example.com', port: 22, username: 'ubuntu' },
     ]);
   });
 
