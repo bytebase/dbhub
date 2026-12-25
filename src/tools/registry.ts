@@ -8,11 +8,19 @@ import type {
 import { ALL_BUILTIN_TOOL_NAMES, defaultBuiltinTools, isBuiltinToolName, type BuiltinToolName } from "./builtin-tools.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
+import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
+  /**
+   * Whether the configuration has one source, which is what decides if
+   * built-in tool names carry a source suffix. Read from here and not from
+   * the connected sources, whose number changes while a reload replaces one.
+   */
+  readonly isSingleSource: boolean;
 
   constructor(config: TomlConfig) {
+    this.isSingleSource = config.sources.length === 1;
     // Reload validates the incoming configuration before any new source connects.
     const sourceTypes = new Map(config.sources.map(({ id, type }) => [id, type]));
     const customToolNames = new Set<string>();
@@ -34,6 +42,32 @@ export class ToolRegistry {
       if (!this.toolsBySource.has(source)) {
         const defaults = defaultBuiltinTools(type).map((name) => ({ name, source }) as ToolConfig);
         this.toolsBySource.set(source, defaults);
+      }
+    }
+
+    this.assertUniqueExposedNames(config.sources);
+  }
+
+  /**
+   * Built-in tools are exposed per source under the normalized source id, so
+   * two ids that differ only in punctuation ('sales-eu', 'sales_eu') would
+   * register two tools under one name.
+   */
+  private assertUniqueExposedNames(sources: SourceConfig[]): void {
+    const sourceByExposedName = new Map<string, string>();
+    for (const { id } of sources) {
+      for (const tool of this.getEnabledToolConfigs(id)) {
+        const name = isBuiltinToolName(tool.name)
+          ? exposedBuiltinToolName(tool.name, id, this.isSingleSource)
+          : tool.name;
+        const other = sourceByExposedName.get(name);
+        if (other !== undefined) {
+          throw new Error(
+            `Sources '${other}' and '${id}' both expose a tool named '${name}'. ` +
+              `Source ids must differ in more than punctuation.`
+          );
+        }
+        sourceByExposedName.set(name, id);
       }
     }
   }

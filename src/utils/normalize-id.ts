@@ -14,3 +14,12 @@
 export function normalizeSourceId(id: string): string {
   return id.replace(/[^a-zA-Z0-9]/g, '_');
 }
+
+/**
+ * The name a built-in tool is exposed under: the bare name when the server
+ * has one source, suffixed with the normalized source id when it has several
+ * (see CLAUDE.md's "Tool Handlers" section).
+ */
+export function exposedBuiltinToolName(baseName: string, sourceId: string, isSingleSource: boolean): string {
+  return isSingleSource ? baseName : `${baseName}_${normalizeSourceId(sourceId)}`;
+}

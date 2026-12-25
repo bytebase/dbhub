@@ -1389,6 +1389,26 @@ required = true
       expect(() => loadTool(name, fields)).toThrow(message);
     });
 
+    // A description is read as text when the tools are built; a number there
+    // used to pass the loader and fail later with a TypeError.
+    it.each([
+      ['source', 'description = 123', '', "source 'test_db' has invalid description. Must be a string."],
+      ['custom tool', '', 'description = 123', "tool 'test_tool' has invalid description. Must be a string."],
+    ])('rejects a %s description that is not a string', (_label, sourceField, toolField, message) => {
+      expect(() => loadToml(`
+[[sources]]
+id = "test_db"
+dsn = "postgres://user:pass@localhost:5432/testdb"
+${sourceField}
+
+[[tools]]
+name = "test_tool"
+source = "test_db"
+statement = "SELECT 1"
+${toolField || 'description = "A tool"'}
+`)).toThrow(message);
+    });
+
     describe.each(['explain_sql', 'health_check'])('%s', (name) => {
       it('requires only a name and source', () => {
         expect(loadTool(name)).toEqual([{ name, source: 'test_db' }]);

@@ -250,6 +250,12 @@ function validateToolsConfig(
     const source = sources.find((s) => s.id === tool.source)!;
     validateToolFitsSource(tool, source, configPath);
 
+    if (tool.description !== undefined && typeof tool.description !== "string") {
+      throw new Error(
+        `Configuration file ${configPath}: tool '${tool.name}' has invalid description. Must be a string.`
+      );
+    }
+
     // Validate based on tool type (built-in vs custom)
     const isBuiltin = isBuiltinToolName(tool.name);
 
@@ -719,6 +725,13 @@ function validateMongodbDSNFieldConflicts(
  * Validate a single source configuration
  */
 function validateSourceConfig(source: SourceConfig, configPath: string): void {
+  // Read into every tool description of the source.
+  if (source.description !== undefined && typeof source.description !== "string") {
+    throw new Error(
+      `Configuration file ${configPath}: source '${source.id}' has invalid description. Must be a string.`
+    );
+  }
+
   const hasConnectionParams =
     source.type &&
     (source.type === "sqlite" || source.type === "duckdb" ? source.database : source.host);
