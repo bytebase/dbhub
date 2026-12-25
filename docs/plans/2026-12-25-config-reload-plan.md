@@ -1,6 +1,7 @@
 # Configuration reload: implementation plan
 
-**Plan, 2026-12-25. Nothing is written yet.** It carries out the
+**Plan, 2026-12-25. PR 1 is written, on `feat/config-reload-groundwork`;
+PR 2 is not started.** It carries out the
 [config reload design](2026-12-25-config-reload-design.md). Where the two
 disagree, the design is right and this file is the one to fix.
 
@@ -9,7 +10,7 @@ Two pull requests, in the commit order below. Each commit leaves
 
 | PR | What | Behavior change |
 | --- | --- | --- |
-| 1 | Groundwork: tool definitions, preparation, source state | Files that cannot register are rejected at startup and reload |
+| 1 | Groundwork: tool definitions, preparation, source state | Files that cannot register are rejected at startup and reload. Sources keep file order at startup |
 | 2 | The reload: publish, stdio refresh, per-call checks, docs | Everything else in the design |
 
 **The steps are not in the design's order.** The design lists the per-call
@@ -27,7 +28,7 @@ Registration and its metadata read two globals today:
 Preparation has to build tools for a file that is not live yet.
 
 - [tools/index.ts](../../src/tools/index.ts) gains
-  `buildToolDefinitions(sources, registry)`. A definition is the exposed
+  `buildToolDefinitions({ sources, registry })`. A definition is the exposed
   name, the source ID, the tool's settings object, what `registerTool`
   takes (description, input schema, annotations) and the handler.
 - `registerTools(server)` registers each live definition and returns the
@@ -37,10 +38,8 @@ Preparation has to build tools for a file that is not live yet.
   `ConnectorManager.getSourceConfig()` or `getToolRegistry()` take the
   sources and the registry as arguments. `getToolsForSource`, which the
   API and the startup table use, passes the live ones.
-- The registry holds the definitions but does not build them. Whoever
-  builds the registry hands them over. Building them inside
-  [registry.ts](../../src/tools/registry.ts) would import the handlers,
-  and the handlers import the registry.
+- The definitions are not kept yet: `registerTools` builds them on each
+  call, as registration did before. Step 4 is where they are first held.
 
 **Done when:** no existing assertion is edited (imports and signatures
 aside), and `tools/list` over HTTP is byte-identical before and after for
@@ -51,15 +50,15 @@ a SQL, a MongoDB and a Redis source, with one source and with two.
 A new `src/config/prepare.ts`:
 
 ```ts
-prepareConfig(input: { sources: SourceConfig[]; tools?: ToolConfig[] }): PreparedConfig
+prepareConfig(config: TomlConfig): { sources; registry; definitions }
 ```
 
 It is synchronous and connects to nothing. In order:
 
 1. **Prepare each source.** Build its connection string with
-   `buildDSNFromSource` and check the PostgreSQL parser. Both move out of
-   `registerLazySource` and `addSource` in
-   [manager.ts](../../src/connectors/manager.ts).
+   `buildDSNFromSource` and check the PostgreSQL parser. The manager in
+   [manager.ts](../../src/connectors/manager.ts) keeps its own copy of the
+   parser check until step 4 deletes `addSource`.
 2. **Build the registry.** The registry also rejects two tools with one
    exposed name, and the message names both sources.
 3. **Build the definitions** (step 1).
@@ -91,8 +90,8 @@ would otherwise hide whether it works, and it is the backstop the design
 relies on.
 
 [postgres-sql-load.test.ts](../../src/utils/__tests__/postgres-sql-load.test.ts)
-asserts that `addSource` rejects when the parser failed to load. That
-assertion moves to `prepareConfig`.
+asserts that `addSource` rejects when the parser failed to load. It stays
+until step 4, and `prepare.test.ts` asserts the same of `prepareConfig`.
 
 ### 3. Source state
 
@@ -102,6 +101,11 @@ The manager's eight per-source collections become one
 - `connectors`, `sshTunnels`, `sourceConfigs`, `sourceIds`,
   `iamRefreshTimers`, `pendingIamRefreshes`, `lazySources` and
   `pendingConnections` go. Map order is source order.
+- Sources are registered in file order. Before, startup registered the
+  sources that are not `lazy` first, so a `lazy` first source was not the
+  default until the first reload put the file's order back.
+- An IAM refresh under way is the source's `connecting`, which is what
+  `removeSource` waits for.
 - `ensureConnected` returns when the source has a connection, throws when
   there is no such source, and otherwise connects, sharing
   `source.connecting` between callers.
@@ -126,7 +130,10 @@ files that call it get one helper that prepares and publishes a
 configuration.
 
 **Reusing objects.** `prepareConfig` takes the live configuration as a
-second argument and returns the design's `Config`.
+second argument and returns the design's `Config`, whose registry now
+holds the definitions. It is handed them: building them inside
+[registry.ts](../../src/tools/registry.ts) would import the handlers, and
+the handlers import the registry.
 
 - A source whose settings are equal keeps its `Source` object.
   `sourceConfigEquals` moves here from

@@ -25,22 +25,30 @@ const AWS_IAM_TOKEN_REFRESH_MS = 14 * 60 * 1000; // refresh before 15-minute tok
 const REPLACED_CONNECTION_CLOSE_TIMEOUT_MS = 30 * 1000;
 
 /**
+ * Everything the manager holds for one source. An object is the unit: it is
+ * created when the source is registered and dropped when it is removed or
+ * replaced, so an operation that started on one can tell by identity whether
+ * its source is still the registered one.
+ */
+export interface Source {
+  config: SourceConfig;
+  /** Present while the source is connected. */
+  connection?: { connector: Connector; tunnel?: SSHTunnel };
+  /** The connect under way, if any, shared by every caller waiting on it. */
+  connecting?: Promise<void>;
+  /** The next AWS IAM token refresh (MySQL and MariaDB). */
+  refreshTimer?: NodeJS.Timeout;
+}
+
+/**
  * Manages database connectors and provides a unified interface to work with them
  * Now supports multiple database connections with unique IDs
  */
 export class ConnectorManager {
-  // Maps for multi-source support
-  private connectors: Map<string, Connector> = new Map();
-  private sshTunnels: Map<string, SSHTunnel> = new Map();
-  private sourceConfigs: Map<string, SourceConfig> = new Map(); // Store original source configs
-  private sourceIds: string[] = []; // Ordered list of source IDs (first is default)
-  private iamRefreshTimers: Map<string, NodeJS.Timeout> = new Map();
-  private pendingIamRefreshes: Map<string, Promise<void>> = new Map(); // In-flight refresh per source
+  // In source order; the first is the default. A source without a connection
+  // connects on first use, whether it is `lazy` or lost its connection.
+  private sources: Map<string, Source> = new Map();
   private isDisconnecting = false;
-
-  // Lazy connection support
-  private lazySources: Map<string, SourceConfig> = new Map(); // Sources pending lazy connection
-  private pendingConnections: Map<string, Promise<void>> = new Map(); // Prevent race conditions
   // A socket timeout does not cancel a credential helper. Share its in-flight
   // attempt across retries of the same config, but never across changed profiles.
   private pendingIamTokens = new WeakMap<SourceConfig, Promise<string>>();
@@ -61,21 +69,15 @@ export class ConnectorManager {
     }
     this.assertPostgresParserFor(sources);
 
-    const eagerSources = sources.filter(s => !s.lazy);
-    const lazySources = sources.filter(s => s.lazy);
-
-    if (eagerSources.length > 0) {
-      console.error(`Connecting to ${eagerSources.length} database source(s)...`);
+    const eagerCount = sources.filter(s => !s.lazy).length;
+    if (eagerCount > 0) {
+      console.error(`Connecting to ${eagerCount} database source(s)...`);
     }
 
-    // Connect to eager sources immediately
-    for (const source of eagerSources) {
-      await this.connectSource(source);
-    }
-
-    // Register lazy sources without connecting
-    for (const source of lazySources) {
-      this.registerLazySource(source);
+    // Registered in the order given, so the first source is the default
+    // whether or not it is lazy.
+    for (const config of sources) {
+      await this.register(config);
     }
   }
 
@@ -94,81 +96,85 @@ export class ConnectorManager {
     }
   }
 
-  /** Whether a source is registered lazily and has not connected yet. */
+  /**
+   * Register a source: a lazy one connects on first use, any other connects
+   * now and is not kept when that fails.
+   */
+  private async register(config: SourceConfig): Promise<void> {
+    const source: Source = { config };
+    if (config.lazy) {
+      const dsn = buildDSNFromSource(config);
+      console.error(`  - ${config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
+      this.sources.set(config.id, source);
+      return;
+    }
+
+    this.sources.set(config.id, source);
+    try {
+      await this.connect(source);
+    } catch (error) {
+      if (this.isLive(source)) {
+        this.sources.delete(config.id);
+      }
+      throw error;
+    }
+  }
+
+  /** Whether a source is registered and has neither connected nor started to. */
   isLazyPending(sourceId: string): boolean {
     // A first connection under way counts as connected: it may already hold data.
-    return this.lazySources.has(sourceId) && !this.pendingConnections.has(sourceId);
+    const source = this.sources.get(sourceId);
+    return source !== undefined && !source.connection && !source.connecting;
   }
 
   /**
-   * Wait for a lazy source's first connection if one is under way (its outcome
-   * is ignored), so a caller then sees whether the source connected.
+   * Wait for a source's connection if one is under way (its outcome is
+   * ignored), so a caller then sees whether the source connected.
    */
   async settleConnection(sourceId: string): Promise<void> {
-    await this.pendingConnections.get(sourceId)?.catch(() => undefined);
-  }
-
-  /**
-   * Register a lazy source without establishing connection
-   * Connection will be established on first use via ensureConnected()
-   */
-  private registerLazySource(source: SourceConfig): void {
-    const sourceId = source.id;
-    const dsn = buildDSNFromSource(source);
-
-    console.error(`  - ${sourceId}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
-
-    // Store config for later connection
-    this.lazySources.set(sourceId, source);
-    this.sourceConfigs.set(sourceId, source);
-    this.sourceIds.push(sourceId);
+    await this.sources.get(sourceId)?.connecting?.catch(() => undefined);
   }
 
   /**
    * Ensure a source is connected (handles lazy connection on demand)
-   * Safe to call multiple times - uses promise-based deduplication so concurrent calls share the same connection attempt
+   * Safe to call multiple times - concurrent calls share the same connection attempt
    */
   async ensureConnected(sourceId?: string): Promise<void> {
-    const id = sourceId || this.sourceIds[0];
-
-    // Already connected
-    if (this.connectors.has(id)) {
-      return;
-    }
-
-    // Not a lazy source - must be an error
-    const lazySource = this.lazySources.get(id);
-    if (!lazySource) {
+    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
+    if (!source) {
       if (sourceId) {
         throw new Error(
-          `Source '${sourceId}' not found. Available sources: ${this.getAvailableSourceIds().join(", ")}`
+          `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
         );
       } else {
         throw new Error("No sources configured. Call connectWithSources() first.");
       }
     }
 
-    // Check if connection is already in progress (race condition prevention)
-    const pending = this.pendingConnections.get(id);
-    if (pending) {
-      return pending;
+    if (source.connection) {
+      return;
     }
+    if (!source.connecting) {
+      console.error(`Lazy connecting to source '${source.config.id}'...`);
+    }
+    return this.connect(source);
+  }
 
-    // Start connection and track the promise
-    const connectionPromise = (async () => {
-      try {
-        console.error(`Lazy connecting to source '${id}'...`);
-        await this.connectSource(lazySource);
-        // Remove from lazy sources after successful connection
-        this.lazySources.delete(id);
-      } finally {
-        // Clean up pending connection tracker
-        this.pendingConnections.delete(id);
-      }
-    })();
+  /** Connect a source, sharing one attempt between concurrent callers. */
+  private connect(source: Source): Promise<void> {
+    if (!source.connecting) {
+      const attempt: Promise<void> = this.connectSource(source).finally(() => {
+        if (source.connecting === attempt) {
+          source.connecting = undefined;
+        }
+      });
+      source.connecting = attempt;
+    }
+    return source.connecting;
+  }
 
-    this.pendingConnections.set(id, connectionPromise);
-    return connectionPromise;
+  private defaultSource(): Source | undefined {
+    return this.sources.values().next().value;
   }
 
   /**
@@ -182,9 +188,12 @@ export class ConnectorManager {
   }
 
   /**
-   * Connect to a single source (helper for connectWithSources)
+   * Open a source's connection (and tunnel) and store it on the source. Until
+   * that last step the source is untouched, so a failed attempt leaves any
+   * connection it already has in place.
    */
-  private async connectSource(source: SourceConfig): Promise<void> {
+  private async connectSource(entry: Source): Promise<void> {
+    const source = entry.config;
     const sourceId = source.id;
     const config: ConnectorConfig = {};
     // Build DSN from source config
@@ -303,15 +312,12 @@ export class ConnectorManager {
       // Update DSN to use local tunnel endpoint
       actualDSN = replaceDSNHostPort(dsn, "127.0.0.1", tunnelInfo.localPort);
 
-      // Store tunnel for later cleanup
-      this.sshTunnels.set(sourceId, tunnel);
-
       console.error(
         `  SSH tunnel established through localhost:${tunnelInfo.localPort}`
       );
     }
 
-    // Everything from here until the connector is stored can fail (no connector for
+    // Everything from here until the connection is stored can fail (no connector for
     // the DSN, connect rejected). If it does, close the tunnel established for this
     // attempt: the source may be retried (lazy connection, failed IAM refresh, next
     // config reload), and each retry would otherwise open a new tunnel and orphan this
@@ -385,9 +391,6 @@ export class ConnectorManager {
       await connector.connect(actualDSN, source.init_script, config);
     } catch (error) {
       if (tunnel) {
-        if (this.sshTunnels.get(sourceId) === tunnel) {
-          this.sshTunnels.delete(sourceId);
-        }
         try {
           await tunnel.close();
         } catch (closeError) {
@@ -397,19 +400,10 @@ export class ConnectorManager {
       throw error;
     }
 
-    // Store connector
-    this.connectors.set(sourceId, connector);
-
-    // Only add to sourceIds if not already present (lazy sources are pre-registered)
-    if (!this.sourceIds.includes(sourceId)) {
-      this.sourceIds.push(sourceId);
-    }
-
-    // Store source config (for API exposure)
-    this.sourceConfigs.set(sourceId, source);
+    entry.connection = { connector, tunnel };
 
     // MySQL/MariaDB still rotate pools; PostgreSQL authenticates on demand.
-    this.scheduleIamRefresh(source);
+    this.scheduleIamRefresh(entry);
   }
 
   /**
@@ -418,15 +412,11 @@ export class ConnectorManager {
    * to apply only the entries that changed.
    */
   async addSource(source: SourceConfig): Promise<void> {
-    if (this.sourceIds.includes(source.id)) {
+    if (this.sources.has(source.id)) {
       throw new Error(`Source '${source.id}' already exists`);
     }
     this.assertPostgresParserFor([source]);
-    if (source.lazy) {
-      this.registerLazySource(source);
-    } else {
-      await this.connectSource(source);
-    }
+    await this.register(source);
   }
 
   /**
@@ -434,49 +424,40 @@ export class ConnectorManager {
    * tunnel untouched. Resolves silently for an unknown id.
    */
   async removeSource(sourceId: string): Promise<void> {
-    // Let an in-flight lazy connection or IAM refresh settle first, so the connector
-    // and tunnel we tear down are the ones that end up registered, not a stale pair
-    // that an outstanding reconnect would otherwise put back after we return.
-    const pending = this.pendingConnections.get(sourceId);
-    if (pending) {
-      try { await pending; } catch { /* the failure already cleaned up after itself */ }
+    const source = this.sources.get(sourceId);
+    if (!source) {
+      return;
     }
-    const refresh = this.pendingIamRefreshes.get(sourceId);
-    if (refresh) {
-      await refresh; // never rejects
-    }
+    // Let an in-flight connection or IAM refresh settle first, so the connection we
+    // tear down is the one that ends up on the source, not a stale one that an
+    // outstanding reconnect would otherwise put there after we return.
+    await source.connecting?.catch(() => undefined);
 
-    const timer = this.iamRefreshTimers.get(sourceId);
-    if (timer) {
-      clearTimeout(timer);
-      this.iamRefreshTimers.delete(sourceId);
-    }
+    clearTimeout(source.refreshTimer);
+    source.refreshTimer = undefined;
 
-    const connector = this.connectors.get(sourceId);
-    this.connectors.delete(sourceId);
-    if (connector) {
+    // Forgotten before the connection is closed: a call that arrives while it
+    // closes finds no such source, where it would otherwise reconnect this one.
+    if (this.isLive(source)) {
+      this.sources.delete(sourceId);
+    }
+    const connection = source.connection;
+    source.connection = undefined;
+    if (connection) {
       try {
-        await connector.disconnect();
+        await connection.connector.disconnect();
         console.error(`Disconnected from source '${sourceId}'`);
       } catch (error) {
         console.error(`Error disconnecting from source '${sourceId}':`, error);
       }
-    }
-
-    const tunnel = this.sshTunnels.get(sourceId);
-    this.sshTunnels.delete(sourceId);
-    if (tunnel) {
-      try {
-        await tunnel.close();
-      } catch (error) {
-        console.error(`Error closing SSH tunnel for source '${sourceId}':`, error);
+      if (connection.tunnel) {
+        try {
+          await connection.tunnel.close();
+        } catch (error) {
+          console.error(`Error closing SSH tunnel for source '${sourceId}':`, error);
+        }
       }
     }
-
-    this.sourceConfigs.delete(sourceId);
-    this.lazySources.delete(sourceId);
-    this.pendingConnections.delete(sourceId);
-    this.sourceIds = this.sourceIds.filter(id => id !== sourceId);
   }
 
   /**
@@ -485,10 +466,10 @@ export class ConnectorManager {
    * relative order after the listed ones.
    */
   reorderSources(orderedIds: string[]): void {
-    const known = new Set(this.sourceIds);
-    const ordered = orderedIds.filter(id => known.has(id));
+    const ordered = orderedIds.filter(id => this.sources.has(id));
     const listed = new Set(ordered);
-    this.sourceIds = [...ordered, ...this.sourceIds.filter(id => !listed.has(id))];
+    const ids = [...ordered, ...this.getSourceIds().filter(id => !listed.has(id))];
+    this.sources = new Map(ids.map(id => [id, this.sources.get(id)!]));
   }
 
   /**
@@ -499,38 +480,38 @@ export class ConnectorManager {
     this.isDisconnecting = true;
 
     // Stop all IAM refresh timers before disconnecting connectors
-    for (const timer of this.iamRefreshTimers.values()) {
-      clearTimeout(timer);
+    const sources = [...this.sources.values()];
+    for (const source of sources) {
+      clearTimeout(source.refreshTimer);
+      source.refreshTimer = undefined;
     }
-    this.iamRefreshTimers.clear();
 
     // Disconnect multi-source connections
-    for (const [sourceId, connector] of this.connectors.entries()) {
+    for (const source of sources) {
+      const sourceId = source.config.id;
       try {
-        await connector.disconnect();
-        console.error(`Disconnected from source '${sourceId || "(default)"}'`);
+        if (source.connection) {
+          await source.connection.connector.disconnect();
+          console.error(`Disconnected from source '${sourceId || "(default)"}'`);
+        }
       } catch (error) {
         console.error(`Error disconnecting from source '${sourceId}':`, error);
       }
     }
 
     // Close all SSH tunnels
-    for (const [sourceId, tunnel] of this.sshTunnels.entries()) {
+    for (const source of sources) {
       try {
-        await tunnel.close();
+        await source.connection?.tunnel?.close();
       } catch (error) {
-        console.error(`Error closing SSH tunnel for source '${sourceId}':`, error);
+        console.error(`Error closing SSH tunnel for source '${source.config.id}':`, error);
       }
     }
 
-    // Clear multi-source state
-    this.connectors.clear();
-    this.sshTunnels.clear();
-    this.sourceConfigs.clear();
-    this.lazySources.clear();
-    this.pendingConnections.clear();
-    this.pendingIamRefreshes.clear();
-    this.sourceIds = [];
+    for (const source of sources) {
+      source.connection = undefined;
+    }
+    this.sources.clear();
     this.isDisconnecting = false;
   }
 
@@ -539,13 +520,13 @@ export class ConnectorManager {
    * If sourceId is not provided, returns the default (first) connector
    */
   getConnector(sourceId?: string): Connector {
-    const id = sourceId || this.sourceIds[0];
-    const connector = this.connectors.get(id);
+    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
+    const connector = source?.connection?.connector;
 
     if (!connector) {
       if (sourceId) {
         throw new Error(
-          `Source '${sourceId}' not found. Available sources: ${this.getAvailableSourceIds().join(", ")}`
+          `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
         );
       } else {
         throw new Error("No sources connected. Call connectWithSources() first.");
@@ -572,16 +553,7 @@ export class ConnectorManager {
    * Get all available source IDs
    */
   getSourceIds(): string[] {
-    return [...this.sourceIds];
-  }
-
-  /**
-   * Source IDs that can actually serve a request: connected, or registered for
-   * lazy (re)connection on first use. Used for error messages so a source that
-   * is neither is not reported as available.
-   */
-  private getAvailableSourceIds(): string[] {
-    return this.sourceIds.filter(id => this.connectors.has(id) || this.lazySources.has(id));
+    return [...this.sources.keys()];
   }
 
   /** Get all available source IDs */
@@ -597,18 +569,15 @@ export class ConnectorManager {
    * @param sourceId - Source ID. If not provided, returns default (first) source config
    */
   getSourceConfig(sourceId?: string): SourceConfig | null {
-    if (this.sourceIds.length === 0) {
-      return null;
-    }
-    const id = sourceId || this.sourceIds[0];
-    return this.sourceConfigs.get(id) || null;
+    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
+    return source?.config ?? null;
   }
 
   /**
    * Get all source configurations
    */
   getAllSourceConfigs(): SourceConfig[] {
-    return this.sourceIds.map(id => this.sourceConfigs.get(id)!);
+    return [...this.sources.values()].map(source => source.config);
   }
 
   /**
@@ -644,18 +613,15 @@ export class ConnectorManager {
     return getDefaultPortForType(type, sslmode) ?? 0;
   }
 
-  private scheduleIamRefresh(source: SourceConfig): void {
+  private scheduleIamRefresh(source: Source): void {
     if (this.isDisconnecting) {
       return;
     }
 
-    const sourceId = source.id;
-    const existingTimer = this.iamRefreshTimers.get(sourceId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      this.iamRefreshTimers.delete(sourceId);
-    }
-    if (!source.aws_iam_auth || source.type === "postgres") {
+    clearTimeout(source.refreshTimer);
+    source.refreshTimer = undefined;
+    const { config } = source;
+    if (!config.aws_iam_auth || config.type === "postgres") {
       return;
     }
 
@@ -663,30 +629,33 @@ export class ConnectorManager {
       if (this.isDisconnecting) {
         return;
       }
+      // Failure handling and cleanup run in the step the refresh ends in, so no
+      // caller sees the source with neither a connection nor a way to get one.
       const run = (async () => {
         try {
           await this.refreshIamSourceConnection(source);
         } catch (error) {
           console.error(
-            `Error refreshing AWS IAM auth token for source '${sourceId}':`,
+            `Error refreshing AWS IAM auth token for source '${config.id}':`,
             error
           );
         } finally {
-          this.pendingIamRefreshes.delete(sourceId);
+          source.connecting = undefined;
           // Continue rotating only while this exact source is still registered and
-          // connected, and we are not shutting down. A source whose refresh failed has
-          // been handed back to lazySources, and its next successful connectSource()
-          // re-arms the timer. A source removed or replaced mid-refresh must not re-arm.
-          if (!this.isDisconnecting && this.ownsSource(source) && this.connectors.has(sourceId)) {
+          // connected, and we are not shutting down. A source whose refresh failed
+          // has no connection, and its next successful connectSource() re-arms the
+          // timer. A source removed or replaced mid-refresh must not re-arm.
+          if (!this.isDisconnecting && this.isLive(source) && source.connection) {
             this.scheduleIamRefresh(source);
           }
         }
       })();
-      // Exposed so removeSource() can wait for the refresh instead of racing it.
-      this.pendingIamRefreshes.set(sourceId, run);
+      // The connect under way, so removeSource() waits for the refresh instead of
+      // racing it. It never rejects.
+      source.connecting = run;
     }, AWS_IAM_TOKEN_REFRESH_MS);
     timer.unref?.();
-    this.iamRefreshTimers.set(sourceId, timer);
+    source.refreshTimer = timer;
   }
 
   /**
@@ -697,39 +666,30 @@ export class ConnectorManager {
    * as the close took, and lost it for good when the close threw: the closed connector
    * stayed registered and every later refresh failed on it again.
    */
-  private async refreshIamSourceConnection(source: SourceConfig): Promise<void> {
-    const sourceId = source.id;
-    const existingConnector = this.connectors.get(sourceId);
-    if (this.isDisconnecting || !source.aws_iam_auth || !existingConnector || !this.ownsSource(source)) {
+  private async refreshIamSourceConnection(source: Source): Promise<void> {
+    const sourceId = source.config.id;
+    const existing = source.connection;
+    if (this.isDisconnecting || !source.config.aws_iam_auth || !existing || !this.isLive(source)) {
       return;
     }
 
     console.error(`Refreshing AWS IAM auth connection for source '${sourceId}'...`);
 
-    // connectSource() registers the new connector (and tunnel) under the same id, so
-    // hold on to the pair being replaced.
-    const existingTunnel = this.sshTunnels.get(sourceId);
-
     try {
+      // Stores the new connection on the source when it succeeds.
       await this.connectSource(source);
     } catch (error) {
       // The old pool's token is about to expire, so do not keep serving from it.
-      // Register the source for lazy reconnection so the next tool call retries (e.g.
-      // after the user re-authenticates) and reports the real cause.
-      if (this.connectors.get(sourceId) === existingConnector) {
-        this.connectors.delete(sourceId);
+      // Without a connection the next tool call reconnects (e.g. after the user
+      // re-authenticates) and reports the real cause.
+      if (source.connection === existing) {
+        source.connection = undefined;
       }
-      if (this.sshTunnels.get(sourceId) === existingTunnel) {
-        this.sshTunnels.delete(sourceId);
-      }
-      if (!this.isDisconnecting && this.ownsSource(source)) {
-        this.lazySources.set(sourceId, source);
-      }
-      this.closeReplacedConnection(sourceId, existingConnector, existingTunnel);
+      this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
       throw error;
     }
 
-    this.closeReplacedConnection(sourceId, existingConnector, existingTunnel);
+    this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
   }
 
   /**
@@ -767,12 +727,12 @@ export class ConnectorManager {
   }
 
   /**
-   * True while `source` is the config object registered under its id. Every
-   * registration path stores the same object, so identity tells an in-flight
-   * operation whether its source was removed or replaced underneath it.
+   * True while `source` is the object registered under its id. Identity tells
+   * an in-flight operation whether its source was removed or replaced
+   * underneath it.
    */
-  private ownsSource(source: SourceConfig): boolean {
-    return this.sourceConfigs.get(source.id) === source;
+  private isLive(source: Source): boolean {
+    return this.sources.get(source.config.id) === source;
   }
 
   /**
