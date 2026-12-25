@@ -369,6 +369,46 @@ describe("SQLRowLimiter", () => {
       expect(SQLRowLimiter.applyMaxRows(sql, 100, "mysql")).toBe("SELECT * FROM `a(` LIMIT 100");
     });
 
+    it.each([
+      ["SELECT id FROM t FOR UPDATE", "SELECT id FROM t LIMIT 11 FOR UPDATE"],
+      ["SELECT id FROM t FOR SHARE SKIP LOCKED;", "SELECT id FROM t LIMIT 11 FOR SHARE SKIP LOCKED;"],
+      ["SELECT id FROM t -- note\nLOCK IN SHARE MODE", "SELECT id FROM t -- note\nLIMIT 11 LOCK IN SHARE MODE"],
+      [
+        "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s",
+        "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s\nLIMIT 11",
+      ],
+      ["SELECT 'for update' AS s FROM t", "SELECT 'for update' AS s FROM t\nLIMIT 11"],
+      // A numeric literal ends where the keyword starts, an identifier does not
+      ["SELECT id FROM t WHERE id >= 1.0FOR UPDATE", "SELECT id FROM t WHERE id >= 1.0LIMIT 11 FOR UPDATE"],
+      ["SELECT id FROM t WHERE id >= .5FOR SHARE", "SELECT id FROM t WHERE id >= .5LIMIT 11 FOR SHARE"],
+      ["SELECT id FROM t WHERE id >= 1e0FOR UPDATE", "SELECT id FROM t WHERE id >= 1e0LIMIT 11 FOR UPDATE"],
+      ["SELECT t1.0for share FROM t1", "SELECT t1.0for share FROM t1\nLIMIT 11"],
+      // The server may skip a conditional comment, so the LIMIT stays outside it
+      [
+        "SELECT id FROM t /*!80000 FOR UPDATE */",
+        "SELECT id FROM t /*!80000 */ LIMIT 11 /*!80000 FOR UPDATE */",
+      ],
+      [
+        "SELECT id FROM t /*!80000FOR UPDATE */",
+        "SELECT id FROM t /*!80000*/ LIMIT 11 /*!80000 FOR UPDATE */",
+      ],
+      [
+        "SELECT id FROM t /*M! WHERE id > 0 FOR UPDATE */",
+        "SELECT id FROM t /*M! WHERE id > 0 */ LIMIT 11 /*M! FOR UPDATE */",
+      ],
+      [
+        "SELECT /*! SQL_NO_CACHE */ id FROM t FOR UPDATE",
+        "SELECT /*! SQL_NO_CACHE */ id FROM t LIMIT 11 FOR UPDATE",
+      ],
+    ])("puts the MySQL and MariaDB LIMIT before the statement's own locking clause: %j", (sql, expected) => {
+      for (const dialect of ["mysql", "mariadb"] as const) {
+        expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 10, dialect)).toEqual({
+          sql: expected,
+          probeApplied: true,
+        });
+      }
+    });
+
     it("does not mistake a SQL Server bracket identifier for a data-modifying CTE", () => {
       const sql = "WITH x AS (SELECT [delete] FROM t) SELECT * FROM x";
       expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(
