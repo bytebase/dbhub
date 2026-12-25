@@ -143,6 +143,23 @@ export class SafeURL {
   }
 
   /**
+   * The database named by the path, without the leading `/` and with its
+   * percent-encoding decoded, the way the username and password are. A DSN
+   * built from separate fields (TOML `database`, `DB_NAME`) encodes the name
+   * with encodeURIComponent, so `Sales Reports` arrives as `Sales%20Reports`.
+   * `pathname` itself stays as written, for code that rebuilds the DSN.
+   */
+  get database(): string {
+    const name = this.pathname.substring(1);
+    try {
+      return decodeURIComponent(name);
+    } catch {
+      // A bare `%` that starts no escape is part of the name
+      return name;
+    }
+  }
+
+  /**
    * Helper method to safely get a parameter from query string
    * 
    * @param name - The parameter name to retrieve

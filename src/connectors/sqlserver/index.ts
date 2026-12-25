@@ -122,7 +122,7 @@ export class SQLServerDSNParser implements DSNParser {
       const config: sql.config = {
         server: url.hostname,
         port: url.port ? parseInt(url.port) : 1433, // Default SQL Server port
-        database: url.pathname ? url.pathname.substring(1) : '', // Remove leading slash
+        database: url.database,
         options: {
           // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
           // every connection "node-mssql" when this is unset.

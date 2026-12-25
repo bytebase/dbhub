@@ -95,7 +95,7 @@ export class ClickHouseDSNParser implements DSNParser {
         url: `${scheme}://${host.includes(":") ? `[${host}]` : host}:${port}`,
         username: url.username || "default",
         password: url.password ?? "",
-        database: (url.pathname ? url.pathname.substring(1) : "") || "default",
+        database: url.database || "default",
         sslmode,
       };
     } catch (error) {
