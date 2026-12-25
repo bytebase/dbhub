@@ -10,6 +10,7 @@ import {
   type DatabaseTestConfig,
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
+import { bigIntReplacer } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
 class DuckDBTestFile implements TestContainer {
@@ -52,9 +53,6 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
           bigInteger: "9007199254740993::BIGINT",
           binary: "from_hex('48656c6c6f')",
           nullDate: "NULL::DATE",
-        },
-        knownGaps: {
-          binary: "the driver's text for a BLOB, where printable bytes are characters",
         },
       },
     };
@@ -167,6 +165,25 @@ describe("DuckDB Connector Integration Tests", () => {
         huge: "170141183460469231731687303715884105727",
         d: "1.10",
       });
+    });
+
+    it("returns the bytes of a BLOB, nested ones included, with and without max_rows", async () => {
+      const c = await open("duckdb:///:memory:");
+      const blob = "from_hex('00ff48')";
+      const sql = `SELECT ${blob} AS b, ''::BLOB AS empty, NULL::BLOB AS missing, [${blob}, NULL] AS list,
+        {'k': ${blob}} AS struct, MAP {'k': ${blob}} AS map, '\\x00\\xFFH' AS text FROM range(2)`;
+      for (const maxRows of [undefined, 1]) {
+        const { rows } = (await c.executeSQL(sql, { maxRows })).resultSets[0];
+        expect(JSON.parse(JSON.stringify(rows[0], bigIntReplacer))).toEqual({
+          b: "0x00ff48",
+          empty: "0x",
+          missing: null,
+          list: ["0x00ff48", null],
+          struct: { k: "0x00ff48" },
+          map: [{ key: "k", value: "0x00ff48" }],
+          text: "\\x00\\xFFH",
+        });
+      }
     });
 
     it("binds positional parameters", async () => {
