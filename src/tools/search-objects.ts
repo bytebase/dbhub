@@ -675,7 +675,9 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         }),
       },
       async (connect) => {
-        const connector = await connect();
+        const source = await connect();
+        // One view for the whole search, where the engine's objects come from a sample
+        const connector = source.beginSearch?.() ?? source;
 
         // Tool is already registered, so it's enabled (no need to check)
 

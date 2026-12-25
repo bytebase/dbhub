@@ -567,8 +567,10 @@ against this client and Redis 8.12.2. `ioredis` 6.2.0 was not tried.
   key when the namespace has one, and a binary field's name takes a suffix
   when a text field already has it.
 - **A stale sample.** A sampled hash that has become another type is left
-  out of the field sample, and the next search takes a new sample. The
-  search that found it keeps the one it started with.
+  out of the field sample, and searches that begin afterwards take a new
+  sample. Each `search_objects` call reads through its own view of the
+  connector (`beginSearch`), which keeps the sample of its first lookup, so
+  another search or the sample's age cannot change it midway.
 - **Error names.** Every error class of the client reports the name
   `Error`, so the connector gives a failure its class name before the
   classifier and the trace read it.

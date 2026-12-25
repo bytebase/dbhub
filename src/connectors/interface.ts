@@ -291,6 +291,13 @@ export interface Connector {
    * Get all schemas in the database
    * @returns Promise with array of schema names
    */
+  /**
+   * A view of the connector for one search_objects call, for an engine whose
+   * introspection reads a sample (Redis): every lookup made through the view
+   * describes the same sample. Absent where the catalog is the source.
+   */
+  beginSearch?(): Connector;
+
   getSchemas(): Promise<string[]>;
 
   /**

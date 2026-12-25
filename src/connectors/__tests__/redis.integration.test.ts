@@ -43,6 +43,7 @@ describe("Redis connector", () => {
     { id: "nohscan", type: "redis", dsn: dsnFor(0, "nohscan:s3cret") },
     { id: "empty", type: "redis", dsn: dsnFor(1) },
     { id: "churn", type: "redis", dsn: dsnFor(3) },
+    { id: "churn2", type: "redis", dsn: dsnFor(4) },
     { id: "big", type: "redis", dsn: dsnFor(2) },
   ];
   const tools: ToolConfig[] = [
@@ -58,6 +59,7 @@ describe("Redis connector", () => {
     { name: "search_objects", source: "nohscan" },
     { name: "search_objects", source: "empty" },
     { name: "search_objects", source: "churn" },
+    { name: "search_objects", source: "churn2" },
     { name: "search_objects", source: "big" },
   ];
 
@@ -636,37 +638,65 @@ describe("Redis connector", () => {
       expect(data.results[0].comment).toMatch(/^(hash, string|string, hash);/);
     });
 
-    it("keeps one sample for the whole of a search that finds it stale", async () => {
-      await send("SELECT", "3");
-      await send("FLUSHDB");
-      await send("HSET", "job:1", "state", "queued");
-      await send("HSET", "job:2", "state", "done");
-      await send("SET", "temp:1", "v");
-      await send("SELECT", "0");
-      const connector = new RedisConnector();
-      await connector.connect(dsnFor(3));
-      try {
-        expect((await connector.getTables()).sort()).toEqual(["job:{id}", "temp:{id}"]);
-        // job:1 changes type, and temp:1 gives way to work:1
-        await send("SELECT", "3");
+    describe("a sample that goes stale", () => {
+      // Database 4 is this block's own: no earlier test has left a sample of it
+      const seedJobs = async () => {
+        await send("SELECT", "4");
+        await send("FLUSHDB");
+        await send("HSET", "job:1", "state", "queued");
+        await send("HSET", "job:2", "state", "done");
+        await send("SET", "temp:1", "v");
+        await send("SELECT", "0");
+      };
+      // job:1 changes type, temp:1 gives way to work:1, and job:3 brings a new field
+      const churn = async () => {
+        await send("SELECT", "4");
         await send("DEL", "job:1", "temp:1");
         await send("SET", "job:1", "now a string");
         await send("SET", "work:1", "v");
+        await send("HSET", "job:3", "state", "new", "priority", "high");
         await send("SELECT", "0");
+      };
 
-        // Reading fields finds the stale type. What follows in the same search
-        // still describes the namespaces it listed.
-        await connector.getTableSchema("job:{id}", "3");
-        expect(await connector.getTableRowCount!("temp:{id}", "3")).toBe(1);
-        expect(await connector.getTableComment!("temp:{id}", "3")).toContain("e.g. temp:1");
-        expect(await connector.getTableComment!("job:{id}", "3")).toMatch(/^hash;/);
+      it("is kept by the search that found it, whatever another search does meanwhile", async () => {
+        await seedJobs();
+        const connector = new RedisConnector();
+        await connector.connect(dsnFor(4));
+        try {
+          const first = connector.beginSearch();
+          expect((await first.getTables()).sort()).toEqual(["job:{id}", "temp:{id}"]);
+          await churn();
+          // Reading fields finds the stale type
+          await first.getTableSchema("job:{id}", "4");
 
-        // The next search starts from a new sample
-        expect((await connector.getTables()).sort()).toEqual(["job:{id}", "work:{id}"]);
-        expect(await connector.getTableComment!("job:{id}", "3")).toMatch(/^(hash, string|string, hash);/);
-      } finally {
-        await connector.disconnect();
-      }
+          // A second search begins and takes a new sample
+          const second = connector.beginSearch();
+          expect((await second.getTables()).sort()).toEqual(["job:{id}", "work:{id}"]);
+
+          // The first still describes the namespaces it listed
+          expect(await first.getTableRowCount!("temp:{id}", "4")).toBe(1);
+          expect(await first.getTableComment!("temp:{id}", "4")).toContain("e.g. temp:1");
+          expect(await first.getTableComment!("job:{id}", "4")).toMatch(/^hash;/);
+          expect(await second.getTableComment!("job:{id}", "4")).toMatch(/^(hash, string|string, hash);/);
+        } finally {
+          await connector.disconnect();
+        }
+      });
+
+      it("is replaced for the next search, also one that names its table and lists none", async () => {
+        await seedJobs();
+        const columns = async () =>
+          (await search("churn2", { object_type: "column", schema: "4", table: "job:{id}" })).data.results
+            .map((column: any) => column.name)
+            .sort();
+        // The sample is taken here, before the keys change, and no field is read yet
+        expect((await search("churn2", { object_type: "table" })).data.count).toBe(2);
+        await churn();
+
+        // This search finds the stale type; the next one has job:3's field
+        expect(await columns()).toEqual(["state"]);
+        expect(await columns()).toEqual(["priority", "state"]);
+      });
     });
 
     it("gives every field its own name, whatever text names are taken", async () => {

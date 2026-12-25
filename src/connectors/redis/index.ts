@@ -78,7 +78,7 @@ interface KeySample {
   totalKeys: number;
   /** The scan reached its end, so every key present throughout it was seen. */
   complete: boolean;
-  /** A sampled key was found to have changed type; the next search takes a new sample. */
+  /** A sampled key was found to have changed type; searches that begin from now on take a new sample. */
   stale: boolean;
   fields: Map<string, Promise<SampledField[]>>;
 }
@@ -303,25 +303,38 @@ export class RedisConnector implements CommandConnector {
   }
 
   /**
-   * The current sample. One search_objects call asks for names, then counts,
-   * then fields, and they must describe the same namespaces, so only the
-   * call that lists names (`forNewSearch`) replaces a sample marked stale.
-   * The lookups that follow keep the sample they started with. Either kind
-   * replaces one older than 30 seconds. A failed sample is not kept.
+   * A view of this connector for one search_objects call. The call asks for
+   * names, then counts, then fields, and they must describe the same
+   * namespaces. So the view takes the sample at its first lookup and keeps it
+   * for every later one: a sample replaced meanwhile, by another search or by
+   * its own age, only shows in searches that begin afterwards.
    */
-  private keySample(forNewSearch: boolean): Promise<KeySample> {
+  beginSearch(): Connector {
+    let pinned: Promise<KeySample> | undefined;
+    const pinnedSample = (): Promise<KeySample> => (pinned ??= this.keySample());
+    // Everything but the sample is the connector's own, connection included
+    return new Proxy(this, {
+      get: (target, property, receiver) =>
+        property === "keySample" ? pinnedSample : Reflect.get(target, property, receiver),
+    });
+  }
+
+  /**
+   * The current sample: a new one when there is none, when it is older than
+   * 30 seconds, or when a lookup found it stale. A failed sample is not kept.
+   */
+  private keySample(): Promise<KeySample> {
     const current = this.sample;
     if (current) {
       return current.then((sample) => {
         if (this.sample !== current) {
-          return this.keySample(forNewSearch);
+          return this.keySample();
         }
-        const expired = Date.now() - sample.takenAt >= SAMPLE_TTL_MS || (forNewSearch && sample.stale);
-        if (!expired) {
+        if (Date.now() - sample.takenAt < SAMPLE_TTL_MS && !sample.stale) {
           return sample;
         }
         this.sample = null;
-        return this.keySample(forNewSearch);
+        return this.keySample();
       });
     }
     const taking = this.takeKeySample();
@@ -377,7 +390,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return null;
     }
-    const sample = await this.keySample(false);
+    const sample = await this.keySample();
     const namespace = sample.namespaces.find((candidate) => candidate.name === name);
     return namespace ? { sample, namespace } : null;
   }
@@ -386,7 +399,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return [];
     }
-    return (await this.keySample(true)).namespaces.map((namespace) => namespace.name);
+    return (await this.keySample()).namespaces.map((namespace) => namespace.name);
   }
 
   /**
@@ -457,9 +470,9 @@ export class RedisConnector implements CommandConnector {
           return await this.send(["HSCAN", entry.raw ?? entry.key, "0"]);
         } catch (error) {
           // The key was a hash when sampled and holds another type now. Leave
-          // it out, and mark the sample so the next search reads types afresh.
-          // This search keeps it: a new one now would not match the names
-          // already listed.
+          // it out, and mark the sample so the next search takes a new one.
+          // This search keeps it (see beginSearch): a new one now would not
+          // match the names already listed.
           if (error instanceof Error && error.message.startsWith("WRONGTYPE")) {
             sample.stale = true;
             return null;
