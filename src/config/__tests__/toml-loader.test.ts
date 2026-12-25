@@ -1048,6 +1048,16 @@ aws_profile = "development"
       expect(buildDSNFromSource(source)).toBe('postgres://user:pass@localhost:5432/db');
     });
 
+    it.each([
+      ['bracket an IPv6 host', '2001:db8::10', '[2001:db8::10]:5432'],
+      ['keep the brackets of an IPv6 host', '[::1]', '[::1]:5432'],
+      ['keep a port written in the host as it is', 'db.example.com:5433', 'db.example.com:5433:5432'],
+    ])('should %s', (_label, host, authority) => {
+      const source: SourceConfig = { id: 'test', type: 'postgres', host, user: 'user', password: 'pass', database: 'db' };
+
+      expect(buildDSNFromSource(source)).toBe(`postgres://user:pass@${authority}/db`);
+    });
+
     // Each row is one branch of mergeSourceFieldsIntoDSN
     it.each<[string, Omit<SourceConfig, 'id'>, string]>([
       [

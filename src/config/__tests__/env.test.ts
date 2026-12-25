@@ -111,6 +111,12 @@ describe('Environment Configuration Tests', () => {
       expect(result?.dsn).toBe('postgres://user:pass@localhost:9999/db');
     });
 
+    it('should bracket an IPv6 DB_HOST', () => {
+      Object.assign(process.env, baseEnv, { DB_HOST: '::1' });
+
+      expect(buildDSNFromEnvParams()?.dsn).toBe('postgres://user:pass@[::1]:5432/db');
+    });
+
     it.each([
       ['with only DB_TYPE and DB_NAME', { DB_NAME: '/path/to/database.db' }, 'sqlite:///path/to/database.db'],
       ['with special characters in the file path', { DB_NAME: '/tmp/test_db@#$.db' }, 'sqlite:///tmp/test_db@#$.db'],
