@@ -78,6 +78,8 @@ interface KeySample {
   totalKeys: number;
   /** The scan reached its end, so every key present throughout it was seen. */
   complete: boolean;
+  /** A sampled key was found to have changed type; the next search takes a new sample. */
+  stale: boolean;
   fields: Map<string, Promise<SampledField[]>>;
 }
 
@@ -301,19 +303,25 @@ export class RedisConnector implements CommandConnector {
   }
 
   /**
-   * The current sample, taken at most every 30 seconds: one search_objects
-   * call asks for names, then counts, then fields, and they must describe the
-   * same namespaces. A failed sample is not kept.
+   * The current sample. One search_objects call asks for names, then counts,
+   * then fields, and they must describe the same namespaces, so only the
+   * call that lists names (`forNewSearch`) replaces a sample marked stale.
+   * The lookups that follow keep the sample they started with. Either kind
+   * replaces one older than 30 seconds. A failed sample is not kept.
    */
-  private keySample(): Promise<KeySample> {
+  private keySample(forNewSearch: boolean): Promise<KeySample> {
     const current = this.sample;
     if (current) {
       return current.then((sample) => {
-        if (Date.now() - sample.takenAt < SAMPLE_TTL_MS || this.sample !== current) {
-          return this.sample === current ? sample : this.keySample();
+        if (this.sample !== current) {
+          return this.keySample(forNewSearch);
+        }
+        const expired = Date.now() - sample.takenAt >= SAMPLE_TTL_MS || (forNewSearch && sample.stale);
+        if (!expired) {
+          return sample;
         }
         this.sample = null;
-        return this.keySample();
+        return this.keySample(forNewSearch);
       });
     }
     const taking = this.takeKeySample();
@@ -360,6 +368,7 @@ export class RedisConnector implements CommandConnector {
       sampledKeys: sampled.size,
       totalKeys,
       complete,
+      stale: false,
       fields: new Map(),
     };
   }
@@ -368,7 +377,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return null;
     }
-    const sample = await this.keySample();
+    const sample = await this.keySample(false);
     const namespace = sample.namespaces.find((candidate) => candidate.name === name);
     return namespace ? { sample, namespace } : null;
   }
@@ -377,7 +386,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return [];
     }
-    return (await this.keySample()).namespaces.map((namespace) => namespace.name);
+    return (await this.keySample(true)).namespaces.map((namespace) => namespace.name);
   }
 
   /**
@@ -448,9 +457,11 @@ export class RedisConnector implements CommandConnector {
           return await this.send(["HSCAN", entry.raw ?? entry.key, "0"]);
         } catch (error) {
           // The key was a hash when sampled and holds another type now. Leave
-          // it out, and expire the sample so the next call reads types afresh.
+          // it out, and mark the sample so the next search reads types afresh.
+          // This search keeps it: a new one now would not match the names
+          // already listed.
           if (error instanceof Error && error.message.startsWith("WRONGTYPE")) {
-            sample.takenAt = 0;
+            sample.stale = true;
             return null;
           }
           throw error;
@@ -466,12 +477,21 @@ export class RedisConnector implements CommandConnector {
         fields.set(pairs[i].toString("hex"), pairs[i]);
       }
     }
-    const texts = new Set([...fields.values()].filter((raw) => isUtf8(raw)).map((raw) => raw.toString("utf8")));
-    return [...fields.values()].map((raw) => {
-      const binary = !isUtf8(raw);
-      const name = convertBytes(raw);
-      // A text field already has this name
-      return { name: binary && texts.has(name) ? `${name} (bytes)` : name, binary };
+    // Text fields keep their names. A binary field is listed as its hex, with a
+    // suffix when that name is taken: by a text field, or by the label of another.
+    const raws = [...fields.values()];
+    const used = new Set(raws.filter((raw) => isUtf8(raw)).map((raw) => raw.toString("utf8")));
+    return raws.map((raw) => {
+      if (isUtf8(raw)) {
+        return { name: raw.toString("utf8"), binary: false };
+      }
+      const hex = convertBytes(raw);
+      let name = hex;
+      for (let n = 1; used.has(name); n++) {
+        name = n === 1 ? `${hex} (bytes)` : `${hex} (bytes ${n})`;
+      }
+      used.add(name);
+      return { name, binary: true };
     });
   }
 

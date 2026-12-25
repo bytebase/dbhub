@@ -376,7 +376,7 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # do not apply. See https://dbhub.ai/docs/supported-databases#redis
 #
 # Redis has no read-only session, so connect with a user that can only read:
-#   ACL SETUSER inspector on >password ~* +@read -@dangerous +info
+#   ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
 # (+select for a database other than 0, +slowlog|get +slowlog|len for the slow log)
 # [[sources]]
 # id = "cache"

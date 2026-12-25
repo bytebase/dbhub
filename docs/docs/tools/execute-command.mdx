@@ -254,10 +254,10 @@ A Redis source has no write mode. `execute_command` runs these commands and refu
 Redis has no read-only session, so nothing in the server backs this list up. Connect with an [ACL user](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/) that can only read:
 
 ```text
-ACL SETUSER inspector on >password ~* +@read -@dangerous +info
+ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
 ```
 
-Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log.
+`+hello` lets DBHub check that the server is standalone; Redis 6.0 requires it. Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log.
 
 <Warning>
 `SLOWLOG GET` is server-wide. It returns the arguments of slow commands from every client and every logical database, which can include stored values. `INFO` lists the key count of every database. Leave `+slowlog|get` out of the ACL rule to withhold the slow log.

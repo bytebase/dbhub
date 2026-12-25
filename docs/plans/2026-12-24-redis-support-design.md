@@ -560,6 +560,15 @@ against this client and Redis 8.12.2. `ioredis` 6.2.0 was not tried.
   JSON has no number for them.
 - **The mode check** sends `HELLO` with no arguments after connecting. The
   client does not expose its handshake reply.
+- **The ACL rule** also takes `+hello`. Redis 6.0 refuses the mode check
+  without it; Redis 8 allows `HELLO` either way.
+- **Keys and fields that are not UTF-8** are told apart and read by their
+  bytes. The hex they are shown as is display only: an example key is a text
+  key when the namespace has one, and a binary field's name takes a suffix
+  when a text field already has it.
+- **A stale sample.** A sampled hash that has become another type is left
+  out of the field sample, and the next search takes a new sample. The
+  search that found it keeps the one it started with.
 - **Error names.** Every error class of the client reports the name
   `Error`, so the connector gives a failure its class name before the
   classifier and the trace read it.

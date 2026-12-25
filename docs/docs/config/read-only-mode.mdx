@@ -106,7 +106,7 @@ A [Redis](/docs/supported-databases#redis) source is always read-only. [`execute
 For `XINFO`, `OBJECT`, `MEMORY` and `SLOWLOG` the subcommand is part of the name: `SLOWLOG GET` is on the list, and `SLOWLOG RESET` and `MEMORY PURGE` are not. The list is checked against the server's own command table in DBHub's tests. None of its commands writes, blocks or subscribes.
 
 <Warning>
-Redis has no read-only session, so there is **no engine-level backstop** behind this list. Connect with an [ACL user](/docs/supported-databases#redis) limited to `+@read -@dangerous +info`.
+Redis has no read-only session, so there is **no engine-level backstop** behind this list. Connect with an [ACL user](/docs/supported-databases#redis) limited to `+@read -@dangerous +info +hello`.
 </Warning>
 
 ## What It Does Not Cover

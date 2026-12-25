@@ -87,9 +87,9 @@ describe("Redis connector", () => {
     await seed.connect();
 
     // The rule the docs give operators, with the two additions it names
-    await send("ACL", "SETUSER", "inspector", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info",
+    await send("ACL", "SETUSER", "inspector", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info", "+hello",
       "+select", "+slowlog|get", "+slowlog|len");
-    await send("ACL", "SETUSER", "noselect", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info");
+    await send("ACL", "SETUSER", "noselect", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info", "+hello");
     await send("ACL", "SETUSER", "noscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-scan");
     await send("ACL", "SETUSER", "nohscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-hscan");
     await send("ACL", "SETUSER", "nopass", "on", "nopass", "~*", "+@read", "-@dangerous");
@@ -481,12 +481,27 @@ describe("Redis connector", () => {
         .withExposedPorts(6379)
         .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/))
         .start();
+      const address = `${old.getHost()}:${old.getMappedPort(6379)}`;
       const connector = new RedisConnector();
+      const documented = new RedisConnector();
+      const admin = createClient({ url: `redis://${address}` });
+      admin.on("error", () => undefined);
       try {
-        await connector.connect(`redis://${old.getHost()}:${old.getMappedPort(6379)}/0`);
+        await connector.connect(`redis://${address}/0`);
         expect((await connector.executeCommand(["DBSIZE"], {})).rows).toEqual([0]);
         expect(await connector.getTables()).toEqual([]);
+
+        // The user the docs tell operators to create, exactly as written there
+        await admin.connect();
+        await admin.sendCommand(["HSET", "user:1", "name", "ada"]);
+        await admin.sendCommand("ACL SETUSER inspector on >s3cret ~* +@read -@dangerous +info +hello".split(" "));
+        await documented.connect(`redis://inspector:s3cret@${address}/0`);
+        expect(await documented.getTables()).toEqual(["user:{id}"]);
+        expect((await documented.getTableSchema("user:{id}")).map((column) => column.column_name)).toEqual(["name"]);
+        expect((await documented.executeCommand(["INFO", "server"], {})).rows[0]).toContain("redis_version:6.0");
       } finally {
+        admin.destroy();
+        await documented.disconnect();
         await connector.disconnect();
         await old.stop();
       }
@@ -616,9 +631,54 @@ describe("Redis connector", () => {
       expect(columns.success).toBe(true);
       expect(columns.data.results.map((column: any) => column.name).sort()).toEqual(["owner", "state"]);
 
-      // And the next call reads types afresh
+      // And the next search reads types afresh
       const { data } = await search("churn", { object_type: "table", detail_level: "summary" });
       expect(data.results[0].comment).toMatch(/^(hash, string|string, hash);/);
+    });
+
+    it("keeps one sample for the whole of a search that finds it stale", async () => {
+      await send("SELECT", "3");
+      await send("FLUSHDB");
+      await send("HSET", "job:1", "state", "queued");
+      await send("HSET", "job:2", "state", "done");
+      await send("SET", "temp:1", "v");
+      await send("SELECT", "0");
+      const connector = new RedisConnector();
+      await connector.connect(dsnFor(3));
+      try {
+        expect((await connector.getTables()).sort()).toEqual(["job:{id}", "temp:{id}"]);
+        // job:1 changes type, and temp:1 gives way to work:1
+        await send("SELECT", "3");
+        await send("DEL", "job:1", "temp:1");
+        await send("SET", "job:1", "now a string");
+        await send("SET", "work:1", "v");
+        await send("SELECT", "0");
+
+        // Reading fields finds the stale type. What follows in the same search
+        // still describes the namespaces it listed.
+        await connector.getTableSchema("job:{id}", "3");
+        expect(await connector.getTableRowCount!("temp:{id}", "3")).toBe(1);
+        expect(await connector.getTableComment!("temp:{id}", "3")).toContain("e.g. temp:1");
+        expect(await connector.getTableComment!("job:{id}", "3")).toMatch(/^hash;/);
+
+        // The next search starts from a new sample
+        expect((await connector.getTables()).sort()).toEqual(["job:{id}", "work:{id}"]);
+        expect(await connector.getTableComment!("job:{id}", "3")).toMatch(/^(hash, string|string, hash);/);
+      } finally {
+        await connector.disconnect();
+      }
+    });
+
+    it("gives every field its own name, whatever text names are taken", async () => {
+      await send("HSET", "labels", Buffer.from([0xff]), "a", "0xff", "b", "0xff (bytes)", "c");
+      const connector = new RedisConnector();
+      await connector.connect(dsnFor(0));
+      try {
+        const names = (await connector.getTableSchema("labels", "0")).map((column) => column.column_name);
+        expect(names.sort()).toEqual(["0xff", "0xff (bytes 2)", "0xff (bytes)"]);
+      } finally {
+        await connector.disconnect();
+      }
     });
 
     it("returns no results for an empty database", async () => {

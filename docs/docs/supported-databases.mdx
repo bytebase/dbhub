@@ -153,10 +153,10 @@ Redis sources expose two tools by default.
   Redis has no read-only session, so pair DBHub's [read list](/docs/tools/execute-command#read-only) with a user that can only read. Create it once on the server:
 
   ```text
-  ACL SETUSER inspector on >password ~* +@read -@dangerous +info
+  ACL SETUSER inspector on >password ~* +@read -@dangerous +info +hello
   ```
 
-  Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log. Then set `REDIS_PASSWORD` and start DBHub. This example trims list and hash replies to 200 elements.
+  `+hello` lets DBHub check that the server is standalone; Redis 6.0 requires it. Add `+select` when the DSN names a database other than 0, and `+slowlog|get +slowlog|len` to read the slow log. Then set `REDIS_PASSWORD` and start DBHub. This example trims list and hash replies to 200 elements.
 
   ```toml dbhub.toml
   [[sources]]
