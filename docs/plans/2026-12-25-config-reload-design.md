@@ -1,9 +1,7 @@
 # Configuration reload: validate, then swap
 
-**Proposed, 2026-12-25.** Unscheduled. Revised three times the same day
-after review, and approved there.
-This changes how every deployment with a TOML file reloads it, and adds no
-option.
+**Approved in review, 2026-12-25.** Unscheduled. This changes how every
+deployment with a TOML file reloads it, and adds no option.
 [Per-principal tool access](2026-12-22-per-principal-tool-access-design.md)
 builds on it and ships after it.
 
@@ -11,97 +9,71 @@ builds on it and ships after it.
 
 Give a reload two outcomes: the new file is live, or nothing changed.
 
-Today it has more. [The watcher](../../src/utils/config-watcher.ts) applies
-sources one at a time and connects each before going on. A source that
-fails to connect is rolled back to its previous settings, or is left
-offline when the rollback fails too. A rolled-back source keeps its old
-tools, or is taken offline when those conflict with the new file. The
-running state can be a mix of two files that nobody wrote.
-
-Access control needs to know which file is live. So does an operator
-reading the log.
+Today [the watcher](../../src/utils/config-watcher.ts) connects each
+changed source before going on, and rolls one back when it cannot connect.
+The running state can be a mix of two files that nobody wrote. Access
+control needs to know which file is live.
 
 ## What a reload does
 
-1. **Validate.** Read the file, run the loader, prepare every source,
-   build the tool registry, build every tool's definition and register
-   them all on a throwaway server. Nothing connects. If any of it fails,
-   log the error and change nothing.
-2. **Swap.** In one synchronous step:
-   - publish the source settings, the registry and the tool definitions
-     that step 1 built, without building them again,
-   - detach the connection of each removed or changed source,
-   - over stdio, replace the tools registered on the connected server.
+1. **Prepare.** Build a complete configuration from the file: run the
+   loader, prepare every source, build the tool registry and every tool's
+   definition, and register the tools on a throwaway server. Nothing
+   connects. If any of it fails, log the error and change nothing.
+2. **Publish.** In one synchronous step, make that configuration the live
+   one, detach the connections of removed and changed sources, and over
+   stdio replace the registered tools.
 3. **Connect.** Each added or changed source connects in the background,
-   unless it sets `lazy = true`. The result is logged. A failure here is
-   that source's problem, not a failed reload.
+   unless it sets `lazy = true`. A failure is logged and is that source's
+   problem, not a failed reload.
 
-Validation is the only way a reload fails.
+Preparation is the only way a reload fails.
 
 | Edit | Connections | Takes effect |
 | --- | --- | --- |
-| Tool settings: `max_rows`, a custom tool's SQL, a tool added or removed | Untouched | Next call |
-| A tool's `readonly` | Untouched, with one exception below | Next call |
+| `max_rows`, a custom tool's SQL, a tool added or removed | Untouched | Next call |
+| A tool's `readonly` | Untouched, except as below | Next call |
 | A source's settings | Old one closed, new one opened | Next call |
 | A source added | Opened | Next call |
 | A source removed | Closed | Next call is refused |
 | An invalid file | Untouched | Never |
 
-Sources that did not change keep their connections, as today.
-
 The exception: the loader marks a file-backed SQLite or DuckDB source
-whose tools are all read-only (`tools_read_only`). An edit that sets or
-clears the mark is a change to the source, so it reconnects. DuckDB then
-opens the file read-only. For SQLite the mark only requires the file to
-exist already.
+whose tools are all read-only (`tools_read_only`). Setting or clearing the
+mark changes the source, so it reconnects.
 
-## Validation registers the tools for real
+## Invariants
 
-Once a file passes validation, the swap must not be able to fail. A swap
-that throws halfway leaves new sources live and, over stdio, the old tools
-already removed.
+- **Publishing cannot fail.** Preparation does everything that can throw:
+  building each connection string, checking the PostgreSQL parser, and
+  registering every tool with the SDK on a server connected to nothing.
+  Publishing only assigns and detaches.
+- **One live configuration.** Sources, tools and, later, access rules are
+  one object. Publishing is one assignment.
+- **Unchanged means the same object.** Preparation compares the file with
+  the live configuration once. A source or tool whose settings are equal
+  keeps its existing object. A changed one gets a new object. Registration
+  definitions are built again on every reload, because a built-in tool's
+  name depends on how many sources the file has.
+- **A call runs under the definition it was dispatched with, or is
+  refused.** Each handler is bound to its source and tool objects. It
+  checks `liveSource === source && liveTool === tool` before connecting
+  and again in the step where it takes its connection. A failed check is a
+  configuration-changed error, and the client can retry.
 
-Checking for known mistakes is not enough. Four files pass the loader and
-the registry today and then fail in a step the swap would run. All four
-were reproduced, the failures themselves in review:
+The first check keeps a call to a removed tool from opening a connection
+or running an `init_script`. The second is where a call is cleared to
+proceed. A driver may still wait for a pooled connection after it, and a
+reload in that wait does not recall the call.
 
-| File | Fails in | With |
-| --- | --- | --- |
-| Sources `sales-eu` and `sales_eu` | Registration | Two tools named `execute_sql_sales_eu` |
-| A custom tool named `constructor` | Registration | `Tool constructor is already registered` |
-| A source with `description = 123` | Registration | `description?.trim is not a function` |
-| A MySQL source with no `password` | Building its connection string | `password is required` |
-
-So validation does everything the swap would do that can throw, and the
-swap only publishes the results.
-
-- **Sources are prepared.** Each source's connection string is built, and
-  a PostgreSQL source is checked for its SQL parser. The manager does both
-  today while registering a source, which is after the old one is gone.
-- **Tools are registered.** Each tool's definition (name, description,
-  input schema, annotations, handler) is built from the candidate file and
-  registered on a server that is connected to nothing.
-
-If both succeed, the swap publishes those prepared sources and those same
-definitions. HTTP requests and the stdio refresh register from the
-published list and build nothing.
-
-A source that did not change keeps its existing settings object, and
-validation binds its tools' definitions to that object. Calls are checked
-by the identity of that object, so a reload that does not touch a source
-must not replace it.
-
-Two cheap checks sit in front for the sake of their messages: the
-[tool registry](../../src/tools/registry.ts) rejects two tools with one
-exposed name and names both sources, and the loader rejects a
-`description` that is not a string.
-
-Startup validates the same way.
+Any change to a call's tool or source refuses it, including a change to
+`max_rows`. There is no notion of a compatible edit. The SDK has already
+parsed the arguments against the old schema, so running them under new
+settings can silently substitute a default.
 
 ## A source that cannot connect
 
-The new settings are live whether or not the database answers. A changed
-source with a mistyped password logs its failure at reload:
+The new settings are live whether or not the database answers.
 
 ```
 Configuration reloaded: 0 sources added, 1 changed, 0 removed.
@@ -109,274 +81,161 @@ Config reload: source 'production' failed to connect: password authentication fa
 Config reload: 'production' will retry on its next call.
 ```
 
-Each call to that source then tries to connect and returns the real error.
+Each call to that source tries to connect and returns the real error.
 Concurrent calls share one attempt. Fixing the file fixes the source.
 
-This is how a `lazy` source already behaves, and how a source whose AWS
-IAM token refresh fails already recovers.
-
-It replaces rollback. A rolled-back source runs on settings the file no
-longer contains, and the only sign is a log line. A source that is down
-says so on every call.
-
-nginx draws the same line. Its reload opens log files and listen sockets
-and keeps the old configuration if that fails
-([nginx: controlling nginx](https://nginx.org/en/docs/control.html)).
-Reaching the servers it proxies to is not part of the reload.
-
-## What a call sees
-
-A call runs under the definition it was dispatched with, or it is refused.
-It never runs under settings that arrived later.
-
-Each handler is bound to its tool's definition and its source's settings.
-It makes the same check twice:
-
-1. **Before connecting.** So a call to a tool the file no longer has
-   cannot open a lazy source's connection or run its `init_script`.
-2. **After connecting**, in the synchronous step where it takes the
-   connection.
-
-The check passes when the live file still has this tool with equal
-settings, and the source's settings are still the registered ones. If not,
-the call fails with a configuration-changed error and the client can
-retry.
-
-The second check is the point at which a call is cleared to proceed. It
-and the swap are both synchronous, so a call is cleared under one file or
-the other. A driver may still wait for a pooled connection before it
-sends the statement. A swap in that wait does not recall the call. It
-finishes or fails with its connection, as a running call does.
-
-Reading the live settings at the second check instead would be wrong. The
-SDK parses arguments against the registered schema before the handler
-runs, and drops fields the schema does not have. Reproduced in review:
-
-1. A call passes `region = "east"` to a custom tool that has no `region`
-   parameter. The SDK drops it.
-2. While the call waits for its connection, a reload adds `region` with a
-   default of `"all"`.
-3. The new settings accept the arguments, and the new SQL runs for
-   `"all"`.
-
-**Decided, 2026-12-25: any change refuses.** The alternative was to
-refuse only when the input schema or the engine changed, and let other
-edits apply to a waiting call. Refusing on any change to the tool or its
-source is one comparison, with no notion of a compatible edit. The cost is
-a retry for a call that was waiting to connect while its own tool or
-source was edited.
-
-A call already running on a connection being closed finishes or fails as
-its driver decides. This is unchanged.
+There is no rollback. A rolled-back source runs on settings the file no
+longer contains, and the only sign is a log line.
 
 ## Stdio
 
-The stdio tool list is fixed at startup today. Reproduced end to end with
-SQLite during review of this design:
+The swap removes every tool registered on the stdio server and registers
+the new configuration's. After a reload `tools/list` is current, a removed
+tool is unknown, and arguments are validated against the new schema.
 
-- A tool removed by a reload stays callable. The handler finds no settings
-  for it and treats that as writable, so a tool that was
-  `readonly = true` runs writes.
-- An edited custom tool keeps the SQL and the input schema it had at
-  startup.
+This fixes two bugs. Today a tool removed by a reload stays callable over
+stdio and runs writable even if it was `readonly = true`, and an edited
+custom tool keeps its startup SQL and schema.
 
-Reading current settings in the handler does not fix the second one. The
-SDK validates arguments against the registered schema before the handler
-runs, and the tool's read-only annotation is registered too.
+- List `notifications/tools/list_changed` in the server's
+  `debouncedNotificationMethods`, so a reload sends one notice.
+- A 2025-11-25 client and a subscribed 2026-07-28 client receive it. An
+  unsubscribed 2026-07-28 client does not, and can hold its list for the
+  five minutes DBHub advertises as the cache lifetime. Its calls are
+  answered from the new file meanwhile.
 
-So the swap replaces the registrations. The SDK pins one server instance
-to a stdio connection. Removing and re-registering tools on a connected
-server was tested in review against the installed SDK:
+## State
 
-| Protocol | New schema and annotations served | Change notices for two tools |
-| --- | --- | --- |
-| 2025-11-25 | Yes | 4 |
-| 2026-07-28, client subscribed | Yes | 4 |
-| 2026-07-28, client not subscribed | Yes | 0 |
+```ts
+interface Config {
+  sources: Map<string, Source>; // in file order; the first is the default
+  tools: ToolRegistry;          // owns the prepared tool definitions
+}
 
-After a reload:
+interface Source {
+  config: SourceConfig;
+  connection?: { connector: Connector; tunnel?: SSHTunnel };
+  connecting?: Promise<void>;
+  refreshTimer?: NodeJS.Timeout;
+}
+```
 
-- `tools/list` returns the tools of the new file.
-- A removed tool is unknown.
-- Arguments are validated against the new schema.
+This replaces the eight per-source maps and lists in
+[manager.ts](../../src/connectors/manager.ts).
 
-**One notice per reload.** List `notifications/tools/list_changed` in the
-server's `debouncedNotificationMethods`. In review that turned the four
-notices into one.
-
-**Delivery depends on the client.** A 2026-07-28 client hears of the
-change only if it subscribed. One that did not keeps its list until it
-asks again, which can be the five minutes DBHub advertises as the list's
-cache lifetime. Its calls are answered from the new file meanwhile. Which
-clients subscribe has not been checked.
-
-## Connections
-
-Each source has one queue for opening and closing its connections.
-
-- **One at a time.** Operations on a source run in order: the close of a
-  replaced connection, then the connect for the new settings.
-- **Thirty seconds.** Each operation waits at most 30 seconds for the one
-  before it, then proceeds. The earlier one is left to finish on its own.
-  This is the limit an IAM refresh already gives a close.
-- **Overtaken work is discarded.** A connect whose settings are no longer
-  the registered ones is skipped if it has not started. If it has, what it
-  opened is closed when it finishes and nothing is registered. A call that
-  was waiting on it gets the configuration-changed error.
-- **Identity, everywhere.** Every step that runs later (a finished
-  connect, a failed one cleaning up its tunnel, an IAM refresh, clearing
-  the pending-attempt entry) checks that it still belongs to the
-  registered settings before it touches the manager's state. The manager
-  already tells settings apart by object identity (`ownsSource`).
-
-This does not guarantee that a source never holds two sets of connections.
-Past the 30 seconds, old and new exist together until the old one lets go.
-For a DuckDB file that means the new open can fail on the file lock. The
-call returns that error and the next call tries again.
-
-Several reloads in a row are the case this is for. Each one overtakes the
-connect of the one before, and only the last file's connection is kept.
-
-## What does not change
-
-- **Startup.** A source that cannot connect still stops startup, unless it
-  is `lazy`. Someone is watching at startup and there is no running state
-  to protect.
-- **The trigger.** The file watcher and its 500 ms debounce.
-- **In-memory databases.** Changing such a source's settings replaces it
-  and drops its data. The existing exception for an in-memory DuckDB
-  database whose only change is its read-only lockdown stays.
+- **No lazy state.** A source with no connection connects on demand.
+  `lazy` only decides whether a background connect starts. A failed IAM
+  refresh just drops the connection.
+- **Replacing a source replaces its object.** Work that finishes late
+  still holds the detached object and cannot disturb the live one. Two
+  guards remain, and neither needs more state:
+  - A queued connect checks that its source is still live before it
+    starts. Otherwise a source replaced twice in a row would log in, open
+    its tunnel and run its `init_script` for settings already gone, and
+    delay the connect that matters.
+  - A connect that finishes after its source was detached closes what it
+    opened.
+- **IAM token sharing stays.** `pendingIamTokens` shares a running
+  credential helper between attempts for the same settings object. A
+  helper can outlive the attempt that started it.
+- **One promise chain per source ID** orders closes and connects across
+  replacements. Each waits at most 30 seconds for the one before it, then
+  proceeds. Past that, old and new connections can exist together. For a
+  DuckDB file the new open can then fail on the file lock, and the next
+  call tries again.
 
 ## What changes for existing deployments
 
-- **No rollback.** A changed source that cannot connect is down until the
-  file is fixed. Today it keeps running on its previous settings.
-- **More login attempts on a broken source.** Each call tries to connect.
-  A database that locks an account after repeated failures can lock this
-  one. A `lazy` source carries the same risk today.
-- **A new source that cannot connect is listed.** Today it is skipped, and
-  its tools are missing. Now its tools are there and return the
-  connection error.
-- **Files that could not register are rejected** at startup and reload:
-  colliding tool names, a custom tool named after a built-in JavaScript
-  property, a `description` that is not text. Today they fail later, when
-  the tools are registered.
-- **A call can be refused for a changed configuration.** Only one that was
-  waiting to connect while its own tool or source was edited.
-- **Stdio follows the file.** Added, removed and edited tools take effect
-  without a restart.
-- **Log lines.** "Rolled back" and "unavailable" counts go away.
+- A changed source that cannot connect is down until the file is fixed.
+  Each call to it is a login attempt, which matters where repeated
+  failures lock an account.
+- A new source that cannot connect is listed, and its tools return the
+  connection error. Today it is skipped.
+- Files that could not register are rejected at startup and reload.
+- Stdio follows the file without a restart.
+- A call waiting to connect while its own tool or source is edited gets a
+  configuration-changed error.
+
+Unchanged:
+
+- A source that cannot connect still stops startup, unless it is `lazy`.
+- The file watcher and its debounce.
+- An in-memory database loses its data when its settings change. The
+  exception stays: an in-memory DuckDB database that is already open keeps
+  its object, connection and data when only its `tools_read_only` mark
+  changes.
+- What a driver does to a statement running on a connection being closed.
 
 ## Implementation
 
-1. **Definitions.** Split registration in
-   [tools/index.ts](../../src/tools/index.ts) into building a tool's
-   definition and registering it. Validation builds the list from a
-   candidate file and registers it on a throwaway server. The validated
-   registry and list are published as they are. Add the two message checks
-   to the registry and the loader.
-2. **Check twice.** A handler is created with its definition and its
-   source's settings. `runToolRequest` in
-   [tool-handler-helpers.ts](../../src/utils/tool-handler-helpers.ts) runs
-   the check before connecting and after. Built-in handlers take
-   `readonly` and `max_rows` from their definition and stop reading the
-   registry. The custom tool handler keeps the settings it is given, as
-   today.
-3. **Swap in the manager.** Source preparation moves out of
-   `registerLazySource` and `addSource` in
-   [manager.ts](../../src/connectors/manager.ts) into a function that
-   validation calls. A synchronous `replaceSources` then takes prepared
-   sources, detaches what changed and registers the new settings. It calls
-   nothing that can throw. The per-source queue and the identity checks under
-   [Connections](#connections) go here.
-4. **Refresh stdio.** Registering returns the handles the SDK gives it.
-   [server.ts](../../src/server.ts) keeps the handles of the stdio server
-   serving the connection, and the swap removes them and registers the
-   published list. Turn on the debounced notice.
-5. **Shrink the watcher.** Validate, then call `replaceSources`, publish
-   the validated registry and definitions, and refresh stdio, with no
-   `await` between them. Then start the background connects. `applySourceDiff`,
-   `selectTools`, the rollback and the take-offline branch are deleted.
-6. **Docs.** Reload gets its own page, because
-   [toml.mdx](../docs/config/toml.mdx) is an option reference and this is
-   behavior.
-   - A new `docs/docs/config/hot-reload.mdx`, added to
-     [docs.json](../docs.json) right after `toml`. It takes the three
-     steps, the table of edits, a source that cannot connect, what a call
-     sees, and stdio.
-   - The Hot Reload heading stays in `toml.mdx`, so links to its anchor
-     keep working. It shrinks to two sentences and a link to the new page.
-     Its note that stdio needs a restart is replaced by how a client
-     learns of the change.
-   - The reload notes in `CLAUDE.md`.
+1. **Configuration object.** `prepareConfig(file, live)` returns a
+   `Config` or throws. It reuses the live objects for unchanged sources
+   and tools. Startup calls it with no live configuration.
+   [tools/index.ts](../../src/tools/index.ts) splits into building a
+   definition and registering it, and the registry keeps the definitions.
+2. **Source state.** The manager holds `Source` objects. `lazySources`,
+   the pending maps and the identity helpers go.
+3. **Checks.** `runToolRequest` in
+   [tool-handler-helpers.ts](../../src/utils/tool-handler-helpers.ts)
+   makes the identity check before and after connecting. Handlers take
+   `readonly` and `max_rows` from their tool object and stop reading the
+   registry.
+4. **Publish.** One function assigns the configuration, queues the closes,
+   re-registers stdio tools from the handles
+   [server.ts](../../src/server.ts) keeps, and starts the background
+   connects.
+5. **Watcher.** It watches, debounces and calls a synchronous reload:
+   prepare, then publish. `isReloading`, `reloadPending`,
+   `lastGoodSources`, `lastGoodTools`, `initialTools`, `applySourceDiff`
+   and `selectTools` are deleted. The rename and symlink handling stays.
+6. **Docs.** A new `docs/docs/config/hot-reload.mdx`, listed in
+   [docs.json](../docs.json) after `toml`. The Hot Reload heading stays in
+   [toml.mdx](../docs/config/toml.mdx) as two sentences and a link, so its
+   anchor keeps working. Update `CLAUDE.md`.
 
-Steps 1 to 4 can each land alone. Step 2 closes the writable removed tool
-over stdio before anything else changes: its check refuses a tool the
-live file no longer has. Step 5 is the reload itself.
+The result should be less code than today's reload.
 
 ## Verification
 
-- An invalid file changes nothing: same connection objects, same tools.
-- Each of the four files in the table above is rejected at startup and
-  at reload. After the rejected reload, sources, connections and the
-  tools registered over stdio are the previous ones. The MySQL case is
-  the regression test for source preparation: nothing is detached.
-- A tool-only edit keeps every connection object. One that flips a
-  file-backed SQLite or DuckDB source between read-only and writable
-  reopens it.
-- A changed source that cannot connect: its calls return the connection
-  error, other sources answer, and a corrected file recovers it without a
-  restart.
-- A call to a removed tool on a `lazy` source opens no connection and runs
-  no `init_script`.
-- A call waiting to connect when its tool or source is edited gets the
-  configuration-changed error, and a retry succeeds. One whose tool and
-  source are untouched by the reload runs. One past the second check
-  finishes on the old connection. Use a connector whose connect the test
-  holds open: SQLite runs on the event loop's thread, so a slow query
-  cannot race anything.
-- The `region` sequence above is refused, not run with the default.
-- Over stdio, end to end: after a reload `tools/list` shows the new set, a
-  removed tool is unknown, and an edited custom tool validates against its
-  new parameters and runs its new SQL. One notice per reload reaches a
-  2025-11-25 client and a subscribed 2026-07-28 client, and none reaches
-  an unsubscribed one.
-- Three reloads in a row that change one source while its connect is
-  pending: one connection is kept, for the last file. No two connects to
-  that source overlap unless one has outlasted the 30 seconds.
-- A close that hangs: the next connect starts after 30 seconds, and the
-  hung close registers nothing when it ends.
-- A connect that finishes after its source was removed is closed.
-- Rewrite the tests of rollback in
-  [config-watcher.test.ts](../../src/utils/__tests__/config-watcher.test.ts)
-  for the new outcomes. Keep the watcher's own tests (rename, symlink,
-  debounce) as they are.
-
-## What access control gets from this
-
-- One live file, so grants are never checked against a rolled-back source.
-- One swap. Tokens and grants are replaced in the same step as tools.
-- Two checks per call. The grant check joins both, so a call to a tool
-  that is not granted connects to nothing, and a revocation applies to
-  every call that has not passed the second check.
-- One published list of definitions. Registration for a principal is that
-  list, filtered.
-
-The access design's request gate, its `503` responses, its drain limit and
-its withheld sources are no longer needed.
+- An invalid file changes nothing: same source objects, connections and
+  stdio tools. Four files that pass the loader and registry today must be
+  rejected at startup and at reload:
+  - sources `sales-eu` and `sales_eu`, which both expose
+    `execute_sql_sales_eu`,
+  - a custom tool named `constructor`,
+  - a source with `description = 123`,
+  - a MySQL source with no `password`.
+- A tool-only edit keeps every connection. One that sets or clears
+  `tools_read_only` on a file-backed SQLite or DuckDB source reopens it.
+- A changed source that cannot connect returns its error per call, other
+  sources answer, and a corrected file recovers it.
+- A call to a removed tool on a `lazy` source opens no connection.
+- A call waiting to connect when its tool or source is edited is refused,
+  and a retry succeeds. One untouched by the reload runs. One past the
+  second check finishes. Hold a test connector's connect open for these:
+  SQLite runs on the event loop's thread, so a slow query races nothing.
+- A call that passes an argument the old schema lacks, across a reload
+  that adds it with a default, is refused.
+- Over stdio, end to end: the new tool list, an unknown removed tool, an
+  edited custom tool's new parameters and SQL, and one notice per reload
+  for the clients that receive it.
+- Three reloads in a row that change one source while it connects keep one
+  connection, for the last file. No two connects overlap unless one
+  outlasts the 30 seconds.
+- A source replaced twice while the first close is pending: the connect
+  for the middle settings never starts.
+- Going from one source to two renames the built-in tools and keeps the
+  first source's connection.
+- The existing tests for a shared IAM credential helper and for the
+  in-memory DuckDB mark still pass.
+- A close that hangs lets the next connect start after 30 seconds.
 
 ## Deferred
 
-- **Letting running calls finish** before a replaced connection closes.
-- **A `SIGHUP` trigger and a `--validate` flag.** Caddy's documentation
-  recommends an explicit reload over file watching in production
-  ([Caddy: command line](https://caddyserver.com/docs/command-line)).
-- **A file read half-written.** A file cut off at a table boundary is
-  still valid TOML. Cut off before its `[[tools]]`, a source falls back to
-  the default tools, which are writable. Not reproduced. Writing a new
-  file and renaming it over the old one avoids it, and the watcher follows
-  renames.
-- **Starting with an unreachable source.**
-- **Old and new connections side by side**, as nginx and Caddy run old and
-  new workers. It needs every handler to carry its generation and does not
-  fit in-memory databases.
+- Letting running calls finish before a replaced connection closes.
+- A `SIGHUP` trigger and a `--validate` flag.
+- A file read half-written. One cut off before its `[[tools]]` is still
+  valid TOML and gives a source the default, writable tools. Not
+  reproduced. Renaming a new file over the old one avoids it.
+- Starting with an unreachable source.
+- Running old and new connections side by side.

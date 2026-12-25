@@ -144,10 +144,9 @@ buildAccessState(access, registry, sources, operatorTokens): AccessState
 - **Summary.** Counts of principals, groups and rules before expansion, and
   the IDs of principals with no grant.
 
-`AccessState` is immutable. `state.ts` holds the live one behind
-`getAccessState()` and `setAccessState()`, swapped whole, as the tool
-registry is. With no `[[principals]]` there is no state. Startup builds it
-right after the registry and fails on an error.
+`AccessState` is immutable. It is a field of the reload design's `Config`
+object, beside `sources` and `tools`, so it has no holder or setter of its
+own. With no `[[principals]]` the field is absent.
 
 Tests: `src/access/__tests__/grants.test.ts`. All three design examples, the
 MongoDB one appended to the team configuration. Multiple group paths to one
@@ -228,13 +227,12 @@ Tests, in `http-auth.integration.test.ts`, each in both protocol eras:
 
 ### 7. Reload
 
-Three additions to the reload design's steps, and nothing else:
+Two additions to the reload design, and nothing else:
 
-- **Validate.** After the loader and the candidate registry, run
-  `buildAccessState` against that registry. A failure rejects the reload
-  like any other validation error.
-- **Swap.** Call `setAccessState` in the same synchronous block as
-  `replaceSources` and `initializeToolRegistry`.
+- **Prepare.** `prepareConfig` runs `buildAccessState` against the
+  registry it has just built and puts the result on the `Config`. A
+  failure rejects the file at startup or reload like any other. Publishing
+  the `Config` publishes the access rules with it.
 - **Check.** Both of the reload design's checks take the caller's
   principal and refuse a tool it is not granted. The one before connecting
   keeps an ungranted call from opening a connection. The one after holds
@@ -242,7 +240,7 @@ Three additions to the reload design's steps, and nothing else:
   a moment earlier, so the refusal need not match the answer for an
   unknown tool.
 
-The `authEnabled` latch from step 5 is set in the swap when the file gains
+The `authEnabled` latch from step 5 is set on publish when the file gains
 its first principal.
 
 Tests:
