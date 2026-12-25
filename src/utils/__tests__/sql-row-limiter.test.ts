@@ -389,6 +389,11 @@ describe("SQLRowLimiter", () => {
       "SELECT TOP 5000 * INTO #recent FROM orders ORDER BY id DESC",
       "WITH r AS (SELECT * FROM orders) SELECT * INTO orders_backup FROM r",
       "SELECT * INTO orders_all FROM orders UNION ALL SELECT * FROM orders_archive",
+      "SELECT o.[id] INTO #backup FROM #orders o",
+      'SELECT o."id" INTO #backup FROM #orders o',
+      "SELECT o. /* key */ [id]INTO #backup FROM #orders o",
+      "SELECT 1. INTO #ones FROM orders",
+      "SELECT o.[insert], o.merge INTO #backup FROM #orders o",
     ])("leaves %j as written on SQL Server", (sql) => {
       expect(SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(sql, 100)).toEqual({ sql, probeApplied: false });
     });
@@ -398,8 +403,19 @@ describe("SQLRowLimiter", () => {
       "SELECT * INTO OUTFILE '/tmp/orders.csv' FROM orders",
       "SELECT COUNT(*) FROM orders INTO @n",
       "SELECT 1.0INTO OUTFILE '/tmp/one.csv'",
+      "SELECT * FROM merge INTO OUTFILE '/tmp/merge.csv'",
+      "SELECT o.`id` INTO OUTFILE '/tmp/orders.csv' FROM orders o",
+      'SELECT o."id" INTO OUTFILE \'/tmp/orders.csv\' FROM orders o',
     ])("leaves %j as written on MySQL", (sql) => {
-      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "mysql")).toEqual({ sql, probeApplied: false });
+      // probeApplied: any rows that come back are still capped.
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "mysql")).toEqual({ sql, probeApplied: true });
+    });
+
+    it.each([
+      "INSERT IGNORE INTO t (n) VALUES (1), (2) RETURNING id",
+      "REPLACE INTO t (n) VALUES (1), (2) RETURNING id",
+    ])("does not cap what %j returns", (sql) => {
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 1, "mariadb")).toEqual({ sql, probeApplied: false });
     });
 
     it("still caps a query that only mentions INTO", () => {
@@ -409,7 +425,10 @@ describe("SQLRowLimiter", () => {
       expect(SQLRowLimiter.applyMaxRowsForSQLServer("SELECT * FROM t\nINSERT INTO log VALUES (1)", 5)).toBe(
         "SELECT TOP 5 * FROM t\nINSERT INTO log VALUES (1)"
       );
-      for (const column of ["t.into", "t. into", "col1into", ":into"]) {
+      expect(
+        SQLRowLimiter.applyMaxRowsForSQLServer("SELECT * FROM t MERGE INTO u USING s ON 1=1 WHEN MATCHED THEN DELETE;", 5)
+      ).toBe("SELECT TOP 5 * FROM t MERGE INTO u USING s ON 1=1 WHEN MATCHED THEN DELETE;");
+      for (const column of ["t.into", "t. into", "t1. into", '"t". into', "col1into", ":into"]) {
         expect(SQLRowLimiter.applyMaxRows(`SELECT ${column} FROM t`, 5, "sqlite")).toBe(
           `SELECT ${column} FROM t\nLIMIT 5`
         );

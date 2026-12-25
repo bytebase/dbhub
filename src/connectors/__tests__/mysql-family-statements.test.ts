@@ -79,6 +79,22 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(resultSets[0].truncated).toBe(truncated);
   });
 
+  // MariaDB 11 reads /*!80000 ... */ as a comment, so the INTO never runs and
+  // the rows come back.
+  it.each([
+    { rows: [[1], [2], [3]], truncated: true },
+    { rows: [[1], [2]], truncated: undefined },
+  ])('sends a SELECT ... INTO as written and caps locally when the driver returns $rows', async ({ rows, truncated }) => {
+    const connector = new RecordingConnector();
+    const sql = 'SELECT n FROM t /*!80000 INTO @v */';
+    const { resultSets } = await connector.run(sql, { maxRows: 2 }, rows);
+    expect(connector.sent).toEqual([sql]);
+    expect(resultSets).toHaveLength(1);
+    expect(resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(resultSets[0].rowCount).toBe(2);
+    expect(resultSets[0].truncated).toBe(truncated);
+  });
+
   it('tags a batch that every sql_mode splits the same way', async () => {
     const batch = `SELECT 'it''s', "a;b" -- one; two\n; SELECT \`x;y\` /* ; */ FROM t # three\n`;
     expect(await sentFor(batch, { sqlComment })).toBe(

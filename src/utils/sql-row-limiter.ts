@@ -1,5 +1,5 @@
 import { isPostgresSelect } from "./postgres-sql.js";
-import { blankCommentsAndStrings } from "./sql-parser.js";
+import { blankCommentsAndStrings, quotedRanges } from "./sql-parser.js";
 import type { SqlConnectorType, SQLResultSet } from "../connectors/interface.js";
 import { hasMutatingKeyword } from "./allowed-keywords.js";
 
@@ -11,6 +11,10 @@ import { hasMutatingKeyword } from "./allowed-keywords.js";
  * provably had more rows than the cap allows. The caller must pass the
  * executed result through `SQLRowLimiter.flagTruncation()` to drop the probe
  * row and mark the result set as truncated.
+ *
+ * It is also true for a `SELECT ... INTO` on MySQL, MariaDB and SQLite.
+ * That SQL is left as written, but it can still return rows (see
+ * applyMaxRowsWithTruncationProbe), and `flagTruncation()` then caps those.
  */
 export interface MaxRowsRewrite {
   sql: string;
@@ -61,37 +65,60 @@ export class SQLRowLimiter {
    * ANSI syntax is recognized.
    */
   private static isSelectQuery(sql: string, dialect?: SqlConnectorType): boolean {
+    return this.classifySelect(sql, dialect) === "rows";
+  }
+
+  /**
+   * "rows" for a query isSelectQuery accepts, "into" for one that would be
+   * accepted if it had no INTO of its own (see hasSelectInto), null otherwise.
+   */
+  private static classifySelect(sql: string, dialect?: SqlConnectorType): "rows" | "into" | null {
     if (dialect === "postgres") {
       // Text the parser cannot read (a Postgres-compatible engine's own
       // syntax, say) falls through to the keyword heuristic below.
       const parsedAsSelect = isPostgresSelect(sql);
-      if (parsedAsSelect !== null) return parsedAsSelect;
-    }
-    if (this.hasSelectInto(sql, dialect)) {
-      return false;
+      if (parsedAsSelect !== null) return parsedAsSelect ? "rows" : null;
     }
     const blankedSQL = blankCommentsAndStrings(sql, dialect).trim().toLowerCase();
     // Leading parentheses are skipped: `(SELECT ...) UNION (SELECT ...)` is a
     // row-returning statement whose first token is `(`. So is a leading
     // statement separator: T-SQL convention prefixes a CTE as `;WITH`.
     const firstKeyword = /^[(;\s]*([a-z_]+)/.exec(blankedSQL)?.[1] ?? "";
-    if (firstKeyword === "select") {
-      return true;
+    const isSelect =
+      firstKeyword === "select" || (firstKeyword === "with" && !hasMutatingKeyword(blankedSQL, dialect));
+    if (!isSelect) {
+      return null;
     }
-    return firstKeyword === "with" && !hasMutatingKeyword(blankedSQL, dialect);
+    return this.hasSelectInto(sql, dialect) ? "into" : "rows";
   }
 
   /**
    * Whether the statement has an INTO of its own: `SELECT ... INTO` writes its
    * rows to a table, file or variable and returns none, so a cap would only cut
-   * what it writes. The INTO of an `INSERT INTO` or `MERGE INTO` is not one:
-   * T-SQL lets those follow a SELECT without a semicolon. Digits before INTO are
-   * a number (`1.0INTO`) unless they end a name (`col1into`).
+   * what it writes. On SQL Server the INTO of an `INSERT INTO` or `MERGE INTO` is
+   * not one: T-SQL lets those follow a SELECT without a semicolon. Digits before
+   * INTO are a number (`1.0INTO`) unless they end a name (`col1into`).
+   *
+   * After a dot, INTO is a column (`t. into`), unless the dot ends a number
+   * (`1. INTO`) or a quoted name follows it (``t.`id` INTO``). Blanking would
+   * hide that name, so its opening quote is kept.
    */
   private static hasSelectInto(sql: string, dialect?: SqlConnectorType): boolean {
     const into =
-      /\(|\)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|\.\s*)(?<!\b(?:insert|merge)\s+)into(?![\w$\u0080-\uFFFF])/gi;
-    return this.findTopLevelMatch(sql, into, "first", dialect) !== null;
+      /\(|\)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|(?<!(?<![\w$@#\u0080-\uFFFF])\d+)\.\s*)into(?![\w$\u0080-\uFFFF])/gi;
+    const chars = blankCommentsAndStrings(sql, dialect).split("");
+    for (const { start } of quotedRanges(sql, dialect)) {
+      chars[start] = '"';
+    }
+    const blanked = chars.join("");
+    const insertOrMerge = /(?<![\w$@#.\u0080-\uFFFF])(?:insert|merge)\s+$/i;
+    let found = false;
+    this.scanTopLevel(blanked, into, (match) => {
+      if (dialect !== "sqlserver" || !insertOrMerge.test(blanked.slice(0, match.index))) {
+        found = true;
+      }
+    });
+    return found;
   }
 
   /**
@@ -569,14 +596,19 @@ export class SQLRowLimiter {
    * SELECT, or the query's own literal LIMIT is already within the cap (the
    * user asked for fewer rows than the cap — that is their limit, not
    * truncation).
+   *
+   * A `SELECT ... INTO` is left as written, since a cap would cut what it
+   * writes. `probeApplied` is still true, because the server may skip the INTO
+   * and return the rows: `/*!80000 INTO @v *\/` is a comment to MariaDB 11.
    */
   static applyMaxRowsWithTruncationProbe(
     sql: string,
     maxRows: number | undefined,
     dialect?: SqlConnectorType
   ): MaxRowsRewrite {
-    if (!maxRows || !this.isSelectQuery(sql, dialect)) {
-      return { sql, probeApplied: false };
+    const kind = maxRows ? this.classifySelect(sql, dialect) : null;
+    if (!maxRows || kind !== "rows") {
+      return { sql, probeApplied: kind === "into" };
     }
     const limit = this.findTopLevelLimit(sql, dialect);
     if (limit !== null && limit.value !== null && limit.value <= maxRows) {
