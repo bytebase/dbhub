@@ -375,7 +375,7 @@ The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, ru
 
 There is no alias between the two execute tools (decided 2026-12-24). A tool
 name in TOML is the name the server registers and the name
-[per-identity tool access](2026-12-22-per-agent-tool-access-design.md) grants
+[per-principal tool access](2026-12-22-per-principal-tool-access-design.md) grants
 by, with no translation in between.
 
 Authentication beyond a username and password (X.509, `MONGODB-AWS`,

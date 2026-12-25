@@ -8,7 +8,7 @@ to PostgreSQL sources. Existing configurations keep their current behavior.
 Let an operator retrieve a rotating password or short-lived login token
 when PostgreSQL needs it, without editing TOML or restarting DBHub. The
 source owns the database login and connection pool. [Per-principal tool
-access](2026-12-22-per-agent-tool-access-design.md) controls who may use the
+access](2026-12-22-per-principal-tool-access-design.md) controls who may use the
 source through DBHub. Either feature can ship independently.
 
 ## Configuration
