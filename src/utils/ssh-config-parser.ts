@@ -37,6 +37,15 @@ function firstValue(value: string | string[]): string {
 }
 
 /**
+ * Expand the tokens OpenSSH accepts in `HostName`: `%h` is the host name being
+ * looked up (the alias) and `%%` is a literal `%`. This is what makes a stanza
+ * like `Host *.prod` / `HostName %h.internal.example.com` work.
+ */
+function expandHostNameTokens(hostName: string, hostAlias: string): string {
+  return hostName.replace(/%([%h])/g, (_, token: string) => (token === '%' ? '%' : hostAlias));
+}
+
+/**
  * Resolve a path, following symlinks if necessary.
  * This is particularly important on Windows where .ssh directory
  * may be a directory junction or symbolic link.
@@ -148,7 +157,7 @@ export function parseSSHConfig(
 
     // Host (required)
     if (hostConfig.HostName) {
-      sshConfig.host = firstValue(hostConfig.HostName);
+      sshConfig.host = expandHostNameTokens(firstValue(hostConfig.HostName), hostAlias);
     } else {
       // If no HostName specified, use the host alias itself
       sshConfig.host = hostAlias;
