@@ -73,6 +73,19 @@ describe("Custom Tool Handler", () => {
       expect(schema.safeParse({ value: invalid }).success).toBe(false);
     });
 
+    it("checks each element of an array against allowed_values", () => {
+      const schema = zodSchemaFor([param("value", "array", { allowed_values: ["a", "b"] })]);
+      expect(schema.safeParse({ value: ["a", "b"] }).success).toBe(true);
+      expect(schema.safeParse({ value: ["a", "c"] }).success).toBe(false);
+      expect(z.toJSONSchema(schema).properties?.value).toMatchObject({
+        items: { type: "string", enum: ["a", "b"] },
+      });
+
+      const numbers = zodSchemaFor([param("value", "array", { allowed_values: [1, 2] })]);
+      expect(numbers.safeParse({ value: [1, 2] }).success).toBe(true);
+      expect(numbers.safeParse({ value: [[1]] }).success).toBe(false);
+    });
+
     it.each([
       ["undefined parameters", undefined],
       ["empty parameters array", []],

@@ -51,6 +51,29 @@ describe("ToolRegistry", () => {
     });
   });
 
+  it("checks an array default against allowed_values element by element", () => {
+    const tool = (value: string[]) => ({
+      name: "by_status",
+      source: "db1",
+      description: "Items by status",
+      statement: "SELECT * FROM items WHERE status = ANY($1)",
+      parameters: [
+        {
+          name: "statuses",
+          type: "array" as const,
+          description: "Statuses",
+          allowed_values: ["a", "b"],
+          default: value,
+        },
+      ],
+    });
+
+    expect(() => new ToolRegistry({ sources, tools: [tool(["a"])] })).not.toThrow();
+    expect(() => new ToolRegistry({ sources, tools: [tool(["c"])] })).toThrow(
+      "is not in allowed_values"
+    );
+  });
+
   it.each([...ALL_BUILTIN_TOOL_NAMES])(
     "rejects a custom tool whose name collides with the %s naming pattern",
     (name) => {
