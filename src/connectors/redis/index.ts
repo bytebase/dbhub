@@ -122,7 +122,7 @@ function named(error: unknown): unknown {
 }
 
 function connectTimeoutError(timeoutMs: number): Error {
-  const error = new Error(`Redis did not complete the connection handshake within ${timeoutMs} ms`);
+  const error = new Error(`The server did not complete the connection handshake within ${timeoutMs} ms`);
   // The name error-classifier.ts reads as "could not reach the source"
   error.name = "ConnectionTimeoutError";
   return error;
@@ -224,8 +224,9 @@ export class RedisConnector implements CommandConnector {
         // A cluster node would answer search_objects with its own share of
         // the keys and present it as the whole.
         throw new Error(
+          // "Redis source" is the source type; the server may be Valkey
           `The server is running in ${mode} mode, which DBHub does not support for Redis sources yet. ` +
-            `Connect to a standalone Redis server.`
+            `Connect to a standalone server.`
         );
       }
     } catch (error) {
@@ -233,7 +234,7 @@ export class RedisConnector implements CommandConnector {
         client.destroy();
       }
       if (error instanceof Error && /unknown command .?HELLO/i.test(error.message)) {
-        throw new Error("DBHub speaks RESP3 to Redis, which needs Redis 6 or later. This server does not know HELLO.");
+        throw new Error("DBHub speaks RESP3, which needs Redis 6 or later, or Valkey. This server does not know HELLO.");
       }
       throw named(error);
     } finally {

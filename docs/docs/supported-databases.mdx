@@ -36,8 +36,9 @@ Use the connector and port below. DBHub detects the server when it connects.
 | --- | --- | --- |
 | [TiDB](https://docs.pingcap.com/tidb/stable/hardware-and-software-requirements/) | `mysql://` | `4000` |
 | [Apache Doris](https://doris.apache.org/docs/dev/admin-manual/config/fe-config/#query_port) | `mysql://` | `9030` |
+| [Valkey](https://valkey.io/) | `redis://` | `6379` |
 
-Read-only enforcement differs from the native engine. Check the [per-database limitations](/docs/config/read-only-mode#how-it-is-enforced) and use a database account with only the required read privileges.
+On TiDB and Apache Doris, read-only enforcement differs from the native engine. Check the [per-database limitations](/docs/config/read-only-mode#how-it-is-enforced) and use a database account with only the required read privileges.
 
 ## Managed database services
 
@@ -70,6 +71,9 @@ redis://user:pass@localhost:6379/0
 
 # TiDB
 mysql://user:pass@localhost:4000/app
+
+# Valkey
+redis://user:pass@localhost:6379/0
 
 # Apache Doris
 mysql://user:pass@localhost:9030/app
@@ -143,6 +147,8 @@ DBHub inspects a Redis that sits next to your database as a cache, queue or sess
 The MCP Bundle and plugins only support SQL databases. For Redis, [configure your MCP client directly](/docs/installation#client-integration) with `--dsn` or [`dbhub.toml`](/docs/config/toml).
 
 The DSN is `redis://`, or `rediss://` for TLS, with an optional [ACL user](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/) and password and the logical database as the path. A user named in the DSN needs its password, or the connection would run as the default user; DBHub rejects one without. A source is one logical database: add one source per database you use. DBHub supports a standalone server, Redis 6 or later, and refuses a server running in cluster or sentinel mode. It rejects `sslmode`, `query_timeout`, SSH tunnels and SQL session settings.
+
+[Valkey](https://valkey.io/) works through the same connector with `redis://` or `rediss://`, and everything on this page applies to it. The `JSON.*` reads need the JSON module, which `valkey-bundle` includes.
 
 Redis sources expose two tools by default.
 

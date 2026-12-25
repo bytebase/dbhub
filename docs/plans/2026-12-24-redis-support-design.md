@@ -571,6 +571,10 @@ against this client and Redis 8.12.2. `ioredis` 6.2.0 was not tried.
   sample. Each `search_objects` call reads through its own view of the
   connector (`beginSearch`), which keeps the sample of its first lookup, so
   another search or the sample's age cannot change it midway.
+- **Valkey** works through the connector as it is and is listed as a
+  compatible database. The Redis integration suite, run unchanged against
+  Valkey 8.1 with the JSON module, passed apart from one fixture that starts
+  a cluster with a Redis 8 flag. It is not run in CI.
 - **Error names.** Every error class of the client reports the name
   `Error`, so the connector gives a failure its class name before the
   classifier and the trace read it.
@@ -662,8 +666,6 @@ Redis works without these:
 - **RESP2**, for Redis 5 and older (mcp-redis#149).
 - **Binary arguments**, with a wrapper form for bytes that are not UTF-8.
 - **A guard against reading a very large key** in one reply.
-- **Valkey.** It speaks the same protocol and may work through this
-  connector as is. It is not tested or claimed.
 - **A bundle and plugin**, and running `execute_command` in the workbench,
   as for MongoDB.
 
