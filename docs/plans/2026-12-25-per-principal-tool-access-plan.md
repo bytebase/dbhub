@@ -6,8 +6,8 @@ Where the two disagree, the design is right and this file is the one to fix.
 
 **Config reload comes first.** This plan assumes
 [validate, then swap](2026-12-25-config-reload-design.md) has shipped. It
-uses that design's single swap and its resolve step, and adds no reload
-machinery of its own.
+uses that design's single swap and its two checks per call, and adds no
+reload machinery of its own.
 
 Four pull requests, in the commit order below. Each commit leaves
 `pnpm run typecheck` and `pnpm test` passing.
@@ -53,14 +53,17 @@ adds the third.
 
 ### 2. Registration takes a filter
 
-- `registerTools(server, allows)` skips each `(sourceId, toolName)` that
-  `allows` refuses. The default allows everything. It keeps throwing when
-  no source is configured.
+- `registerTools(server, allows)` registers the reload design's published
+  definitions and skips each `(sourceId, toolName)` that `allows` refuses.
+  The default allows everything. It keeps throwing when no source is
+  configured.
 - `createServer(ctx: McpRequestContext)` accepts the SDK's context and
   passes the default.
 
-Handlers need no change here. The reload design already has them take
-their connection and tool settings in one resolve step.
+Handlers need no change here. The reload design already binds each one to
+its definition and has it check the live configuration before connecting
+and again when it takes its connection. It also re-registers stdio tools
+after a swap, through this same function.
 
 **Done when:** no existing assertion is edited (imports and signatures
 aside), and `tools/list` over HTTP and stdio is byte-identical before and
@@ -232,11 +235,12 @@ Three additions to the reload design's steps, and nothing else:
   like any other validation error.
 - **Swap.** Call `setAccessState` in the same synchronous block as
   `replaceSources` and `initializeToolRegistry`.
-- **Resolve.** The resolve step takes the caller's principal and refuses a
-  tool it is not granted. This is the check that holds when a grant is
-  revoked between registration and the call. That caller held the grant a
-  moment earlier, so the refusal need not match the answer for an unknown
-  tool.
+- **Check.** Both of the reload design's checks take the caller's
+  principal and refuse a tool it is not granted. The one before connecting
+  keeps an ungranted call from opening a connection. The one after holds
+  when a grant is revoked while the call waits. That caller held the grant
+  a moment earlier, so the refusal need not match the answer for an
+  unknown tool.
 
 The `authEnabled` latch from step 5 is set in the swap when the file gains
 its first principal.
@@ -251,9 +255,10 @@ Tests:
   - Rotation: the old token gets `401`, the new one works, grants are kept.
   - Last-credential removal with no operator token: `401` for everyone.
   - Revocation: the next request is refused.
-  - A reload racing a call, using a slow SQLite recursive query: a call
-    past its resolve step finishes, and one that has not reached it is
-    refused.
+  - A reload racing a call: a call past its second check finishes, and
+    one that has not reached it is refused when its grant is gone. Use a
+    connector whose connect the test holds open. SQLite runs on the event
+    loop's thread, so a slow query cannot race a reload.
   - An old grant cannot run replacement SQL: redefine a custom tool and
     revoke its grant in one edit, with a call in flight.
 
@@ -274,7 +279,7 @@ Tests:
 - `dbhub.toml.example`: a commented block with one principal, one group and
   one rule.
 - `CLAUDE.md`: `src/access/` in the tree, the three sections under TOML
-  configuration, and the grant check in the resolve step under Tool
+  configuration, and the grant check in both per-call checks under Tool
   Handlers.
 - The design's header changes from "Unscheduled" to the release that ships
   it.

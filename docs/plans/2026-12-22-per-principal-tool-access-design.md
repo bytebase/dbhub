@@ -424,9 +424,11 @@ nothing, so grants are always checked against the tools of the same file.
 - **The swap** replaces the token lookup and the effective grants in the
   same step as the tools. An edit to access sections alone touches no
   connection.
-- **Each call checks its grant** in the step where it takes its connection
-  and tool settings. A revocation applies to every call that has not yet
-  reached that step. A call past it finishes.
+- **Each call checks its grant** twice: before it connects, and again in
+  the step where it takes its connection and tool settings. A call to a
+  tool that is not granted opens no connection. A revocation applies to
+  every call that has not yet passed the second check. A call past it
+  finishes.
 
 Removing the last grant leaves named principals with zero access. Removing
 the last principal without an operator token keeps protected HTTP routes
