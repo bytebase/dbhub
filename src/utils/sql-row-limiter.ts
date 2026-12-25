@@ -126,7 +126,7 @@ export class SQLRowLimiter {
 
     // Start the suffix on a new line so a trailing -- comment cannot swallow it.
     const { sql: body, semicolon } = trimSemicolon(sql);
-    return limit === null
+    return limit === null && !(dialect === "sqlite" && this.endsInValues(sql))
       ? `${body}\nLIMIT ${maxRows}${semicolon}`
       : `SELECT * FROM (${body}\n) AS subq LIMIT ${maxRows}${semicolon}`;
   }
@@ -178,7 +178,7 @@ export class SQLRowLimiter {
    * permits appending LIMIT. FETCH and unrecognized counts need an outer cap.
    */
   private static findTopLevelLimit(sql: string, dialect?: SqlConnectorType): TopLevelClause | null {
-    const blanked = blankCommentsAndStrings(sql, dialect);
+    const blanked = this.blankEnclosingParens(blankCommentsAndStrings(sql, dialect));
     // SQL identifiers can include $ and non-ASCII characters that JS \b treats as delimiters.
     // SQLite also skips a BOM at the start of a token. Match it only after
     // the identifier boundary so x\uFEFFlimit stays a single identifier.
@@ -211,6 +211,28 @@ export class SQLRowLimiter {
         : { index: end, length: 0, value: null };
     });
     return limit;
+  }
+
+  /**
+   * Blank the parentheses around a whole statement, so that a LIMIT inside
+   * them counts as the statement's own. PostgreSQL rejects a second LIMIT
+   * after them. The length is preserved.
+   */
+  private static blankEnclosingParens(blankedSQL: string): string {
+    let result = blankedSQL;
+    for (;;) {
+      const open = result.search(/\S/);
+      if (result[open] !== "(") return result;
+      const close = this.findClosingParen(result, open);
+      if (close === -1 || /[^\s;]/.test(result.slice(close + 1))) return result;
+      result = `${result.slice(0, open)} ${result.slice(open + 1, close)} ${result.slice(close + 1)}`;
+    }
+  }
+
+  /** Whether the statement's last SELECT or VALUES is a VALUES clause, which SQLite allows no LIMIT after. */
+  private static endsInValues(sql: string): boolean {
+    const last = this.findTopLevelMatch(sql, /\(|\)|\b(?:select|values)\b/gi, "last", "sqlite");
+    return last?.[0].toLowerCase() === "values";
   }
 
   /** Parse a whole integer count, skipping the offset in LIMIT offset, count. */

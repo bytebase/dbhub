@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { isPostgresSelect } from "../postgres-sql.js";
 import { SQLRowLimiter } from "../sql-row-limiter.js";
 import type { SqlConnectorType } from "../../connectors/interface.js";
 
@@ -715,6 +716,40 @@ describe("SQLRowLimiter", () => {
         sql: `SELECT * FROM (${sql}\n) AS subq LIMIT 101`,
         probeApplied: true,
       });
+    });
+
+    // PostgreSQL rejects a second LIMIT after the parentheses ("multiple LIMIT clauses not allowed").
+    it.each([
+      ["(SELECT * FROM t LIMIT 5)", "(SELECT * FROM t LIMIT 5)"],
+      ["(SELECT * FROM t LIMIT 500)", "(SELECT * FROM t LIMIT 100)"],
+      ["( ( SELECT * FROM t LIMIT 500 ) ) ; -- all", "( ( SELECT * FROM t LIMIT 100 ) ) ; -- all"],
+      ["((SELECT * FROM t) LIMIT 500)", "((SELECT * FROM t) LIMIT 100)"],
+      ["(SELECT * FROM t LIMIT $1)", "SELECT * FROM ((SELECT * FROM t LIMIT $1)\n) AS subq LIMIT 100"],
+      [
+        "(SELECT * FROM t FETCH FIRST 5 ROWS ONLY)",
+        "SELECT * FROM ((SELECT * FROM t FETCH FIRST 5 ROWS ONLY)\n) AS subq LIMIT 100",
+      ],
+      ["(SELECT * FROM t)", "(SELECT * FROM t)\nLIMIT 100"],
+      ["(SELECT 1 LIMIT 5) UNION (SELECT 2 LIMIT 5)", "(SELECT 1 LIMIT 5) UNION (SELECT 2 LIMIT 5)\nLIMIT 100"],
+    ])("uses the LIMIT inside parentheses around the whole statement: %s", (sql, expected) => {
+      const capped = SQLRowLimiter.applyMaxRows(sql, 100, "postgres");
+      expect(capped).toBe(expected);
+      expect(isPostgresSelect(capped)).toBe(true);
+    });
+
+    // SQLite has no LIMIT after a VALUES clause.
+    it.each([
+      ["SELECT id FROM t UNION VALUES (99)", true],
+      ["WITH x AS (SELECT 1) VALUES (1), (2)", true],
+      ["VALUES (99)", false], // Not a SELECT, so it is not capped at all
+      ["SELECT 1 UNION VALUES (2) UNION SELECT 3", false],
+      ["WITH x(n) AS (VALUES (1), (2)) SELECT n FROM x", false],
+      ["SELECT 'values' AS \"values\"", false],
+    ])("wraps a SQLite query that ends in VALUES: %s -> %s", (sql, wraps) => {
+      const appended = sql.startsWith("VALUES") ? sql : `${sql}\nLIMIT 100`;
+      expect(SQLRowLimiter.applyMaxRows(sql, 100, "sqlite")).toBe(
+        wraps ? `SELECT * FROM (${sql}\n) AS subq LIMIT 100` : appended
+      );
     });
 
     // A nested clause, qualified column, parameter or alias leaves the outer query uncapped.
