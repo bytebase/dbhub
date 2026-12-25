@@ -557,7 +557,10 @@ function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boo
     return false;
   }
 
-  const firstWord = cleanedSQL.match(/\S+/)?.[0] ?? "";
+  // The keyword ends at whitespace, but also at `(` or `*`, which need no space
+  // before them: `SELECT(a + b) ...` and `SELECT*FROM t` are ordinary SELECTs.
+  // A longer word (`select1`, a procedure name on SQL Server) stays whole.
+  const firstWord = cleanedSQL.match(/^[^\s(*]+/)?.[0] ?? "";
 
   const { keywords, statementWords } = readOnlyRules[connectorType];
   if (!keywords.includes(firstWord)) {

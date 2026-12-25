@@ -231,6 +231,23 @@ describe('execute-sql tool', () => {
       expect(parsed.success).toBe(true);
     });
 
+    it.each(['mysql', 'mariadb', 'sqlite', 'sqlserver'] as const)(
+      'should allow a %s SELECT written without a space after the keyword',
+      async (type) => {
+        const connector = createMockConnector(type, `${type}_source`);
+        mockGetCurrentConnector.mockReturnValue(connector);
+        vi.mocked(connector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+
+        const { parsed } = await execute(
+          'SELECT(SELECT COUNT(*) FROM orders) AS n',
+          createExecuteSqlToolHandler(`${type}_source`)
+        );
+
+        expect(parsed.success).toBe(true);
+        expect(connector.executeSQL).toHaveBeenCalled();
+      }
+    );
+
     it('should forward the connector dialect to the classifier (MySQL conditional comment bypass)', async () => {
       mockGetCurrentConnector.mockReturnValue(createMockConnector('mysql', 'mysql_source'));
 
