@@ -8,7 +8,7 @@ import { commandEngineFor } from "../tools/command-engines.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
 import { healthCheckSchema } from "../tools/health-check.js";
 import { searchDatabaseObjectsSchema } from "../tools/search-objects.js";
-import { getToolRegistry } from "../tools/registry.js";
+import { getToolRegistry, type ToolRegistry } from "../tools/registry.js";
 import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
@@ -19,7 +19,7 @@ import {
   isCustomToolConfig,
   type BuiltinToolName,
 } from "../tools/builtin-tools.js";
-import type { CustomToolConfig, ParameterConfig, ToolConfig } from "../types/config.js";
+import type { CustomToolConfig, ParameterConfig, SourceConfig, ToolConfig } from "../types/config.js";
 
 /**
  * Tool parameter definition for API responses
@@ -41,6 +41,21 @@ export interface Tool {
   statement?: string;
   readonly?: boolean;
   max_rows?: number;
+}
+
+/**
+ * The sources and tools that tool metadata is built from: the live ones, or
+ * those of a configuration file that is being validated and is not live yet.
+ */
+export interface ToolContext {
+  /** In file order; the count decides whether built-in names carry a source suffix. */
+  sources: SourceConfig[];
+  registry: ToolRegistry;
+}
+
+/** The context of the running server. */
+export function liveToolContext(): ToolContext {
+  return { sources: ConnectorManager.getAllSourceConfigs(), registry: getToolRegistry() };
 }
 
 /**
@@ -127,11 +142,10 @@ export function zodToParameters(schema: Record<string, z.ZodType<any>>): ToolPar
  * type and the user-provided `description` prefix so callers only need to
  * supply the tool-specific label and body text.
  */
-function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel: string) {
-  const sourceIds = ConnectorManager.getAvailableSourceIds();
-  const sourceConfig = ConnectorManager.getSourceConfig(sourceId)!;
+function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel: string, ctx: ToolContext) {
+  const sourceConfig = ctx.sources.find((source) => source.id === sourceId)!;
   const dbType = sourceConfig.type;
-  const isSingleSource = sourceIds.length === 1;
+  const isSingleSource = ctx.sources.length === 1;
 
   const name = isSingleSource ? baseName : `${baseName}_${normalizeSourceId(sourceId)}`;
   const title = isSingleSource
@@ -149,16 +163,16 @@ function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
  */
-export function getExecuteSqlMetadata(sourceId: string): ToolMetadata {
+export function getExecuteSqlMetadata(sourceId: string, ctx: ToolContext = liveToolContext()): ToolMetadata {
   const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
     sourceId,
     BUILTIN_TOOL_EXECUTE_SQL,
-    "Execute SQL"
+    "Execute SQL",
+    ctx
   );
 
   // Get tool configuration from registry to extract readonly/max_rows
-  const registry = getToolRegistry();
-  const toolConfig = registry.getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_SQL, sourceId);
+  const toolConfig = ctx.registry.getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_SQL, sourceId);
   const executeOptions = {
     readonly: toolConfig?.readonly,
     maxRows: toolConfig?.max_rows,
@@ -199,11 +213,12 @@ export function getExecuteSqlMetadata(sourceId: string): ToolMetadata {
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
  */
-export function getSearchObjectsMetadata(sourceId: string): ToolMetadata {
+export function getSearchObjectsMetadata(sourceId: string, ctx: ToolContext = liveToolContext()): ToolMetadata {
   const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
     sourceId,
     BUILTIN_TOOL_SEARCH_OBJECTS,
-    "Search Database Objects"
+    "Search Database Objects",
+    ctx
   );
 
   // A document source maps onto the same object types; say how, and that its
@@ -253,16 +268,17 @@ function isExecuteCommandReadOnly(sourceType: string | undefined, readonly: bool
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
  */
-export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
+export function getExecuteCommandMetadata(sourceId: string, ctx: ToolContext = liveToolContext()): ToolMetadata {
   const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
     sourceId,
     BUILTIN_TOOL_EXECUTE_COMMAND,
-    "Execute Command"
+    "Execute Command",
+    ctx
   );
 
   const engine = commandEngineFor(dbType);
 
-  const toolConfig = getToolRegistry().getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
+  const toolConfig = ctx.registry.getBuiltinToolConfig(BUILTIN_TOOL_EXECUTE_COMMAND, sourceId);
   const isReadonly = isExecuteCommandReadOnly(dbType, toolConfig?.readonly);
   const readonlyNote = isReadonly ? " [READ-ONLY MODE]" : "";
   const maxRowsNote = toolConfig?.max_rows ? engine.maxRowsNote(toolConfig.max_rows) : "";
@@ -290,11 +306,12 @@ export function getExecuteCommandMetadata(sourceId: string): ToolMetadata {
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
  */
-export function getExplainSqlMetadata(sourceId: string): ToolMetadata {
+export function getExplainSqlMetadata(sourceId: string, ctx: ToolContext = liveToolContext()): ToolMetadata {
   const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
     sourceId,
     BUILTIN_TOOL_EXPLAIN_SQL,
-    "Explain Query Plan"
+    "Explain Query Plan",
+    ctx
   );
 
   const description = isSingleSource
@@ -322,11 +339,12 @@ export function getExplainSqlMetadata(sourceId: string): ToolMetadata {
  * @param sourceId - The source ID to get tool metadata for
  * @returns Tool metadata with name, description, and Zod schema
  */
-export function getHealthCheckMetadata(sourceId: string): ToolMetadata {
+export function getHealthCheckMetadata(sourceId: string, ctx: ToolContext = liveToolContext()): ToolMetadata {
   const { dbType, isSingleSource, name, title, userDescPrefix } = resolveBuiltinToolNaming(
     sourceId,
     BUILTIN_TOOL_HEALTH_CHECK,
-    "Health Check"
+    "Health Check",
+    ctx
   );
 
   const description = isSingleSource
@@ -375,7 +393,7 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
  * registered under one description and listed under another — or, as
  * health_check once was, not recognised by the listing at all.
  */
-const BUILTIN_TOOL_METADATA: Record<BuiltinToolName, (sourceId: string) => ToolMetadata> = {
+const BUILTIN_TOOL_METADATA: Record<BuiltinToolName, (sourceId: string, ctx?: ToolContext) => ToolMetadata> = {
   [BUILTIN_TOOL_EXECUTE_SQL]: getExecuteSqlMetadata,
   [BUILTIN_TOOL_SEARCH_OBJECTS]: getSearchObjectsMetadata,
   [BUILTIN_TOOL_EXPLAIN_SQL]: getExplainSqlMetadata,
@@ -386,8 +404,12 @@ const BUILTIN_TOOL_METADATA: Record<BuiltinToolName, (sourceId: string) => ToolM
 /**
  * Get a built-in tool's metadata for a specific source
  */
-export function getBuiltinToolMetadata(name: BuiltinToolName, sourceId: string): ToolMetadata {
-  return BUILTIN_TOOL_METADATA[name](sourceId);
+export function getBuiltinToolMetadata(
+  name: BuiltinToolName,
+  sourceId: string,
+  ctx: ToolContext = liveToolContext()
+): ToolMetadata {
+  return BUILTIN_TOOL_METADATA[name](sourceId, ctx);
 }
 
 /**
@@ -437,8 +459,8 @@ const SEARCH_OBJECTS_API_PARAMETERS: ToolParameter[] = [
 /**
  * Build a built-in tool's metadata for the API response
  */
-function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: ToolConfig): Tool {
-  const metadata = getBuiltinToolMetadata(name, sourceId);
+function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: ToolConfig, ctx: ToolContext): Tool {
+  const metadata = getBuiltinToolMetadata(name, sourceId, ctx);
   const tool: Tool = {
     name: metadata.name,
     description: metadata.description,
@@ -454,7 +476,7 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
     // execute_sql and execute_command: read-only and row-capped only as configured
     tool.readonly = "readonly" in toolConfig ? toolConfig.readonly : undefined;
     if (name === BUILTIN_TOOL_EXECUTE_COMMAND) {
-      const sourceType = ConnectorManager.getSourceConfig(sourceId)?.type;
+      const sourceType = ctx.sources.find((source) => source.id === sourceId)?.type;
       if (isExecuteCommandReadOnly(sourceType, tool.readonly)) {
         tool.readonly = true;
       }
@@ -484,12 +506,12 @@ function buildCustomTool(toolConfig: CustomToolConfig): Tool {
  * @param sourceId - The source ID to get tools for
  * @returns Array of enabled tools with simplified parameters
  */
-export function getToolsForSource(sourceId: string): Tool[] {
-  return getToolRegistry()
+export function getToolsForSource(sourceId: string, ctx: ToolContext = liveToolContext()): Tool[] {
+  return ctx.registry
     .getEnabledToolConfigs(sourceId)
     .map((toolConfig) =>
       isCustomToolConfig(toolConfig)
         ? buildCustomTool(toolConfig)
-        : buildBuiltinTool(toolConfig.name, sourceId, toolConfig)
+        : buildBuiltinTool(toolConfig.name, sourceId, toolConfig, ctx)
     );
 }
