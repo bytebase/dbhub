@@ -285,7 +285,7 @@ DBHub reads a sample of up to 10,000 keys with `SCAN` (never `KEYS`) and each ke
 - A key is split on `:`. A segment becomes `{id}` when it is all digits, a UUID or 16 or more hex characters, or when more than 20 distinct values follow the same prefix.
 - Keys with the same shape form a namespace. A key with no `{id}` in its shape is listed under its own name.
 
-A namespace name is a label, not a `SCAN` pattern. `{id}` stands for exactly one segment and a glob `*` does not: among `user:1`, `user:settings` and `user:1:events`, the namespace `user:{id}` holds one key, while `SCAN MATCH user:*` returns all three. Each namespace's `comment` carries a sampled key to read as it is:
+A namespace name is a label, not a `SCAN` pattern. `{id}` stands for exactly one segment and a glob `*` does not: among `user:1`, `user:settings` and `user:1:events`, the namespace `user:{id}` holds one key, while `SCAN MATCH user:*` returns all three. Each namespace's `comment` carries a sampled key to read as it is. A key that is not valid UTF-8 is shown as hex, which is not a name to read it by, so the example is a text key whenever the namespace has one and is marked otherwise:
 
 ```text
 hash; e.g. user:1; estimated from 10,000 of 1,200,000 keys
@@ -296,7 +296,7 @@ hash; e.g. user:1; estimated from 10,000 of 1,200,000 keys
 - **counted**, when the scan reached the end of the keyspace. A key written or deleted during the scan may be missed.
 - **estimated**, otherwise: the namespace's share of the sample scaled to `DBSIZE`.
 
-Fields come from one `HSCAN` of up to 100 sampled hashes per namespace. A large hash returns part of its fields in that call, so the list can miss some. Every field is reported as a nullable `string`. A namespace of another type, JSON documents included, lists no fields.
+Fields come from one `HSCAN` of up to 100 sampled hashes per namespace. A large hash returns part of its fields in that call, so the list can miss some. Every field is reported as a nullable `string`. A field whose name is not valid UTF-8 is listed as its bytes in hex, with a description saying so. A namespace of another type, JSON documents included, lists no fields.
 
 The sample is kept for 30 seconds. A user who may not run `SCAN` gets an error, not an empty result.
 

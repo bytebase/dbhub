@@ -69,6 +69,23 @@ describe("Redis key namespaces", () => {
     expect(ns.keys.map((entry) => entry.raw?.length)).toEqual([1, 4]);
   });
 
+  it("gives an example that can be read by its name, and says when there is none", () => {
+    const binary = { key: "0xfd", type: "hash", raw: Buffer.from([0xfd]) };
+    const text = { key: "0xab", type: "hash", raw: Buffer.from("0xab") };
+    // Both shapes are "{id}"-free single segments, so each is its own namespace
+    expect(groupKeyNamespaces([binary])[0]).toMatchObject({ example: "0xfd", exampleReadable: false });
+    expect(groupKeyNamespaces([text])[0]).toMatchObject({ example: "0xab", exampleReadable: true });
+
+    // In one namespace, the readable key is the example even when sampled second
+    const mixed = groupKeyNamespaces([
+      { key: "blob:0xfd", type: "hash", raw: Buffer.concat([Buffer.from("blob:"), Buffer.from([0xfd])]) },
+      { key: "blob:0xfd", type: "hash", raw: Buffer.from("blob:0xfd") },
+    ]);
+    expect(mixed).toHaveLength(1);
+    expect(mixed[0]).toMatchObject({ exampleReadable: true });
+    expect(mixed[0].keys.find((entry) => entry.key === mixed[0].example && entry.raw?.length === 9)).toBeDefined();
+  });
+
   it("treats {id} as exactly one segment, unlike a SCAN pattern", () => {
     // SCAN MATCH user:* returns all three
     expect(names(keys("hash", "user:1", "user:settings", "user:1:events"))).toEqual([

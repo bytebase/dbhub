@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createClient, RESP_TYPES } from "@redis/client";
 import {
   ConnectorRegistry,
@@ -77,7 +78,14 @@ interface KeySample {
   totalKeys: number;
   /** The scan reached its end, so every key present throughout it was seen. */
   complete: boolean;
-  fields: Map<string, Promise<string[]>>;
+  fields: Map<string, Promise<SampledField[]>>;
+}
+
+/** A hash field as search_objects lists it. */
+interface SampledField {
+  name: string;
+  /** The field's name is not valid UTF-8, so `name` is its bytes in hex. */
+  binary: boolean;
 }
 
 class RedisDSNParser implements DSNParser {
@@ -398,7 +406,11 @@ export class RedisConnector implements CommandConnector {
     const count = sample.complete
       ? `counted from all ${sample.sampledKeys.toLocaleString("en-US")} keys`
       : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${sample.totalKeys.toLocaleString("en-US")} keys`;
-    return `${namespace.types.join(", ")}; e.g. ${namespace.example}; ${count}`;
+    // A key shown as hex cannot be read by that text, which names another key
+    const example = namespace.exampleReadable
+      ? `e.g. ${namespace.example}`
+      : `e.g. ${namespace.example} (bytes shown as hex; not a name to read it by)`;
+    return `${namespace.types.join(", ")}; ${example}; ${count}`;
   }
 
   /**
@@ -414,31 +426,53 @@ export class RedisConnector implements CommandConnector {
     const { sample, namespace } = found;
     let fields = sample.fields.get(namespace.name);
     if (!fields) {
-      fields = this.sampleFields(namespace);
+      fields = this.sampleFields(sample, namespace);
       sample.fields.set(namespace.name, fields);
       fields.catch(() => sample.fields.delete(namespace.name));
     }
     return (await fields).map((field) => ({
-      column_name: field,
+      column_name: field.name,
       data_type: "string",
       is_nullable: "YES",
       column_default: null,
-      description: null,
+      description: field.binary ? "Not valid UTF-8: the name is its bytes in hex, not text to pass to HGET" : null,
     }));
   }
 
-  private async sampleFields(namespace: KeyNamespace): Promise<string[]> {
+  private async sampleFields(sample: KeySample, namespace: KeyNamespace): Promise<SampledField[]> {
     const hashes = namespace.keys.filter((entry) => entry.type === "hash").slice(0, FIELD_SAMPLE_KEYS);
-    // By the key's own bytes: the name shown for a key that is not UTF-8 is not the key
-    const replies = await Promise.all(hashes.map((entry) => this.send(["HSCAN", entry.raw ?? entry.key, "0"])));
-    const fields = new Set<string>();
+    const replies = await Promise.all(
+      hashes.map(async (entry) => {
+        try {
+          // By the key's own bytes: the name shown for a key that is not UTF-8 is not the key
+          return await this.send(["HSCAN", entry.raw ?? entry.key, "0"]);
+        } catch (error) {
+          // The key was a hash when sampled and holds another type now. Leave
+          // it out, and expire the sample so the next call reads types afresh.
+          if (error instanceof Error && error.message.startsWith("WRONGTYPE")) {
+            sample.takenAt = 0;
+            return null;
+          }
+          throw error;
+        }
+      })
+    );
+
+    // Told apart by their bytes: the byte ff and the text "0xff" are two fields
+    const fields = new Map<string, Buffer>();
     for (const reply of replies) {
-      const pairs = (reply as [Buffer, Buffer[]])[1];
+      const pairs = reply === null ? [] : (reply as [Buffer, Buffer[]])[1];
       for (let i = 0; i < pairs.length; i += 2) {
-        fields.add(convertBytes(pairs[i]));
+        fields.set(pairs[i].toString("hex"), pairs[i]);
       }
     }
-    return [...fields];
+    const texts = new Set([...fields.values()].filter((raw) => isUtf8(raw)).map((raw) => raw.toString("utf8")));
+    return [...fields.values()].map((raw) => {
+      const binary = !isUtf8(raw);
+      const name = convertBytes(raw);
+      // A text field already has this name
+      return { name: binary && texts.has(name) ? `${name} (bytes)` : name, binary };
+    });
   }
 
   async getViews(): Promise<string[]> {

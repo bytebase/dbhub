@@ -749,7 +749,7 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
             ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
             : connector.id === "redis" && ["table", "column"].includes(object_type)
               ? "Namespaces are inferred from a sample of up to 10,000 keys, and a comment says whether its count is counted or estimated. " +
-                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is. " +
+                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is, unless its comment says it is bytes shown as hex. " +
                 "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
               : undefined;
         return {

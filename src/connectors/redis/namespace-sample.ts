@@ -11,6 +11,8 @@
  * {id} stands for exactly one segment and a glob `*` does not.
  */
 
+import { isUtf8 } from "node:buffer";
+
 export interface SampledKey {
   key: string;
   /** What TYPE reports: string, hash, list, set, zset, stream, ReJSON-RL, ... */
@@ -27,8 +29,10 @@ export interface KeyNamespace {
   name: string;
   /** Types seen among the namespace's sampled keys, most common first. */
   types: string[];
-  /** One sampled key, which can be read as it is. */
+  /** One sampled key: one that can be read by this name, when the namespace has any. */
   example: string;
+  /** False when every sampled key is bytes shown as hex, so `example` is not a name to read. */
+  exampleReadable: boolean;
   /** The sampled keys, in the order they were sampled. */
   keys: SampledKey[];
 }
@@ -42,6 +46,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function looksLikeId(segment: string): boolean {
   return /^\d+$/.test(segment) || UUID.test(segment) || /^[0-9a-f]{16,}$/i.test(segment);
+}
+
+/** Whether sending `key` as text reaches the key: not so when it is bytes shown as hex. */
+function isReadable(entry: SampledKey): boolean {
+  return entry.raw === undefined || isUtf8(entry.raw);
 }
 
 /** What makes two sampled keys the same key. */
@@ -116,7 +125,8 @@ export function groupKeyNamespaces(sample: readonly SampledKey[]): KeyNamespace[
       return {
         name,
         types: [...typeCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type),
-        example: keys[0].key,
+        example: (keys.find(isReadable) ?? keys[0]).key,
+        exampleReadable: keys.some(isReadable),
         keys,
       };
     })

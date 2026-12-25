@@ -42,6 +42,7 @@ describe("Redis connector", () => {
     { id: "noscan", type: "redis", dsn: dsnFor(0, "noscan:s3cret") },
     { id: "nohscan", type: "redis", dsn: dsnFor(0, "nohscan:s3cret") },
     { id: "empty", type: "redis", dsn: dsnFor(1) },
+    { id: "churn", type: "redis", dsn: dsnFor(3) },
     { id: "big", type: "redis", dsn: dsnFor(2) },
   ];
   const tools: ToolConfig[] = [
@@ -56,6 +57,7 @@ describe("Redis connector", () => {
     { name: "search_objects", source: "noscan" },
     { name: "search_objects", source: "nohscan" },
     { name: "search_objects", source: "empty" },
+    { name: "search_objects", source: "churn" },
     { name: "search_objects", source: "big" },
   ];
 
@@ -571,6 +573,52 @@ describe("Redis connector", () => {
       expect((await search("nohscan", { object_type: "table" })).success).toBe(true);
       const result = await search("nohscan", { object_type, detail_level });
       expect(result).toMatchObject({ success: false, code: "AUTH_FAILED" });
+    });
+
+    it("lists fields that differ only in their bytes as separate columns", async () => {
+      // The fixture's fields: the bytes fe and ff, and the text "0xff"
+      const { data } = await search("cache", { object_type: "table", pattern: "bytes", detail_level: "full" });
+      expect(data.results[0].column_count).toBe(3);
+      expect(data.results[0].columns.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff", "0xff (bytes)"]);
+      const binary = data.results[0].columns.filter((column: any) => column.description);
+      expect(binary.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff (bytes)"]);
+    });
+
+    it("does not offer bytes shown as hex as a key to read", async () => {
+      await send("HSET", Buffer.from([0xfd]), "f", "v");
+      const connector = new RedisConnector();
+      await connector.connect(dsnFor(0));
+      try {
+        // Only the byte fd has this shape
+        expect(await connector.getTableComment!("0xfd", "0")).toContain(
+          "e.g. 0xfd (bytes shown as hex; not a name to read it by)"
+        );
+        // "0xff" is both the byte ff and a text key: the text key is the example
+        expect(await connector.getTableComment!("0xff", "0")).toMatch(/e\.g\. 0xff;/);
+        expect((await run("cache", ["TYPE", "0xfd"])).data.result).toBe("none");
+      } finally {
+        await connector.disconnect();
+      }
+    });
+
+    it("recovers when a sampled hash has become another type", async () => {
+      await send("SELECT", "3");
+      await send("HSET", "job:1", "state", "queued");
+      await send("HSET", "job:2", "state", "done", "owner", "ada");
+      // The sample records both as hashes
+      expect((await search("churn", { object_type: "table" })).data.results).toEqual([{ name: "job:{id}", schema: "3" }]);
+      await send("DEL", "job:1");
+      await send("SET", "job:1", "now a string");
+      await send("SELECT", "0");
+
+      // The stale hash is left out; the fields of the one that still is a hash are listed
+      const columns = await search("churn", { object_type: "column", schema: "3", table: "job:{id}" });
+      expect(columns.success).toBe(true);
+      expect(columns.data.results.map((column: any) => column.name).sort()).toEqual(["owner", "state"]);
+
+      // And the next call reads types afresh
+      const { data } = await search("churn", { object_type: "table", detail_level: "summary" });
+      expect(data.results[0].comment).toMatch(/^(hash, string|string, hash);/);
     });
 
     it("returns no results for an empty database", async () => {
