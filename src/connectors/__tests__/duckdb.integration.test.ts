@@ -175,6 +175,35 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(result.resultSets[0].rows[0]).toEqual({ v: 42, s: "x" });
     });
 
+    it("binds an array parameter as a list", async () => {
+      const c = await open(
+        "duckdb:///:memory:",
+        "CREATE TABLE t(id INT, name VARCHAR); INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')"
+      );
+      const byName = await c.executeSQL("SELECT id FROM t WHERE name = ANY(?) ORDER BY id", {}, [["a", "c"]]);
+      expect(byName.resultSets[0].rows).toEqual([{ id: 1 }, { id: 3 }]);
+      const byId = await c.executeSQL("SELECT name FROM t WHERE id IN (SELECT unnest(?)) AND name <> ?", {}, [[1, 2], "a"]);
+      expect(byId.resultSets[0].rows).toEqual([{ name: "b" }]);
+      const none = await c.executeSQL("SELECT id FROM t WHERE id = ANY(?)", {}, [[]]);
+      expect(none.resultSets[0].rows).toEqual([]);
+    });
+
+    it.each([
+      [[1, 2.5], "DOUBLE[]", [1, 2.5]],
+      [[null, 1, 3000000000], "BIGINT[]", [null, "1", "3000000000"]],
+      [[true, false], "BOOLEAN[]", [true, false]],
+      [[["a"], []], "VARCHAR[][]", [["a"], []]],
+    ])("types the list for the array parameter %j by all its elements", async (value, type, read) => {
+      const c = await open("duckdb:///:memory:");
+      const result = await c.executeSQL("SELECT v, typeof(v) AS type FROM (SELECT ? AS v)", {}, [value]);
+      expect(result.resultSets[0].rows).toEqual([{ v: read, type }]);
+    });
+
+    it("rejects an array parameter of mixed types", async () => {
+      const c = await open("duckdb:///:memory:");
+      await expect(c.executeSQL("SELECT ? AS v", {}, [[1, "a"]])).rejects.toThrow(/array parameter must all be/);
+    });
+
     it("rolls back a transaction a failed batch opened, so the connection stays usable", async () => {
       const c = await open("duckdb:///:memory:", "CREATE TABLE t(id INT PRIMARY KEY); INSERT INTO t VALUES (1)");
       await expect(

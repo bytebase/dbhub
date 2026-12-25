@@ -28,6 +28,7 @@ import type {
   DuckDBConnection,
   DuckDBInstance,
   DuckDBPreparedStatement,
+  DuckDBType,
   DuckDBValue,
 } from "@duckdb/node-api";
 import {
@@ -97,6 +98,32 @@ function sqlString(value: string): string {
 /** A double-quoted SQL identifier. */
 function sqlIdentifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
+}
+
+/**
+ * The type that holds every element of an array parameter. The driver goes by
+ * the first element alone, which fails for `[]` and `[null, 1]` and is too
+ * narrow for `[1, 2.5]`.
+ */
+function listElementType(duckdb: DuckDBModule, items: unknown[]): DuckDBType {
+  const present = items.filter((item) => item !== null);
+  if (present.length === 0) return duckdb.SQLNULL;
+  if (present.every((item) => Array.isArray(item))) {
+    return duckdb.LIST(listElementType(duckdb, present.flat()));
+  }
+  if (present.every((item) => typeof item === "number")) {
+    return present.every((item) => Number.isSafeInteger(item)) ? duckdb.BIGINT : duckdb.DOUBLE;
+  }
+  if (present.every((item) => typeof item === "boolean")) return duckdb.BOOLEAN;
+  if (present.every((item) => typeof item === "string")) return duckdb.VARCHAR;
+  throw new Error("The elements of an array parameter must all be strings, all numbers or all booleans");
+}
+
+/** JSON arrays, nested ones included, as the driver's list values; other values as they are. */
+function toDuckDBValue(duckdb: DuckDBModule, value: unknown): DuckDBValue {
+  return Array.isArray(value)
+    ? duckdb.listValue(value.map((item) => toDuckDBValue(duckdb, item)))
+    : (value as DuckDBValue);
 }
 
 /**
@@ -793,7 +820,11 @@ export class DuckDBConnector implements Connector {
             controlsTransaction = true;
           }
           if (parameters && parameters.length > 0) {
-            prepared.bind(parameters as DuckDBValue[]);
+            parameters.forEach((value, i) => {
+              // Without a type the driver infers it from the value.
+              const type = Array.isArray(value) ? duckdb.LIST(listElementType(duckdb, value)) : undefined;
+              prepared.bindValue(i + 1, toDuckDBValue(duckdb, value), type);
+            });
           }
           resultSets.push(await this.runStatement(prepared, statement, options.maxRows));
         } finally {
