@@ -29,6 +29,19 @@ interface TopLevelClause {
 }
 
 /**
+ * A MySQL/MariaDB locking clause, or a parenthesis for depth tracking. It
+ * cannot start inside an identifier, but may directly follow a decimal or
+ * exponent literal (`1.0FOR UPDATE`) or a conditional comment's version.
+ */
+const MYSQL_LOCKING_CLAUSE = new RegExp(
+  String.raw`\(|\)|(?:(?<![\w$.@\u0080-\uFFFF])` +
+    String.raw`|(?<=(?<![\w$.@\u0080-\uFFFF])(?:(?:\d+\.\d*|\.\d+)(?:e[+-]?\d+)?|\d+e[+-]?\d+))` +
+    String.raw`|(?<=\/\*M?!\d{5,6}))` +
+    String.raw`(?:for\s+(?:update|share)|lock\s+in\s+share\s+mode)\b`,
+  "gi"
+);
+
+/**
  * Shared utility for applying row limits to row-returning queries using
  * database-native LIMIT clauses (or TOP on SQL Server).
  *
@@ -100,14 +113,14 @@ export class SQLRowLimiter {
 
     // MySQL and MariaDB reject a LIMIT after the locking clause.
     if (limit === null && (dialect === "mysql" || dialect === "mariadb")) {
-      const lock = this.findTopLevelMatch(
-        sql,
-        /\(|\)|(?<![\w$.@\u0080-\uFFFF])(?:for\s+(?:update|share)|lock\s+in\s+share\s+mode)\b/gi,
-        "first",
-        dialect
-      );
+      const lock = this.findTopLevelMatch(sql, MYSQL_LOCKING_CLAUSE, "first", dialect);
       if (lock !== null) {
-        return `${sql.slice(0, lock.index)}LIMIT ${maxRows} ${sql.slice(lock.index)}`;
+        // A server may skip a conditional comment, so close one around the
+        // lock and reopen it after the LIMIT.
+        const before = blankCommentsAndStrings(sql, dialect).slice(0, lock.index);
+        const opener = /(\/\*M?!(?:\d{5,6})?)(?:(?!\*\/)[^])*$/i.exec(before)?.[1];
+        const clause = opener ? `*/ LIMIT ${maxRows} ${opener} ` : `LIMIT ${maxRows} `;
+        return `${sql.slice(0, lock.index)}${clause}${sql.slice(lock.index)}`;
       }
     }
 
