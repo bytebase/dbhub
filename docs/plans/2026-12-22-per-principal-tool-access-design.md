@@ -415,20 +415,24 @@ group expansion. Warn by ID when a principal has no grants.
 
 ### Hot reload
 
-**Access-only edits.** Replace the token lookup and effective grants together
-without touching pools. The next request uses the new access rules. Removing
-the last grant leaves named principals with zero access. Removing the last
-principal without an operator token keeps protected HTTP routes locked until
-a credential is added or the operator deliberately restarts without auth.
-Changing process-level tokens or environment variables requires a restart.
+Reload follows [validate, then swap](2026-12-25-config-reload-design.md),
+which ships first. A valid file goes live whole and an invalid one changes
+nothing, so grants are always checked against the tools of the same file.
 
-**Source or tool edits.** Keep the [watcher's per-source rollback](../../src/utils/config-watcher.ts).
-Temporarily reject affected requests with `503` while replacing a source or
-its tools. Let calls already using the old source finish before replacing
-it. Resume named access only where the live tools and source match the
-validated grants. If a source rolls back, report it and withhold named
-access there until a successful reload. Apply valid revocations even if a
-source rolls back. Unaffected sources can continue serving requests.
+- **Validation** covers the access sections with the rest of the file. A
+  grant that names a missing source or tool rejects the reload.
+- **The swap** replaces the token lookup and the effective grants in the
+  same step as the tools. An edit to access sections alone touches no
+  connection.
+- **Each call checks its grant** in the step where it takes its connection
+  and tool settings. A revocation applies to every call that has not yet
+  reached that step. A call past it finishes.
+
+Removing the last grant leaves named principals with zero access. Removing
+the last principal without an operator token keeps protected HTTP routes
+locked until a credential is added or the operator deliberately restarts
+without auth. Changing process-level tokens or environment variables
+requires a restart.
 
 A source that changes engine under the same ID, such as PostgreSQL to
 MongoDB, changes its tools. A grant that still names the old tool fails
@@ -449,11 +453,10 @@ validation, and the reload is rejected whole.
   pointer to `execute_command`, that the default pair needs no `[[tools]]`
   entry, and that a principal sees the Redis tool advertised read-only as an
   operator does.
-- Test rotation, last-credential removal, invalid reload, partial source
-  rollback, a source that changes engine and a reload racing a call. Check
-  that an old grant cannot run replacement SQL, that revoked tokens stay
-  revoked and that access-only edits preserve pools. Verify omitted cache
-  hints.
+- Test rotation, last-credential removal, invalid reload, a source that
+  changes engine and a reload racing a call. Check that an old grant cannot
+  run replacement SQL, that revoked tokens stay revoked and that
+  access-only edits preserve pools. Verify omitted cache hints.
 - Check attribution. A named principal's call carries `principal` in the
   statement tag, the trace and one log line. The line holds no SQL, command
   or error text. Operator, unauthenticated and stdio calls produce the same
