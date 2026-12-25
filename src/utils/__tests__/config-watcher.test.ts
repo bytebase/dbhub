@@ -8,7 +8,10 @@ import { resolveTomlConfigPath, loadTomlConfig } from "../../config/toml-loader.
 import * as registry from "../../tools/registry.js";
 
 vi.mock("fs");
-vi.mock("../../config/toml-loader.js", () => ({
+// Only reading the file is mocked; a reload builds each source's connection
+// string with the loader's own buildDSNFromSource.
+vi.mock("../../config/toml-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/toml-loader.js")>()),
   resolveTomlConfigPath: vi.fn(),
   loadTomlConfig: vi.fn(),
 }));
@@ -403,6 +406,25 @@ describe("startConfigWatcher", () => {
   it("rejects invalid custom tool parameters before changing any connections", async () => {
     start([dbA]);
     setConfig([dbB], [{ name: "report", source: "b", description: "Report", statement: "SELECT $1" }]);
+    await triggerReload();
+    expect(manager.addSource).not.toHaveBeenCalled();
+    expect(manager.removeSource).not.toHaveBeenCalled();
+    expect(registry.initializeToolRegistry).not.toHaveBeenCalled();
+  });
+
+  // Each of these passed the loader and the registry, and failed only when
+  // the tools were registered for a client.
+  it.each<[string, SourceConfig[], ToolConfig[]]>([
+    ["source ids that normalize to one tool name", [{ ...dbA, id: "sales-eu" }, { ...dbA, id: "sales_eu" }], []],
+    [
+      "a tool name the SDK cannot register",
+      [dbB],
+      [{ name: "constructor", source: "b", description: "Report", statement: "SELECT 1" }],
+    ],
+    ["a source with no way to connect", [{ id: "m", type: "mysql", host: "localhost", database: "app", user: "root" }], []],
+  ])("rejects %s before changing any connections", async (_reason, sources, tools) => {
+    start([dbA]);
+    setConfig(sources, tools);
     await triggerReload();
     expect(manager.addSource).not.toHaveBeenCalled();
     expect(manager.removeSource).not.toHaveBeenCalled();

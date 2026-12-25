@@ -1,9 +1,10 @@
 import fs from "fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "path";
+import { prepareConfig } from "../config/prepare.js";
 import { loadTomlConfig, resolveTomlConfigPath } from "../config/toml-loader.js";
 import { ConnectorManager } from "../connectors/manager.js";
-import { initializeToolRegistry, ToolRegistry } from "../tools/registry.js";
+import { initializeToolRegistry } from "../tools/registry.js";
 import type { SourceConfig, ToolConfig } from "../types/config.js";
 import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "./duckdb-dsn.js";
 
@@ -237,10 +238,10 @@ export function startConfigWatcher(options: ConfigWatcherOptions): (() => void) 
         return;
       }
 
-      // The registry validates more than the loader (custom tool parameters, duplicate
-      // tool names). Run that validation on the new file before touching any
-      // connection, so a bad file is rejected whole and nothing is left half-applied.
-      new ToolRegistry({ sources: newConfig.sources, tools: newConfig.tools });
+      // Build everything the new file would serve (connection strings, registry,
+      // tool definitions) before touching any connection, so a bad file is
+      // rejected whole and nothing is left half-applied.
+      prepareConfig({ sources: newConfig.sources, tools: newConfig.tools });
 
       const { sources: applied, rolledBack } = await applySourceDiff(
         connectorManager,

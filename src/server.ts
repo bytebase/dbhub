@@ -9,6 +9,7 @@ import { fileURLToPath } from "url";
 
 import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
+import { prepareConfig } from "./config/prepare.js";
 import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
 import { registerTools } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
@@ -134,6 +135,10 @@ See documentation for more details on configuring database connections.
     if (oracleThick.thick) {
       console.error(`Oracle Thick mode enabled (${oracleThick.source}); requires Oracle Instant Client`);
     }
+
+    // Build everything this configuration would serve before connecting to
+    // anything, so one that cannot register its tools fails here.
+    prepareConfig({ sources, tools: sourceConfigsData.tools });
 
     // Connect to database(s) - works uniformly for all modes (demo, single DSN, multi-source TOML)
     await connectorManager.connectWithSources(sources);

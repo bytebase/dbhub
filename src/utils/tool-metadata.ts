@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ToolAnnotations } from "@modelcontextprotocol/server";
 import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import { ConnectorManager } from "../connectors/manager.js";
-import { normalizeSourceId } from "./normalize-id.js";
+import { exposedBuiltinToolName } from "./normalize-id.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
 import { commandEngineFor } from "../tools/command-engines.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
@@ -147,7 +147,7 @@ function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel
   const dbType = sourceConfig.type;
   const isSingleSource = ctx.sources.length === 1;
 
-  const name = isSingleSource ? baseName : `${baseName}_${normalizeSourceId(sourceId)}`;
+  const name = exposedBuiltinToolName(baseName, sourceId, isSingleSource);
   const title = isSingleSource
     ? `${titleLabel} (${dbType})`
     : `${titleLabel} on ${sourceId} (${dbType})`;

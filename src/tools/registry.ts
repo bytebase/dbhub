@@ -8,6 +8,7 @@ import type {
 import { ALL_BUILTIN_TOOL_NAMES, defaultBuiltinTools, isBuiltinToolName, type BuiltinToolName } from "./builtin-tools.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
+import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
@@ -34,6 +35,33 @@ export class ToolRegistry {
       if (!this.toolsBySource.has(source)) {
         const defaults = defaultBuiltinTools(type).map((name) => ({ name, source }) as ToolConfig);
         this.toolsBySource.set(source, defaults);
+      }
+    }
+
+    this.assertUniqueExposedNames(config.sources);
+  }
+
+  /**
+   * Built-in tools are exposed per source under the normalized source id, so
+   * two ids that differ only in punctuation ('sales-eu', 'sales_eu') would
+   * register two tools under one name.
+   */
+  private assertUniqueExposedNames(sources: SourceConfig[]): void {
+    const isSingleSource = sources.length === 1;
+    const sourceByExposedName = new Map<string, string>();
+    for (const { id } of sources) {
+      for (const tool of this.getEnabledToolConfigs(id)) {
+        const name = isBuiltinToolName(tool.name)
+          ? exposedBuiltinToolName(tool.name, id, isSingleSource)
+          : tool.name;
+        const other = sourceByExposedName.get(name);
+        if (other !== undefined) {
+          throw new Error(
+            `Sources '${other}' and '${id}' both expose a tool named '${name}'. ` +
+              `Source ids must differ in more than punctuation.`
+          );
+        }
+        sourceByExposedName.set(name, id);
       }
     }
   }
