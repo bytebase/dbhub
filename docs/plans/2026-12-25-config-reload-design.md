@@ -164,7 +164,8 @@ Unchanged:
 - An in-memory database loses its data when its settings change. The
   exception stays: an in-memory DuckDB database that is already open keeps
   its object, connection and data when only its `tools_read_only` mark
-  changes.
+  changes. One that is still opening is replaced: it holds no data, and
+  kept it would retry a failed open under the old mark.
 - What a driver does to a statement running on a connection being closed.
 
 ## Implementation

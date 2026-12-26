@@ -145,13 +145,17 @@ See documentation for more details on configuring database connections.
     // (demo, single DSN, multi-source TOML).
     await connectorManager.start(prepareConfig({ sources, tools: sourceConfigsData.tools }));
 
-    // Start watching TOML config file for hot reload (only when using TOML config).
+    // Start watching TOML config file for hot reload, only when it is what this
+    // server started from: `--demo` wins over `--config`, and watching the file
+    // anyway would move a demo session to the file's databases at its next save.
     // A reload publishes the whole file or nothing. HTTP transport creates a new
     // server per request, so it serves the new tools from the next request on
     // (2026-07-28 clients may serve a cached tool list for up to
     // TOOLS_LIST_CACHE_TTL_MS). Stdio replaces the tools registered on the
     // server it keeps: see the publish hook below.
-    const stopConfigWatcher = startConfigWatcher(() => reloadConfig(connectorManager));
+    const stopConfigWatcher = sourceConfigsData.configPath
+      ? startConfigWatcher(sourceConfigsData.configPath, () => reloadConfig(connectorManager))
+      : null;
 
     // Create MCP server factory function (used per HTTP request and per stdio connection)
     // Note: a configuration must be live before this is called

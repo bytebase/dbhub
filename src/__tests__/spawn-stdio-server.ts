@@ -23,6 +23,8 @@ export interface SpawnedStdioServer {
    * (an unknown tool, arguments its schema does not accept).
    */
   callTool(name: string, args?: Record<string, unknown>): Promise<{ rejected?: string; isError?: boolean; body?: any }>;
+  /** Save `toml` as the configuration file, and wait for nothing */
+  save(toml: string): void;
   /**
    * Save `toml` as the configuration file and wait for the server to act on
    * it: `reloaded` when it became the live configuration, `rejected` when the
@@ -44,13 +46,19 @@ const REJECTED = 'Config reload failed, nothing changed:';
  * @param subscribe on 2026-07-28, open the `subscriptions/listen` stream that
  *   tool-list notices arrive on. A 2025-11-25 client is sent them unasked, and
  *   has no such stream to open.
+ * @param args more command-line flags, after `--config`
+ * @param cwd the server's working directory, in place of its own empty one.
+ *   `--demo` needs the repository root: a server run from source finds the
+ *   sample database there.
  */
 export async function spawnStdioServer(options: {
   toml: (dir: string) => string;
   era: StdioEra;
   subscribe?: boolean;
+  args?: string[];
+  cwd?: string;
 }): Promise<SpawnedStdioServer> {
-  // The server's own directory, so a developer's ./dbhub.toml is never found.
+  // The server's own directory, so a developer's .env files are never read.
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub_stdio_')));
   const configPath = path.join(dir, 'dbhub.toml');
   fs.writeFileSync(configPath, options.toml(dir));
@@ -60,8 +68,8 @@ export async function spawnStdioServer(options: {
   const entry = path.resolve(process.cwd(), 'src', 'index.ts');
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [tsxCli, entry, '--transport=stdio', `--config=${configPath}`],
-    cwd: dir,
+    args: [tsxCli, entry, '--transport=stdio', `--config=${configPath}`, ...(options.args ?? [])],
+    cwd: options.cwd ?? dir,
     env: { ...(process.env as Record<string, string>), NODE_ENV: 'test' },
     stderr: 'pipe',
   });
@@ -123,6 +131,7 @@ export async function spawnStdioServer(options: {
         return { rejected: (error as Error).message };
       }
     },
+    save: (toml) => fs.writeFileSync(configPath, toml),
     reload: async (toml) => {
       const before = { reloaded: count(RELOADED), rejected: count(REJECTED) };
       fs.writeFileSync(configPath, toml);

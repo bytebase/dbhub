@@ -7,6 +7,8 @@ DBHub watches its [TOML configuration file](/docs/config/toml) and reloads it wh
 
 A reload has two outcomes. Either the whole file is live, or nothing changed. DBHub never serves a mix of the old file and the new one.
 
+The file is watched only when DBHub started from it. [`--demo`](/docs/config/command-line#param-demo) takes priority over `--config`: a server started with both runs on the demo database and ignores the file, however often it is saved.
+
 ## What a Reload Does
 
 DBHub waits until the file has been quiet for 500 ms, so an editor that saves in several steps causes one reload. Then:
@@ -38,8 +40,12 @@ Only a change to a source's own settings touches its connection.
 
 Two cases reconnect a source although its own settings did not change:
 
-- **File-backed SQLite and DuckDB.** A database whose tools are all read-only is opened read-only. Making its last writable tool `readonly = true`, or making one writable again, changes how the file is opened, so the source reconnects.
-- **In-memory databases.** A `:memory:` database lives in its connection, so any change to the source's settings starts it empty. DBHub does not reconnect an in-memory DuckDB database that is already open just because the read-only state of its tools changed: the data is kept, and the log says the engine's read-only lockdown stays as it was until a restart.
+- **File-backed SQLite and DuckDB.** DBHub connects to a database file differently when every tool on it is read-only. Making its last writable tool `readonly = true`, or making one writable again, therefore reconnects the source.
+  - **DuckDB** opens the file `READ_ONLY` and locks the engine's configuration.
+  - **SQLite** only requires that the file already exists, where it would otherwise create an empty one. The file is still opened writable, and read-only is enforced on each tool call.
+
+  The source's `init_script` runs again on the reconnect. On SQLite it can still write to the file, whatever the tools are set to.
+- **In-memory databases.** A `:memory:` database lives in its connection, so any change to the source's settings starts it empty. DBHub does not reconnect an in-memory DuckDB database that is already open just because the read-only state of its tools changed: the data is kept, and the log says the engine's read-only lockdown stays as it was until a restart. One that has not finished opening holds no data yet, so it is opened again under the new setting.
 
 <Note>
 With one source, the built-in tools are named `execute_sql` and `search_objects`. With more than one, each carries its source id: `execute_sql_production`. Adding a second source therefore renames the first source's tools. Its connection is kept.

@@ -1,25 +1,23 @@
 import fs from "fs";
 import path from "path";
-import { resolveTomlConfigPath } from "../config/toml-loader.js";
 
 const DEBOUNCE_MS = 500;
 
 /**
  * Watch the TOML configuration file and call `reload` after each change, once
- * the file has been quiet for the debounce interval. Only applicable when
- * using TOML-based configuration; returns null otherwise, and a function that
- * stops watching when there is a file.
+ * the file has been quiet for the debounce interval. Returns a function that
+ * stops watching.
+ *
+ * `configPath` is the file startup loaded its sources from. The caller passes
+ * it, and this module does not look for `--config` itself: `--demo` takes
+ * priority over that flag, and a server that started on the demo database
+ * must not move to the file's databases when the file is saved.
  *
  * `reload` is synchronous: it prepares the new file and publishes it, or
  * throws with nothing changed (see reloadConfig). Watching, debouncing and
  * following a file that is replaced are all this module does.
  */
-export function startConfigWatcher(reload: () => void): (() => void) | null {
-  const configPath = resolveTomlConfigPath();
-  if (!configPath) {
-    return null;
-  }
-
+export function startConfigWatcher(configPath: string, reload: () => void): () => void {
   let watcher: fs.FSWatcher | undefined;
   let debounceTimer: NodeJS.Timeout | null = null;
 

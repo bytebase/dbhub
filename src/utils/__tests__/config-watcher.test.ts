@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import { startConfigWatcher } from "../config-watcher.js";
-import { resolveTomlConfigPath } from "../../config/toml-loader.js";
 
 vi.mock("fs");
-vi.mock("../../config/toml-loader.js", () => ({ resolveTomlConfigPath: vi.fn() }));
 
 // What a reload does with the file is reload.test.ts; this is when it runs.
+// Whether a file is watched at all is the server's call, checked over stdio in
+// stdio-reload.integration.test.ts.
 describe("startConfigWatcher", () => {
   const filename = "dbhub.toml";
   const configPath = `/path/to/${filename}`;
@@ -24,7 +24,6 @@ describe("startConfigWatcher", () => {
     reload.mockReset();
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(resolveTomlConfigPath).mockReturnValue(configPath);
     vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => false } as fs.Stats);
     vi.mocked(fs.watch).mockImplementation((_path, callback) => {
       notify = callback!;
@@ -37,14 +36,8 @@ describe("startConfigWatcher", () => {
     vi.restoreAllMocks();
   });
 
-  it("skips watching without a TOML config", () => {
-    vi.mocked(resolveTomlConfigPath).mockReturnValue(null);
-    expect(startConfigWatcher(reload)).toBeNull();
-    expect(fs.watch).not.toHaveBeenCalled();
-  });
-
   it("watches only the config entry until cleanup", async () => {
-    const stop = startConfigWatcher(reload)!;
+    const stop = startConfigWatcher(configPath, reload);
     if (process.platform === "darwin") {
       expect(fs.watch).toHaveBeenCalledWith("/path/to", expect.any(Function));
       await triggerReload("rename", "dbhub.toml.tmp");
@@ -60,13 +53,13 @@ describe("startConfigWatcher", () => {
 
   it("follows a symlink to observe edits to its target", () => {
     vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => true } as fs.Stats);
-    const stop = startConfigWatcher(reload)!;
+    const stop = startConfigWatcher(configPath, reload);
     expect(fs.watch).toHaveBeenCalledWith(configPath, expect.any(Function));
     stop();
   });
 
   it("keeps watching after a rename and a subsequent edit", async () => {
-    startConfigWatcher(reload);
+    startConfigWatcher(configPath, reload);
     await triggerReload("rename");
     expect(watcher.close).toHaveBeenCalledTimes(1);
     expect(fs.watch).toHaveBeenCalledTimes(2);
@@ -79,7 +72,7 @@ describe("startConfigWatcher", () => {
 
   it("waits for the replacement file before reloading", async () => {
     vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => true } as fs.Stats);
-    startConfigWatcher(reload);
+    startConfigWatcher(configPath, reload);
     vi.mocked(fs.watch).mockImplementationOnce(() => {
       throw Object.assign(new Error("File missing"), { code: "ENOENT" });
     });
@@ -91,7 +84,7 @@ describe("startConfigWatcher", () => {
   });
 
   it("reloads once after a burst of changes", async () => {
-    startConfigWatcher(reload);
+    startConfigWatcher(configPath, reload);
     notify("change", filename);
     await vi.advanceTimersByTimeAsync(300);
     notify("change", filename);
@@ -103,7 +96,7 @@ describe("startConfigWatcher", () => {
   });
 
   it("does not reload or reopen the watcher once stopped", async () => {
-    const stop = startConfigWatcher(reload)!;
+    const stop = startConfigWatcher(configPath, reload);
     notify("change", filename);
     stop();
     // A change can also be reported after the watcher was closed.
@@ -120,7 +113,7 @@ describe("startConfigWatcher", () => {
     reload.mockImplementationOnce(() => {
       throw failure;
     });
-    startConfigWatcher(reload);
+    startConfigWatcher(configPath, reload);
 
     await triggerReload();
     expect(console.error).toHaveBeenCalledWith("Config reload failed, nothing changed:", failure);

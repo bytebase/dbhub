@@ -55,8 +55,12 @@ function prepareSources(sources: SourceConfig[]): void {
 
 /**
  * Whether a live source serves the settings a file gives its id. Equal
- * settings do. So does an in-memory DuckDB database that is open (or opening)
- * when only its read-only mark changed: reconnecting would drop its data.
+ * settings do. So does an in-memory DuckDB database that is open when only
+ * its read-only mark changed: reconnecting would drop its data.
+ *
+ * One that is still opening has no data to keep, so it is replaced like any
+ * changed source. Kept, it would retry a failed open with the mark it was
+ * started under, and come up without the lockdown the file now asks for.
  */
 function keepsSource(live: Source, next: SourceConfig): boolean {
   if (!sourceConfigEquals(live.config, next)) {
@@ -66,7 +70,7 @@ function keepsSource(live: Source, next: SourceConfig): boolean {
     return true;
   }
   // Only an in-memory DuckDB source compares equal across a changed mark.
-  if (!live.connection && !live.connecting) {
+  if (!live.connection) {
     return false;
   }
   console.error(

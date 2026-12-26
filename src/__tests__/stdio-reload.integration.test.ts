@@ -132,3 +132,35 @@ describe('stdio reload with a 2026-07-28 client that has not subscribed', () => 
     expect(removed.rejected ?? removed.body).toMatch(/report.*not found/i);
   }, 30_000);
 });
+
+// `--demo` wins over `--config`: the server starts on the demo database, and
+// the file is not its configuration. Saving the file must not make it so, or a
+// demo session would be moved to whatever databases the file names.
+describe('stdio server started with --demo and --config', () => {
+  let server: SpawnedStdioServer;
+
+  beforeAll(async () => {
+    server = await spawnStdioServer({ toml: base, era: '2025-11-25', args: ['--demo'], cwd: process.cwd() });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  it('stays on the demo database when the file is saved', async () => {
+    const countEmployees = { sql: 'SELECT COUNT(*) AS n FROM employee' };
+    expect(await server.listToolNames()).toEqual(['execute_sql', 'search_objects']);
+    const employees = rows(await server.callTool('execute_sql', countEmployees));
+
+    server.save(source(server.dir) + executeSql() + report('SELECT 2 AS answer'));
+    // Three times the watcher's debounce: a reload would have happened by now.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    expect(server.logs.join('')).not.toContain('Detected change');
+    expect(server.notices()).toBe(0);
+    expect(await server.listToolNames()).toEqual(['execute_sql', 'search_objects']);
+    expect(rows(await server.callTool('execute_sql', countEmployees))).toEqual(employees);
+    const fromFile = await server.callTool('report');
+    expect(fromFile.rejected ?? fromFile.body).toMatch(/report.*not found/i);
+  }, 30_000);
+});

@@ -146,7 +146,7 @@ DBHub supports three configuration methods:
   - Custom tools: Define reusable, parameterized SQL operations
   - Path expansion for `~/` in file paths
   - Automatic password redaction in logs
-  - Hot reload: the file is watched (`src/utils/config-watcher.ts`, which only watches and debounces) and a change is all or nothing; see Live configuration above
+  - Hot reload: the file is watched (`src/utils/config-watcher.ts`, which only watches and debounces) and a change is all or nothing; see Live configuration above. `server.ts` starts the watcher only when startup loaded its sources from the file (`configPath` from `resolveSourceConfigs`): `--demo` wins over `--config`, and a demo server must not move to the file's databases
   - First source is the default database
 - Usage in MCP tools: each source gets its own tool, suffixed with the normalized source id (e.g. `execute_sql_prod_pg(sql)`, `search_objects_staging_mysql(...)`)
 - See `dbhub.toml.example` for complete configuration reference

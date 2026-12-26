@@ -16,7 +16,7 @@ import { loadTomlConfig } from "../toml-loader.js";
  * and close the test can hold open, to stand where a reload overtakes them.
  */
 interface StubConnector {
-  id: "postgres";
+  id: string;
   /** The connection string and init script it was connected with. */
   dsn: string;
   initScript: string | undefined;
@@ -32,18 +32,18 @@ interface StubConnector {
 function stubConnectors() {
   const instances: StubConnector[] = [];
   /** What the next connector created does; each setting is used once. */
-  const next: { holdConnect?: boolean; holdClose?: boolean; connectError?: Error } = {};
+  const next: { holdConnect?: boolean; holdClose?: boolean; connectError?: Error; id?: string } = {};
 
   const prototype = {
     id: "postgres",
     clone: () => {
-      const { holdConnect, holdClose, connectError } = next;
-      next.holdConnect = next.holdClose = next.connectError = undefined;
+      const { holdConnect, holdClose, connectError, id = "postgres" } = next;
+      next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
       let finishConnect: (error?: Error) => void = () => {};
       let finishClose: () => void = () => {};
 
       const instance: StubConnector = {
-        id: "postgres",
+        id,
         dsn: "",
         initScript: undefined,
         connect: vi.fn((dsn: string, initScript?: string) => {
@@ -246,6 +246,38 @@ describe("configuration reload", () => {
       expect(liveSource("mem").config.tools_read_only).toBeUndefined();
       expect(instances).toHaveLength(0);
     });
+
+    // An open under way holds no data yet. Kept, the source would open again
+    // under the mark it was started with, without the lockdown the file asks for.
+    it.each([
+      ["fails", new Error("could not allocate")],
+      ["succeeds", undefined],
+    ])(
+      "gives an in-memory DuckDB database that was still opening the new setting, when that open %s",
+      async (_outcome, failure) => {
+        const memory = `[[sources]]\nid = "mem"\ndsn = "duckdb:///:memory:"\nlazy = true\n`;
+        await startWith(memory + tool("execute_sql", "mem", "readonly = false"));
+        next.id = "duckdb";
+        next.holdConnect = true;
+        const waiting = query("mem");
+        await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+        reloadTo(memory + tool("execute_sql", "mem", "readonly = true"));
+        instances[0].finishConnect(failure);
+
+        expect((await waiting).isError).toBe(true);
+        expect(liveSource("mem").config.tools_read_only).toBe(true);
+
+        next.id = "duckdb";
+        expect((await query("mem")).success).toBe(true);
+        expect(instances).toHaveLength(2);
+        expect(instances[0].connect.mock.calls[0][2]).not.toHaveProperty("readonly");
+        expect(instances[1].connect.mock.calls[0][2]).toMatchObject({ readonly: true });
+        // What the first open produced, if anything, is not the database being served.
+        expect(instances[0].disconnect).toHaveBeenCalledTimes(failure ? 0 : 1);
+        expect(liveSource("mem").connection?.connector).toBe(instances[1]);
+      }
+    );
 
     it("renames the built-in tools when one source becomes two, and keeps the first one's connection", async () => {
       await startWith(source("app", "db"));

@@ -784,9 +784,16 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
  * Resolve source configurations from TOML config or fallback to single DSN
  * Sources come from either TOML config (--config flag only; no cwd auto-discovery)
  * or a single DSN/env vars — never both. Supplying both throws.
- * Returns array of source configs and the source of the configuration
+ * Returns array of source configs and the source of the configuration.
+ * `configPath` is set only when the sources came from the TOML file: that is
+ * what decides whether the file is watched for changes.
  */
-export async function resolveSourceConfigs(): Promise<{ sources: SourceConfig[]; tools?: import("../types/config.js").ToolConfig[]; source: string } | null> {
+export async function resolveSourceConfigs(): Promise<{
+  sources: SourceConfig[];
+  tools?: import("../types/config.js").ToolConfig[];
+  source: string;
+  configPath?: string;
+} | null> {
   // Before anything else: an exported READONLY / MAX_ROWS must stop startup
   // even when no .env file is ever loaded (e.g. `docker run -e READONLY=true`).
   rejectRemovedEnvVars();
