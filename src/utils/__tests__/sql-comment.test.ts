@@ -9,6 +9,21 @@ describe("buildSqlComment", () => {
     );
   });
 
+  it("puts a principal last, after the client or in its place", () => {
+    expect(buildSqlComment({ action: "execute_sql", client: "claude-code", principal: "alice" })).toBe(
+      "action='execute_sql',application='dbhub',client='claude-code',principal='alice'"
+    );
+    expect(buildSqlComment({ action: "execute_sql", principal: "alice" })).toBe(
+      "action='execute_sql',application='dbhub',principal='alice'"
+    );
+  });
+
+  it("omits principal when the caller is not one", () => {
+    expect(buildSqlComment({ action: "execute_sql", client: "claude-code", principal: undefined })).toBe(
+      "action='execute_sql',application='dbhub',client='claude-code'"
+    );
+  });
+
   it("omits client when unknown", () => {
     expect(buildSqlComment({ action: "execute_sql" })).toBe("action='execute_sql',application='dbhub'");
     expect(buildSqlComment({ action: "execute_sql", client: "" })).toBe("action='execute_sql',application='dbhub'");

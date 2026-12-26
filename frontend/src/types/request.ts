@@ -6,6 +6,8 @@ export interface Request {
   sql: string;
   durationMs: number;
   client: string;
+  /** ID of the named principal that made the call. Absent for every other caller. */
+  principal?: string;
   success: boolean;
   error?: string;
 }

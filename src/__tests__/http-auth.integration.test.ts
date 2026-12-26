@@ -420,6 +420,59 @@ describe('HTTP with principals and an operator token', () => {
 });
 
 // No operator token: the principals are the only credentials there are.
+describe('HTTP with principals: who made each call', () => {
+  const OPERATOR = 'operator-token';
+  let server: SpawnedHttpServer;
+
+  beforeAll(async () => {
+    server = await spawnHttpServer({
+      config: CONFIG + '\n' + principal('alice', 'alice-token') + grant('main', ['execute_sql'], ['alice']),
+      env: { DBHUB_AUTH_TOKEN: OPERATOR },
+    });
+  }, 45000);
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  /** The `access` lines the server has logged, and everything it has logged. */
+  const accessLines = (): string[] => server.logs.join('').split('\n').filter((line) => line.startsWith('access '));
+
+  /** The request trace's entry for the one call whose statement holds `marker`, as the operator reads it. */
+  async function tracedCall(marker: string): Promise<any> {
+    const response = await fetch(`${server.baseUrl}/api/requests`, { headers: { Authorization: `Bearer ${OPERATOR}` } });
+    const { requests } = (await response.json()) as { requests: any[] };
+    const matching = requests.filter((request) => request.sql.includes(marker));
+    expect(matching).toHaveLength(1);
+    return matching[0];
+  }
+
+  it.each(ERAS)('logs one line for a principal\'s call and names the principal in the trace (%s)', async (era) => {
+    const marker = `no_such_table_${era.replace(/-/g, '_')}`;
+    const before = accessLines().length;
+
+    const answer = await callTool(server, era, 'alice-token', 'execute_sql', { sql: `SELECT * FROM ${marker}` });
+
+    expect(JSON.parse(answer.message.result.content[0].text)).toMatchObject({ success: false, code: 'EXECUTION_ERROR' });
+    // The outcome is the error's code. Neither the statement nor the database's message is logged.
+    expect(accessLines().slice(before)).toEqual([
+      expect.stringMatching(/^access principal=alice source=main tool=execute_sql outcome=EXECUTION_ERROR duration_ms=\d+$/),
+    ]);
+    expect(server.logs.join('')).not.toContain(marker);
+    expect(await tracedCall(marker)).toMatchObject({ principal: 'alice', toolName: 'execute_sql', success: false });
+  });
+
+  it('logs no line for the operator\'s call and names no principal in the trace', async () => {
+    const before = accessLines().length;
+
+    const answer = await callTool(server, '2025-11-25', OPERATOR, 'execute_sql', { sql: "SELECT 'operator_call_marker'" });
+
+    expect(JSON.parse(answer.message.result.content[0].text)).toMatchObject({ success: true });
+    expect(accessLines()).toHaveLength(before);
+    expect(await tracedCall('operator_call_marker')).not.toHaveProperty('principal');
+  });
+});
+
 describe('HTTP with principals, across reloads of the configuration file', () => {
   const MAIN = '[[sources]]\nid = "main"\ndsn = "sqlite:///:memory:"\n\n';
   const BOTH_TOOLS = grant('main', ['execute_sql', 'search_objects'], ['alice']);
