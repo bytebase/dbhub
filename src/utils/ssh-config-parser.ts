@@ -27,6 +27,33 @@ const DEFAULT_SSH_KEYS = [
 ];
 
 /**
+ * The keywords read here or compared by the ssh-config library, keyed by their
+ * lower-case form.
+ */
+const KEYWORDS = new Map(
+  ['Host', 'Match', 'HostName', 'User', 'Port', 'IdentityFile', 'HostKeyAlias', 'ProxyJump', 'ProxyCommand'].map(
+    (keyword) => [keyword.toLowerCase(), keyword]
+  )
+);
+
+/**
+ * Give the keywords of a parsed config their standard spelling. They are
+ * case-insensitive (`Hostname` and `hostname` are common), but the library
+ * matches stanzas and returns directives by the spelling in the file.
+ */
+function normalizeKeywords(config: ReturnType<typeof SSHConfig.parse>): void {
+  for (const line of config) {
+    // A comment has no keyword
+    if ('param' in line) {
+      line.param = KEYWORDS.get(line.param.toLowerCase()) ?? line.param;
+    }
+    if ('config' in line) {
+      normalizeKeywords(line.config);
+    }
+  }
+}
+
+/**
  * The ssh-config library types every directive as `string | string[]`: a
  * directive that may repeat (IdentityFile) comes back as a list. Take the
  * first entry, as `ssh` does for the directives read here. IdentityFile itself
@@ -185,6 +212,7 @@ export function parseSSHConfig(
     // Read and parse SSH config file
     const configContent = readFileSync(sshConfigPath, 'utf8');
     const config = SSHConfig.parse(configContent);
+    normalizeKeywords(config);
 
     // Find configuration for the specified host
     const hostConfig = config.compute(hostAlias);
