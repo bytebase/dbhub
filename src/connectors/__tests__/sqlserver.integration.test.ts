@@ -482,6 +482,23 @@ describe('SQL Server Connector Integration Tests', () => {
       });
     });
 
+    it('should list the INCLUDE columns of an index apart from its key columns', async () => {
+      await execute('CREATE TABLE index_include (id INT PRIMARY KEY, a INT, b INT, c INT, d INT)');
+      await execute('CREATE INDEX index_include_cover ON index_include (b, a) INCLUDE (d, c)');
+      try {
+        const indexes = await sqlServerTest.connector.getTableIndexes('index_include', 'dbo');
+        expect(indexes.find((i) => i.index_name === 'index_include_cover')).toEqual({
+          index_name: 'index_include_cover',
+          column_names: ['b', 'a'],
+          included_columns: ['d', 'c'],
+          is_unique: false,
+          is_primary: false,
+        });
+      } finally {
+        await execute('DROP TABLE index_include');
+      }
+    });
+
     it('should return the rows of a write with an OUTPUT clause as its only result set', async () => {
       const result = await execute(`
         INSERT INTO users (name, email, age) 
