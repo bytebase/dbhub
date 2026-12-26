@@ -47,6 +47,8 @@ describe('DSN Obfuscation Utilities', () => {
       ['oracle://app@db:1522/svc?wallet_password=hunter2=&sslmode=require', 'oracle://app@db:1522/svc?wallet_password=********&sslmode=require'],
       ['oracle://app@db:1522/svc?WALLET_PASSWORD=hunter2', 'oracle://app@db:1522/svc?WALLET_PASSWORD=*******'],
       ['postgres://user:pass@localhost:5432/db?sslrootcert=~/.ssl/ca.pem&flag', 'postgres://user:****@localhost:5432/db?sslrootcert=~/.ssl/ca.pem&flag'],
+      ['postgres://user:50%off@localhost:5432/db', 'postgres://user:******@localhost:5432/db'],
+      ['oracle://app:p%@db:1522/svc?wallet_password=50%off', 'oracle://app:**@db:1522/svc?wallet_password=******'],
       // An unknown scheme is still obfuscated
       ['db2://user:hunter2@localhost:50000/db', 'db2://user:*******@localhost:50000/db'],
     ])('should obfuscate %s as %s', (dsn, expected) => {

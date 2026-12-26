@@ -41,6 +41,26 @@ describe('SafeURL', () => {
       'postgres://user%40domain@localhost:5432/dbname',
       { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'user@domain' },
     ],
+    [
+      'a bare percent sign in the password',
+      'postgres://user:50%off@localhost:5432/dbname',
+      { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'user', password: '50%off' },
+    ],
+    [
+      'a bare percent sign next to percent-encoded characters',
+      'postgres://us%er%40domain:p%C3%A9%40ss%@localhost:5432/dbname',
+      { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'us%er@domain', password: 'pé@ss%' },
+    ],
+    [
+      'a percent sign before bytes that are not UTF-8',
+      'postgres://user%zz:100%ff@localhost:5432/dbname',
+      { hostname: 'localhost', port: '5432', pathname: '/dbname', username: 'user%zz', password: '100%ff' },
+    ],
+    [
+      'a bare percent sign in a username without a password',
+      'postgres://100%@localhost:5432/dbname',
+      { hostname: 'localhost', port: '5432', pathname: '/dbname', username: '100%' },
+    ],
     // The authority is split on its last '@', not the first. Splitting on the
     // first yields a truncated password and hostname 'ss@localhost', so the
     // failure surfaces as a DNS lookup error rather than as a bad password — a
@@ -90,6 +110,13 @@ describe('SafeURL', () => {
     const url = new SafeURL('postgres://localhost:5432/dbname?param=value%20with%20spaces');
     
     expect(url.getSearchParam('param')).toBe('value with spaces');
+  });
+
+  it('should keep a bare percent sign in query parameters', () => {
+    const url = new SafeURL('oracle://localhost:1522/svc?wallet_password=50%25%20off%&sslmode=require');
+
+    expect(url.getSearchParam('wallet_password')).toBe('50% off%');
+    expect(url.getSearchParam('sslmode')).toBe('require');
   });
 
   it('should support the forEachSearchParam method', () => {
