@@ -117,6 +117,21 @@ describe('SQLServerConnector: what reaches the driver', () => {
   });
 
   it.each([
+    'SELECT id, name FROM users FOR JSON PATH',
+    'SELECT id, name FROM users ORDER BY id FOR JSON AUTO, ROOT(\'users\');',
+    "SELECT id FROM users FOR XML PATH('user'), ROOT('users')",
+    'WITH u AS (SELECT id FROM users) SELECT id FROM u FOR JSON PATH',
+  ])('does not cap the rows folded into a FOR JSON / FOR XML document: %j', async (statement) => {
+    // The document comes back as one row, so a TOP would drop rows from it unseen.
+    expect(await sentFor(statement, { maxRows: 5 })).toBe(statement);
+  });
+
+  it('still caps a query that uses FOR XML only in a subquery', async () => {
+    const statement = "SELECT id, STUFF((SELECT ',' + tag FROM tags FOR XML PATH('')), 1, 1, '') AS tags FROM users";
+    expect(await sentFor(statement, { maxRows: 5 })).toBe(statement.replace(/^SELECT/, 'SELECT TOP 6'));
+  });
+
+  it.each([
     'CREATE PROCEDURE p AS BEGIN SELECT 1; SELECT 2; END',
     'CREATE OR ALTER PROCEDURE p AS SELECT 1',
     'SELECT 1;   CREATE OR ALTER VIEW v AS SELECT 1 AS n;',
