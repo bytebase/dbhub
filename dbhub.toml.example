@@ -586,6 +586,28 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 #   authentication = "azure-active-directory-access-token"  # Azure AD auth
 #   domain = "MYDOMAIN"                                  # Required for NTLM
 #
+# Access Control (HTTP only; optional):
+#   Give each caller its own bearer token and the tools it may call.
+#   Defining a principal turns HTTP authentication on. Tokens from --auth-token
+#   keep full access. https://dbhub.ai/docs/config/access-control
+#
+#   [[principals]]
+#   id = "alice"
+#   token = "${ALICE_TOKEN}"            # a long random value, kept out of this file
+#
+#   [[principals]]
+#   id = "claude-code"
+#   token = "${CLAUDE_TOKEN}"
+#
+#   [[groups]]
+#   id = "engineering"
+#   members = ["alice", "claude-code"]  # principal IDs; groups cannot be nested
+#
+#   [[iam]]
+#   source = "prod_pg"                  # one source per rule
+#   tools = ["search_objects"]          # tool names as configured on that source
+#   members = ["group:engineering"]     # a principal ID, or group:<id>
+#
 # Tool Options:
 #   readonly = true    # Restrict to read-only statements (works for execute_sql and custom tools;
 #                      # allow-list per database: https://dbhub.ai/docs/config/read-only-mode)

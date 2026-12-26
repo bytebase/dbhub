@@ -21,6 +21,7 @@ TOML configuration enables:
 - **Per-source settings**: Configure timeouts, SSL, SSH tunnels, and lazy connections individually per database
 - **Per-tool settings**: Apply different restrictions (readonly, max_rows) per tool
 - **Custom tools**: Define reusable, parameterized SQL operations as MCP tools
+- **[Access control](/docs/config/access-control)**: Give each HTTP caller its own token and the tools it may call
 - **Environment variable interpolation**: Use `${VAR}` syntax to avoid hardcoding credentials
 - **[Hot reload](/docs/config/hot-reload)**: Edit the file while DBHub runs; the new configuration is served without a restart
 
@@ -71,6 +72,12 @@ A TOML configuration file has two main sections:
 
 1. **`[[sources]]`** - Database connection definitions
 2. **`[[tools]]`** - Tool configuration (execution settings, custom tools)
+
+Three optional sections control who may call which tool over HTTP. See [Access Control](/docs/config/access-control).
+
+3. **`[[principals]]`** - Named HTTP callers, each with its own bearer token
+4. **`[[groups]]`** - Lists of principals
+5. **`[[iam]]`** - Which principals and groups may call which tools of a source
 
 Create `dbhub.toml` in your project directory, then load it with `--config ./dbhub.toml`:
 
@@ -1069,3 +1076,18 @@ default = 10
 | `parameters` | array | ❌ | Parameter definitions for custom tools |
 | `readonly` | boolean | ❌ | Read-only mode (default: `false`) |
 | `max_rows` | number | ❌ | Max rows limit (default: unlimited) |
+
+### Access Control Options
+
+All three sections are optional, and apply to HTTP callers only. See [Access Control](/docs/config/access-control).
+
+| Section | Field | Type | Required | Description |
+|---------|-------|------|----------|-------------|
+| `[[principals]]` | `id` | string | ✅ | Unique principal ID: up to 64 letters, digits, `_` and `-` |
+| `[[principals]]` | `token` | string | ✅ | The principal's bearer token. Use `${VAR}` to keep it out of the file |
+| `[[principals]]` | `description` | string | ❌ | Human-readable description |
+| `[[groups]]` | `id` | string | ✅ | Unique group ID |
+| `[[groups]]` | `members` | array | ✅ | Principal IDs |
+| `[[iam]]` | `source` | string | ✅ | The source the rule applies to |
+| `[[iam]]` | `tools` | array | ✅ | Tool names as configured on that source, such as `execute_sql` |
+| `[[iam]]` | `members` | array | ✅ | Principal IDs, and groups as `group:<id>` |

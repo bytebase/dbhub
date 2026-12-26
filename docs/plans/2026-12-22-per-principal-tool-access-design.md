@@ -2,8 +2,11 @@
 
 **Proposed, 2026-12-22. Revised 2026-12-24, 2026-12-25 for MongoDB and
 Redis sources, and 2026-12-26 for the config reload that shipped in 2.7.1.**
-Unscheduled. The new TOML sections below are design examples. Existing
-deployments need no changes.
+Access control (the sections, authentication, grants and reload) is
+implemented and ships in the release after 2.7.2; it is documented in
+[Access Control](../docs/config/access-control.mdx). [Attribution](#attribution)
+and the session-state check are not built yet. Existing deployments need no
+changes.
 
 ## Goal
 
@@ -393,7 +396,9 @@ so a connection name cannot carry a principal.
    registration that listed it.
 5. Omit `tools/list` cache hints for named principals. Preserve existing
    hints for other callers. Always authorize each call, even if the client
-   has a cached list.
+   has a cached list. A 2026-07-28 response has the cache fields either way:
+   with no hint the SDK sends `ttlMs: 0`, which tells the client to keep
+   nothing.
 6. Record the principal as [Attribution](#attribution) describes: a field on
    the trace entry and the `/api/requests` response, a key in
    `buildSqlComment`, and the log line from `runToolRequest`. Update
@@ -409,7 +414,12 @@ group expansion. Warn by ID when a principal has no grants.
   digits, underscores and hyphens, at most 64 characters, which is where the
   statement tag cuts a value. Reject empty tokens, duplicate tokens and
   collisions with operator tokens. Redact secrets in parser errors,
-  diagnostics and API responses.
+  diagnostics and API responses. A TOML syntax error quotes three lines of
+  the file, so only its first line is kept: what the parser expected, and
+  the row and column. A validation error names an entry by its place and
+  what is wrong by field and position, and quotes no value from the access
+  sections: one may be a credential written where a name belongs
+  (`members = ["${OLD_TOKEN}"]`). An ID that contains a token is rejected.
 - Reject a token that references an unset environment variable. The loader
   checks for unset variables only under `[[sources]]` today and leaves an
   unresolved placeholder in place. Without this check an unset `ALICE_TOKEN`

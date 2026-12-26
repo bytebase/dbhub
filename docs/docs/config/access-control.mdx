@@ -1,0 +1,275 @@
+---
+title: "Access Control"
+description: "Give each person, AI agent and service its own token on one DBHub HTTP server, and grant each one only the tools it may call"
+---
+
+Access control lets one DBHub server over HTTP serve several callers with different permissions. Each caller is a **principal**: a person, an AI agent or a service with its own bearer token. A principal sees and can call only the tools it is granted.
+
+You do not need it for a local stdio setup, or for an HTTP server where every caller may use every tool. For that, [`--auth-token`](/docs/config/command-line#param-auth-token) is enough. Add principals when callers need different tools.
+
+Access control decides which **tools** a caller reaches. What a tool can do in the database is still decided by [its own settings](/docs/config/toml#tool-options) and by the database login of its source. See [What a Grant Reaches](#what-a-grant-reaches).
+
+## Getting Started
+
+Maya runs DBHub with a production source. She wants Alice to be able to inspect its schema and nothing else. She generates a random token, sets it in DBHub's environment as `ALICE_TOKEN`, and adds two sections to `dbhub.toml`:
+
+```toml dbhub.toml
+[[sources]]
+id = "production"
+dsn = "${PROD_DSN}"
+
+[[principals]]
+id = "alice"
+token = "${ALICE_TOKEN}"
+
+[[iam]]
+source = "production"
+tools = ["search_objects"]
+members = ["alice"]
+```
+
+```bash
+export ALICE_TOKEN="$(openssl rand -base64 32)"
+npx @bytebase/dbhub@latest --transport http --config ./dbhub.toml
+```
+
+Maya gives Alice the server's URL and the token. Alice's MCP client sends the token as `Authorization: Bearer <token>` on every request.
+
+- The source has its two default tools, `execute_sql` and `search_objects`. Alice's client lists only `search_objects`.
+- If Alice calls `execute_sql`, DBHub answers exactly as it does for a tool that does not exist.
+- A request with no token, or a token DBHub does not know, gets `401`.
+
+At startup DBHub says what it loaded:
+
+```
+Access control: 1 principal, 0 groups, 1 grant
+Auth: bearer token required (no operator token, 1 principal)
+```
+
+<Warning>
+Defining a principal turns HTTP authentication on. If you do not also set [`--auth-token`](/docs/config/command-line#param-auth-token), nobody has full access over HTTP, and the [Workbench](/docs/workbench/overview) cannot be opened.
+</Warning>
+
+## A Team and a Scheduled Report
+
+Maya adds a coding assistant and a reporting service. Alice and the assistant share schema access through a group. Alice can also query production. The report can only fetch weekly signup counts.
+
+```toml dbhub.toml
+[[principals]]
+id = "alice"
+token = "${ALICE_TOKEN}"
+
+[[principals]]
+id = "claude-code"
+token = "${CLAUDE_TOKEN}"
+
+[[principals]]
+id = "weekly-report"
+token = "${REPORT_TOKEN}"
+
+[[groups]]
+id = "engineering"
+members = ["alice", "claude-code"]
+
+[[sources]]
+id = "production"
+dsn = "${PROD_DSN}"
+
+[[tools]]
+source = "production"
+name = "search_objects"
+
+[[tools]]
+source = "production"
+name = "execute_sql"
+readonly = true
+max_rows = 1000
+
+[[tools]]
+source = "production"
+name = "weekly_signups"
+description = "Signups by UTC week"
+statement = """
+  SELECT date_trunc('week', created_at AT TIME ZONE 'UTC') AS week,
+         count(*) AS signups
+  FROM public.users WHERE NOT deleted
+  GROUP BY 1 ORDER BY 1 DESC LIMIT 5
+"""
+readonly = true
+
+[[iam]]
+source = "production"
+tools = ["search_objects"]
+members = ["group:engineering"]
+
+[[iam]]
+source = "production"
+tools = ["execute_sql"]
+members = ["alice"]
+
+[[iam]]
+source = "production"
+tools = ["weekly_signups"]
+members = ["weekly-report"]
+```
+
+The first `[[tools]]` entry on a source replaces its default pair, so this file lists both built-in tools. A rule grants a tool the source already has. It cannot enable one: a rule that names a tool the source does not have is rejected when the file loads.
+
+A [custom tool](/docs/tools/custom-tools) is the narrowest grant there is. `weekly-report` can run one fixed statement and cannot see the schema.
+
+## A MongoDB or Redis Source
+
+A MongoDB or Redis source has `execute_command` where a SQL source has `execute_sql`. A rule names the tools of its own source, so a group that works across both kinds gets one rule for each.
+
+Maya adds the orders database, which is MongoDB. Engineering may read it. Only Alice may write to it.
+
+```toml dbhub.toml
+[[sources]]
+id = "orders"
+dsn = "${ORDERS_RW_DSN}"
+
+[[sources]]
+id = "orders_ro"
+dsn = "${ORDERS_RO_DSN}"
+
+[[tools]]
+source = "orders_ro"
+name = "search_objects"
+
+[[tools]]
+source = "orders_ro"
+name = "execute_command"
+readonly = true
+max_rows = 1000
+
+[[iam]]
+source = "orders"
+tools = ["execute_command"]
+members = ["alice"]
+
+[[iam]]
+source = "orders_ro"
+tools = ["search_objects", "execute_command"]
+members = ["group:engineering"]
+```
+
+- **A reader and a writer take two sources with two database logins.** Every caller of one tool gets the same `readonly`, so one source cannot serve both. The same pattern works on a SQL source. On MongoDB the read-only login matters more, because [nothing in the engine backs up `readonly`](/docs/config/read-only-mode#mongodb).
+- **There is no narrow grant on a MongoDB or Redis source.** Custom tools are SQL statements. A principal there gets `search_objects`, `execute_command`, both or neither. MongoDB can also enable [`health_check`](/docs/tools/health-check).
+- **Redis needs neither the second source nor `readonly`.** It has [no write mode](/docs/config/read-only-mode#redis).
+
+## Sections
+
+| Section | Fields | Meaning |
+| --- | --- | --- |
+| `[[principals]]` | `id`, `token`, optional `description` | One named caller and its bearer token |
+| `[[groups]]` | `id`, `members` | A list of principal IDs. A principal may be in several groups. Groups cannot contain groups |
+| `[[iam]]` | `source`, `tools`, `members` | The listed members may call the listed tools on one source |
+
+In an `[[iam]]` rule, a bare ID such as `alice` names a principal and `group:engineering` names a group. `tools` holds the names the tools are configured under, such as `execute_sql`, not the names MCP publishes when there are several sources, such as `execute_sql_production`.
+
+An ID is up to 64 letters, digits, underscores and hyphens. Principals and groups are separate namespaces.
+
+A file with `[[groups]]` or `[[iam]]` and no `[[principals]]` is rejected.
+
+### Tokens
+
+- **Generate a long random token** for each principal, for example with `openssl rand -base64 32`. A token cannot contain whitespace, and two principals cannot share one.
+- **Keep tokens out of the file** with [`${VAR}` interpolation](/docs/config/toml#environment-variable-interpolation). A token that references an unset variable is rejected, so the literal text `${ALICE_TOKEN}` never becomes a working token.
+- **A token is its holder.** Sharing a token shares its grants. The client name an MCP client reports about itself has no effect on access.
+- **A principal's token cannot also be an operator token** from `--auth-token`.
+- **To rotate a token**, change it and let DBHub [reload the file](#reload). The principal keeps its ID and grants. The old token stops working with that reload.
+
+DBHub never prints a token. A syntax error in the file is reported by its row and column, without the line. An error in these sections says where the problem is, such as `[[iam]] entry 2: member 1 is not a principal`, and leaves the value out, because it may be a credential written where a name belongs, such as `members = ["${ALICE_TOKEN}"]`. An ID that contains a token is rejected, since IDs appear in logs. A token also stops at the HTTP layer: tools receive the caller's ID, and the `Authorization` header is removed before a request reaches them.
+
+## How a Call Is Decided
+
+A call by a principal is allowed if any rule names its source and tool, and names the principal or one of its groups. Otherwise it is denied.
+
+- Rule order does not matter, and a second matching rule adds nothing.
+- There are no wildcards, no deny rules and no conditions.
+- Removing a principal's own grant leaves the grants of its groups in place.
+- A principal with no grant is valid. It authenticates and sees an empty tool list. DBHub names it at startup:
+
+```
+Access control: principal 'bob' has no grant and can call no tool.
+```
+
+**Tool settings stay on tools.** Every caller of a tool gets the same `readonly`, `max_rows` and SQL. A rule cannot make a writable tool read-only for one member. The default `execute_sql` can write, and so can the default `execute_command` on MongoDB. Set [`readonly`](/docs/config/read-only-mode) on the tool, or use a second source as in the [MongoDB example](#a-mongodb-or-redis-source).
+
+## HTTP and stdio
+
+| HTTP request | `/mcp` | Workbench and `/api/*` |
+| --- | --- | --- |
+| No `--auth-token` and no principal has ever been loaded | Every tool | Full access |
+| An operator token (`--auth-token`) | Every tool | Full access |
+| A principal's token | Its granted tools, possibly none | `403` |
+| No token, or an unknown one, while authentication is on | `401` | `401` |
+
+- **Operator tokens keep full access.** Every token in [`--auth-token`](/docs/config/command-line#param-auth-token) reaches every tool and the Workbench, whatever the rules say. Retire a shared token before relying on narrower grants.
+- **The Workbench is for operators.** It shows every source's settings and every caller's requests, so a principal's token is refused there. People use their token with an MCP client.
+- **`/healthz` needs no token.**
+- **stdio is not restricted.** A stdio server serves every tool to the client that started it, and says so at startup when the file has access sections.
+
+A principal's client is never told to cache its tool list, since a reload can change it.
+
+## What a Grant Reaches
+
+**A grant reaches as far as the source's database login, not the source's `database`.** A rule names one source, but a source is a connection, not a data boundary. The login's privileges decide what the granted tools can read or change.
+
+| Engine | Beyond the source's own database |
+| --- | --- |
+| SQL engines | `execute_sql` runs whatever the login may: other schemas, other databases where the engine allows cross-database queries, and server-wide catalog views |
+| MongoDB | `execute_command` takes a `database` argument. `search_objects` lists every database the login is authorized on. `health_check` reads the server-wide `serverStatus` |
+| Redis | `SLOWLOG GET` returns the arguments of slow commands from every logical database, stored values included. `INFO` reports every database's key count |
+
+Two sources on one server separate principals only when they use different logins, each limited to its own data. For Redis, leave `+slowlog|get` out of the ACL rule of a login whose callers must not see other databases.
+
+**`search_objects` is not metadata-only on every engine.**
+
+| Engine | What `search_objects` returns |
+| --- | --- |
+| SQL engines | Catalog metadata: object names, column types and indexes |
+| MongoDB | Database and collection names, and field paths with their types, inferred from a sample of up to 100 documents per collection. No values |
+| Redis | Key namespaces inferred from a sample of up to 10,000 keys, each with one real key name as an example, and hash field names |
+
+A Redis key name can itself be data, such as `session:<token>` or `user:<email>`. Treat `search_objects` on a Redis source as a grant to read key names.
+
+**Callers of one source share its connections.** DBHub does not reset a pooled session between calls. A principal whose tool can write can leave session state behind, such as a changed `search_path` on PostgreSQL, and a later caller's tool runs under it.
+
+- Schema-qualify the names in a custom tool's SQL when another principal holds a writable tool on the same source, as `public.users` above.
+- Give a writer its own source when its session state must not reach others.
+
+**Any grant on a source can make DBHub log in to it.** A source whose settings stopped working [is tried again by each call](/docs/config/hot-reload#when-a-database-does-not-answer), and each try is a login attempt. Where repeated failures lock a database account, a principal that holds only `search_objects` can lock it for every caller.
+
+## Reload
+
+The access sections are part of `dbhub.toml`, and DBHub [reloads the file](/docs/config/hot-reload) when it changes. They go live with the rest of the file or not at all.
+
+- A rule that names a missing source, tool, principal or group rejects the whole reload. DBHub keeps serving the configuration it had.
+- An edit to the access sections alone closes no connection. The log shows that it took effect:
+
+```
+Configuration reloaded: 0 sources added, 0 changed, 0 removed.
+Access control: 3 principals, 1 group, 3 grants
+```
+
+- A revoked grant applies from the next call. A call that already has its database connection finishes. One still waiting to connect is refused with [`CONFIG_CHANGED`](/docs/config/hot-reload#what-a-tool-call-sees), and its retry finds an unknown tool.
+- A removed principal's token gets `401` from the next request.
+
+**Authentication, once on, stays on until restart.** If a reload leaves the file with no principal, DBHub does not go back to serving everyone. Without an operator token, every HTTP request gets `401` until a principal is written back or DBHub is restarted.
+
+```
+Access control: the configuration has no principal left. HTTP authentication stays on until DBHub is restarted.
+```
+
+Operator tokens come from the command line or the environment, so changing them needs a restart.
+
+## Upgrade and Rollback
+
+<Warning>
+A DBHub version from before access control ignores `[[principals]]`, `[[groups]]` and `[[iam]]`. Without an operator token it serves every tool to everyone, with no authentication, from the same file.
+</Warning>
+
+1. Upgrade every instance before relying on the new sections. Keep your existing access controls in place while you do.
+2. Load the new configuration. Check that a request with no token gets `401` and that each principal lists only its tools. Then hand out the individual tokens and retire the shared one.
+3. Before rolling back, restrict traffic and restore a configuration the older version can enforce: an operator token, or separate deployments for callers that need different access. Never roll back the binary alone.

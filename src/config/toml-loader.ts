@@ -1,8 +1,9 @@
 import fs from "fs";
 import path from "path";
 import toml from "@iarna/toml";
-import type { SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
+import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
+import { validateAccessConfig } from "./access-config.js";
 import { parseConnectionInfoFromDSN, getDefaultPortForType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -41,11 +42,13 @@ import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js"
 
 /**
  * Load and parse TOML configuration file
- * Returns the parsed sources array, tools array, and the source of the config file
+ * Returns the parsed sources array, tools array, the access sections when the
+ * file has principals, and the source of the config file
  */
 export function loadTomlConfig(): {
   sources: SourceConfig[];
   tools?: TomlConfig['tools'];
+  access?: AccessConfig;
   source: string;
   configPath: string;
 } | null {
@@ -57,7 +60,7 @@ export function loadTomlConfig(): {
   try {
     // Some Windows tools write a BOM, which the TOML parser rejects
     const fileContent = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
-    const rawToml = toml.parse(fileContent) as unknown as TomlConfig;
+    const rawToml = parseToml(fileContent);
 
     // An unresolved placeholder would reach the driver verbatim (e.g. as the
     // password), failing every login and eventually locking the account. Check
@@ -70,6 +73,20 @@ export function loadTomlConfig(): {
           const name = typeof source?.id === "string" ? `'${source.id}'` : `#${index + 1}`;
           throw new Error(
             `source ${name} references unset environment variable(s): ${missing.join(", ")}`
+          );
+        }
+      });
+    }
+
+    // The same for a principal: an unset ${ALICE_TOKEN} would otherwise make
+    // that literal text a working token. Named by its place in the file, like
+    // every entry of the access sections (see access-config.ts).
+    if (Array.isArray(rawToml.principals)) {
+      rawToml.principals.forEach((principal, index) => {
+        const missing = findUnresolvedEnvVars(principal);
+        if (missing.length > 0) {
+          throw new Error(
+            `[[principals]] entry ${index + 1} references unset environment variable(s): ${missing.join(", ")}`
           );
         }
       });
@@ -89,6 +106,7 @@ export function loadTomlConfig(): {
     // Process first to populate fields from DSN (like type), then validate
     const sources = processSourceConfigs(parsedToml.sources, configPath);
     validateTomlConfig({ ...parsedToml, sources }, configPath);
+    const access = validateAccessConfig(parsedToml, sources);
 
     // Not set for `:memory:`: the marker changes the source config, and a
     // config reload reconnects a changed source, discarding in-memory data.
@@ -113,6 +131,7 @@ export function loadTomlConfig(): {
     return {
       sources,
       tools: parsedToml.tools,
+      ...(access ? { access } : {}),
       source: path.basename(configPath),
       configPath,
     };
@@ -121,6 +140,24 @@ export function loadTomlConfig(): {
       throw new Error(
         `Failed to load TOML configuration from ${configPath}: ${error.message}`
       );
+    }
+    throw error;
+  }
+}
+
+/**
+ * Parse the file. A syntax error is reported by the parser's own first line:
+ * what it expected, and the row and column. The parser follows that with the
+ * offending line and its neighbours as they are in the file, which is left
+ * out, so a mistyped `token = ...` or `password = ...` line does not reach
+ * the log.
+ */
+function parseToml(fileContent: string): TomlConfig {
+  try {
+    return toml.parse(fileContent) as unknown as TomlConfig;
+  } catch (error) {
+    if (error instanceof Error && (error as { fromTOML?: boolean }).fromTOML === true) {
+      throw new Error(error.message.split("\n")[0].replace(/:$/, ""));
     }
     throw error;
   }
@@ -234,6 +271,13 @@ function validateToolsConfig(
     if (!tool.source) {
       throw new Error(
         `Configuration file ${configPath}: tool '${tool.name}' must have a 'source' field`
+      );
+    }
+
+    if ((tool as { members?: unknown }).members !== undefined) {
+      throw new Error(
+        `Configuration file ${configPath}: tool '${tool.name}' cannot have a 'members' field. ` +
+          `Grant a tool to callers with an [[iam]] rule.`
       );
     }
 

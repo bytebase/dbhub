@@ -47,7 +47,8 @@ This means the naming convention matters — integration tests MUST have `integr
 **Unit tests** (`*.test.ts` without `integration` in the name; no Docker needed):
 - `src/utils/__tests__/` — Utility function tests (SQL parsing and classification, access policy, row limiting, DSN obfuscation, SafeURL, SQLite DSNs, SSH config and tunnel, identifier quoting, parameter mapping, result columns, query timeouts, config watcher, auth token, cross-origin, AWS RDS signer, …)
 - `src/tools/__tests__/` — Tool handler tests (execute-sql, search-objects, explain-sql, health-check, custom-tool-handler, registry, builtin-tools)
-- `src/config/__tests__/` — Configuration tests (env parsing, TOML loading)
+- `src/config/__tests__/` — Configuration tests (env parsing, TOML loading, the access sections in `toml-loader-access.test.ts`, reload in `reload.test.ts`)
+- `src/access/__tests__/` — Effective grants: group expansion, and rules checked against the tools a source has
 - `src/connectors/__tests__/` — Connector unit tests (dsn-parser, manager, oracle, clickhouse (against a fake HTTP server), per-connector timeout / auth / pool behaviour, read-only transaction strategy)
 - `src/requests/__tests__/` — Request store tests
 - `src/__tests__/` — Connector loading and `plugin-consistency.test.ts` (plugin / bundle / registry manifests stay in step with `package.json`)
@@ -68,7 +69,7 @@ Run without Docker (in-memory SQLite or no database):
 - `src/connectors/__tests__/multi-sqlite-sources.integration.test.ts`
 - `src/__tests__/json-rpc-integration.test.ts`
 - `src/__tests__/http-bind-host.integration.test.ts`
-- `src/__tests__/http-auth.integration.test.ts`
+- `src/__tests__/http-auth.integration.test.ts` (which routes ask for a token, and what a principal's token reaches, in both protocol eras and across reloads; its MongoDB and Redis sources are `lazy`, so nothing connects)
 - `src/tools/__tests__/register-tools.integration.test.ts`
 - `src/api/__tests__/sources.integration.test.ts`
 - `src/api/__tests__/requests.integration.test.ts`
@@ -109,6 +110,7 @@ Located in `src/__fixtures__/`:
 - `toml/multi-sqlite.toml` — Three in-memory SQLite databases (database_a, database_b, database_c)
 - `toml/readonly-maxrows.toml` — Sources with readonly/max_rows tool configurations
 - `toml/tunneled-credentials.toml` — A lazy (never connected) PostgreSQL source with a database password and SSH tunnel credentials, for asserting what the sources API exposes and withholds
+- `access-examples.ts` — The access-control examples of the documentation (`ACCESS_EXAMPLES`), with the environment each reads; the loader and grant tests load them, so an example that stops loading fails a test
 
 Usage:
 ```typescript

@@ -130,7 +130,9 @@ This page covers command-line flags and environment variables. For TOML configur
 ### `--auth-token`
 
 <ParamField path="--auth-token" type="string" env="DBHUB_AUTH_TOKEN">
-  Comma-separated list of bearer tokens required on every HTTP request. Only used when `--transport=http`. Unset by default — auth is off unless you configure this. Env: `DBHUB_AUTH_TOKEN`.
+  Comma-separated list of bearer tokens required on every HTTP request. Only used when `--transport=http`. Unset by default — auth is off unless you configure this, or define a principal in the TOML file. Env: `DBHUB_AUTH_TOKEN`.
+
+  These are **operator tokens**: each one reaches every tool of every source, the Workbench and its API. To give a caller its own token and only some of the tools, define it as a principal instead. See [Access Control](/docs/config/access-control).
 
   Clients must send a matching token as `Authorization: Bearer <token>`; requests without one get `401 Unauthorized` with a `WWW-Authenticate: Bearer` header. `/healthz` is exempt so uptime monitors don't need a token.
 
@@ -154,7 +156,7 @@ This page covers command-line flags and environment variables. For TOML configur
   </Note>
 
   <Warning>
-  This is a flat shared-secret check, not OAuth — it answers "does this request have the secret," not "who is this user" (no per-user scopes or audit trail). If you need real identity-based authorization, front DBHub with your own OAuth-aware proxy or IdP-integrated gateway instead.
+  This is a flat shared-secret check, not OAuth — it answers "does this request have the secret," not "who is this user." For per-caller tokens and tool grants, see [Access Control](/docs/config/access-control). If you need federated identity, front DBHub with your own OAuth-aware proxy or IdP-integrated gateway instead.
   </Warning>
 </ParamField>
 
