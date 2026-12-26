@@ -48,7 +48,7 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
-import { quotedRanges, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
 import {
   DUCKDB_DSN_PREFIX,
@@ -783,11 +783,7 @@ export class DuckDBConnector implements Connector {
     const connection = this.requireConnection();
     const duckdb = this.duckdb!;
 
-    const allStatements = splitSQLStatements(sql, "duckdb");
-    const withSql = allStatements.filter(
-      (statement) => stripCommentsAndStrings(statement, "duckdb").trim().length > 0
-    );
-    const statements = withSql.length > 0 ? withSql : allStatements;
+    const statements = dropCommentOnlyStatements(splitSQLStatements(sql, "duckdb"), "duckdb");
     if (statements.length > 1 && parameters && parameters.length > 0) {
       throw new Error("Parameters are not supported for multi-statement queries in DuckDB");
     }

@@ -7,7 +7,7 @@
  * uses it, and the driver is an optional dependency.
  */
 
-import { SafeURL } from "./safe-url.js";
+import { SafeURL, bracketIPv6 } from "./safe-url.js";
 
 export const REDIS_DEFAULT_PORT = 6379;
 
@@ -77,7 +77,6 @@ export function buildRedisDSN(params: {
     // A password alone authenticates the default user
     credentials = `${encodeURIComponent(params.user ?? "")}:${encodeURIComponent(params.password ?? "")}@`;
   }
-  const host = params.host.includes(":") && !params.host.startsWith("[") ? `[${params.host}]` : params.host;
   const database = params.database ? `/${encodeURIComponent(params.database)}` : "";
-  return `redis://${credentials}${host}:${params.port ?? REDIS_DEFAULT_PORT}${database}`;
+  return `redis://${credentials}${bracketIPv6(params.host)}:${params.port ?? REDIS_DEFAULT_PORT}${database}`;
 }

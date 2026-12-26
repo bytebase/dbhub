@@ -557,10 +557,11 @@ function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boo
     return false;
   }
 
-  // The keyword ends at whitespace, but also at `(` or `*`, which need no space
-  // before them: `SELECT(a + b) ...` and `SELECT*FROM t` are ordinary SELECTs.
-  // A longer word (`select1`, a procedure name on SQL Server) stays whole.
-  const firstWord = cleanedSQL.match(/^[^\s(*]+/)?.[0] ?? "";
+  // The keyword ends at whitespace, but also at `(`, `*`, `+` or `-`, which need
+  // no space before them and are part of a name in no engine: `SELECT(a + b)`,
+  // `SELECT*FROM t` and `SELECT-1` are ordinary SELECTs. A longer word
+  // (`select1` or `select@x`, a procedure name on SQL Server) stays whole.
+  const firstWord = cleanedSQL.match(/^[^\s(*+-]+/)?.[0] ?? "";
 
   const { keywords, statementWords } = readOnlyRules[connectorType];
   if (!keywords.includes(firstWord)) {

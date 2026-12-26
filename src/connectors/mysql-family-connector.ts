@@ -13,11 +13,12 @@ import type {
 import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
+import { statementsOfResults } from "./mysql-family-result-statements.js";
 import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { appendSqlComment, prepareSqlBatch } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
-import { stripCommentsAndStrings } from "../utils/sql-parser.js";
+import { dropCommentOnlyStatements } from "../utils/sql-parser.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -127,18 +128,17 @@ export abstract class MySQLFamilyConnector implements Connector {
     runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
   ): Promise<SQLResult> {
     const { statements: allStatements, consistentSplit, sqlComment } = prepareSqlBatch(sql, this.id, options.sqlComment);
-    // A comment after the last `;` splits off as a fragment with no SQL in it.
-    // Sent as is, the server answers it with an OK packet of its own, so a
-    // single statement comes back with an extra, empty result set. Drop those
-    // (and rebuild the batch without them), unless that would leave nothing
-    // to run.
-    const withSql = allStatements.filter((s) => stripCommentsAndStrings(s, this.id).trim().length > 0);
-    const statements = withSql.length > 0 ? withSql : allStatements;
-    // With ambiguous sql_mode boundaries, send the original batch and cap
-    // the returned rows locally. Rebuilding it could expose commented SQL.
+    if (!consistentSplit) {
+      return this.executeAsWritten(sql, options, runQuery);
+    }
+
+    // The server answers a trailing comment with an OK packet of its own, so a
+    // single statement would come back with an extra, empty result set. Leave
+    // such pieces out of the batch.
+    const statements = dropCommentOnlyStatements(allStatements, this.id);
     const probes: boolean[] = [];
     let processedSQL = sql;
-    if (consistentSplit && (options.maxRows || sqlComment || statements.length < allStatements.length)) {
+    if (options.maxRows || sqlComment || statements.length < allStatements.length) {
       processedSQL = statements.map((statement) => {
         const rewrite = SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id);
         probes.push(rewrite.probeApplied);
@@ -149,11 +149,33 @@ export abstract class MySQLFamilyConnector implements Connector {
 
     const [results, fields] = await runQuery(processedSQL);
     const resultSets = parseQueryResultSets(results, statements, fields);
-    if (!consistentSplit) {
-      resultSets.forEach((set) => SQLRowLimiter.flagTruncation(set, options.maxRows, true));
-    } else if (resultSets.length === probes.length) {
+    if (resultSets.length === probes.length) {
       resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, probes[i]));
     }
+    return { resultSets };
+  }
+
+  /**
+   * Run a batch whose statement boundaries depend on the server's sql_mode.
+   * Rebuilding it could expose commented SQL, so it is sent as written: no
+   * LIMIT and no tag are added, and the rows are capped here.
+   *
+   * Which statement a result set belongs to is known only afterwards, and not
+   * always (see statementsOfResults). Where it is not, the sets carry no `sql`:
+   * no name is better than the wrong one.
+   */
+  private async executeAsWritten(
+    sql: string,
+    options: ExecuteOptions,
+    runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
+  ): Promise<SQLResult> {
+    const [results, fields] = await runQuery(sql);
+    const resultSets = parseQueryResultSets(results, undefined, fields);
+    const statements = statementsOfResults(sql, resultSets.length, this.id);
+    resultSets.forEach((set, i) => {
+      set.sql = statements?.[i];
+      SQLRowLimiter.flagTruncation(set, options.maxRows, true);
+    });
     return { resultSets };
   }
 }

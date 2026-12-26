@@ -6,6 +6,8 @@ import {
   splitSQLStatements,
   splitSQLStatementVariants,
   blankCommentsAndStrings,
+  dropCommentOnlyStatements,
+  readBatchEveryWay,
 } from "../sql-parser.js";
 
 describe("stripCommentsAndStrings", () => {
@@ -357,6 +359,41 @@ describe("splitSQLStatements", () => {
     ])("%s (%s)", (_label, dialect, sql, statementCount) => {
       expect(splitSQLStatements(sql, dialect)).toHaveLength(statementCount);
     });
+  });
+});
+
+describe("dropCommentOnlyStatements", () => {
+  it.each<[string, SqlConnectorType, string, string[]]>([
+    ["a comment after the last semicolon", "postgres", "SELECT 1; -- done", ["SELECT 1"]],
+    ["a block comment between statements", "sqlite", "SELECT 1; /* then */; SELECT 2", ["SELECT 1", "SELECT 2"]],
+    ["a # comment", "mysql", "SELECT 1; # done", ["SELECT 1"]],
+    ["a comment in front of a statement, kept with it", "postgres", "-- first\nSELECT 1", ["-- first\nSELECT 1"]],
+    ["a MySQL executable comment, which is SQL", "mysql", "SELECT 1; /*!50000 SELECT 2 */", ["SELECT 1", "/*!50000 SELECT 2 */"]],
+    ["input that is only a comment, left for the engine", "postgres", "-- nothing here", ["-- nothing here"]],
+  ])("handles %s", (_label, dialect, sql, expected) => {
+    expect(dropCommentOnlyStatements(splitSQLStatements(sql, dialect), dialect)).toEqual(expected);
+  });
+});
+
+describe("readBatchEveryWay", () => {
+  it("splits and strips a batch as each reading of the dialect sees it", () => {
+    // By default a string from 'C: to don', then a comment as a statement of
+    // its own. With NO_BACKSLASH_ESCAPES the string ends at the backslash.
+    const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+
+    const readings = readBatchEveryWay(sql, "mysql");
+    const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+
+    expect(readings[0].statements).toEqual([String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't`, "-- note"]);
+    expect(readings[0].stripped.map(squeeze)).toEqual(["SELECT t", ""]);
+    expect(readings[1].statements).toEqual([String.raw`SELECT 'C:\' AS path`, "SELECT 2 AS n -- don't; -- note"]);
+    expect(readings[1].stripped.map(squeeze)).toEqual(["SELECT AS path", "SELECT 2 AS n"]);
+  });
+
+  it("gives a dialect with one reading its one split", () => {
+    expect(readBatchEveryWay("SELECT 1; -- done", "sqlite")).toEqual([
+      { statements: ["SELECT 1", "-- done"], stripped: ["SELECT 1", " "] },
+    ]);
   });
 });
 

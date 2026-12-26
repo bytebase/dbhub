@@ -10,6 +10,8 @@
  * dependency that loads with the connector, and these helpers run without it.
  */
 
+import { bracketIPv6 } from "./safe-url.js";
+
 export const MONGODB_DSN_PREFIXES = ["mongodb://", "mongodb+srv://"] as const;
 
 export const MONGODB_DEFAULT_PORT = 27017;
@@ -227,7 +229,6 @@ export function buildMongodbDSN(params: {
     }
     credentials += "@";
   }
-  const host = params.host.includes(":") && !params.host.startsWith("[") ? `[${params.host}]` : params.host;
   const database = params.database ? encodeURIComponent(params.database) : "";
-  return `mongodb://${credentials}${host}:${params.port ?? MONGODB_DEFAULT_PORT}/${database}`;
+  return `mongodb://${credentials}${bracketIPv6(params.host)}:${params.port ?? MONGODB_DEFAULT_PORT}/${database}`;
 }

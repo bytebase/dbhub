@@ -48,13 +48,16 @@ function expandHostNameTokens(hostName: string, hostAlias: string): string {
 /**
  * Expand the tokens OpenSSH accepts in `IdentityFile` (TOKENS in ssh_config(5)),
  * so that entries like `%d/.ssh/id_%h` or `~/.ssh/%r@%h` point at the same file
- * as they do for `ssh`. `%C` is not expanded, and neither is `%r` when the stanza
- * has no `User` (a ProxyJump hop takes it from the target); an entry left with a
- * token in it won't name an existing file, so it is passed over.
+ * as they do for `ssh`. `%p`, `%r` and `%j` come from the stanza's own `Port`,
+ * `User` and `ProxyJump`, not from a value given elsewhere (a TOML `ssh_port`,
+ * say). `%C` (a hash of the connection) is not expanded, and neither is `%r`
+ * when the stanza has no `User` (a ProxyJump hop takes it from the target) or
+ * `%j` when the `ProxyJump` cannot be read; an entry left with a token in it
+ * won't name an existing file, so it is passed over.
  */
 function expandIdentityFileTokens(
   identityFile: string,
-  target: { host: string; alias: string; port?: number; user?: string; hostKeyAlias?: string }
+  target: { host: string; alias: string; port?: number; user?: string; hostKeyAlias?: string; proxyJump?: string }
 ): string {
   return identityFile.replace(/%(.)/g, (match, token: string) => {
     switch (token) {
@@ -69,9 +72,25 @@ function expandIdentityFileTokens(
       case 'k': return target.hostKeyAlias ?? target.alias;
       case 'p': return String(target.port ?? 22);
       case 'r': return target.user ?? match;
+      case 'j': return jumpHostToken(target.proxyJump) ?? match;
       default: return match;
     }
   });
+}
+
+/**
+ * What `%j` stands for: the host name of the hop that connects to the target,
+ * which is the last of a `ProxyJump` list, without its user, port or `ssh://`.
+ * Nothing when there is no `ProxyJump` or it is `none`. Undefined when the
+ * directive cannot be read.
+ */
+function jumpHostToken(proxyJump: string | undefined): string | undefined {
+  try {
+    const hops = parseJumpHosts(proxyJump ?? '');
+    return hops[hops.length - 1]?.host ?? '';
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -212,6 +231,7 @@ export function parseSSHConfig(
         port: sshConfig.port,
         user: sshConfig.username,
         hostKeyAlias: hostConfig.HostKeyAlias ? firstValue(hostConfig.HostKeyAlias) : undefined,
+        proxyJump: hostConfig.ProxyJump ? firstValue(hostConfig.ProxyJump) : undefined,
       };
       const identityFiles = [hostConfig.IdentityFile]
         .flat()

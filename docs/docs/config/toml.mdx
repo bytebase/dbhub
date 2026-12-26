@@ -883,7 +883,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   | `description` | string | ✅ | Description of the parameter's purpose |
   | `required` | boolean | ❌ | Whether the parameter is required (default: `true`) |
   | `default` | any | ❌ | Default value if parameter not provided |
-  | `allowed_values` | array | ❌ | List of allowed values (creates enum validation) |
+  | `allowed_values` | array | ❌ | List of allowed values (creates enum validation). For an `array` parameter, every element must be one of them |
 
   **Parameter Placeholders by Database:**
 

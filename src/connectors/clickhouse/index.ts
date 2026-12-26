@@ -24,7 +24,7 @@ import {
 } from "../interface.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
-import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
+import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword, getDefaultPortForType } from "../../utils/dsn-obfuscate.js";
 import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -92,7 +92,7 @@ export class ClickHouseDSNParser implements DSNParser {
 
       return {
         // SafeURL hands back an IPv6 address without its brackets
-        url: `${scheme}://${host.includes(":") ? `[${host}]` : host}:${port}`,
+        url: `${scheme}://${bracketIPv6(host)}:${port}`,
         username: url.username || "default",
         password: url.password ?? "",
         database: url.database || "default",

@@ -24,13 +24,15 @@ function answer(sql: string, okPacket: object, column: object) {
 }
 
 let sent: string[] = [];
+// What the server returns, for a test whose SQL the splitting above would misread.
+let serverAnswer: ((okPacket: object, column: object) => unknown[]) | undefined;
 
 function fakePool(version: string, okPacket: object, column: object) {
   const conn = {
     threadId: 1,
     query: vi.fn(async (options: { sql: string }) => {
       sent.push(options.sql);
-      return answer(options.sql, okPacket, column);
+      return serverAnswer ? serverAnswer(okPacket, column) : answer(options.sql, okPacket, column);
     }),
     release: vi.fn(),
     destroy: vi.fn(),
@@ -69,6 +71,7 @@ describe.each(connectors)(
   (_name, make, dsn) => {
     beforeEach(() => {
       sent = [];
+      serverAnswer = undefined;
     });
 
     async function run(sql: string, options = {}) {
@@ -106,6 +109,78 @@ describe.each(connectors)(
       const { resultSets } = await run("SELECT 1; SELECT 2; -- done");
 
       expect(resultSets.map((set) => set.sql)).toEqual(["SELECT 1", "SELECT 2"]);
+    });
+
+    // Under NO_BACKSLASH_ESCAPES the string ends at the backslash, so where this
+    // splits depends on sql_mode and it is sent as written. The server then
+    // answers the comment too. Two results fit only the default reading (the
+    // other makes one statement of it), so each set can be named.
+    it("names the result sets of a batch sent as written when one reading fits their number", async () => {
+      const sql = String.raw`SELECT * FROM users WHERE name = 'O\'Brien'; -- lookup`;
+
+      const { resultSets } = await run(sql, { sqlComment: "a='b'" });
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets.map((set) => set.sql)).toEqual([
+        String.raw`SELECT * FROM users WHERE name = 'O\'Brien'`,
+        "-- lookup",
+      ]);
+    });
+
+    // Two statements under either reading, at different semicolons: by default
+    // the string runs from 'C: to don', and "-- note" is a statement of its own.
+    it("leaves the result sets unnamed when two readings fit their number", async () => {
+      const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+      serverAnswer = (okPacket, column) => [
+        [[[1]], okPacket],
+        [[column], undefined],
+      ];
+
+      const { resultSets } = await run(sql, { maxRows: 5 });
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [], rowCount: 0 },
+      ]);
+    });
+
+    // The procedure's row and its OK: two results for one statement. Only the
+    // reading that splits inside the string has two statements.
+    it("leaves the result sets of a CALL unnamed", async () => {
+      const sql = String.raw`CALL echo_text('it\'s; ok')`;
+      serverAnswer = (okPacket, column) => [
+        [[[1]], okPacket],
+        [[column], undefined],
+      ];
+
+      const { resultSets } = await run(sql);
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [], rowCount: 0 },
+      ]);
+    });
+
+    // Four statements only by default, but the server reads the last two in the
+    // mode the second sets, and n comes from the SELECT, not from "-- note".
+    it("leaves the result sets unnamed when the batch changes sql_mode", async () => {
+      const sql = String.raw`SELECT 'O\'Brien' AS name; SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+      serverAnswer = (okPacket, column) => [
+        [[[1]], okPacket, [[1]], [[2]]],
+        [[column], undefined, [column], [column]],
+      ];
+
+      const { resultSets } = await run(sql);
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [], rowCount: 0 },
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [{ n: 2 }], rowCount: 1 },
+      ]);
     });
   }
 );

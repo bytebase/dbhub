@@ -114,6 +114,22 @@ describe('explain-sql tool', () => {
       expect(mockConnector.executeSQL).toHaveBeenCalledOnce();
     });
 
+    // The connector leaves a comment after the last semicolon out of what it runs.
+    it.each(['SELECT 1; -- note', 'SELECT 1; /* note */', 'SELECT 1;\n-- one\n-- two\n'])(
+      'accepts a PostgreSQL statement followed by a comment: %j',
+      async (sql) => {
+        const { result } = await explain(sql);
+
+        expect(result.isError).toBeFalsy();
+        expect(mockConnector.executeSQL).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('still rejects a second PostgreSQL statement behind a comment', async () => {
+      await expectInvalidInput('SELECT 1; -- note\nDELETE FROM users', 'single SQL statement');
+      await expectInvalidInput('SELECT 1; /* note */ COMMIT', 'single SQL statement');
+    });
+
     it('rejects input already starting with EXPLAIN', async () => {
       await expectInvalidInput('EXPLAIN SELECT * FROM users', 'must not itself start with EXPLAIN');
     });

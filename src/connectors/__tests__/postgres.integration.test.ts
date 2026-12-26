@@ -316,6 +316,23 @@ describe('PostgreSQL Connector Integration Tests', () => {
       });
     });
 
+    it('should run an EXPLAIN that is followed by a comment as one statement', async () => {
+      const result = await postgresTest.connector.executeSQL('EXPLAIN SELECT 1; -- note', {});
+
+      expect(result.resultSets).toHaveLength(1);
+      expect(result.resultSets[0].rows[0]).toHaveProperty('QUERY PLAN');
+    });
+
+    // A LIMIT appended after the parentheses is "multiple LIMIT clauses not allowed".
+    it.each([
+      '(SELECT n FROM generate_series(1, 5) AS g(n) LIMIT 10) ORDER BY 1 DESC',
+      'WITH g(n) AS (SELECT generate_series(1, 5)) (SELECT n FROM g ORDER BY n DESC LIMIT 10)',
+    ])('should cap a query whose parentheses hold a LIMIT of their own: %s', async (sql) => {
+      const result = await postgresTest.connector.executeSQL(sql, { maxRows: 2 });
+
+      expect(result.resultSets[0]).toMatchObject({ sql, rows: [{ n: 5 }, { n: 4 }], truncated: true });
+    });
+
     it('should roll the whole batch back when one of its statements fails', async () => {
       await expect(
         postgresTest.connector.executeSQL(`

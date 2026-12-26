@@ -657,6 +657,17 @@ export function splitSQLStatements(sql: string, dialect?: SqlConnectorType): str
 }
 
 /**
+ * The pieces of a split that hold SQL. A comment after the last `;` splits off
+ * as a piece of its own; counted as a statement, it turns one statement into a
+ * batch and gets a result set of its own. When no piece holds SQL (the input
+ * is only a comment), they are all returned, so the engine answers for it.
+ */
+export function dropCommentOnlyStatements(statements: string[], dialect: SqlConnectorType): string[] {
+  const withSql = statements.filter((statement) => stripCommentsAndStrings(statement, dialect).trim().length > 0);
+  return withSql.length > 0 ? withSql : statements;
+}
+
+/**
  * splitSQLStatements under every reading of the dialect (see alternateScanners),
  * the default reading first. For read-only checks only: execution uses
  * splitSQLStatements.
@@ -672,6 +683,29 @@ export function hasConsistentSplit(sql: string, statements: string[], dialect: S
   return getAppendScanners(dialect).slice(1).every((scanToken) => {
     const other = splitWith(sql, scanToken, dialect);
     return other.length === statements.length && other.every((statement, i) => statement === statements[i]);
+  });
+}
+
+/** One way a server of the dialect might read a batch. */
+export interface BatchReading {
+  /** The statements, split as this reading splits them */
+  statements: string[];
+  /** Each statement with its comments and strings stripped, as this reading sees them */
+  stripped: string[];
+}
+
+/**
+ * A batch under every reading a server of the dialect might apply (see
+ * getAppendScanners), the default reading first. For a batch that
+ * hasConsistentSplit says cannot be split from its text alone.
+ */
+export function readBatchEveryWay(sql: string, dialect: SqlConnectorType): BatchReading[] {
+  return getAppendScanners(dialect).map((scanToken) => {
+    const statements = splitWith(sql, scanToken, dialect);
+    return {
+      statements,
+      stripped: statements.map((statement) => stripWith(scanText(statement, dialect), scanToken)),
+    };
   });
 }
 

@@ -941,6 +941,8 @@ describe("SQLite Connector Integration Tests", () => {
     it.each([
       'SELECT 1 AS n UNION VALUES (2), (3)',
       'WITH x AS (SELECT 1) VALUES (1), (2), (3)',
+      // SQLite skips a BOM in front of a token
+      'SELECT 1 AS n UNION ALL \uFEFFVALUES (2), (3)',
     ])('should apply maxRows to a query that ends in VALUES: %s', async (sql) => {
       const { resultSets } = await sqliteTest.connector.executeSQL(sql, { maxRows: 2 });
       expect(resultSets[0].rows.map((row) => Object.values(row).map(Number))).toEqual([[1], [2]]);
