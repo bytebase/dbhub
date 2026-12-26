@@ -28,8 +28,11 @@ import type {
   DuckDBConnection,
   DuckDBInstance,
   DuckDBPreparedStatement,
+  DuckDBResultReader,
   DuckDBType,
   DuckDBValue,
+  DuckDBValueConverter,
+  Json,
 } from "@duckdb/node-api";
 import {
   Connector,
@@ -124,6 +127,19 @@ function toDuckDBValue(duckdb: DuckDBModule, value: unknown): DuckDBValue {
   return Array.isArray(value)
     ? duckdb.listValue(value.map((item) => toDuckDBValue(duckdb, item)))
     : (value as DuckDBValue);
+}
+
+/**
+ * The rows `reader` has read, as the driver's JSON values except for a BLOB,
+ * nested ones included: the driver renders its bytes as text, so they are kept
+ * for the response serializer to write as hex, as on every other engine.
+ */
+function readRows(duckdb: DuckDBModule, reader: DuckDBResultReader): unknown[][] {
+  const convert: DuckDBValueConverter<unknown> = (value, type, converter) =>
+    value instanceof duckdb.DuckDBBlobValue
+      ? value.bytes
+      : duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
+  return reader.convertRows(convert);
 }
 
 /**
@@ -894,7 +910,7 @@ export class DuckDBConnector implements Connector {
     if (!maxRows) {
       const reader = await this.runWithTimeout(() => prepared.runAndReadAll());
       const isQuery = reader.returnType === duckdb.ResultReturnType.QUERY_RESULT;
-      const rows = isQuery ? objectRows(reader.columnNames(), reader.getRowsJson()) : [];
+      const rows = isQuery ? objectRows(reader.columnNames(), readRows(duckdb, reader)) : [];
       return { sql: statement, rows, rowCount: isQuery ? rows.length : reader.rowsChanged };
     }
 
@@ -903,7 +919,7 @@ export class DuckDBConnector implements Connector {
       if (reader.returnType !== duckdb.ResultReturnType.QUERY_RESULT) {
         return { sql: statement, rows: [], rowCount: reader.rowsChanged };
       }
-      const all = reader.getRowsJson();
+      const all = readRows(duckdb, reader);
       const rows = objectRows(reader.columnNames(), all.slice(0, maxRows));
       const resultSet: SQLResultSet = { sql: statement, rows, rowCount: rows.length };
       if (all.length > maxRows) {

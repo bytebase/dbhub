@@ -210,7 +210,6 @@ These types do not follow the table yet:
 | Oracle | `TIMESTAMP WITH TIME ZONE` | An ISO 8601 instant in UTC, without the stored offset |
 | Oracle | `TIMESTAMP` with more than three fractional digits | Milliseconds only |
 | ClickHouse | `DateTime` with a timezone | The time of day in that timezone, without the offset |
-| DuckDB | `BLOB` | DuckDB's text for the bytes, such as `"\\x00\\xFFH"` |
 | PostgreSQL | Date, time and interval types, when the session changes `DateStyle` or `IntervalStyle` | The server's text in that style |
 
 ## Selective Tool Exposure
