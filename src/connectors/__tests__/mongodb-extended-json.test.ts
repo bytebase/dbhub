@@ -333,6 +333,40 @@ describe("MongoDB Extended JSON", () => {
       ]);
     });
 
+    it("lists a reference as the object it is stored as, with its fields", () => {
+      const stored = {
+        owner: { $ref: "users", $id: new ObjectId(), $db: "crm", tenant: new Int32(5) },
+        watchers: [{ $ref: "users", $id: Long.fromNumber(1) }],
+      };
+      const read = BSON.deserialize(BSON.serialize(stored), { promoteValues: false });
+      expect(read.owner).toBeInstanceOf(BSON.DBRef);
+      const types = Object.fromEntries(inferFields([read]).map((field) => [field.column_name, field.data_type]));
+      expect(types).toEqual({
+        owner: "object",
+        "owner.$ref": "string",
+        "owner.$id": "objectId",
+        "owner.$db": "string",
+        "owner.tenant": "int",
+        watchers: "array<object>",
+        "watchers.$ref": "string",
+        "watchers.$id": "long",
+      });
+    });
+
+    it.each<[string, unknown, string]>([
+      ["a GeoJSON line", [[1.5, 2.5], [3.5, 4.5]], "array<array<double>>"],
+      ["a GeoJSON polygon", [[[0.5, 0.5], [1.5, 0.5], [0.5, 0.5]]], "array<array<array<double>>>"],
+      ["an array beside its elements' types", [1, "a", [true]], "array<int | string | array<bool>>"],
+      ["empty inner arrays", [[], []], "array<array>"],
+    ])("keeps the element types of nested arrays apart: %s", (_label, value, type) => {
+      expect(inferFields([{ value }])[0].data_type).toBe(type);
+    });
+
+    it("tells a Code with a scope from one without", () => {
+      const fields = inferFields([{ plain: new BSON.Code("f"), scoped: new BSON.Code("f", { n: 1 }) }]);
+      expect(fields.map((field) => field.data_type)).toEqual(["javascript", "javascriptWithScope"]);
+    });
+
     it("returns nothing for an empty sample", () => {
       expect(inferFields([])).toEqual([]);
     });
