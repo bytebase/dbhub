@@ -9,6 +9,7 @@ import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
 import { getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
 import { MONGODB_COMMAND_CLASSES } from "../../utils/mongodb-command-policy.js";
+import { describeConnectStall } from "./shared/connect-stall.js";
 
 /**
  * The shared integration-test-base builds its fixtures in SQL, so this suite
@@ -873,6 +874,14 @@ describe("MongoDB connector", () => {
       ]);
       await seed.db("shop").collection("trace").drop();
     });
+  });
+
+  // Cut at the command connect() sends to prove the deployment answers. The
+  // driver has no timer on it, so this one ends at the manager's limit.
+  describeConnectStall({
+    config: { type: "mongodb", stallAt: ["ping"] },
+    dsn: () => dsnFor("shop"),
+    createConnector: () => new MongoDBConnector(),
   });
 
   describe("connection", () => {

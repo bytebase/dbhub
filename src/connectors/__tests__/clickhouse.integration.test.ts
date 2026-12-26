@@ -4,6 +4,7 @@ import { ClickHouseConnector } from '../clickhouse/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
 import type { Connector } from '../interface.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
+import { connectWithinLimit } from '../../utils/connect-timeout.js';
 
 // An LTS release. The connector relies on nothing newer than lightweight
 // DELETE (23.3), which only the shared write tests use.
@@ -45,6 +46,9 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
       supportsComments: true,
       // readonly = 1 makes the server itself reject the write.
       readonlyWriteError: /readonly mode/,
+      // HTTP, in the clear: the settings check connect() sends once the
+      // server has answered its first request.
+      connectStall: { type: 'clickhouse', stallAt: ['SELECT 1'], initScript: 'SELECT 2' },
       valueFormat: {
         expressions: {
           date: "toDate('2024-03-01')",
@@ -202,6 +206,7 @@ describe('ClickHouse Connector Integration Tests', () => {
   // repeated-alias query (`COUNT(*) AS n, COUNT(*) + 1 AS n`) is one ClickHouse
   // rejects by design.
   clickhouseTest.createConnectionTests();
+  clickhouseTest.createConnectStallTests();
   clickhouseTest.createSchemaTests();
   clickhouseTest.createTableTests();
   clickhouseTest.createValueFormatTests();
@@ -210,6 +215,25 @@ describe('ClickHouse Connector Integration Tests', () => {
   clickhouseTest.createErrorHandlingTests();
   clickhouseTest.createMaxRowsTests();
   clickhouseTest.createReadonlyBackstopTests();
+
+  // The limit on a connect ends where the init script starts (the stall
+  // contract above checks that it holds until then).
+  it('gives an init_script longer than connection_timeout all the time it takes', async () => {
+    const connector = new ClickHouseConnector();
+    const started = Date.now();
+    try {
+      // A connect without a script is cut off 3 s in.
+      await connectWithinLimit(connector, clickhouseTest.connectionString, 'SELECT sleep(2); SELECT sleep(2)', {
+        connectionTimeoutSeconds: 1,
+      });
+
+      expect(Date.now() - started).toBeGreaterThanOrEqual(4000);
+      const { resultSets } = await connector.executeSQL('SELECT 1 AS one', {});
+      expect(resultSets[0].rows).toEqual([{ one: 1 }]);
+    } finally {
+      await connector.disconnect();
+    }
+  }, 20_000);
 
   describe('SQL Execution', () => {
     it('should execute INSERT and SELECT, reporting the rows written', async () => {

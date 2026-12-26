@@ -106,7 +106,7 @@ npx @bytebase/dbhub@latest --config ./dbhub.toml
 
 The MCP Bundle and plugins only support SQL databases. For MongoDB, [configure your MCP client directly](/docs/installation#client-integration) with `--dsn` or [`dbhub.toml`](/docs/config/toml).
 
-Use the [connection string](/docs/config/command-line#param-dsn) to configure replica sets, authentication and TLS. DBHub rejects `sslmode`, SSH tunnels and SQL session settings. [`connection_timeout`](/docs/config/toml#connection_timeout) sets the driver’s `serverSelectionTimeoutMS` and `connectTimeoutMS`.
+Use the [connection string](/docs/config/command-line#param-dsn) to configure replica sets, authentication and TLS. DBHub rejects `sslmode`, SSH tunnels and SQL session settings. [`connection_timeout`](/docs/config/toml#connection_timeout) sets the driver’s `serverSelectionTimeoutMS` and `connectTimeoutMS`, and limits the connect as a whole.
 
 MongoDB sources expose two tools by default.
 

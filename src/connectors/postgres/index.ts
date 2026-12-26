@@ -37,12 +37,47 @@ import {
   rotatingPemClient,
 } from "./ssl-pems.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import {
   CANCEL_QUERY_TIMEOUT_MS,
   clientQueryTimeoutMs,
   isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import { buildPostgresSessionOptions } from "../../utils/session-settings.js";
+
+/**
+ * A client class that gives each new connection the default time to connect,
+ * for a source that sets no `connection_timeout`. pg has no limit of its own,
+ * so a server that accepted the connection and never answered held the
+ * connect, and its socket, for good.
+ *
+ * Set on the client, not as the pool's `connectionTimeoutMillis`: the pool
+ * uses that same option for how long a query waits for a free connection,
+ * and that wait stays without a limit unless `connection_timeout` is set.
+ *
+ * The pool hands each client its own options, where it keeps `password` as a
+ * property that is not enumerable. The copy is made by descriptor so that it
+ * keeps it; a spread would drop the password.
+ */
+function withDefaultConnectTimeout(Base: typeof pg.Client): typeof pg.Client {
+  return class extends Base {
+    constructor(config?: string | pg.ClientConfig) {
+      super(
+        typeof config === "object"
+          ? Object.defineProperties({} as pg.ClientConfig, {
+              ...Object.getOwnPropertyDescriptors(config),
+              connectionTimeoutMillis: {
+                value: DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000,
+                enumerable: true,
+                writable: true,
+                configurable: true,
+              },
+            })
+          : config
+      );
+    }
+  };
+}
 
 /**
  * PostgreSQL DSN Parser
@@ -196,6 +231,10 @@ class PostgresDSNParser implements DSNParser {
       if (connectionTimeoutSeconds !== undefined) {
         // pg library expects timeout in milliseconds
         poolConfig.connectionTimeoutMillis = connectionTimeoutSeconds * 1000;
+      } else {
+        poolConfig.Client = withDefaultConnectTimeout(
+          (poolConfig.Client as typeof pg.Client | undefined) ?? pg.Client
+        ) as unknown as pg.PoolConfig["Client"];
       }
 
       // Apply the configured limit on the server so a timed-out statement does

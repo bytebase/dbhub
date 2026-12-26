@@ -31,6 +31,8 @@ import {
   type TableIndex,
 } from "../interface.js";
 import { getApplicationName } from "../../utils/app-identity.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
+import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
 import {
   CommandInputError,
   commandName,
@@ -133,13 +135,28 @@ export class MongoDBConnector implements CommandConnector {
       useBigInt64: true,
       ...(timeoutMs !== undefined ? { serverSelectionTimeoutMS: timeoutMs, connectTimeoutMS: timeoutMs } : {}),
     });
+    // The driver times server selection and each socket's connect, and puts
+    // no timer on a command: a deployment that answered the handshake and not
+    // the ping held connect() for good, with the client (its monitor still
+    // sending heartbeats) known only to this call, where nothing could close
+    // it.
+    const pingTimeoutMs = timeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
     try {
       await client.connect();
       // connect() only selects a server; a command is what proves the
       // credentials work.
-      await client.db(parsed.database ?? "admin").command({ ping: 1 });
+      await withClientQueryDeadline(client.db(parsed.database ?? "admin").command({ ping: 1 }), pingTimeoutMs);
     } catch (error) {
+      // Closing the client ends the connection the ping is waiting on.
       await client.close().catch(() => undefined);
+      if (isClientSideTimeout(error)) {
+        // ETIMEDOUT: the deployment is there and is not answering, which a
+        // caller reports as it does a connect that timed out.
+        throw Object.assign(
+          new Error(`Connected, but the server did not answer the first command within ${pingTimeoutMs}ms`),
+          { code: "ETIMEDOUT" }
+        );
+      }
       throw error;
     }
 

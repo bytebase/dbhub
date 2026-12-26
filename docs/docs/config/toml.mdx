@@ -277,9 +277,22 @@ Sources define database connections. Each source represents a database that DBHu
 ### connection_timeout
 
 <ParamField path="connection_timeout" type="number">
-  Maximum wait in seconds to establish a connection. SQLite and DuckDB ignore this setting.
+  Maximum time in seconds for a source to connect. It covers the whole connect: reaching the server, logging in, and the first statements DBHub runs on the new connection. A server that accepts the connection and then stops answering is cut off at the same limit.
+
+  A source that does not connect in time fails with `SOURCE_UNREACHABLE`, and its next call tries again. If it is a source DBHub connects at startup, DBHub exits. The log line says which part timed out, or `Did not finish connecting within 60 s` when the driver gave no answer of its own.
+
+  When omitted, the limit is 30 seconds. A driver that gives up sooner by default still does: MariaDB after 1 second, Redis after 5, MySQL after 10, SQL Server after 15.
+
+  The largest accepted value is 2147481 seconds (about 24 days), the longest limit a Node.js timer can represent.
+
+  Two things are outside the limit:
+
+  - SQLite and DuckDB, which are embedded. They ignore this setting.
+  - The `init_script` of an Oracle or ClickHouse source. The script runs on the server as the last step of the connect and takes as long as its statements take. Everything before it stays limited: reaching the server, logging in, and DBHub's own first statements.
 
   On PostgreSQL and MySQL it also limits how long a query waits for a free connection when every connection in the pool is in use (see [`pool_max_connections`](#pool_max_connections)); the query then fails instead of waiting. Without it, the query waits until a connection is free.
+
+  A pool opens more connections as calls need them. On MySQL each of those has the same limit for its login, and the same again for the statements DBHub sets it up with (the `query_timeout` and `[sources.session]` settings). One that runs out of time is closed, the call waiting on it fails with `SOURCE_UNREACHABLE`, and the next call opens another.
 
   ```toml
   [[sources]]
@@ -1027,7 +1040,7 @@ default = 10
 | `aws_region` | string | ❌ | AWS region (required when `aws_iam_auth` is enabled) |
 | `aws_profile` | string | ❌ | Named AWS shared-config profile (requires `aws_iam_auth`) |
 | `lazy` | boolean | ❌ | Defer connection until first query (default: `false`) |
-| `connection_timeout` | number | ❌ | Connection timeout (seconds) |
+| `connection_timeout` | number | ❌ | Time for the whole connect (seconds, default 30) |
 | `query_timeout` | number | ❌ | Query timeout (seconds) |
 | `pool_max_connections` | integer | ❌ | PostgreSQL and MySQL pool size per process and source (default: `10`, range: `1`-`1000`) |
 | `sslmode` | string | ❌ | SSL mode: `disable`, `require`, `verify-ca`, `verify-full` |

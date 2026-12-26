@@ -26,6 +26,7 @@ import {
 } from "../../utils/sql-parser.js";
 import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { expandHomeDir } from "../../utils/home-dir.js";
 import { resolveOracleThick } from "../../config/env.js";
 
@@ -170,9 +171,10 @@ export class OracleDSNParser implements DSNParser {
         poolMax: config?.poolMaxConnections ?? 4,
         poolIncrement: 1,
       };
-      if (config?.connectionTimeoutSeconds !== undefined) {
-        pool.connectTimeout = config.connectionTimeoutSeconds;
-      }
+      // Always set: node-oracledb's own default limits only the TCP connect,
+      // so a listener that accepted the connection and never answered held
+      // the connect for good.
+      pool.connectTimeout = config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
       if (useTls) {
         // An explicit DN is only meaningful when it is checked, whatever the sslmode.
         pool.sslServerDNMatch = sslmode === "verify-full" || sslServerCertDN !== undefined;
@@ -277,6 +279,8 @@ export class OracleConnector implements Connector {
       this.defaultSchema = rows[0]?.SCHEMA_NAME ?? OracleConnector.foldIdentifier(parsed.pool.user ?? "");
 
       if (initScript) {
+        // Logged in and answering: from here the time is the script's own.
+        config?.onInitScriptStart?.();
         await this.executeSQL(initScript, {});
       }
     } catch (error) {

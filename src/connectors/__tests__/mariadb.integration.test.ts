@@ -1,16 +1,23 @@
-import net from 'node:net';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { MariaDbContainer, type StartedMariaDbContainer } from '@testcontainers/mariadb';
 import { MariaDBConnector } from '../mariadb/index.js';
 import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
+import {
+  settleWatchingRejections,
+  stallingProxy as sharedStallingProxy,
+  type StallingProxy,
+  type StallingProxyOptions,
+} from './shared/connect-stall.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import type { Connector } from '../interface.js';
 
 class MariaDBIntegrationTest extends MySQLFamilyIntegrationTest<StartedMariaDbContainer> {
   constructor(private readonly serverOptions: string[] = []) {
-    super();
+    // The login (the server greets first, then never answers it), and the
+    // first statement connect() runs on the pool's connection.
+    super({ type: 'mariadb', stallAt: [0, 'SELECT 1'] });
   }
 
   createContainer(): Promise<StartedMariaDbContainer> {
@@ -122,76 +129,18 @@ describe('MariaDB Connector Integration Tests', () => {
   // rejected promises nothing held in these spots, and Node ends the process
   // on an unhandled rejection, which took every other source down with it.
   describe('a server that stops answering after the login', () => {
-    /**
-     * A proxy to the test server that forwards everything until the client
-     * sends a packet containing `from`. From then on it forwards nothing to
-     * the server. `closeAfterMs` then closes the connection, and `reset`
-     * resets it at once (a TCP RST, where closing sends a FIN). The first
-     * `spare` connections are left alone.
-     */
-    const stallingProxy = async (
-      from: string,
-      { closeAfterMs, reset = false, spare = 0 }: { closeAfterMs?: number; reset?: boolean; spare?: number } = {}
-    ) => {
-      const target = new URL(mariadbTest.connectionString);
-      const sockets = new Set<net.Socket>();
-      let accepted = 0;
-      const server = net.createServer((client) => {
-        const spared = ++accepted <= spare;
-        const upstream = net.connect(Number(target.port), target.hostname);
-        let holding = false;
-        for (const socket of [client, upstream]) {
-          sockets.add(socket);
-          socket.on('error', () => {});
-        }
-        client.on('data', (chunk) => {
-          if (!spared && !holding && chunk.includes(from)) {
-            holding = true;
-            if (reset) {
-              client.resetAndDestroy();
-              upstream.destroy();
-            } else if (closeAfterMs !== undefined) {
-              setTimeout(() => {
-                client.destroy();
-                upstream.destroy();
-              }, closeAfterMs);
-            }
-          }
-          if (!holding) {
-            upstream.write(chunk);
-          }
-        });
-        upstream.on('data', (chunk) => client.write(chunk));
-        client.on('close', () => upstream.destroy());
-        upstream.on('close', () => client.destroy());
-      });
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const url = new URL(mariadbTest.connectionString);
-      url.hostname = '127.0.0.1';
-      url.port = String((server.address() as net.AddressInfo).port);
-      return {
-        dsn: url.toString(),
-        close: () => {
-          sockets.forEach((socket) => socket.destroy());
-          server.close();
-        },
-      };
-    };
+    /** A proxy to the test server that stops forwarding at `from` (see connect-stall.ts). */
+    const stallingProxy = (from: string, options?: StallingProxyOptions): Promise<StallingProxy> =>
+      sharedStallingProxy(mariadbTest.connectionString, from, options);
 
     /** Connect through `proxy`, and collect what was rejected with nothing holding it. */
     const connectThrough = async (
-      proxy: Awaited<ReturnType<typeof stallingProxy>>,
+      proxy: StallingProxy,
       config: { connectionTimeoutSeconds: number; queryTimeoutSeconds: number }
     ) => {
-      const unhandled = vi.fn();
-      process.on('unhandledRejection', unhandled);
       try {
-        const result = await settle(new MariaDBConnector().connect(proxy.dsn, undefined, config));
-        // Long enough for a rejection the driver left behind to be reported.
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        return { result, unhandled };
+        return await settleWatchingRejections(() => new MariaDBConnector().connect(proxy.dsn, undefined, config));
       } finally {
-        process.off('unhandledRejection', unhandled);
         proxy.close();
       }
     };
@@ -213,7 +162,7 @@ describe('MariaDB Connector Integration Tests', () => {
 
       expect(result.error).toMatchObject({ code: 'ER_INITIAL_SQL_ERROR' });
       expectUnreachable(result.error);
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
     }, 20_000);
 
     it('fails the connect when the connection is reset before the session limit is set', async () => {
@@ -227,28 +176,27 @@ describe('MariaDB Connector Integration Tests', () => {
       expect(result.error).toMatchObject({ code: 'ER_INITIAL_SQL_ERROR' });
       expect(result.error.message).toContain('ECONNRESET');
       expectUnreachable(result.error);
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
     }, 20_000);
 
     // The first connection, the one opened and closed before the pool, gets
-    // through: the server went away right after it. The pool then tries for
-    // its 10 s `acquireTimeout` and reports its own timeout, with the failed
-    // setup as the cause.
-    it('fails the connect when only the pool\'s connections are closed before the session limit is set', async () => {
+    // through: the server went away right after it. The pool keeps trying
+    // and answers the waiting request only after its 10 s `acquireTimeout`,
+    // so the connector stops waiting at connection_timeout.
+    it('fails the connect at connection_timeout when only the pool\'s connections are closed', async () => {
       const proxy = await stallingProxy('max_statement_time', { closeAfterMs: 100, spare: 1 });
 
       const { result, unhandled } = await connectThrough(proxy, {
-        connectionTimeoutSeconds: 5,
+        connectionTimeoutSeconds: 1,
         queryTimeoutSeconds: 30,
       });
 
-      expect(result.error).toMatchObject({
-        code: 'ER_GET_CONNECTION_TIMEOUT',
-        cause: { code: 'ER_INITIAL_SQL_ERROR' },
-      });
+      expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+      expect(result.error.message).toContain('the pool opened no connection within 1000ms');
+      expect(result.elapsedMs).toBeLessThan(3000);
       expectUnreachable(result.error);
-      expect(unhandled).not.toHaveBeenCalled();
-    }, 30_000);
+      expect(unhandled).toEqual([]);
+    }, 20_000);
 
     it('fails the connect at connection_timeout when the session limit is never answered', async () => {
       const proxy = await stallingProxy('max_statement_time');
@@ -260,7 +208,7 @@ describe('MariaDB Connector Integration Tests', () => {
 
       expect(result.error).toMatchObject({ code: 'ER_CONNECTION_TIMEOUT' });
       expect(result.elapsedMs).toBeLessThan(3000);
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
     }, 20_000);
 
     it('fails the connect at connection_timeout when the first query is never answered', async () => {
@@ -274,7 +222,7 @@ describe('MariaDB Connector Integration Tests', () => {
       expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
       expect(result.error.message).toContain('did not answer the first query within 1000ms');
       expect(result.elapsedMs).toBeLessThan(3000);
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
     }, 20_000);
   });
 });

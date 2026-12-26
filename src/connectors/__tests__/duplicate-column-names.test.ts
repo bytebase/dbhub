@@ -27,6 +27,8 @@ const client = {
 
 vi.mock("pg", () => ({
   default: {
+    // The connector derives its client class from this one.
+    Client: class {},
     Pool: function () {
       // A copy per checkout: the connector wraps `release` on the client it is handed.
       return { on: vi.fn(), connect: async () => ({ ...client }), end: vi.fn() };

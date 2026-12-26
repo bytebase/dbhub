@@ -63,9 +63,12 @@ const NETWORK_CODES_BY_ERROR_NAME: Partial<Record<ConnectorType, Readonly<Record
 // rejects with a bare Error when the socket closes before or during a query.
 // Matched only on an error without a code: a server error can carry any text
 // (RAISE EXCEPTION 'Connection terminated unexpectedly'), and it has a
-// SQLSTATE.
+// SQLSTATE. "timeout expired" is the client's own connect timeout: what a
+// source without `connection_timeout` fails with when the server accepts the
+// connection and does not answer (with the setting, the pool's timer ends the
+// connection first, and that gives the other message).
 const NETWORK_MESSAGES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>> = {
-  postgres: new Set(["Connection terminated unexpectedly"]),
+  postgres: new Set(["Connection terminated unexpectedly", "timeout expired"]),
 };
 
 // Drivers that report "could not reach the source" by the error's class, with
