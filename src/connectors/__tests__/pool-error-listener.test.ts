@@ -97,6 +97,25 @@ describe("pool 'error' listener", () => {
     await connector.disconnect();
   });
 
+  // On a port nothing listens on, the pool emits 'error' ("Error during pool
+  // initialization") while the first query is still waiting, and the query
+  // then rejects. The connect failed: whoever asked for it reports that once,
+  // and nothing is retrying, because connect() closes the pool.
+  it("MariaDB does not report a background retry while its first connection is failing", async () => {
+    const refused = new Error("connect ECONNREFUSED ::1:3306");
+    mariadbPool.query = vi.fn().mockImplementation(async () => {
+      // A real EventEmitter: with no listener this emit would throw.
+      mariadbPool.emit("error", new Error("Error during pool initialization", { cause: refused }));
+      throw new Error("pool timeout: failed to retrieve a connection from pool after 10002ms", { cause: refused });
+    });
+
+    const connector = new MariaDBConnector();
+    await expect(connector.connect("mariadb://u:p@localhost:3306/db")).rejects.toThrow("pool timeout");
+
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(mariadbPool.end).toHaveBeenCalledTimes(1);
+  });
+
   it("does not stack listeners across reconnects of the same connector", async () => {
     const connector = new PostgresConnector();
     await connector.connect("postgres://u:p@localhost:5432/db");

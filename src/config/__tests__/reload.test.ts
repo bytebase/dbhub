@@ -385,6 +385,34 @@ describe("configuration reload", () => {
       ]);
     });
 
+    it("carries the cause when the driver's own message leaves the reason out", async () => {
+      await startWith(lazy);
+      next.connectError = new Error("pool timeout: failed to retrieve a connection from pool after 10002ms", {
+        cause: new Error("connect ECONNREFUSED ::1:3306"),
+      });
+
+      await query("app");
+
+      expect(failureLines()).toEqual([
+        [
+          "Source 'app' failed to connect: pool timeout: failed to retrieve a connection from pool after 10002ms " +
+            "(cause: connect ECONNREFUSED ::1:3306)",
+        ],
+      ]);
+    });
+
+    // Reporting the failure must not replace it: a tool call classifies the
+    // error it is given, and a driver's error can carry a number as its code.
+    it("hands the caller the driver's error, whatever that error holds", async () => {
+      await startWith(lazy);
+      const numbered = Object.assign(new Error(""), { code: 18 });
+      next.connectError = numbered;
+
+      await expect(manager.ensureConnected("app")).rejects.toBe(numbered);
+
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: 18"]]);
+    });
+
     it("is the same at startup, which adds only that it stopped", async () => {
       const refused = new Error("connection refused");
       next.connectError = refused;
