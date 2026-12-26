@@ -308,7 +308,7 @@ export interface Connector {
    * scope and callers should fall back to getSchemas() (the full list).
    *
    * Connectors whose getSchemas() is already scoped to the connected database
-   * (PostgreSQL, SQL Server, SQLite) may omit this or return null.
+   * (PostgreSQL, SQL Server, SQLite, DuckDB) may omit this or return null.
    * @returns Promise with the default schema name, or null for the full list
    */
   getDefaultSchema?(): Promise<string | null>;
