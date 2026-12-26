@@ -24,7 +24,7 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
       supportsComments: true,
       readonlyWriteError: /read-only transaction/i,
       // The client names the method in its first authentication message.
-      connectStall: { type: 'postgres', stallAt: 'SCRAM-SHA-256' },
+      connectStall: { type: 'postgres', stallAt: ['SCRAM-SHA-256'] },
       valueFormat: {
         expressions: {
           date: "DATE '2024-03-01'",

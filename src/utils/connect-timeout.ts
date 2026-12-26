@@ -13,7 +13,7 @@
  * blocked them all.
  */
 
-import type { Connector, ConnectorConfig } from "../connectors/interface.js";
+import type { Connector, ConnectorConfig, ConnectorType } from "../connectors/interface.js";
 
 /**
  * The limit for a source that sets no `connection_timeout`: the longest any
@@ -68,6 +68,39 @@ export function isConnectDeadlineError(error: unknown): boolean {
   );
 }
 
+/**
+ * What each engine's connect() does that the limit has to allow for. Every
+ * engine has an entry, so a new connector says which it is:
+ *
+ * - "always": nothing. Most engines ignore an init script (the loader
+ *   rejects one on MongoDB and Redis), so setting one changes nothing.
+ * - "unless-init-script": connect() runs the init script on the server, as
+ *   its last step, and a script takes as long as its statements take. With a
+ *   script there is no limit on the whole; the driver's own timeouts still
+ *   cover reaching the server and logging in.
+ * - "never": an embedded engine, with no server to go quiet. Opening a large
+ *   file, or attaching a remote one, takes as long as it takes.
+ */
+const CONNECT_LIMIT: Record<ConnectorType, "always" | "unless-init-script" | "never"> = {
+  postgres: "always",
+  mysql: "always",
+  mariadb: "always",
+  sqlserver: "always",
+  mongodb: "always",
+  redis: "always",
+  oracle: "unless-init-script",
+  clickhouse: "unless-init-script",
+  sqlite: "never",
+  duckdb: "never",
+};
+
+/** True when `connector`'s connect, with this init script, is limited as a whole. */
+function isConnectLimited(connector: Connector, initScript: string | undefined): boolean {
+  const limit = CONNECT_LIMIT[connector.id];
+  // Falsy as the connectors read it: an empty script runs nothing.
+  return limit === "always" || (limit === "unless-init-script" && !initScript);
+}
+
 /** How long a connector given up on has to close. */
 const DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS = 30_000;
 
@@ -77,9 +110,9 @@ const DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS = 30_000;
  * that a driver timing its own part answers first, with what it was waiting
  * for. How ConnectorManager opens every connection.
  *
- * Not limited: an embedded engine (SQLite, DuckDB), which has no server to go
- * quiet, and a connect with an init script, which runs inside connect() and
- * takes as long as its statements take.
+ * Not limited: an embedded engine (SQLite, DuckDB), and an engine whose
+ * connect() runs an init script on the server (Oracle, ClickHouse) when it is
+ * given one. See CONNECT_LIMIT.
  *
  * A connect that runs out of time cannot be stopped from here. Its connector
  * is closed at once, which ends whatever it has opened so far, and again if
@@ -92,10 +125,9 @@ export async function connectWithinLimit(
   config: ConnectorConfig
 ): Promise<void> {
   const connecting = connector.connect(dsn, initScript, config);
-  const limitMs =
-    connector.id === "sqlite" || connector.id === "duckdb" || initScript !== undefined
-      ? undefined
-      : connectDeadlineMs(config.connectionTimeoutSeconds);
+  const limitMs = isConnectLimited(connector, initScript)
+    ? connectDeadlineMs(config.connectionTimeoutSeconds)
+    : undefined;
   if (limitMs === undefined) {
     return connecting;
   }

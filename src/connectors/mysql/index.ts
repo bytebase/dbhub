@@ -1,4 +1,5 @@
 import mysql from "mysql2/promise";
+import mysqlCallbacks from "mysql2";
 import {
   Connector,
   SqlConnectorType,
@@ -310,55 +311,114 @@ const MYSQL_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
  * What connect() asks the server about itself: `VERSION()`, and
  * `@@version_comment`, which identifies MySQL-protocol servers whose
  * `VERSION()` looks stock (Apache Doris). The comment is best effort: a
- * server without the variable yields undefined, which keeps the default
- * read-only backstop.
+ * server that refuses the statement yields undefined, which keeps the default
+ * read-only backstop. A connection that fails under it is not that: it fails
+ * the connect.
  *
- * Each statement has `timeoutMs` to be answered: what the server was given
- * to accept the login. mysql2 has no timer once a connection is open, so a
- * server that accepted the login and then stopped answering held connect()
- * for good, and with it every call waiting on the same connect.
+ * Asked on a connection of its own, opened with the pool's settings before
+ * the pool exists and closed here, because each step needs a limit mysql2
+ * does not have, and a way to end the connection when it runs out:
  *
- * Both run on one connection taken from the pool, not through pool.query(),
- * so a connection that timed out can be discarded here. Left in the pool it
- * would be handed to the next caller with its statement still unanswered.
+ * - The login. mysql2 drops its `connectTimeout` at the first packet from
+ *   the server, so one that sent its greeting and never answered the login
+ *   waited for good. A pool's connection cannot be reached until it is logged
+ *   in, and pool.end() only queues a quit behind the login, so the socket
+ *   stayed open after the caller had given up, one more for every retry.
+ * - Each statement. mysql2 has no timer on an open connection.
+ *
+ * Each has `timeoutMs`: what the server was given to accept the connection.
+ *
+ * `sessionStatement`, the source's `[sources.session]` settings, is run first
+ * when there is one: every pool connection will run it, and a server that
+ * rejects it must fail the connect, not the first call.
  */
 async function readServerIdentity(
-  pool: mysql.Pool,
-  timeoutMs: number
+  options: mysql.PoolOptions,
+  timeoutMs: number,
+  sessionStatement?: string
 ): Promise<{ version: unknown; versionComment: unknown }> {
-  const connection = await pool.getConnection();
+  const connection = await openConnectionWithin(options, timeoutMs);
+  const statements = connection.promise();
   try {
+    if (sessionStatement !== undefined) {
+      await withClientQueryDeadline(statements.query(sessionStatement), timeoutMs);
+    }
     const [rows] = (await withClientQueryDeadline(
-      connection.query("SELECT VERSION() AS version"),
+      statements.query("SELECT VERSION() AS version"),
       timeoutMs
     )) as [any[], any];
     let versionComment: unknown;
     try {
       const [commentRows] = (await withClientQueryDeadline(
-        connection.query(VERSION_COMMENT_QUERY),
+        statements.query(VERSION_COMMENT_QUERY),
         timeoutMs
       )) as [any[], any];
       versionComment = commentRows[0]?.version_comment;
     } catch (error) {
-      if (isClientSideTimeout(error)) {
+      if (!isRefusedByServer(error)) {
         throw error;
       }
     }
-    connection.release();
+    // The quit, so the server does not count an aborted connection.
+    await withClientQueryDeadline(statements.end(), timeoutMs).catch(() => {});
     return { version: rows[0]?.version, versionComment };
   } catch (error) {
     if (!isClientSideTimeout(error)) {
-      connection.release();
       throw error;
     }
-    connection.destroy();
     // ETIMEDOUT: the source is there and is not answering, which a caller
     // reports as it does a connect that timed out.
     throw Object.assign(
       new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
       { code: "ETIMEDOUT" }
     );
+  } finally {
+    // Whatever happened: a statement left unanswered, a quit the server did
+    // not take. After a quit that went through this does nothing.
+    connection.destroy();
   }
+}
+
+/**
+ * Open one connection, logged in, within `timeoutMs`. Created through the
+ * callback API: it hands the connection back at once, so the socket can be
+ * destroyed while the login is still unanswered. The promise API gives it
+ * only once the login is done.
+ */
+function openConnectionWithin(options: mysql.PoolOptions, timeoutMs: number): Promise<mysqlCallbacks.Connection> {
+  const connection = mysqlCallbacks.createConnection(options);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      connection.destroy();
+      reject(
+        Object.assign(
+          new Error(`The server accepted the connection, but did not finish the login within ${timeoutMs}ms`),
+          { code: "ETIMEDOUT" }
+        )
+      );
+    }, timeoutMs);
+    connection.once("connect", () => {
+      clearTimeout(timer);
+      // From here a failure reaches the statement it happens under. One with
+      // no statement running is emitted, and would end the process unheard.
+      connection.on("error", () => {});
+      resolve(connection);
+    });
+    connection.once("error", (error) => {
+      clearTimeout(timer);
+      connection.destroy();
+      reject(error);
+    });
+  });
+}
+
+/**
+ * True for an error the server answered a statement with (it carries the
+ * SQLSTATE of the server's error packet), false for a connection that failed
+ * under the statement.
+ */
+function isRefusedByServer(error: unknown): boolean {
+  return typeof error === "object" && error !== null && typeof (error as { sqlState?: unknown }).sqlState === "string";
 }
 
 /**
@@ -407,6 +467,20 @@ export class MySQLConnector extends MySQLFamilyConnector {
       // Identifies DBHub in performance_schema.session_connect_attrs; mysql2
       // sends it alongside its own _client_name and _client_version.
       connectionOptions.connectAttributes = { program_name: getApplicationName() };
+      // Per-source [sources.session] settings become the default of every new
+      // connection (see below).
+      const sessionStatement =
+        config?.sessionSettings !== undefined
+          ? buildMySQLSessionStatement(config.sessionSettings)
+          : undefined;
+      // Before the pool: a server that cannot be logged in to, does not
+      // answer, or rejects the session settings fails the connect here, with
+      // nothing left open.
+      const server = await readServerIdentity(
+        connectionOptions,
+        connectionOptions.connectTimeout ?? MYSQL_DEFAULT_CONNECT_TIMEOUT_MS,
+        sessionStatement
+      );
       this.pool = mysql.createPool(connectionOptions);
       this.connectionTimeoutMs =
         config?.connectionTimeoutSeconds !== undefined
@@ -440,21 +514,12 @@ export class MySQLConnector extends MySQLFamilyConnector {
         trackServerThreadIds(this.pool, this.serverThreadIds);
       }
 
-      // Per-source [sources.session] settings become the default of every new
-      // connection. Unlike max_execution_time above, a failure is not ignored.
-      const sessionStatement =
-        config?.sessionSettings !== undefined
-          ? buildMySQLSessionStatement(config.sessionSettings)
-          : undefined;
+      // Unlike max_execution_time above, a failure of the session settings is
+      // not ignored.
       if (sessionStatement !== undefined) {
         applyOnEveryConnection(this.pool, sessionStatement);
       }
 
-      // Test the connection and detect the server flavor in the same round trip.
-      const server = await readServerIdentity(
-        this.pool,
-        connectionOptions.connectTimeout ?? MYSQL_DEFAULT_CONNECT_TIMEOUT_MS
-      );
       this.readOnlyBackstop = detectReadOnlyBackstop(server.version, server.versionComment);
       if (this.readOnlyBackstop.kind === "none") {
         console.error(noBackstopWarning(this.sourceId));

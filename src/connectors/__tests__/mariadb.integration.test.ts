@@ -15,8 +15,9 @@ import type { Connector } from '../interface.js';
 
 class MariaDBIntegrationTest extends MySQLFamilyIntegrationTest<StartedMariaDbContainer> {
   constructor(private readonly serverOptions: string[] = []) {
-    // The first statement connect() runs on the pool's connection.
-    super({ type: 'mariadb', stallAt: 'SELECT 1' });
+    // The login (the server greets first, then never answers it), and the
+    // first statement connect() runs on the pool's connection.
+    super({ type: 'mariadb', stallAt: [0, 'SELECT 1'] });
   }
 
   createContainer(): Promise<StartedMariaDbContainer> {

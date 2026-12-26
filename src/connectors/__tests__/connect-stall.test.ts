@@ -1,5 +1,6 @@
 import net from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { BSON } from 'mongodb';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Connector, ConnectorType } from '../interface.js';
 import { PostgresConnector } from '../postgres/index.js';
 import { MySQLConnector } from '../mysql/index.js';
@@ -11,7 +12,8 @@ import { MongoDBConnector } from '../mongodb/index.js';
 import { RedisConnector } from '../redis/index.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { CONNECT_DEADLINE_GRACE_MS, connectWithinLimit } from '../../utils/connect-timeout.js';
-import { settleWatchingRejections } from './shared/connect-stall.js';
+import { clientClosedConnections, settleWatchingRejections } from './shared/connect-stall.js';
+import { settle } from './shared/query-timeout-helpers.js';
 
 /**
  * Every network driver against a server that accepts the connection and never
@@ -37,47 +39,63 @@ const ENGINES: Record<NetworkConnectorType, { create: () => Connector; dsn: (por
 
 const CONNECTION_TIMEOUT_SECONDS = 1;
 
-describe('a server that accepts the connection and never speaks', () => {
-  let server: net.Server;
+/** A server that counts the connections its clients have open, and closes none itself. */
+async function listen(onConnection: (socket: net.Socket) => void) {
   const sockets = new Set<net.Socket>();
-  const outcomes = new Map<string, Awaited<ReturnType<typeof settleWatchingRejections<void>>>>();
-  const connectors: Connector[] = [];
+  let open = 0;
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    open++;
+    socket.on('error', () => {});
+    socket.on('close', () => open--);
+    onConnection(socket);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    open: () => open,
+    close: () => {
+      sockets.forEach((socket) => socket.destroy());
+      server.close();
+    },
+  };
+}
+
+describe('a server that accepts the connection and never speaks', () => {
+  type Outcome = Awaited<ReturnType<typeof settleWatchingRejections<void>>> & { leftOpen: number };
+  const outcomes = new Map<string, Outcome>();
+  const cleanups: Array<() => Promise<void> | void> = [];
 
   beforeAll(async () => {
-    server = net.createServer((socket) => {
-      sockets.add(socket);
-      socket.on('error', () => {});
-      // Read and discard, so the client's writes go through.
-      socket.resume();
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as net.AddressInfo).port;
-
-    // All at once: each takes connection_timeout to fail.
+    // All at once: each takes connection_timeout to fail. One server each, so
+    // a connection left open is the engine's own.
     await Promise.all(
       Object.entries(ENGINES).map(async ([type, engine]) => {
+        // Read and discard, so the client's writes go through.
+        const server = await listen((socket) => socket.resume());
         const connector = engine.create();
-        connectors.push(connector);
-        outcomes.set(
-          type,
-          await settleWatchingRejections(() =>
-            connectWithinLimit(connector, engine.dsn(port), undefined, {
-              connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS,
-            })
-          )
+        // The server is closed only after the check that the client closed
+        // its connections: closing it first would hide one left behind.
+        cleanups.push(() => server.close(), () => connector.disconnect().catch(() => {}));
+        const outcome = await settleWatchingRejections(() =>
+          connectWithinLimit(connector, engine.dsn(server.port), undefined, {
+            connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS,
+          })
         );
+        await clientClosedConnections(server);
+        outcomes.set(type, { ...outcome, leftOpen: server.open() });
       })
     );
   }, 30_000);
 
   afterAll(async () => {
-    sockets.forEach((socket) => socket.destroy());
-    server.close();
-    await Promise.all(connectors.map((connector) => connector.disconnect().catch(() => {})));
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
   });
 
   it.each(Object.keys(ENGINES) as NetworkConnectorType[])('%s fails the connect at connection_timeout', (type) => {
-    const { result, unhandled } = outcomes.get(type)!;
+    const { result, unhandled, leftOpen } = outcomes.get(type)!;
 
     expect(result.error, 'the connect must fail').toBeDefined();
     // connection_timeout, the grace after it, and room for a loaded machine.
@@ -85,5 +103,115 @@ describe('a server that accepts the connection and never speaks', () => {
     // What a tool call on the source answers.
     expect(classifyConnectionError(result.error, type, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
     expect(unhandled).toEqual([]);
+    expect(leftOpen, 'connections the failed connect left open').toBe(0);
   });
+});
+
+// MongoDB's connect() ends with a ping, the one command that proves the
+// deployment answers, and the driver puts no timer on a command. The
+// integration suite runs this against a real server; this one needs none.
+describe('a MongoDB server that answers the handshake and never the ping', () => {
+  const OP_REPLY = 1;
+  const OP_QUERY = 2004;
+  const OP_MSG = 2013;
+  const HELLO = {
+    ok: 1,
+    helloOk: true,
+    ismaster: true,
+    isWritablePrimary: true,
+    minWireVersion: 0,
+    maxWireVersion: 21,
+    maxBsonObjectSize: 16 * 1024 * 1024,
+    maxMessageSizeBytes: 48_000_000,
+    maxWriteBatchSize: 100_000,
+  };
+
+  const header = (length: number, responseTo: number, opCode: number): Buffer => {
+    const buffer = Buffer.alloc(16);
+    buffer.writeInt32LE(length, 0);
+    buffer.writeInt32LE(0, 4);
+    buffer.writeInt32LE(responseTo, 8);
+    buffer.writeInt32LE(opCode, 12);
+    return buffer;
+  };
+  /** A reply in the format the request came in: the driver's first hello is a legacy OP_QUERY. */
+  const reply = (requestId: number, opCode: number, document: Record<string, unknown>): Buffer => {
+    const body = Buffer.from(BSON.serialize(document));
+    if (opCode === OP_QUERY) {
+      const fields = Buffer.alloc(20);
+      fields.writeInt32LE(1, 16); // numberReturned
+      return Buffer.concat([header(36 + body.length, requestId, OP_REPLY), fields, body]);
+    }
+    return Buffer.concat([header(21 + body.length, requestId, OP_MSG), Buffer.alloc(5), body]);
+  };
+
+  /** Answers every command but `ping`, which it reads and never answers. */
+  const fakeMongoDB = async () => {
+    let pings = 0;
+    const server = await listen((socket) => {
+      let pending = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        pending = Buffer.concat([pending, chunk]);
+        while (pending.length >= 16 && pending.length >= pending.readInt32LE(0)) {
+          const message = pending.subarray(0, pending.readInt32LE(0));
+          pending = pending.subarray(message.length);
+          const requestId = message.readInt32LE(4);
+          const opCode = message.readInt32LE(12);
+          if (opCode === OP_MSG) {
+            const command = BSON.deserialize(message.subarray(21, 21 + message.readInt32LE(21)));
+            if ('ping' in command) {
+              pings++;
+              continue;
+            }
+            socket.write(reply(requestId, opCode, 'hello' in command || 'ismaster' in command ? HELLO : { ok: 1 }));
+          } else {
+            socket.write(reply(requestId, opCode, HELLO));
+          }
+        }
+      });
+    });
+    return { ...server, pings: () => pings, dsn: `mongodb://127.0.0.1:${server.port}/db?directConnection=true` };
+  };
+
+  let server: Awaited<ReturnType<typeof fakeMongoDB>>;
+  const connectors: Connector[] = [];
+
+  afterEach(async () => {
+    server.close();
+    await Promise.all(connectors.splice(0).map((connector) => connector.disconnect().catch(() => {})));
+  });
+
+  it('fails the connect at connection_timeout, and closes every connection it opened', async () => {
+    server = await fakeMongoDB();
+    const connector = new MongoDBConnector();
+    connectors.push(connector);
+
+    const { result, unhandled } = await settleWatchingRejections(() =>
+      connectWithinLimit(connector, server.dsn, undefined, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
+    );
+
+    expect(server.pings()).toBe(1);
+    expect(result.error, 'the connect must fail').toBeDefined();
+    expect(result.elapsedMs).toBeLessThan(CONNECTION_TIMEOUT_SECONDS * 1000 + CONNECT_DEADLINE_GRACE_MS + 1500);
+    expect(classifyConnectionError(result.error, 'mongodb', 'stall')?.code).toBe('SOURCE_UNREACHABLE');
+    expect(unhandled).toEqual([]);
+    // The connection the ping went out on, and the monitor's.
+    await clientClosedConnections(server);
+    expect(server.open()).toBe(0);
+  }, 20_000);
+
+  it('leaves no connection open after two failed attempts', async () => {
+    server = await fakeMongoDB();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const connector = new MongoDBConnector();
+      connectors.push(connector);
+      await settle(
+        connectWithinLimit(connector, server.dsn, undefined, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
+      );
+    }
+
+    await clientClosedConnections(server);
+    expect(server.pings()).toBe(2);
+    expect(server.open()).toBe(0);
+  }, 30_000);
 });

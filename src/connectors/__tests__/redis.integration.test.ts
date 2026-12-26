@@ -356,7 +356,7 @@ describe("Redis connector", () => {
 
   // Cut after the client's own handshake: the connector's HELLO is not answered.
   describeConnectStall({
-    config: { type: "redis", stallAt: 1 },
+    config: { type: "redis", stallAt: [1] },
     dsn: () => dsnFor(0),
     createConnector: () => new RedisConnector(),
   });

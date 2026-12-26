@@ -1157,12 +1157,17 @@ describe("ConnectorManager connect time limit", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // An init script runs inside connect() and takes as long as its statements take.
-  it("does not limit a source with an init_script", async () => {
+  // Oracle and ClickHouse run the script on the server, as the last step of
+  // connect(), and it takes as long as its statements take.
+  it.each([
+    ["oracle", "oracle://u:p@h:1521/svc"],
+    ["clickhouse", "clickhouse://u:p@h:8123/db"],
+  ])("does not limit a source with an init_script on an engine that runs it (%s)", async (type, dsn) => {
     let finish: () => void = () => {};
     const { manager, instances } = await managerWith(
-      lazy({ connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" }),
-      [() => new Promise<void>((resolve) => (finish = resolve))]
+      lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" }),
+      [() => new Promise<void>((resolve) => (finish = resolve))],
+      type
     );
 
     const connecting = manager.ensureConnected("a");
@@ -1173,6 +1178,41 @@ describe("ConnectorManager connect time limit", () => {
     expect(manager.getConnector("a")).toBe(instances[0]);
     expect(instances[0].disconnect).not.toHaveBeenCalled();
   });
+
+  // The same engines without a script to run: an empty one runs nothing.
+  it.each([
+    ["oracle", "oracle://u:p@h:1521/svc", undefined],
+    ["clickhouse", "clickhouse://u:p@h:8123/db", ""],
+  ])("limits %s when there is no script to run", async (type, dsn, initScript) => {
+    const { manager } = await managerWith(
+      lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: initScript }),
+      [never],
+      type
+    );
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+  });
+
+  // These engines never run the script, so setting one must not lift the limit.
+  it.each(["postgres", "mysql", "mariadb", "sqlserver"])(
+    "limits a source with an init_script on an engine that ignores it (%s)",
+    async (type) => {
+      const { manager, instances } = await managerWith(
+        lazy({ type: type as SourceConfig["type"], dsn: `${type}://u:p@h/a`, connection_timeout: 5, init_script: "SELECT 1" }),
+        [never],
+        type
+      );
+
+      const outcome = settled(manager.ensureConnected("a"));
+      await vi.advanceTimersByTimeAsync(7_000);
+
+      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    }
+  );
 
   // No server to go quiet, and a database file can take long to open.
   it.each([

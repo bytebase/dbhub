@@ -30,7 +30,7 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       supportsComments: true,
       beginTransaction: 'BEGIN TRANSACTION',
       // TDS is binary, and encrypted once the login starts: cut after the first packet.
-      connectStall: { type: 'sqlserver', stallAt: 1 },
+      connectStall: { type: 'sqlserver', stallAt: [1] },
       valueFormat: {
         expressions: {
           date: "CAST('2024-03-01' AS DATE)",

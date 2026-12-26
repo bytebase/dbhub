@@ -4,7 +4,7 @@ import mysql from 'mysql2/promise';
 import { MySQLConnector, applyOnEveryConnection } from '../mysql/index.js';
 import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
-import { settleWatchingRejections, stallingProxy } from './shared/connect-stall.js';
+import { clientClosedConnections, settleWatchingRejections, stallingProxy } from './shared/connect-stall.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import type { Connector } from '../interface.js';
@@ -25,8 +25,9 @@ class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContai
   }
 }
 
-// The first statement connect() runs once it is logged in.
-const mysqlTest = new MySQLIntegrationTest({ type: 'mysql', stallAt: 'SELECT VERSION()' });
+// The login (the server greets first, then never answers it), and the first
+// statement connect() runs once it is logged in.
+const mysqlTest = new MySQLIntegrationTest({ type: 'mysql', stallAt: [0, 'SELECT VERSION()'] });
 
 describe('MySQL Connector Integration Tests', () => {
   mysqlTest.registerLifecycle();
@@ -59,6 +60,52 @@ describe('MySQL Connector Integration Tests', () => {
         expect(proxy.stalled()).toBe(1);
         expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
         expect(result.error.message).toContain('did not answer the first query within 1000ms');
+        expect(result.elapsedMs).toBeLessThan(3000);
+        expect(classifyConnectionError(result.error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
+        expect(unhandled).toEqual([]);
+        // Closed by the connector, before the proxy closes anything.
+        expect(await clientClosedConnections(proxy)).toBe(true);
+      } finally {
+        proxy.close();
+      }
+    }, 20_000);
+
+    // mysql2 drops its connect timer at the greeting, so the connector times
+    // the login itself and destroys the socket: ending it would only queue a
+    // quit behind the login.
+    it('fails the connect at connection_timeout when the login is never answered', async () => {
+      const proxy = await stallingProxy(mysqlTest.connectionString, 0);
+      try {
+        const { result, unhandled } = await settleWatchingRejections(() =>
+          new MySQLConnector().connect(proxy.dsn, undefined, { connectionTimeoutSeconds: 1 })
+        );
+
+        expect(proxy.stalled()).toBe(1);
+        expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+        expect(result.error.message).toContain('did not finish the login within 1000ms');
+        expect(result.elapsedMs).toBeLessThan(3000);
+        expect(unhandled).toEqual([]);
+        expect(await clientClosedConnections(proxy)).toBe(true);
+      } finally {
+        proxy.close();
+      }
+    }, 20_000);
+
+    // The version comment is best effort for a server that refuses the
+    // statement. A connection that drops under it is not that: taken for it,
+    // the connect succeeded with its only connection gone.
+    it.each([
+      ['closed', { closeAfterMs: 0 }],
+      ['reset', { reset: true }],
+    ])('fails the connect when the connection is %s at the version comment', async (_name, options) => {
+      const proxy = await stallingProxy(mysqlTest.connectionString, 'version_comment', options);
+      try {
+        const { result, unhandled } = await settleWatchingRejections(() =>
+          new MySQLConnector().connect(proxy.dsn, undefined, { connectionTimeoutSeconds: 5 })
+        );
+
+        expect(proxy.stalled()).toBe(1);
+        expect(result.error, 'the connect must fail').toBeDefined();
         expect(result.elapsedMs).toBeLessThan(3000);
         expect(classifyConnectionError(result.error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
         expect(unhandled).toEqual([]);

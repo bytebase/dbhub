@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fakeMysqlProbe } from "./shared/fake-mysql-probe.js";
 import {
   CLIENT_QUERY_TIMEOUT_GRACE_MS,
   MAX_QUERY_TIMEOUT_SECONDS,
@@ -46,12 +47,22 @@ const MARIADB_COMMIT = readOnlyClose("tx_read_only", "COMMIT", 0);
  */
 
 const mysqlCreatePool = vi.fn();
+const mysqlCreateConnection = vi.fn();
 const mariadbCreatePool = vi.fn();
 
 vi.mock("mysql2/promise", () => ({
   default: {
     get createPool() {
       return mysqlCreatePool;
+    },
+  },
+}));
+
+// The connection connect() opens to read the server's version, before the pool.
+vi.mock("mysql2", () => ({
+  default: {
+    get createConnection() {
+      return mysqlCreateConnection;
     },
   },
 }));
@@ -124,19 +135,11 @@ const asMariadb = (rows: any[]) => rows;
 
 async function connectMysql(pool: any, config?: { queryTimeoutSeconds?: number }) {
   mysqlCreatePool.mockReturnValue(pool);
-  // connect() asks the server about itself on a connection it takes from the
-  // pool. Give it one of its own, answering as the pool's connect-time probe
-  // does, so the pool's connection and getConnection record only what the
-  // calls under test do.
-  const getConnection = pool.getConnection;
-  pool.getConnection = vi.fn(async () => ({
-    query: (sql: string) => pool.query(sql),
-    release: vi.fn(),
-    destroy: vi.fn(),
-  }));
+  // connect() asks the server about itself on a connection of its own, which
+  // answers as the fake pool's connect-time probe does.
+  mysqlCreateConnection.mockReturnValue(fakeMysqlProbe((sql) => pool.query(sql)));
   const connector = new MySQLConnector();
   await connector.connect("mysql://user:pass@localhost:3306/db", undefined, config);
-  pool.getConnection = getConnection;
   return connector;
 }
 
@@ -287,7 +290,12 @@ describe("readonly transaction strategy", () => {
         asMysql,
         undefined,
         0,
-        new Error("Unknown system variable 'version_comment'")
+        // As the server refuses it: its error packet carries a SQLSTATE.
+        Object.assign(new Error("Unknown system variable 'version_comment'"), {
+          code: "ER_UNKNOWN_SYSTEM_VARIABLE",
+          errno: 1193,
+          sqlState: "HY000",
+        })
       );
       const connector = await connectMysql(pool);
       await connector.executeSQL("SELECT 1", { readonly: true });

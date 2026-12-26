@@ -860,7 +860,7 @@ describe("MongoDB connector", () => {
   // Cut at the command connect() sends to prove the deployment answers. The
   // driver has no timer on it, so this one ends at the manager's limit.
   describeConnectStall({
-    config: { type: "mongodb", stallAt: "ping" },
+    config: { type: "mongodb", stallAt: ["ping"] },
     dsn: () => dsnFor("shop"),
     createConnector: () => new MongoDBConnector(),
   });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { fakeMysqlProbe, mysqlIdentityAnswer } from "./shared/fake-mysql-probe.js";
 
 /**
  * A connect() that fails after creating its pool must close it.
@@ -13,6 +14,7 @@ import path from "path";
  */
 
 const mysqlCreatePool = vi.fn();
+const mysqlCreateConnection = vi.fn();
 const mariadbCreatePool = vi.fn();
 const mariadbCreateConnection = vi.fn();
 const pgPoolCtor = vi.fn();
@@ -21,6 +23,15 @@ vi.mock("mysql2/promise", () => ({
   default: {
     get createPool() {
       return mysqlCreatePool;
+    },
+  },
+}));
+
+// The connection MySQL's connect() opens to read the server's version, before the pool.
+vi.mock("mysql2", () => ({
+  default: {
+    get createConnection() {
+      return mysqlCreateConnection;
     },
   },
 }));
@@ -81,6 +92,8 @@ describe("connect() failure cleanup", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     // MariaDB opens and closes one connection before it creates its pool.
     mariadbCreateConnection.mockResolvedValue(fakeMariadbConnection());
+    // MySQL does the same, and asks that connection for the server's version.
+    mysqlCreateConnection.mockImplementation(() => fakeMysqlProbe());
   });
 
   afterEach(() => {
@@ -91,7 +104,6 @@ describe("connect() failure cleanup", () => {
 
   // Each driver's pool factory, the pool method connect() probes with, and the one that closes it.
   it.each([
-    ["MySQL", MySQLConnector, mysqlCreatePool, "getConnection", "end", "mysql://u:p@localhost:3306/db"],
     ["MariaDB", MariaDBConnector, mariadbCreatePool, "getConnection", "end", "mariadb://u:p@localhost:3306/db"],
     ["PostgreSQL", PostgresConnector, pgPoolCtor, "connect", "end", "postgres://u:p@localhost:5432/db"],
     ["SQL Server", SQLServerConnector, mssqlPoolCtor, "connect", "close", "sqlserver://u:p@localhost:1433/db"],
@@ -178,25 +190,23 @@ describe("connect() failure cleanup", () => {
   // The driver has no client-side timer on an open connection. A server that
   // accepts the login and then stops answering would hold connect() for
   // good, and with it every call waiting on the same connect.
-  // mysql2 has no timer once a connection is open, so a server that accepted
-  // the login and then stopped answering held connect() for good.
-  describe("MySQL's first statements", () => {
+  // MySQL reads the server's version on a connection of its own, opened and
+  // closed before the pool is created. mysql2 drops its connect timer at the
+  // server's first packet and has none on an open connection, so a server
+  // that greeted and never answered the login, or took the login and never
+  // answered a statement, held connect() for good.
+  describe("MySQL's connection before the pool", () => {
     const DSN = "mysql://u:p@localhost:3306/db";
     const neverAnswers = new Promise(() => {});
-    const answers = (sql: string) =>
-      sql.includes("version_comment")
-        ? [[{ version_comment: "MySQL Community Server - GPL" }], []]
-        : [[{ version: "8.0.36" }], []];
-    const mysqlPool = (query: (sql: string) => unknown) => {
-      // The driver answers with a promise, whatever the statement does.
-      const connection = { query: vi.fn(async (sql: string) => query(sql)), release: vi.fn(), destroy: vi.fn() };
-      const pool = {
-        getConnection: vi.fn().mockResolvedValue(connection),
-        end: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
-      };
-      mysqlCreatePool.mockReturnValue(pool);
-      return { pool, connection };
+    const probeWith = (...args: Parameters<typeof fakeMysqlProbe>) => {
+      const probe = fakeMysqlProbe(...args);
+      mysqlCreateConnection.mockReturnValue(probe);
+      return probe;
+    };
+    const pool = () => {
+      const created = { end: vi.fn().mockResolvedValue(undefined), on: vi.fn() };
+      mysqlCreatePool.mockReturnValue(created);
+      return created;
     };
 
     afterEach(() => {
@@ -206,75 +216,174 @@ describe("connect() failure cleanup", () => {
     it.each([
       ["connection_timeout", { connectionTimeoutSeconds: 3 }, 3000],
       ["the driver's own connect timeout when none is set", undefined, 10_000],
-    ])("gives the server %s to answer, then discards the connection and closes the pool", async (_name, config, ms) => {
+    ])("gives the login %s, then destroys the connection", async (_name, config, ms) => {
       vi.useFakeTimers();
-      const { pool, connection } = mysqlPool(() => neverAnswers);
+      const probe = probeWith(mysqlIdentityAnswer, "never");
 
-      const outcome = new MySQLConnector().connect(DSN, undefined, config).then(
-        () => "connected",
-        (error) => error
-      );
+      const outcome = new MySQLConnector().connect(DSN, undefined, config).catch((error) => error);
       await vi.advanceTimersByTimeAsync(ms - 1);
-      expect(connection.destroy).not.toHaveBeenCalled();
+      expect(probe.destroy).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
 
       // ETIMEDOUT: reported to a caller as a source that cannot be reached.
       expect(await outcome).toMatchObject({
         code: "ETIMEDOUT",
+        message: `The server accepted the connection, but did not finish the login within ${ms}ms`,
+      });
+      // Destroyed: ending it would queue a quit behind the unanswered login.
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
+    });
+
+    it("reports a login the server refuses as it is, and creates no pool", async () => {
+      const denied = Object.assign(new Error("Access denied for user 'u'@'localhost'"), {
+        code: "ER_ACCESS_DENIED_ERROR",
+        errno: 1045,
+      });
+      const probe = probeWith(mysqlIdentityAnswer, denied);
+
+      await expect(new MySQLConnector().connect(DSN)).rejects.toBe(denied);
+
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["connection_timeout", { connectionTimeoutSeconds: 3 }, 3000],
+      ["the driver's own connect timeout when none is set", undefined, 10_000],
+    ])("gives the first statement %s, then destroys the connection", async (_name, config, ms) => {
+      vi.useFakeTimers();
+      const probe = probeWith(() => neverAnswers);
+
+      const outcome = new MySQLConnector().connect(DSN, undefined, config).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(probe.destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(await outcome).toMatchObject({
+        code: "ETIMEDOUT",
         message: `Connected, but the server did not answer the first query within ${ms}ms`,
       });
-      // Discarded, not released: the pool would hand it to the next caller
-      // with its statement still unanswered.
-      expect(connection.destroy).toHaveBeenCalledTimes(1);
-      expect(connection.release).not.toHaveBeenCalled();
-      expect(pool.end).toHaveBeenCalledTimes(1);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(probe.end).not.toHaveBeenCalled();
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
     });
 
     it("gives the second statement the same time", async () => {
       vi.useFakeTimers();
-      const { connection } = mysqlPool((sql) => (sql.includes("version_comment") ? neverAnswers : answers(sql)));
+      const probe = probeWith((sql) => (sql.includes("version_comment") ? neverAnswers : mysqlIdentityAnswer(sql)));
 
       const outcome = new MySQLConnector().connect(DSN, undefined, { connectionTimeoutSeconds: 3 }).catch((e) => e);
       await vi.advanceTimersByTimeAsync(3000);
 
       expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-      expect(connection.destroy).toHaveBeenCalledTimes(1);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
     });
 
-    it("returns the connection to the pool when the server answers", async () => {
-      const { pool, connection } = mysqlPool(answers);
+    it("closes the connection and creates the pool when the server answers", async () => {
+      const probe = probeWith();
+      const created = pool();
+
+      const connector = new MySQLConnector();
+      await connector.connect(DSN);
+
+      // The quit, then the socket, whatever became of the quit.
+      expect(probe.end).toHaveBeenCalledTimes(1);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).toHaveBeenCalledTimes(1);
+      expect(created.end).not.toHaveBeenCalled();
+      await connector.disconnect();
+      expect(created.end).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not wait for a quit the server never takes", async () => {
+      vi.useFakeTimers();
+      const probe = probeWith();
+      probe.end.mockReturnValue(neverAnswers as Promise<void>);
+      pool();
+
+      const connecting = new MySQLConnector().connect(DSN, undefined, { connectionTimeoutSeconds: 3 });
+      await vi.advanceTimersByTimeAsync(3000);
+      await connecting;
+
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    // The comment is best effort: a server without the variable refuses the
+    // statement, and the server's error packet carries a SQLSTATE.
+    it("connects when the server refuses @@version_comment", async () => {
+      const probe = probeWith((sql) => {
+        if (sql.includes("version_comment")) {
+          throw Object.assign(new Error("Unknown system variable 'version_comment'"), {
+            code: "ER_UNKNOWN_SYSTEM_VARIABLE",
+            errno: 1193,
+            sqlState: "HY000",
+          });
+        }
+        return mysqlIdentityAnswer(sql);
+      });
+      pool();
 
       await new MySQLConnector().connect(DSN);
 
-      expect(connection.release).toHaveBeenCalledTimes(1);
-      expect(connection.destroy).not.toHaveBeenCalled();
-      expect(pool.end).not.toHaveBeenCalled();
+      expect(probe.end).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).toHaveBeenCalledTimes(1);
     });
 
-    // A server without the variable: the comment is best effort.
-    it("connects when @@version_comment cannot be read", async () => {
-      const { connection } = mysqlPool((sql) => {
+    // A connection that dropped is not a server without the variable. Taken
+    // for one, the connect succeeded with its only connection gone.
+    it.each([
+      ["is closed by the server", { code: "PROTOCOL_CONNECTION_LOST", message: "Connection lost: The server closed the connection." }],
+      ["is reset", { code: "ECONNRESET", message: "read ECONNRESET", errno: -54 }],
+    ])("fails the connect when the connection %s at @@version_comment", async (_name, fields) => {
+      const lost = Object.assign(new Error(fields.message), fields);
+      const probe = probeWith((sql) => {
         if (sql.includes("version_comment")) {
-          throw Object.assign(new Error("Unknown system variable 'version_comment'"), { code: "ER_UNKNOWN_SYSTEM_VARIABLE" });
+          throw lost;
         }
-        return answers(sql);
+        return mysqlIdentityAnswer(sql);
       });
 
-      await new MySQLConnector().connect(DSN);
+      await expect(new MySQLConnector().connect(DSN)).rejects.toBe(lost);
 
-      expect(connection.release).toHaveBeenCalledTimes(1);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
     });
 
-    it("returns the connection to the pool when a statement fails on its own", async () => {
-      const { pool, connection } = mysqlPool(() => {
+    // Every pool connection will run the settings. A server that rejects
+    // them must fail the connect, not the first call on the source.
+    it("fails the connect when the server rejects a [sources.session] setting", async () => {
+      const refused = Object.assign(new Error("Unknown system variable 'no_such_variable'"), {
+        code: "ER_UNKNOWN_SYSTEM_VARIABLE",
+        errno: 1193,
+        sqlState: "HY000",
+      });
+      const probe = probeWith((sql) => {
+        if (sql.startsWith("SET SESSION")) {
+          throw refused;
+        }
+        return mysqlIdentityAnswer(sql);
+      });
+
+      await expect(
+        new MySQLConnector().connect(DSN, undefined, { sessionSettings: { no_such_variable: 1 } })
+      ).rejects.toBe(refused);
+
+      expect(probe.query.mock.calls[0][0]).toMatch(/^SET SESSION .*no_such_variable/);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
+    });
+
+    it("destroys the connection when a statement fails on its own", async () => {
+      const probe = probeWith(() => {
         throw PROBE_FAILURE;
       });
 
       await expect(new MySQLConnector().connect(DSN)).rejects.toBe(PROBE_FAILURE);
 
-      expect(connection.release).toHaveBeenCalledTimes(1);
-      expect(connection.destroy).not.toHaveBeenCalled();
-      expect(pool.end).toHaveBeenCalledTimes(1);
+      expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(mysqlCreatePool).not.toHaveBeenCalled();
     });
   });
 
@@ -438,14 +547,15 @@ describe("connect() failure cleanup", () => {
 
   it("surfaces the original error even when teardown itself fails", async () => {
     const end = vi.fn().mockRejectedValue(new Error("pool.end exploded"));
-    mysqlCreatePool.mockReturnValue({
+    mariadbCreatePool.mockReturnValue({
       getConnection: vi.fn().mockRejectedValue(PROBE_FAILURE),
       end,
+      on: vi.fn(),
     });
 
-    const connector = new MySQLConnector();
+    const connector = new MariaDBConnector();
     // The connection error is the diagnostic one; a noisy teardown must not mask it.
-    await expect(connector.connect("mysql://u:p@localhost:3306/db")).rejects.toThrow(
+    await expect(connector.connect("mariadb://u:p@localhost:3306/db")).rejects.toThrow(
       "ECONNREFUSED"
     );
     expect(end).toHaveBeenCalledTimes(1);
@@ -470,12 +580,14 @@ describe("connect() failure cleanup", () => {
     }
   });
 
-  it("repeated failed attempts do not strand pools", async () => {
-    const ends: ReturnType<typeof vi.fn>[] = [];
-    mysqlCreatePool.mockImplementation(() => {
-      const end = vi.fn();
-      ends.push(end);
-      return { query: vi.fn().mockRejectedValue(PROBE_FAILURE), end };
+  it("repeated failed attempts do not strand connections", async () => {
+    const probes: Array<ReturnType<typeof fakeMysqlProbe>> = [];
+    mysqlCreateConnection.mockImplementation(() => {
+      const probe = fakeMysqlProbe(() => {
+        throw PROBE_FAILURE;
+      });
+      probes.push(probe);
+      return probe;
     });
 
     // Mirrors a lazy source retrying on each tool call.
@@ -484,7 +596,9 @@ describe("connect() failure cleanup", () => {
       await expect(connector.connect("mysql://u:p@localhost:3306/db")).rejects.toThrow();
     }
 
-    expect(ends).toHaveLength(3);
-    expect(ends.every((end) => end.mock.calls.length === 1)).toBe(true);
+    expect(probes).toHaveLength(3);
+    expect(probes.every((probe) => probe.destroy.mock.calls.length === 1)).toBe(true);
+    // The pool comes after the connection that failed: there is none to strand.
+    expect(mysqlCreatePool).not.toHaveBeenCalled();
   });
 });
