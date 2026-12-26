@@ -88,7 +88,7 @@ function likePatternToRegex(pattern: string): RegExp {
  * MySQL/MariaDB DSN) so searches don't leak across every database on the
  * server. When the connector reports no default (null) — or doesn't implement
  * getDefaultSchema at all — it falls back to the full getSchemas() list, which
- * for PostgreSQL/SQL Server/SQLite is already scoped to the connected database.
+ * for PostgreSQL/SQL Server/SQLite/DuckDB is already scoped to the connected database.
  */
 async function resolveDefaultSchemas(connector: Connector): Promise<string[]> {
   if (connector.getDefaultSchema) {
