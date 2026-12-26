@@ -2,8 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { classifyConnectionError } from "../../utils/error-classifier.js";
-import { errorLine } from "../../utils/error-text.js";
 
 /**
  * A connect() that fails after creating its pool must close it.
@@ -127,46 +125,6 @@ describe("connect() failure cleanup", () => {
 
       expect(mariadbCreateConnection).toHaveBeenCalledTimes(1);
       expect(mariadbCreatePool).not.toHaveBeenCalled();
-    });
-
-    // The driver's messages for a failed `initSql`, as 3.5.6 writes them.
-    const initSqlFailure = (inner: string): Error =>
-      Object.assign(
-        new Error(`(conn:59, no: 45030, SQLState: 08S01) Error executing initial sql command: ${inner}`),
-        { name: "SqlError", code: "ER_INITIAL_SQL_ERROR", errno: 45030, sqlState: "08S01", fatal: true }
-      );
-
-    // The driver keeps only the text of what failed, so the session limit
-    // failing because the connection went away looked like the server
-    // refusing a statement, and a tool call answered EXECUTION_ERROR.
-    it("reports a connection lost while the session limit was being set as unreachable", async () => {
-      const lost = initSqlFailure(
-        "(conn:59, no: 45009, SQLState: 08S01) socket has unexpectedly been closed\nsql: SET max_statement_time=30"
-      );
-      mariadbCreateConnection.mockRejectedValue(lost);
-
-      const error = await new MariaDBConnector().connect(DSN, undefined, { queryTimeoutSeconds: 30 }).catch((e) => e);
-
-      expect(error).toBe(lost);
-      expect(error.cause).toMatchObject({ code: "ER_SOCKET_UNEXPECTED_CLOSE" });
-      expect(classifyConnectionError(error, "mariadb", "db")?.code).toBe("SOURCE_UNREACHABLE");
-      // One line in the log, the driver's, with nothing said twice.
-      expect(errorLine(error).match(/socket has unexpectedly been closed/g)).toHaveLength(1);
-    });
-
-    // A server that does not know the variable (MySQL behind a mariadb:// DSN)
-    // did refuse the statement: that is not a network failure.
-    it("leaves a session limit the server refused as the driver reported it", async () => {
-      const refused = initSqlFailure(
-        "(conn:60, no: 1193, SQLState: HY000) Unknown system variable 'max_statement_time'\nsql: SET max_statement_time=30"
-      );
-      mariadbCreateConnection.mockRejectedValue(refused);
-
-      const error = await new MariaDBConnector().connect(DSN, undefined, { queryTimeoutSeconds: 30 }).catch((e) => e);
-
-      expect(error).toBe(refused);
-      expect(error.cause).toBeUndefined();
-      expect(classifyConnectionError(error, "mariadb", "db")).toBeNull();
     });
 
     // The driver drops its connect timeout once the connection is open, so a

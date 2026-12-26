@@ -68,37 +68,6 @@ function maxStatementTimeSql(seconds: number): string {
   return `SET max_statement_time=${seconds}`;
 }
 
-/** The driver's error numbers for a connection that went away, and their codes. */
-const CONNECTION_LOST_CODES: Readonly<Record<string, string>> = {
-  "45009": "ER_SOCKET_UNEXPECTED_CLOSE",
-  "45012": "ER_CONNECTION_TIMEOUT",
-};
-
-const INIT_SQL_FAILURE = /^(?:\(conn:[^)]*\) )?Error executing initial sql command: (\(conn:-?\d+, no: (\d+),[\s\S]*)$/;
-
-/**
- * The driver reports a failed `initSql` as ER_INITIAL_SQL_ERROR and keeps
- * only the text of what went wrong, which starts with that error's number.
- * When it was the connection going away, put it back as the `cause`: the
- * failure is then an unreachable server, like the same loss a moment earlier
- * or later, and not a statement the server refused.
- */
-export function withSessionSetupCause(error: unknown): unknown {
-  if (
-    !(error instanceof Error) ||
-    (error as { code?: unknown }).code !== "ER_INITIAL_SQL_ERROR" ||
-    error.cause !== undefined
-  ) {
-    return error;
-  }
-  const failure = INIT_SQL_FAILURE.exec(error.message);
-  const code = failure ? CONNECTION_LOST_CODES[failure[2]] : undefined;
-  if (failure && code) {
-    error.cause = Object.assign(new Error(failure[1]), { code });
-  }
-  return error;
-}
-
 /**
  * MariaDB DSN Parser
  * Handles DSN strings like: mariadb://user:password@localhost:3306/dbname?sslmode=require
@@ -340,7 +309,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      throw withSessionSetupCause(err);
+      throw err;
     }
   }
 

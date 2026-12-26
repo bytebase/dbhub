@@ -176,6 +176,61 @@ describe("classifyConnectionError", () => {
     });
   });
 
+  // The mariadb driver reports a failed `initSql` (where the connector sets
+  // max_statement_time) as ER_INITIAL_SQL_ERROR and quotes what went wrong
+  // in the message: there is no `cause`. Messages as driver 3.5.6 writes them.
+  describe("a failure the mariadb driver wraps as text", () => {
+    const setupFailure = (inner: string): Error =>
+      Object.assign(
+        new Error(`(conn:59, no: 45030, SQLState: 08S01) Error executing initial sql command: ${inner}`),
+        { name: "SqlError", code: "ER_INITIAL_SQL_ERROR", errno: 45030, sqlState: "08S01", fatal: true }
+      );
+    const closed = "(conn:59, no: 45009, SQLState: 08S01) socket has unexpectedly been closed";
+
+    it.each([
+      ["the connection was closed", closed],
+      ["the connection was closed, with the statement quoted", `${closed}\nsql: SET max_statement_time=30`],
+      ["the connection timed out", "(conn:-1, no: 45012, SQLState: 08S01) Connection timeout: failed to create socket after 2001ms"],
+      ["the connection was reset", "read ECONNRESET"],
+      ["the connection timed out at the socket", "read ETIMEDOUT"],
+    ])("is unreachable when %s during session setup", (_name, inner) => {
+      expect(classifyConnectionError(setupFailure(inner), "mariadb", "db")?.code).toBe("SOURCE_UNREACHABLE");
+    });
+
+    // What the pool rejects with when every connection it opens fails there.
+    it("is found under the pool's own timeout", () => {
+      const poolTimeout = Object.assign(
+        new Error("(conn:-1, no: 45028, SQLState: HY000) pool failed to retrieve a connection from pool", {
+          cause: setupFailure(closed),
+        }),
+        { name: "SqlError", code: "ER_GET_CONNECTION_TIMEOUT", errno: 45028 }
+      );
+
+      expect(classifyConnectionError(poolTimeout, "mariadb", "db")?.code).toBe("SOURCE_UNREACHABLE");
+    });
+
+    it.each([
+      // A server without the variable did refuse the statement.
+      ["a statement the server refused", "(conn:60, no: 1193, SQLState: HY000) Unknown system variable 'max_statement_time'"],
+      // Server text that quotes a socket error is still the server's error.
+      ["server text that mentions a reset", "(conn:60, no: 1064, SQLState: 42000) You have an error near 'read ECONNRESET'"],
+      ["a socket error that is not a lost connection", "write EACCES"],
+      ["text with no error in it", "something else"],
+    ])("is not a connection failure for %s", (_name, inner) => {
+      expect(classifyConnectionError(setupFailure(inner), "mariadb", "db")).toBeNull();
+    });
+
+    it("is read only on the driver's own wrapper", () => {
+      const message = `Error executing initial sql command: ${closed}`;
+
+      // A server error can carry any text, and has its own code.
+      expect(classifyConnectionError(Object.assign(new Error(message), { code: "ER_SIGNAL_EXCEPTION" }), "mariadb", "db")).toBeNull();
+      expect(classifyConnectionError(new Error(message), "mariadb", "db")).toBeNull();
+      // Another driver's error with the same code and text.
+      expect(classifyConnectionError(setupFailure(closed), "mysql", "db")).toBeNull();
+    });
+  });
+
   describe("a connection that timed out or was dropped", () => {
     it("sqlserver: a connect that timed out is SOURCE_UNREACHABLE, a query that did is not", () => {
       const connect = Object.assign(new Error("Failed to connect to db:1433 in 15000ms"), {
