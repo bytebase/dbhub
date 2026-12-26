@@ -228,17 +228,22 @@ export function resolveServerThreadId(
   return serverThreadIds.get(rawConn) ?? fallbackThreadId;
 }
 
+/** A statement every new pool connection is sent before its caller's first. */
+export interface SetupStatement {
+  sql: string;
+  /** What to do with the server's answer. Without it the answer is ignored, an error too. */
+  answered?(connection: RawPoolConnection, err: unknown, rows?: unknown): void;
+}
+
 /**
- * Queries `SELECT CONNECTION_ID() AS id` once per new pool connection and stores
- * the backend thread id in `serverThreadIds` keyed by the raw mysql2 connection.
- * Best-effort: failures are ignored so callers fall back to `conn.threadId`.
+ * `SELECT CONNECTION_ID() AS id`, storing the backend thread id in
+ * `serverThreadIds` keyed by the raw mysql2 connection. Best-effort: failures
+ * are ignored so callers fall back to `conn.threadId`.
  */
-export function trackServerThreadIds(
-  pool: mysql.Pool,
-  serverThreadIds: WeakMap<object, number>
-): void {
-  (pool as unknown as NodeJS.EventEmitter).on("connection", (connection: RawPoolConnection) => {
-    connection.query("SELECT CONNECTION_ID() AS id", (err, rows) => {
+export function serverThreadIdStatement(serverThreadIds: WeakMap<object, number>): SetupStatement {
+  return {
+    sql: "SELECT CONNECTION_ID() AS id",
+    answered: (connection, err, rows) => {
       if (err) {
         return;
       }
@@ -246,15 +251,14 @@ export function trackServerThreadIds(
       if (id !== undefined) {
         serverThreadIds.set(connection, id);
       }
-    });
-  });
+    },
+  };
 }
 
 /**
- * Run `statement` on every new pool connection before anything else, and fail
- * closed: if it errors, the connection is destroyed so the caller's statement,
- * queued right behind it, is never sent and rejects with that error instead of
- * running without the settings. At startup this surfaces as a failed connect.
+ * `statement`, failing closed: if it errors, the connection is destroyed so
+ * the caller's statement, queued right behind it, is never sent and rejects
+ * with that error instead of running without the settings.
  *
  * The socket is destroyed synchronously inside the callback, while the caller's
  * statement is still in the connection's queue. Destroying the stream (rather
@@ -262,12 +266,42 @@ export function trackServerThreadIds(
  * error path, which rejects every queued statement and drops the connection
  * from the pool.
  */
-export function applyOnEveryConnection(pool: mysql.Pool, statement: string): void {
-  (pool as unknown as NodeJS.EventEmitter).on("connection", (connection: RawPoolConnection) => {
-    connection.query(statement, (err) => {
+export function requiredStatement(statement: string): SetupStatement {
+  return {
+    sql: statement,
+    answered: (connection, err) => {
       if (err) {
         connection.stream.destroy(err instanceof Error ? err : new Error(String(err)));
       }
+    },
+  };
+}
+
+/**
+ * Send `statements`, in order, on every new pool connection. mysql2 emits
+ * 'connection' with the callback-style connection once it is logged in and
+ * before handing it to the first caller, so they are queued ahead of that
+ * caller's statement.
+ *
+ * The server has the time `logins` gives it to answer them: mysql2 times
+ * nothing here, and a connection stuck under one of these would hold its
+ * caller, and its place in the pool, for good.
+ */
+export function setUpEveryConnection(pool: mysql.Pool, statements: SetupStatement[], logins: LoginDeadline): void {
+  (pool as unknown as NodeJS.EventEmitter).on("connection", (connection: RawPoolConnection) => {
+    logins.loggedIn(connection.stream);
+    if (statements.length === 0) {
+      return;
+    }
+    const setUp = logins.settingUp(connection.stream);
+    statements.forEach(({ sql, answered }, index) => {
+      connection.query(sql, (err, rows) => {
+        answered?.(connection, err, rows);
+        // Answers come in the order the statements went out.
+        if (index === statements.length - 1) {
+          setUp();
+        }
+      });
     });
   });
 }
@@ -488,48 +522,39 @@ export class MySQLConnector extends MySQLFamilyConnector {
       connectionOptions.stream = logins.open;
       const server = await readServerIdentity(connectionOptions, logins, loginTimeoutMs, sessionStatement);
       this.pool = mysql.createPool(connectionOptions);
-      // Registered first: mysql2 emits 'connection' once a new connection is
-      // logged in, and the listeners below go on to use it.
-      (this.pool as unknown as NodeJS.EventEmitter).on("connection", (connection: RawPoolConnection) =>
-        logins.loggedIn(connection.stream)
-      );
       this.connectionTimeoutMs =
         config?.connectionTimeoutSeconds !== undefined
           ? config.connectionTimeoutSeconds * 1000
           : undefined;
 
+      // What every new pool connection is sent before its caller's first
+      // statement (see setUpEveryConnection).
+      const setup: SetupStatement[] = [];
       if (queryTimeoutMs !== undefined) {
         // Server-side limit: have MySQL itself stop a read-only SELECT that
         // runs past the limit, as PostgreSQL (statement_timeout) and MariaDB
         // (max_statement_time) already do. It is a session variable, so it is
-        // set once on every new pool connection. mysql2 emits 'connection'
-        // with the callback-style connection before handing it to the first
-        // caller, so this SET is queued ahead of that caller's statement.
+        // set once on every new pool connection.
         // max_execution_time does not cover writes or DDL; those stay bounded
         // by the client-side fallback alone. A server without the variable
         // (MySQL before 5.7.8) rejects the SET, which is ignored for the same
         // reason: the fallback still applies.
-        const setServerLimit = `SET SESSION max_execution_time = ${queryTimeoutMs}`;
-        (this.pool as unknown as NodeJS.EventEmitter).on(
-          "connection",
-          (connection: { query(sql: string, callback: (err: unknown) => void): void }) => {
-            connection.query(setServerLimit, () => {});
-          }
-        );
+        setup.push({ sql: `SET SESSION max_execution_time = ${queryTimeoutMs}` });
 
         // Capture each new connection's real backend thread id via
         // SELECT CONNECTION_ID() so the client-side timeout fallback KILL QUERY
         // targets the backend thread even behind a handshake-terminating proxy
         // where conn.threadId holds the proxy's synthetic greeting id.
         this.serverThreadIds = new WeakMap<object, number>();
-        trackServerThreadIds(this.pool, this.serverThreadIds);
+        setup.push(serverThreadIdStatement(this.serverThreadIds));
       }
 
       // Unlike max_execution_time above, a failure of the session settings is
       // not ignored.
       if (sessionStatement !== undefined) {
-        applyOnEveryConnection(this.pool, sessionStatement);
+        setup.push(requiredStatement(sessionStatement));
       }
+      setUpEveryConnection(this.pool, setup, logins);
 
       this.readOnlyBackstop = detectReadOnlyBackstop(server.version, server.versionComment);
       if (this.readOnlyBackstop.kind === "none") {

@@ -84,6 +84,50 @@ describe('LoginDeadline', () => {
     expect(socket.destroyed).toBe(false);
   });
 
+  // A pool connection is sent its setup statements once it is logged in, and
+  // mysql2 times none of them.
+  it('gives a connection setting up the same time again, then ends it', async () => {
+    const logins = new LoginDeadline(TIMEOUT_MS);
+    const socket = open(logins, await listen((server) => server.write('greeting')));
+    await connected(socket);
+    await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS / 2));
+    logins.loggedIn(socket);
+    const started = Date.now();
+
+    logins.settingUp(socket);
+
+    expect(await outcome(socket)).toMatchObject({
+      code: 'ETIMEDOUT',
+      message: `Logged in, but the server did not answer the session setup within ${TIMEOUT_MS}ms`,
+    });
+    // Counted from the login, not from when the socket was opened.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(TIMEOUT_MS - 5);
+    expect(socket.destroyed).toBe(true);
+  });
+
+  it('leaves a connection alone once its setup is answered', async () => {
+    const logins = new LoginDeadline(TIMEOUT_MS);
+    const socket = open(logins, await listen());
+    await connected(socket);
+    logins.loggedIn(socket);
+
+    const setUp = logins.settingUp(socket);
+    setUp();
+
+    expect(await outcome(socket)).toBe('open');
+    expect(socket.destroyed).toBe(false);
+  });
+
+  it('sets no limit on a socket it did not open', async () => {
+    const socket = net.connect(await listen(), '127.0.0.1');
+    sockets.push(socket);
+    await connected(socket);
+
+    new LoginDeadline(TIMEOUT_MS).settingUp(socket);
+
+    expect(await outcome(socket)).toBe('open');
+  });
+
   it('does not take the login of one connection for another', async () => {
     const logins = new LoginDeadline(TIMEOUT_MS);
     const port = await listen();

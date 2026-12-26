@@ -5,8 +5,15 @@ import {
   MySQLConnector,
   parseConnectionId,
   resolveServerThreadId,
-  trackServerThreadIds,
+  serverThreadIdStatement,
+  setUpEveryConnection,
 } from "../mysql/index.js";
+import { LoginDeadline } from "../mysql/login-deadline.js";
+
+/** Send the thread id statement on every connection `pool` emits, as connect() does. */
+function trackServerThreadIds(pool: EventEmitter, serverThreadIds: WeakMap<object, number>): void {
+  setUpEveryConnection(pool as unknown as mysql.Pool, [serverThreadIdStatement(serverThreadIds)], new LoginDeadline(1000));
+}
 
 describe("parseConnectionId", () => {
   it("extracts positive safe integers from number, string, and bigint values", () => {
@@ -28,11 +35,11 @@ describe("parseConnectionId", () => {
   });
 });
 
-describe("trackServerThreadIds & resolveServerThreadId", () => {
+describe("serverThreadIdStatement & resolveServerThreadId", () => {
   it("records the backend CONNECTION_ID() on the underlying raw connection and prefers it over proxy threadId", () => {
     const pool = new EventEmitter();
     const serverThreadIds = new WeakMap<object, number>();
-    trackServerThreadIds(pool as unknown as mysql.Pool, serverThreadIds);
+    trackServerThreadIds(pool, serverThreadIds);
 
     const rawConn = {
       threadId: 40001, // synthetic id from a handshake-terminating proxy
@@ -56,7 +63,7 @@ describe("trackServerThreadIds & resolveServerThreadId", () => {
   it("falls back to conn.threadId when SELECT CONNECTION_ID() fails", () => {
     const pool = new EventEmitter();
     const serverThreadIds = new WeakMap<object, number>();
-    trackServerThreadIds(pool as unknown as mysql.Pool, serverThreadIds);
+    trackServerThreadIds(pool, serverThreadIds);
 
     const rawConn = {
       threadId: 77,
@@ -78,7 +85,7 @@ describe("trackServerThreadIds & resolveServerThreadId", () => {
   it("uses the real backend thread id in KILL QUERY when executeSQL hits a client-side timeout", async () => {
     const pool = new EventEmitter();
     const serverThreadIds = new WeakMap<object, number>();
-    trackServerThreadIds(pool as unknown as mysql.Pool, serverThreadIds);
+    trackServerThreadIds(pool, serverThreadIds);
 
     // Simulate a pipelined SELECT CONNECTION_ID() callback that completes
     // before the slow query times out.

@@ -250,6 +250,54 @@ describe("connect() failure cleanup", () => {
       }
     });
 
+    // With query_timeout a new pool connection is sent two statements ahead
+    // of its caller's first. mysql2 times neither.
+    it.each([
+      ["ends a new pool connection whose setup statements are not all answered", 1, true],
+      ["keeps one whose setup statements are all answered", 2, false],
+    ])("%s", async (_name, answers, destroyed) => {
+      probeWith();
+      const created = pool();
+      const connector = new MySQLConnector();
+      await connector.connect(DSN, undefined, { connectionTimeoutSeconds: 3, queryTimeoutSeconds: 30 });
+      const openSocket = mysqlCreatePool.mock.calls[0][0].stream;
+      const server = net.createServer((socket) => socket.on("error", () => {}));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+      vi.useFakeTimers();
+      const socket: net.Socket = openSocket({
+        config: { host: "127.0.0.1", port: (server.address() as net.AddressInfo).port },
+      });
+      const errors: Error[] = [];
+      socket.on("error", (error) => errors.push(error));
+      try {
+        // Logged in 2 s after the socket was opened: the setup has 3 s of its own.
+        vi.advanceTimersByTime(2000);
+        const query = vi.fn();
+        const listeners = created.on.mock.calls.filter(([event]) => event === "connection");
+        listeners.forEach(([, listener]) => listener({ stream: socket, query }));
+        expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+          "SET SESSION max_execution_time = 30000",
+          "SELECT CONNECTION_ID() AS id",
+        ]);
+        query.mock.calls.slice(0, answers).forEach(([, answered]) => answered(null, [{ id: 7 }]));
+
+        vi.advanceTimersByTime(2999);
+        expect(socket.destroyed).toBe(false);
+        // Async: the socket reports the error it was destroyed with a tick later.
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(socket.destroyed).toBe(destroyed);
+        expect(errors.map((error) => error.message)).toEqual(
+          destroyed ? ["Logged in, but the server did not answer the session setup within 3000ms"] : []
+        );
+      } finally {
+        socket.destroy();
+        server.close();
+        await connector.disconnect();
+      }
+    });
+
     it("reports a new pool connection to the deadline as logged in", async () => {
       probeWith();
       const created = pool();

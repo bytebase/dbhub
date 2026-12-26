@@ -283,12 +283,16 @@ Sources define database connections. Each source represents a database that DBHu
 
   When omitted, the limit is 30 seconds. A driver that gives up sooner by default still does: MariaDB after 1 second, Redis after 5, MySQL after 10, SQL Server after 15.
 
+  The largest accepted value is 2147481 seconds (about 24 days), the longest limit a Node.js timer can represent.
+
   Two things are outside the limit:
 
   - SQLite and DuckDB, which are embedded. They ignore this setting.
   - The `init_script` of an Oracle or ClickHouse source. The script runs on the server as the last step of the connect and takes as long as its statements take. Everything before it stays limited: reaching the server, logging in, and DBHub's own first statements.
 
   On PostgreSQL and MySQL it also limits how long a query waits for a free connection when every connection in the pool is in use (see [`pool_max_connections`](#pool_max_connections)); the query then fails instead of waiting. Without it, the query waits until a connection is free.
+
+  A pool opens more connections as calls need them. On MySQL each of those has the same limit for its login, and the same again for the statements DBHub sets it up with (the `query_timeout` and `[sources.session]` settings). One that runs out of time is closed, the call waiting on it fails with `SOURCE_UNREACHABLE`, and the next call opens another.
 
   ```toml
   [[sources]]

@@ -24,6 +24,7 @@ import {
   parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../utils/duckdb-dsn.js";
+import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import {
@@ -821,12 +822,19 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
     }
   }
 
-  // Validate connection_timeout if provided
+  // Validate connection_timeout if provided. Bounded for the reason
+  // query_timeout is, below: a delay no timer holds (TOML's `inf` included)
+  // fires after 1 ms, which would fail every connect at once.
   if (source.connection_timeout !== undefined) {
-    if (typeof source.connection_timeout !== "number" || source.connection_timeout <= 0) {
+    if (
+      typeof source.connection_timeout !== "number" ||
+      !Number.isFinite(source.connection_timeout) ||
+      source.connection_timeout <= 0 ||
+      source.connection_timeout > MAX_CONNECTION_TIMEOUT_SECONDS
+    ) {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has invalid connection_timeout. ` +
-          `Must be a positive number (in seconds).`
+          `Must be a positive number of seconds, at most ${MAX_CONNECTION_TIMEOUT_SECONDS}.`
       );
     }
   }

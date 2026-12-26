@@ -32,12 +32,19 @@ export const CONNECT_DEADLINE_GRACE_MS = 2_000;
 /** The longest delay a Node timer takes; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
+/**
+ * The largest `connection_timeout` (seconds) whose limit here still fits a
+ * timer. Enforced when the config is loaded; connectWithinLimit covers a
+ * ConnectorConfig that did not come through the loader.
+ */
+export const MAX_CONNECTION_TIMEOUT_SECONDS = Math.floor((MAX_TIMER_MS - CONNECT_DEADLINE_GRACE_MS) / 1000);
+
 const CONNECT_DEADLINE_MARKER = Symbol("connectDeadline");
 
 /**
  * How long the manager waits for a connect with `connectionTimeoutSeconds`
- * configured (or not), in ms. Undefined when that is more than a timer holds:
- * such a source is not limited here.
+ * configured (or not), in ms. Undefined when that is more than a timer holds
+ * (setTimeout would fire after 1 ms): such a source is not limited here.
  */
 export function connectDeadlineMs(connectionTimeoutSeconds: number | undefined): number | undefined {
   const seconds = connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
@@ -115,7 +122,8 @@ export async function connectWithinLimit(
   initScript: string | undefined,
   config: ConnectorConfig
 ): Promise<void> {
-  if (CONNECT_LIMIT[connector.id] === "never") {
+  const limitMs = connectDeadlineMs(config.connectionTimeoutSeconds);
+  if (CONNECT_LIMIT[connector.id] === "never" || limitMs === undefined) {
     return connector.connect(dsn, initScript, config);
   }
 
@@ -128,10 +136,7 @@ export async function connectWithinLimit(
 
   let timer: NodeJS.Timeout | undefined;
   const outOfTime = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(connectDeadlineError(config.connectionTimeoutSeconds)),
-      connectDeadlineMs(config.connectionTimeoutSeconds)
-    );
+    timer = setTimeout(() => reject(connectDeadlineError(config.connectionTimeoutSeconds)), limitMs);
   });
   try {
     await Promise.race([connecting, outOfTime, scriptStarted]);

@@ -5,6 +5,7 @@ import { SSHTunnel } from "../../utils/ssh-tunnel.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { getLiveConfig } from "../../config/live.js";
 import { reloadConfigTo, startConfig } from "../../__fixtures__/helpers.js";
+import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -1040,6 +1041,40 @@ describe("ConnectorManager connect time limit", () => {
     expect(() => manager.getConnector("a")).toThrow();
     const lines = errorSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("failed to connect"));
     expect(lines).toEqual(["Source 'a' failed to connect: Did not finish connecting within 5 s (connection_timeout)"]);
+  });
+
+  // setTimeout takes a delay above 2^31-1 ms, or none at all, as 1 ms: a
+  // limit past that must not be handed to it.
+  it("limits a connect at the largest connection_timeout a timer holds", async () => {
+    const { manager } = await managerWith(lazy({ connection_timeout: MAX_CONNECTION_TIMEOUT_SECONDS }), [never]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    let done = false;
+    void outcome.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(MAX_CONNECTION_TIMEOUT_SECONDS * 1000 + 1_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+  });
+
+  it.each([
+    ["one second more than a timer holds", MAX_CONNECTION_TIMEOUT_SECONDS + 1],
+    ["the largest the drivers' own timers hold", 2_147_483],
+    ["no limit at all", Infinity],
+  ])("does not cut off a connect whose connection_timeout is %s", async (_name, seconds) => {
+    const slow: Connect = () => new Promise((resolve) => setTimeout(resolve, 60_000));
+    const { manager, instances } = await managerWith(lazy({ connection_timeout: seconds }), [slow]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    let done = false;
+    void outcome.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toBe("connected");
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
   });
 
   it("gives a source without connection_timeout 30 s", async () => {

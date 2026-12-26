@@ -12,7 +12,8 @@ interface StreamRequest {
 }
 
 /**
- * The sockets of one source's connections, each with a limit on its login.
+ * The sockets of one source's connections, each with a limit on its login,
+ * and on the statements that set it up after that.
  *
  * mysql2 drops its `connectTimeout` at the first packet from the server, so a
  * server that sent its greeting and never answered the login kept the
@@ -26,9 +27,19 @@ interface StreamRequest {
  * `timeoutMs` of being opened is destroyed with an ETIMEDOUT error. mysql2
  * takes that as it does any network failure: the connect fails with the
  * error, and a pool drops the connection, so its next request opens another.
+ *
+ * A pool connection is sent its setup statements as soon as it is logged in,
+ * ahead of its caller's first statement, and mysql2 times none of them (a
+ * statement's own `timeout` starts only once it is the one being sent). A
+ * server that went quiet under one held the caller, the pool slot and
+ * `pool.end()` alike. So a connection `settingUp` has `timeoutMs` again to
+ * answer them, and is destroyed the same way when it does not.
  */
 export class LoginDeadline {
-  private readonly loggingIn = new Map<net.Socket, NodeJS.Timeout>();
+  /** The sockets opened here that have not closed. */
+  private readonly sockets = new WeakSet<net.Socket>();
+  /** The ones being waited on, each with the timer that ends the wait. */
+  private readonly waiting = new Map<net.Socket, NodeJS.Timeout>();
 
   constructor(private readonly timeoutMs: number) {}
 
@@ -36,9 +47,12 @@ export class LoginDeadline {
   readonly open = ({ config }: StreamRequest): net.Socket => {
     const socket = this.connect(config);
 
-    const timer = setTimeout(() => socket.destroy(this.outOfTime(socket)), this.timeoutMs);
-    this.loggingIn.set(socket, timer);
-    socket.once("close", () => this.settle(socket));
+    this.sockets.add(socket);
+    this.limit(socket, () => this.loginOutOfTime(socket));
+    socket.once("close", () => {
+      this.settle(socket);
+      this.sockets.delete(socket);
+    });
     return socket;
   };
 
@@ -65,18 +79,46 @@ export class LoginDeadline {
     this.settle(stream);
   }
 
-  private settle(socket: net.Socket): void {
-    clearTimeout(this.loggingIn.get(socket));
-    this.loggingIn.delete(socket);
+  /**
+   * The connection on `stream`, logged in, has been sent the statements that
+   * set it up. Returns what to call once the server has answered the last of
+   * them: until then the connection has `timeoutMs`.
+   */
+  settingUp(stream: net.Socket): () => void {
+    // Only a socket opened here: there is no closing anything else.
+    if (this.sockets.has(stream)) {
+      this.limit(stream, () => this.outOfTime("Logged in, but the server did not answer the session setup"));
+    }
+    return () => this.settle(stream);
   }
 
-  /** ETIMEDOUT, which a caller reports as a source that cannot be reached, saying how far the connect got. */
-  private outOfTime(socket: net.Socket): Error {
-    const reached = socket.connecting
-      ? "Could not reach the server"
-      : socket.bytesRead === 0
-        ? "The server accepted the connection, but sent nothing"
-        : "The server accepted the connection, but did not finish the login";
+  /** Destroy `socket` with `error()` unless it is settled within `timeoutMs`. */
+  private limit(socket: net.Socket, error: () => Error): void {
+    this.settle(socket);
+    this.waiting.set(
+      socket,
+      setTimeout(() => socket.destroy(error()), this.timeoutMs)
+    );
+  }
+
+  private settle(socket: net.Socket): void {
+    clearTimeout(this.waiting.get(socket));
+    this.waiting.delete(socket);
+  }
+
+  /** How far a login that ran out of time got. */
+  private loginOutOfTime(socket: net.Socket): Error {
+    return this.outOfTime(
+      socket.connecting
+        ? "Could not reach the server"
+        : socket.bytesRead === 0
+          ? "The server accepted the connection, but sent nothing"
+          : "The server accepted the connection, but did not finish the login"
+    );
+  }
+
+  /** ETIMEDOUT, which a caller reports as a source that cannot be reached. */
+  private outOfTime(reached: string): Error {
     return Object.assign(new Error(`${reached} within ${this.timeoutMs}ms`), { code: "ETIMEDOUT" });
   }
 }

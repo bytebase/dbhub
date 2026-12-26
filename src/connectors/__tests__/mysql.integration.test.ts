@@ -1,13 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { MySqlContainer, type StartedMySqlContainer } from '@testcontainers/mysql';
 import mysql from 'mysql2/promise';
-import { MySQLConnector, applyOnEveryConnection } from '../mysql/index.js';
+import { MySQLConnector, requiredStatement, setUpEveryConnection } from '../mysql/index.js';
+import { LoginDeadline } from '../mysql/login-deadline.js';
 import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
 import { clientClosedConnections, settleWatchingRejections, stallingProxy } from './shared/connect-stall.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
-import type { Connector } from '../interface.js';
+import type { Connector, ConnectorConfig } from '../interface.js';
 
 class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContainer> {
   createContainer(): Promise<StartedMySqlContainer> {
@@ -101,6 +102,71 @@ describe('MySQL Connector Integration Tests', () => {
         expect(resultSets[0].rows).toEqual([{ one: 1 }]);
       } finally {
         await connector.disconnect();
+        proxy.close();
+      }
+    }, 20_000);
+
+    // A pool connection is sent its setup statements once it is logged in,
+    // ahead of its caller's first statement, and mysql2 times none of them: a
+    // statement's own timeout starts only when it is the one being sent. A
+    // server that went quiet under one held the call, the pool's slot and
+    // disconnect() alike.
+    it.each<[string, string, ConnectorConfig]>([
+      ['the query time limit', 'max_execution_time', { queryTimeoutSeconds: 1 }],
+      ['the thread id', 'CONNECTION_ID', { queryTimeoutSeconds: 1 }],
+      ['the session settings', 'lock_wait_timeout', { sessionSettings: { lock_wait_timeout: 5 } }],
+    ])(
+      "ends a pool connection that never answers %s, and the next call gets a new one",
+      async (_name, statement, config) => {
+        // connect()'s own connection goes through (it sends the session
+        // settings too), the pool's first one stalls, and the next does not.
+        const proxy = await stallingProxy(mysqlTest.connectionString, statement, { spare: 1, count: 1 });
+        const connector = new MySQLConnector();
+        try {
+          await connector.connect(proxy.dsn, undefined, { ...config, connectionTimeoutSeconds: 1, poolMaxConnections: 1 });
+
+          const { result, unhandled } = await settleWatchingRejections(() => connector.executeSQL('SELECT 1 AS one', {}));
+
+          expect(proxy.stalled()).toBe(1);
+          expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+          expect(result.error.message).toBe('Logged in, but the server did not answer the session setup within 1000ms');
+          expect(result.elapsedMs).toBeLessThan(3000);
+          expect(classifyConnectionError(result.error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
+          expect(unhandled).toEqual([]);
+          // The stalled connection is closed, not left holding the slot.
+          expect(await clientClosedConnections(proxy)).toBe(true);
+
+          // The retry opens a connection of its own.
+          const { resultSets } = await connector.executeSQL('SELECT 1 AS one', {});
+          expect(resultSets[0].rows).toEqual([{ one: 1 }]);
+        } finally {
+          await connector.disconnect();
+          proxy.close();
+        }
+      },
+      20_000
+    );
+
+    // disconnect() waits for every connection to quit, and a quit waits its
+    // turn behind the statement the server never answered.
+    it('disconnects while a pool connection is still waiting on its setup', async () => {
+      const proxy = await stallingProxy(mysqlTest.connectionString, 'max_execution_time');
+      const connector = new MySQLConnector();
+      try {
+        await connector.connect(proxy.dsn, undefined, {
+          connectionTimeoutSeconds: 1,
+          queryTimeoutSeconds: 1,
+          poolMaxConnections: 1,
+        });
+        const call = settle(connector.executeSQL('SELECT 1 AS one', {}));
+        await vi.waitFor(() => expect(proxy.stalled()).toBe(1));
+
+        const { elapsedMs } = await settle(connector.disconnect());
+
+        expect(elapsedMs).toBeLessThan(3000);
+        expect((await call).error).toBeDefined();
+        expect(await clientClosedConnections(proxy)).toBe(true);
+      } finally {
         proxy.close();
       }
     }, 20_000);
@@ -416,7 +482,7 @@ describe('MySQL Connector Integration Tests', () => {
       const pool = mysql.createPool(mysqlTest.connectionString);
       const table = 'dbhub_session_fail_closed';
       try {
-        applyOnEveryConnection(pool, 'SET SESSION no_such_variable = 1');
+        setUpEveryConnection(pool, [requiredStatement('SET SESSION no_such_variable = 1')], new LoginDeadline(10_000));
 
         await expect(pool.query(`CREATE TABLE ${table} (id INT)`)).rejects.toThrow(
           /Unknown system variable/
