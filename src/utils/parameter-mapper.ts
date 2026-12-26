@@ -83,10 +83,6 @@ function colonPlaceholderText(cleanedSQL: string, connectorType?: SqlConnectorTy
 /**
  * Detect the parameter style used in a SQL statement.
  * Strips comments and string literals first to avoid false positives.
- *
- * The connector's own style wins: next to it, text in another style is SQL of
- * that database. Without it, the statement is searched for the other styles, so
- * that a tool written for another database is reported.
  * @param statement SQL statement to analyze
  * @returns The detected parameter style
  */
@@ -104,35 +100,40 @@ export function detectParameterStyle(
     return BRACED_PARAMETER.test(cleanedSQL) ? "braced" : "none";
   }
 
-  const isUsed: Record<Exclude<ParameterStyle, "braced">, () => boolean> = {
-    // `$100` is a money constant in SQL Server
-    numbered: () => connectorType !== "sqlserver" && NUMBERED_PARAMETER.test(cleanedSQL),
+  // Check for PostgreSQL-style numbered parameters ($1, $2, etc.).
+  // In SQL Server `$100` is a money constant.
+  if (connectorType !== "sqlserver" && NUMBERED_PARAMETER.test(cleanedSQL)) {
+    return "numbered";
+  }
 
-    // `@p1` is a user variable in MySQL and MariaDB
-    named: () =>
-      connectorType !== "mysql" && connectorType !== "mariadb" && NAMED_PARAMETER.test(cleanedSQL),
+  // Check for SQL Server-style named parameters (@p1, @p2, etc.).
+  // In MySQL and MariaDB `@p1` is a user variable.
+  if (connectorType !== "mysql" && connectorType !== "mariadb" && NAMED_PARAMETER.test(cleanedSQL)) {
+    return "named";
+  }
 
-    // Oracle-style bind placeholders (:1, :2, etc.). A PostgreSQL cast
-    // (`x::int`) never matches: the character after `::` is a type name, not a
-    // digit. A PostgreSQL array slice (`tags[1:2]`) is skipped too, see
-    // colonPlaceholderText.
-    colon: () => /(?<!:):\d+/.test(colonPlaceholderText(cleanedSQL, connectorType)),
+  // Check for Oracle-style colon-numbered bind placeholders (:1, :2, etc.).
+  // A PostgreSQL cast (`x::int`) never matches: the character after `::` is a
+  // type name, not a digit. A PostgreSQL array slice (`tags[1:2]`) is skipped
+  // too, see colonPlaceholderText.
+  if (/(?<!:):\d+/.test(colonPlaceholderText(cleanedSQL, connectorType))) {
+    return "colon";
+  }
 
+  // Check for positional parameters (?)
+  if (/\?/.test(cleanedSQL)) {
     // PostgreSQL has operators containing `?` (jsonb), so only a `?` that is
     // not part of one of them is a placeholder.
-    positional: () =>
-      /\?/.test(cleanedSQL) &&
-      !(
-        connectorType === "postgres" &&
-        countQuestionMarkOperators(statement) === cleanedSQL.split("?").length - 1
-      ),
-  };
-
-  const ownStyle = connectorType && PARAMETER_STYLES[connectorType];
-  if (ownStyle && isUsed[ownStyle]()) {
-    return ownStyle;
+    if (
+      connectorType === "postgres" &&
+      countQuestionMarkOperators(statement) === cleanedSQL.split("?").length - 1
+    ) {
+      return "none";
+    }
+    return "positional";
   }
-  return (["numbered", "named", "colon", "positional"] as const).find((style) => isUsed[style]()) ?? "none";
+
+  return "none";
 }
 
 /**
