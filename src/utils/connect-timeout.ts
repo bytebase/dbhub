@@ -69,37 +69,25 @@ export function isConnectDeadlineError(error: unknown): boolean {
 }
 
 /**
- * What each engine's connect() does that the limit has to allow for. Every
- * engine has an entry, so a new connector says which it is:
+ * Whether an engine's connect() is limited. Every engine has an entry, so a
+ * new connector says which it is:
  *
- * - "always": nothing. Most engines ignore an init script (the loader
- *   rejects one on MongoDB and Redis), so setting one changes nothing.
- * - "unless-init-script": connect() runs the init script on the server, as
- *   its last step, and a script takes as long as its statements take. With a
- *   script there is no limit on the whole; the driver's own timeouts still
- *   cover reaching the server and logging in.
- * - "never": an embedded engine, with no server to go quiet. Opening a large
- *   file, or attaching a remote one, takes as long as it takes.
+ * - "limited": a server is on the other end, and it can go quiet.
+ * - "never": an embedded engine. Opening a large file, or attaching a remote
+ *   one, takes as long as it takes.
  */
-const CONNECT_LIMIT: Record<ConnectorType, "always" | "unless-init-script" | "never"> = {
-  postgres: "always",
-  mysql: "always",
-  mariadb: "always",
-  sqlserver: "always",
-  mongodb: "always",
-  redis: "always",
-  oracle: "unless-init-script",
-  clickhouse: "unless-init-script",
+const CONNECT_LIMIT: Record<ConnectorType, "limited" | "never"> = {
+  postgres: "limited",
+  mysql: "limited",
+  mariadb: "limited",
+  sqlserver: "limited",
+  mongodb: "limited",
+  redis: "limited",
+  oracle: "limited",
+  clickhouse: "limited",
   sqlite: "never",
   duckdb: "never",
 };
-
-/** True when `connector`'s connect, with this init script, is limited as a whole. */
-function isConnectLimited(connector: Connector, initScript: string | undefined): boolean {
-  const limit = CONNECT_LIMIT[connector.id];
-  // Falsy as the connectors read it: an empty script runs nothing.
-  return limit === "always" || (limit === "unless-init-script" && !initScript);
-}
 
 /** How long a connector given up on has to close. */
 const DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS = 30_000;
@@ -110,9 +98,12 @@ const DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS = 30_000;
  * that a driver timing its own part answers first, with what it was waiting
  * for. How ConnectorManager opens every connection.
  *
- * Not limited: an embedded engine (SQLite, DuckDB), and an engine whose
- * connect() runs an init script on the server (Oracle, ClickHouse) when it is
- * given one. See CONNECT_LIMIT.
+ * An init script takes as long as its statements take, so the limit ends
+ * where the script begins: a connector whose connect() runs one on the server
+ * (Oracle, ClickHouse) says so through `onInitScriptStart`. Reaching the
+ * server, logging in and the connector's own setup come before that and stay
+ * limited, script or not. An embedded engine is not limited at all (see
+ * CONNECT_LIMIT).
  *
  * A connect that runs out of time cannot be stopped from here. Its connector
  * is closed at once, which ends whatever it has opened so far, and again if
@@ -124,20 +115,29 @@ export async function connectWithinLimit(
   initScript: string | undefined,
   config: ConnectorConfig
 ): Promise<void> {
-  const connecting = connector.connect(dsn, initScript, config);
-  const limitMs = isConnectLimited(connector, initScript)
-    ? connectDeadlineMs(config.connectionTimeoutSeconds)
-    : undefined;
-  if (limitMs === undefined) {
-    return connecting;
+  if (CONNECT_LIMIT[connector.id] === "never") {
+    return connector.connect(dsn, initScript, config);
   }
+
+  let reportScriptStarted: () => void = () => {};
+  const scriptStarted = new Promise<void>((resolve) => (reportScriptStarted = resolve));
+  const connecting = connector.connect(dsn, initScript, {
+    ...config,
+    onInitScriptStart: reportScriptStarted,
+  });
 
   let timer: NodeJS.Timeout | undefined;
   const outOfTime = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(connectDeadlineError(config.connectionTimeoutSeconds)), limitMs);
+    timer = setTimeout(
+      () => reject(connectDeadlineError(config.connectionTimeoutSeconds)),
+      connectDeadlineMs(config.connectionTimeoutSeconds)
+    );
   });
   try {
-    await Promise.race([connecting, outOfTime]);
+    await Promise.race([connecting, outOfTime, scriptStarted]);
+    clearTimeout(timer);
+    // Connected, or the script has started and has all the time it needs.
+    await connecting;
   } catch (error) {
     if (isConnectDeadlineError(error)) {
       void closeDiscardedConnector(connector);

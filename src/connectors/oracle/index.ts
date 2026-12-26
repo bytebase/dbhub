@@ -279,6 +279,8 @@ export class OracleConnector implements Connector {
       this.defaultSchema = rows[0]?.SCHEMA_NAME ?? OracleConnector.foldIdentifier(parsed.pool.user ?? "");
 
       if (initScript) {
+        // Logged in and answering: from here the time is the script's own.
+        config?.onInitScriptStart?.();
         await this.executeSQL(initScript, {});
       }
     } catch (error) {

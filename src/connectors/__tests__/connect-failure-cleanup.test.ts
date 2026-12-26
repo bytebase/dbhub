@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
+import net from "net";
 import os from "os";
 import path from "path";
 import { fakeMysqlProbe, mysqlIdentityAnswer } from "./shared/fake-mysql-probe.js";
@@ -213,26 +214,67 @@ describe("connect() failure cleanup", () => {
       vi.useRealTimers();
     });
 
+    // connect() does not time the login itself. mysql2 opens every connection
+    // of the source, this one and the pool's, on a socket from one
+    // LoginDeadline, through its `stream` option (mysql-login-deadline.test.ts
+    // runs the deadline; this checks what it is given).
     it.each([
       ["connection_timeout", { connectionTimeoutSeconds: 3 }, 3000],
       ["the driver's own connect timeout when none is set", undefined, 10_000],
-    ])("gives the login %s, then destroys the connection", async (_name, config, ms) => {
+    ])("gives the login of every connection, its own and the pool's, %s", async (_name, config, ms) => {
+      const server = net.createServer((socket) => socket.on("error", () => {}));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      probeWith();
+      pool();
+      const connector = new MySQLConnector();
+      await connector.connect(DSN, undefined, config);
+
+      const openSocket = mysqlCreatePool.mock.calls[0][0].stream;
+      expect(openSocket).toBeTypeOf("function");
+      expect(mysqlCreateConnection.mock.calls[0][0].stream).toBe(openSocket);
+
       vi.useFakeTimers();
-      const probe = probeWith(mysqlIdentityAnswer, "never");
-
-      const outcome = new MySQLConnector().connect(DSN, undefined, config).catch((error) => error);
-      await vi.advanceTimersByTimeAsync(ms - 1);
-      expect(probe.destroy).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-
-      // ETIMEDOUT: reported to a caller as a source that cannot be reached.
-      expect(await outcome).toMatchObject({
-        code: "ETIMEDOUT",
-        message: `The server accepted the connection, but did not finish the login within ${ms}ms`,
+      const socket: net.Socket = openSocket({
+        config: { host: "127.0.0.1", port: (server.address() as net.AddressInfo).port },
       });
-      // Destroyed: ending it would queue a quit behind the unanswered login.
-      expect(probe.destroy).toHaveBeenCalledTimes(1);
-      expect(mysqlCreatePool).not.toHaveBeenCalled();
+      socket.on("error", () => {});
+      try {
+        vi.advanceTimersByTime(ms - 1);
+        expect(socket.destroyed).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(socket.destroyed).toBe(true);
+      } finally {
+        socket.destroy();
+        server.close();
+        await connector.disconnect();
+      }
+    });
+
+    it("reports a new pool connection to the deadline as logged in", async () => {
+      probeWith();
+      const created = pool();
+      const connector = new MySQLConnector();
+      await connector.connect(DSN, undefined, { connectionTimeoutSeconds: 3 });
+      const openSocket = mysqlCreatePool.mock.calls[0][0].stream;
+      const server = net.createServer((socket) => socket.on("error", () => {}));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+      vi.useFakeTimers();
+      const socket: net.Socket = openSocket({
+        config: { host: "127.0.0.1", port: (server.address() as net.AddressInfo).port },
+      });
+      try {
+        // mysql2 emits 'connection' once a pool connection is logged in.
+        const listeners = created.on.mock.calls.filter(([event]) => event === "connection");
+        listeners.forEach(([, listener]) => listener({ stream: socket, query: vi.fn() }));
+        vi.advanceTimersByTime(60_000);
+
+        expect(socket.destroyed).toBe(false);
+      } finally {
+        socket.destroy();
+        server.close();
+        await connector.disconnect();
+      }
     });
 
     it("reports a login the server refuses as it is, and creates no pool", async () => {
@@ -245,6 +287,8 @@ describe("connect() failure cleanup", () => {
       await expect(new MySQLConnector().connect(DSN)).rejects.toBe(denied);
 
       expect(probe.destroy).toHaveBeenCalledTimes(1);
+      // The socket too: mysql2's destroy() waits for the server to close its end.
+      expect(probe.stream.destroy).toHaveBeenCalledTimes(1);
       expect(mysqlCreatePool).not.toHaveBeenCalled();
     });
 
@@ -265,6 +309,7 @@ describe("connect() failure cleanup", () => {
         message: `Connected, but the server did not answer the first query within ${ms}ms`,
       });
       expect(probe.destroy).toHaveBeenCalledTimes(1);
+      expect(probe.stream.destroy).toHaveBeenCalledTimes(1);
       expect(probe.end).not.toHaveBeenCalled();
       expect(mysqlCreatePool).not.toHaveBeenCalled();
     });

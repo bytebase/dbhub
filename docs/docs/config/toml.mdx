@@ -283,10 +283,10 @@ Sources define database connections. Each source represents a database that DBHu
 
   When omitted, the limit is 30 seconds. A driver that gives up sooner by default still does: MariaDB after 1 second, Redis after 5, MySQL after 10, SQL Server after 15.
 
-  Two cases have no overall limit:
+  Two things are outside the limit:
 
   - SQLite and DuckDB, which are embedded. They ignore this setting.
-  - An Oracle or ClickHouse source with an `init_script`. The script runs on the server while the source connects and takes as long as its statements take. The driver still limits reaching the server and logging in. An empty `init_script` runs nothing and does not lift the limit, and neither does one set on an engine that does not run it (PostgreSQL, MySQL, MariaDB, SQL Server).
+  - The `init_script` of an Oracle or ClickHouse source. The script runs on the server as the last step of the connect and takes as long as its statements take. Everything before it stays limited: reaching the server, logging in, and DBHub's own first statements.
 
   On PostgreSQL and MySQL it also limits how long a query waits for a free connection when every connection in the pool is in use (see [`pool_max_connections`](#pool_max_connections)); the query then fails instead of waiting. Without it, the query waits until a connection is free.
 

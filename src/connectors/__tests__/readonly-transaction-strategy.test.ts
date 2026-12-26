@@ -110,6 +110,9 @@ function makeFakePool(
     }),
     release: vi.fn(),
     destroy: vi.fn(),
+    // mysql2's promise connection wraps the callback-style one, which has the
+    // socket. Discarding a connection closes it outright.
+    connection: { stream: { destroy: vi.fn() } },
   };
   const pool = {
     // Connect-time flavor probe.
@@ -480,16 +483,16 @@ describe("readonly transaction strategy", () => {
   });
 
   describe("MySQL query_timeout", () => {
+    const connectionListeners = (pool: ReturnType<typeof makeFakePool>["pool"]): Array<(connection: unknown) => void> =>
+      pool.on.mock.calls.filter(([event]) => event === "connection").map(([, listener]) => listener);
+
     it("sets max_execution_time on every new pool connection", async () => {
       const { pool } = makeFakePool(MYSQL_VERSION, asMysql);
       await connectMysql(pool, { queryTimeoutSeconds: 30 });
 
-      const listener = pool.on.mock.calls.find(([event]) => event === "connection")?.[1];
-      expect(listener).toBeTypeOf("function");
-
-      // mysql2 hands the listener its callback-style connection.
-      const rawConnection = { query: vi.fn() };
-      listener(rawConnection);
+      // mysql2 hands each listener its callback-style connection.
+      const rawConnection = { query: vi.fn(), stream: {} };
+      connectionListeners(pool).forEach((listener) => listener(rawConnection));
       expect(rawConnection.query).toHaveBeenCalledWith(
         "SET SESSION max_execution_time = 30000",
         expect.any(Function)
@@ -503,7 +506,10 @@ describe("readonly transaction strategy", () => {
       const { pool } = makeFakePool(MYSQL_VERSION, asMysql);
       await connectMysql(pool);
 
-      expect(pool.on.mock.calls.some(([event]) => event === "connection")).toBe(false);
+      // A new connection is still reported as logged in, and sent nothing.
+      const rawConnection = { query: vi.fn(), stream: {} };
+      connectionListeners(pool).forEach((listener) => listener(rawConnection));
+      expect(rawConnection.query).not.toHaveBeenCalled();
     });
 
     it("delays the client-side timeout by the grace period", async () => {

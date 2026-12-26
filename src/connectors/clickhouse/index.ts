@@ -547,6 +547,8 @@ export class ClickHouseConnector implements Connector {
       }
 
       if (initScript) {
+        // The server has answered every check: from here the time is the script's own.
+        config?.onInitScriptStart?.();
         await this.executeSQL(initScript, {});
       }
     } catch (error) {

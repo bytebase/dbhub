@@ -1,5 +1,9 @@
+import type net from "node:net";
+
 import mysql from "mysql2/promise";
 import mysqlCallbacks from "mysql2";
+
+import { closeSocket, LoginDeadline } from "./login-deadline.js";
 import {
   Connector,
   SqlConnectorType,
@@ -181,7 +185,7 @@ class MySQLDSNParser implements DSNParser {
 /** The callback-style connection mysql2 passes to the pool's 'connection' event. */
 interface RawPoolConnection {
   query(sql: string, callback: (err: unknown, results?: unknown) => void): void;
-  stream: { destroy(err?: Error): void };
+  stream: net.Socket;
 }
 
 /**
@@ -304,6 +308,17 @@ export async function getConnectionWithin(
   }
 }
 
+/**
+ * Take a connection out of its pool and close its socket now (see
+ * closeSocket): the server it was talking to may never close its end.
+ */
+function discardConnection(conn: mysql.PoolConnection): void {
+  // The promise API wraps the callback-style connection, which has the socket.
+  const { connection } = conn as unknown as { connection: RawPoolConnection & { destroy(): void } };
+  conn.destroy();
+  connection.stream.destroy();
+}
+
 /** mysql2's `connectTimeout` when a source sets no `connection_timeout`. */
 const MYSQL_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
@@ -316,17 +331,12 @@ const MYSQL_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
  * the connect.
  *
  * Asked on a connection of its own, opened with the pool's settings before
- * the pool exists and closed here, because each step needs a limit mysql2
- * does not have, and a way to end the connection when it runs out:
+ * the pool exists and closed here, so that a server that cannot be logged in
+ * to, or does not answer, fails the connect with nothing left open. Each
+ * step has `timeoutMs`, what the server was given to accept the connection:
  *
- * - The login. mysql2 drops its `connectTimeout` at the first packet from
- *   the server, so one that sent its greeting and never answered the login
- *   waited for good. A pool's connection cannot be reached until it is logged
- *   in, and pool.end() only queues a quit behind the login, so the socket
- *   stayed open after the caller had given up, one more for every retry.
+ * - The login, limited by `logins`, as every connection of the source is.
  * - Each statement. mysql2 has no timer on an open connection.
- *
- * Each has `timeoutMs`: what the server was given to accept the connection.
  *
  * `sessionStatement`, the source's `[sources.session]` settings, is run first
  * when there is one: every pool connection will run it, and a server that
@@ -334,10 +344,11 @@ const MYSQL_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
  */
 async function readServerIdentity(
   options: mysql.PoolOptions,
+  logins: LoginDeadline,
   timeoutMs: number,
   sessionStatement?: string
 ): Promise<{ version: unknown; versionComment: unknown }> {
-  const connection = await openConnectionWithin(options, timeoutMs);
+  const connection = await openConnection(options, logins);
   const statements = connection.promise();
   try {
     if (sessionStatement !== undefined) {
@@ -375,42 +386,35 @@ async function readServerIdentity(
   } finally {
     // Whatever happened: a statement left unanswered, a quit the server did
     // not take. After a quit that went through this does nothing.
-    connection.destroy();
+    closeSocket(connection);
   }
 }
 
 /**
- * Open one connection, logged in, within `timeoutMs`. Created through the
- * callback API: it hands the connection back at once, so the socket can be
- * destroyed while the login is still unanswered. The promise API gives it
- * only once the login is done.
+ * Open one connection and log it in. Created through the callback API, which
+ * hands the connection back at once: when the login fails, or `logins` ends
+ * it for taking too long, its socket is there to close. The promise API
+ * gives a connection only once the login is done.
  */
-function openConnectionWithin(options: mysql.PoolOptions, timeoutMs: number): Promise<mysqlCallbacks.Connection> {
-  const connection = mysqlCallbacks.createConnection(options);
+function openConnection(options: mysql.PoolOptions, logins: LoginDeadline): Promise<ProbeConnection> {
+  const connection = mysqlCallbacks.createConnection(options) as ProbeConnection;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      connection.destroy();
-      reject(
-        Object.assign(
-          new Error(`The server accepted the connection, but did not finish the login within ${timeoutMs}ms`),
-          { code: "ETIMEDOUT" }
-        )
-      );
-    }, timeoutMs);
     connection.once("connect", () => {
-      clearTimeout(timer);
+      logins.loggedIn(connection.stream);
       // From here a failure reaches the statement it happens under. One with
       // no statement running is emitted, and would end the process unheard.
       connection.on("error", () => {});
       resolve(connection);
     });
     connection.once("error", (error) => {
-      clearTimeout(timer);
-      connection.destroy();
+      closeSocket(connection);
       reject(error);
     });
   });
 }
+
+/** mysql2's connection with the socket it runs on, which its typings leave out. */
+type ProbeConnection = mysqlCallbacks.Connection & { stream: net.Socket };
 
 /**
  * True for an error the server answered a statement with (it carries the
@@ -476,12 +480,19 @@ export class MySQLConnector extends MySQLFamilyConnector {
       // Before the pool: a server that cannot be logged in to, does not
       // answer, or rejects the session settings fails the connect here, with
       // nothing left open.
-      const server = await readServerIdentity(
-        connectionOptions,
-        connectionOptions.connectTimeout ?? MYSQL_DEFAULT_CONNECT_TIMEOUT_MS,
-        sessionStatement
-      );
+      // mysql2 opens every connection of the source, this first one and the
+      // pool's, on a socket from `logins`, which ends a login that takes
+      // longer than the server was given to accept the connection.
+      const loginTimeoutMs = connectionOptions.connectTimeout ?? MYSQL_DEFAULT_CONNECT_TIMEOUT_MS;
+      const logins = new LoginDeadline(loginTimeoutMs);
+      connectionOptions.stream = logins.open;
+      const server = await readServerIdentity(connectionOptions, logins, loginTimeoutMs, sessionStatement);
       this.pool = mysql.createPool(connectionOptions);
+      // Registered first: mysql2 emits 'connection' once a new connection is
+      // logged in, and the listeners below go on to use it.
+      (this.pool as unknown as NodeJS.EventEmitter).on("connection", (connection: RawPoolConnection) =>
+        logins.loggedIn(connection.stream)
+      );
       this.connectionTimeoutMs =
         config?.connectionTimeoutSeconds !== undefined
           ? config.connectionTimeoutSeconds * 1000
@@ -616,14 +627,14 @@ export class MySQLConnector extends MySQLFamilyConnector {
         // has already settled ahead of the timed-out statement.
         const threadId = resolveServerThreadId(conn, this.serverThreadIds, fallbackThreadId);
         isConnectionDiscarded = true;
-        conn.destroy();
+        discardConnection(conn);
         await this.killQuery(threadId);
       } else if (mustDiscardConnection(error)) {
         // The failed batch could not be rolled back, so the connection may
         // still hold its transaction (or the raised read-only flag). Nothing
         // is left running on the server to kill; just keep it out of the pool.
         isConnectionDiscarded = true;
-        conn.destroy();
+        discardConnection(conn);
       }
       throw error;
     } finally {

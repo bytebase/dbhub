@@ -993,7 +993,8 @@ describe("ConnectorManager connect time limit", () => {
   let errorSpy: MockInstance;
 
   /** A manager serving one lazy source whose connects do what `connect` says, in order. */
-  async function managerWith(source: SourceConfig, connects: Array<() => Promise<void>>, id = "postgres") {
+  type Connect = (dsn: string, initScript: string | undefined, config: ConnectorConfig) => Promise<void>;
+  async function managerWith(source: SourceConfig, connects: Connect[], id = "postgres") {
     const instances = stubConnectorRegistry(id);
     const prototype = ConnectorRegistry.getConnectorForDSN("x") as any;
     const originalClone = prototype.clone;
@@ -1158,15 +1159,26 @@ describe("ConnectorManager connect time limit", () => {
   });
 
   // Oracle and ClickHouse run the script on the server, as the last step of
-  // connect(), and it takes as long as its statements take.
-  it.each([
+  // connect(), and say when it starts. It takes as long as its statements take.
+  const SCRIPT_ENGINES: Array<[string, string]> = [
     ["oracle", "oracle://u:p@h:1521/svc"],
     ["clickhouse", "clickhouse://u:p@h:8123/db"],
-  ])("does not limit a source with an init_script on an engine that runs it (%s)", async (type, dsn) => {
+  ];
+  const withScript = (type: string, dsn: string): SourceConfig =>
+    lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" });
+
+  it.each(SCRIPT_ENGINES)("does not limit an init_script once it has started (%s)", async (type, dsn) => {
     let finish: () => void = () => {};
     const { manager, instances } = await managerWith(
-      lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" }),
-      [() => new Promise<void>((resolve) => (finish = resolve))],
+      withScript(type, dsn),
+      [
+        async (_dsn, _script, config) => {
+          // Login and setup, inside the limit.
+          await new Promise((resolve) => setTimeout(resolve, 6_000));
+          config.onInitScriptStart?.();
+          await new Promise<void>((resolve) => (finish = resolve));
+        },
+      ],
       type
     );
 
@@ -1177,6 +1189,43 @@ describe("ConnectorManager connect time limit", () => {
 
     expect(manager.getConnector("a")).toBe(instances[0]);
     expect(instances[0].disconnect).not.toHaveBeenCalled();
+  });
+
+  // The script lifts the limit only from where it starts. A server that goes
+  // quiet during the login or the setup before it would hold every caller.
+  it.each(SCRIPT_ENGINES)(
+    "limits what comes before the init_script: the login and the setup (%s)",
+    async (type, dsn) => {
+      const { manager, instances } = await managerWith(withScript(type, dsn), [never], type);
+
+      const outcome = settled(manager.ensureConnected("a"));
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("reports an init_script that fails as it is, however late", async () => {
+    const failure = new Error("ORA-00942: table or view does not exist");
+    const { manager } = await managerWith(
+      withScript(...SCRIPT_ENGINES[0]),
+      [
+        async (_dsn, _script, config) => {
+          config.onInitScriptStart?.();
+          await new Promise((resolve) => setTimeout(resolve, 60_000));
+          throw failure;
+        },
+      ],
+      "oracle"
+    );
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await outcome).toBe(failure);
   });
 
   // The same engines without a script to run: an empty one runs nothing.

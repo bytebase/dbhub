@@ -11,7 +11,8 @@ export function mysqlIdentityAnswer(sql: string): unknown {
  * A stand-in for the connection MySQL's connect() opens, through mysql2's
  * callback API, to read the server's version before it creates the pool (see
  * readServerIdentity). The login goes as `login` says: done at once, never
- * answered, or failed with an error. Statements are answered by `query`.
+ * answered, or failed with an error (a login that takes too long is failed by
+ * the socket's LoginDeadline, with an error). Statements are answered by `query`.
  */
 export function fakeMysqlProbe(
   query: (sql: string) => unknown = mysqlIdentityAnswer,
@@ -30,6 +31,8 @@ export function fakeMysqlProbe(
     },
     on: () => probe,
     destroy: vi.fn(),
+    // The socket, which connect() closes outright: destroy() only half-closes it.
+    stream: { destroy: vi.fn() },
     end,
     // The driver answers with a promise, whatever the statement does.
     query: vi.fn(async (sql: string) => query(sql)),

@@ -88,6 +88,8 @@ describe("trackServerThreadIds & resolveServerThreadId", () => {
       query: vi.fn((_sql: string, cb: (err: unknown, rows?: unknown) => void) => {
         resolveConnectionId = () => cb(null, [{ id: 29 }]);
       }),
+      // The socket, closed outright when the connection is discarded.
+      stream: { destroy: vi.fn() },
     };
     pool.emit("connection", rawConn);
 
@@ -129,6 +131,7 @@ describe("trackServerThreadIds & resolveServerThreadId", () => {
     );
 
     expect(queryConn.destroy).toHaveBeenCalledTimes(1);
+    expect(rawConn.stream.destroy).toHaveBeenCalledTimes(1);
     expect(queryConn.release).not.toHaveBeenCalled();
     expect(killerConn.query).toHaveBeenCalledWith(
       expect.objectContaining({ sql: "KILL QUERY 29" })

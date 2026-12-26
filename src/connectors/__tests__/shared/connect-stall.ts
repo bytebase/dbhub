@@ -28,16 +28,51 @@ export interface StallingProxy {
   dsn: string;
   /** How many connections the proxy has stopped forwarding. */
   stalled(): number;
-  /** How many connections the client still has open to the proxy. */
+  /** How many sockets the client has connected to the proxy. Zero means `open` saw none of them. */
+  opened(): number;
+  /** How many of those the client still has open, half closed ones included. */
   open(): number;
   close(): void;
+}
+
+const WATCHED = Symbol('connect-stall: client sockets by port');
+
+/**
+ * The sockets this process has connected to `port`, every driver's included.
+ *
+ * Whether a client closed its connection cannot be seen from the server: a
+ * client that destroyed its socket and one that only ended its side (mysql2's
+ * `destroy()`) send the same FIN, and the second stays open, waiting for a
+ * FIN that a server gone quiet never sends. So the client's own sockets are
+ * looked at, caught where every one of them passes: `net.Socket.connect`.
+ */
+export function clientSocketsTo(port: number): Set<net.Socket> {
+  const prototype = net.Socket.prototype as net.Socket & { [WATCHED]?: Map<number, Set<net.Socket>> };
+  if (!prototype[WATCHED]) {
+    const byPort = new Map<number, Set<net.Socket>>();
+    prototype[WATCHED] = byPort;
+    const connect = prototype.connect;
+    prototype.connect = function (this: net.Socket, ...args: unknown[]) {
+      // The port is not known from the arguments, which come in many forms.
+      this.once('connect', () => byPort.get(this.remotePort ?? -1)?.add(this));
+      return (connect as (...all: unknown[]) => net.Socket).apply(this, args);
+    } as typeof prototype.connect;
+  }
+  const sockets = new Set<net.Socket>();
+  prototype[WATCHED].set(port, sockets);
+  return sockets;
+}
+
+/** How many of `sockets` are still open: half closed counts. */
+export function stillOpen(sockets: Set<net.Socket>): number {
+  return [...sockets].filter((socket) => !socket.destroyed).length;
 }
 
 /** How long a client has to close its connections once its connect has failed. */
 export const CLIENT_CLOSES_WITHIN_MS = 2000;
 
 /** True once the client has closed every connection it opened to `proxy`. */
-export function clientClosedConnections(proxy: { open(): number }): Promise<boolean> {
+export function clientClosedConnections(proxy: Pick<StallingProxy, 'open'>): Promise<boolean> {
   return waitFor(async () => proxy.open() === 0, CLIENT_CLOSES_WITHIN_MS);
 }
 
@@ -48,6 +83,8 @@ export interface StallingProxyOptions {
   reset?: boolean;
   /** Leave the first `spare` connections alone. */
   spare?: number;
+  /** Stall this many connections after those, and leave the rest alone. Default: all of them. */
+  count?: number;
 }
 
 /**
@@ -62,28 +99,28 @@ export interface StallingProxyOptions {
  *   first (MySQL) sends its greeting and never answers the login.
  * - NEVER_SPEAKS: nothing is forwarded at all.
  *
- * A stalled connection is held open: only the client closes it (see `open`),
- * unless `closeAfterMs` or `reset` say otherwise.
+ * A stalled connection is held open, and the proxy does not close its end
+ * when the client ends its own, as a server that has gone quiet does not
+ * (unless `closeAfterMs` or `reset` say otherwise). What the client did with
+ * its sockets is read from the client (see `open` and clientSocketsTo).
  */
 export async function stallingProxy(
   dsn: string,
   stallAt: StallPoint,
-  { closeAfterMs, reset = false, spare = 0 }: StallingProxyOptions = {}
+  { closeAfterMs, reset = false, spare = 0, count = Infinity }: StallingProxyOptions = {}
 ): Promise<StallingProxy> {
   const target = new URL(dsn);
   const sockets = new Set<net.Socket>();
   let accepted = 0;
   let stalled = 0;
-  let open = 0;
-  const server = net.createServer((client) => {
-    const spared = ++accepted <= spare;
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
+    const spared = ++accepted <= spare || accepted > spare + count;
     const upstream = net.connect(Number(target.port), target.hostname);
     let holding = !spared && stallAt === NEVER_SPEAKS;
     let packets = 0;
     if (holding) {
       stalled++;
     }
-    open++;
     for (const socket of [client, upstream]) {
       sockets.add(socket);
       socket.on('error', () => {});
@@ -113,10 +150,13 @@ export async function stallingProxy(
         client.write(chunk);
       }
     });
-    client.on('close', () => {
-      open--;
-      upstream.destroy();
+    client.on('end', () => {
+      // As a proxy without allowHalfOpen does by itself.
+      if (!holding) {
+        client.end();
+      }
     });
+    client.on('close', () => upstream.destroy());
     upstream.on('close', () => {
       // A server that hangs up on a stalled connection must not end the stall.
       if (!holding) {
@@ -125,13 +165,16 @@ export async function stallingProxy(
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as net.AddressInfo;
+  const clients = clientSocketsTo(port);
   const url = new URL(dsn);
   url.hostname = '127.0.0.1';
-  url.port = String((server.address() as net.AddressInfo).port);
+  url.port = String(port);
   return {
     dsn: url.toString(),
     stalled: () => stalled,
-    open: () => open,
+    opened: () => clients.size,
+    open: () => stillOpen(clients),
     close: () => {
       sockets.forEach((socket) => socket.destroy());
       server.close();
@@ -179,6 +222,13 @@ export interface ConnectStallConfig {
    * open, so a fix has to remove the entry.
    */
   leavesOpenAt?: Array<string | number>;
+  /**
+   * For an engine whose connect() runs an init script on the server: a
+   * statement to use as one. The limit on a connect ends where the script
+   * starts, so every stall above is run again with it: none reaches the
+   * script, and each must still fail in time.
+   */
+  initScript?: string;
 }
 
 const CONNECTION_TIMEOUT_SECONDS = 1;
@@ -199,15 +249,16 @@ export function describeConnectStall(options: {
   // The proxy holds a stalled connection open, and is closed only after the
   // check that the client closed it: closing the proxy first would end every
   // connection the failed connect left behind, and hide it.
-  const connectThrough = async (proxy: StallingProxy) => {
+  const connectThrough = async (proxy: StallingProxy, initScript?: string) => {
     const connector = createConnector();
     try {
       const outcome = await settleWatchingRejections(() =>
-        connectWithinLimit(connector, proxy.dsn, undefined, {
+        connectWithinLimit(connector, proxy.dsn, initScript, {
           connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS,
         })
       );
-      return { ...outcome, clientClosed: await clientClosedConnections(proxy), leftOpen: proxy.open() };
+      await clientClosedConnections(proxy);
+      return { ...outcome, opened: proxy.opened(), leftOpen: proxy.open() };
     } finally {
       proxy.close();
       await connector.disconnect().catch(() => {});
@@ -218,11 +269,13 @@ export function describeConnectStall(options: {
     typeof point !== 'symbol' && (config.leavesOpenAt ?? []).includes(point);
 
   const expectFailedInTime = (outcome: Awaited<ReturnType<typeof connectThrough>>, point: StallPoint): void => {
-    const { result, unhandled, leftOpen } = outcome;
+    const { result, unhandled, opened, leftOpen } = outcome;
     expect(result.error, 'the connect must fail').toBeDefined();
     expect(result.elapsedMs).toBeLessThan(CONNECT_ENDS_WITHIN_MS);
     expect(classifyConnectionError(result.error, config.type, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
     expect(unhandled).toEqual([]);
+    // Zero means the driver's sockets were not seen, and the next check checked nothing.
+    expect(opened, "the driver's sockets to the proxy").toBeGreaterThan(0);
     if (leavesOpenAt(point)) {
       expect(leftOpen, 'a known gap that no longer holds: remove it from leavesOpenAt').toBeGreaterThan(0);
     } else {
@@ -253,8 +306,14 @@ export function describeConnectStall(options: {
       expectFailedInTime(outcome, NEVER_SPEAKS);
     }, 20_000);
 
-    const describePoint = (point: string | number): string =>
-      typeof point === 'string' ? `at "${point}"` : point === 0 ? 'at the client\'s first packet' : `after ${point} client packet(s)`;
+    const describePoint = (point: StallPoint): string =>
+      typeof point === 'symbol'
+        ? 'from the start'
+        : typeof point === 'string'
+          ? `at "${point}"`
+          : point === 0
+            ? "at the client's first packet"
+            : `after ${point} client packet(s)`;
 
     it.each(config.stallAt.map((point) => [describePoint(point), point] as const))(
       'fails the connect at connection_timeout when the server goes quiet %s',
@@ -269,6 +328,37 @@ export function describeConnectStall(options: {
       },
       20_000
     );
+
+    const { initScript } = config;
+    if (initScript !== undefined) {
+      // An init script takes as long as it takes, but only the script: a
+      // server that goes quiet before it starts holds every caller otherwise.
+      const points: StallPoint[] = [NEVER_SPEAKS, ...config.stallAt];
+      it.each(points.map((point) => [describePoint(point), point] as const))(
+        'fails the connect at connection_timeout with an init_script it never reaches, quiet %s',
+        async (_name, point) => {
+          const proxy = await stallingProxy(dsn(), point);
+
+          const outcome = await connectThrough(proxy, initScript);
+
+          expect(proxy.stalled()).toBeGreaterThan(0);
+          expectFailedInTime(outcome, point);
+        },
+        20_000
+      );
+
+      it('says when the init script starts, which is where the limit ends', async () => {
+        const connector = createConnector();
+        const started: number[] = [];
+        try {
+          await connector.connect(dsn(), initScript, { onInitScriptStart: () => started.push(Date.now()) });
+
+          expect(started).toHaveLength(1);
+        } finally {
+          await connector.disconnect().catch(() => {});
+        }
+      }, 20_000);
+    }
 
     // Each attempt must clean up after itself, or a source that is retried
     // by every call piles connections up on the server.

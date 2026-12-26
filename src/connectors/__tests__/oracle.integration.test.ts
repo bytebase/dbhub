@@ -43,7 +43,7 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       // listener's accept, nothing times the login, and the connection being
       // created is held by the pool's background task, which pool.close()
       // does not reach. The connect still fails in time, on the manager's limit.
-      connectStall: { type: 'oracle', stallAt: [1], leavesOpenAt: [1] },
+      connectStall: { type: 'oracle', stallAt: [1], leavesOpenAt: [1], initScript: 'SELECT 1 FROM dual' },
       valueFormat: {
         expressions: {
           // No date-only type: DATE carries a time of day, and is covered with

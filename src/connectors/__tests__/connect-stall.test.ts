@@ -12,7 +12,12 @@ import { MongoDBConnector } from '../mongodb/index.js';
 import { RedisConnector } from '../redis/index.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { CONNECT_DEADLINE_GRACE_MS, connectWithinLimit } from '../../utils/connect-timeout.js';
-import { clientClosedConnections, settleWatchingRejections } from './shared/connect-stall.js';
+import {
+  clientClosedConnections,
+  clientSocketsTo,
+  settleWatchingRejections,
+  stillOpen,
+} from './shared/connect-stall.js';
 import { settle } from './shared/query-timeout-helpers.js';
 
 /**
@@ -39,21 +44,24 @@ const ENGINES: Record<NetworkConnectorType, { create: () => Connector; dsn: (por
 
 const CONNECTION_TIMEOUT_SECONDS = 1;
 
-/** A server that counts the connections its clients have open, and closes none itself. */
+/** A server that closes no connection itself, and counts the sockets its clients still have open. */
 async function listen(onConnection: (socket: net.Socket) => void) {
   const sockets = new Set<net.Socket>();
-  let open = 0;
-  const server = net.createServer((socket) => {
+  // Half open: like a server that has gone quiet, it does not answer a
+  // client's FIN with its own. A client that only ended its side of a
+  // connection keeps the socket, and that is counted too.
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     sockets.add(socket);
-    open++;
     socket.on('error', () => {});
-    socket.on('close', () => open--);
     onConnection(socket);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as net.AddressInfo;
+  const clients = clientSocketsTo(port);
   return {
-    port: (server.address() as net.AddressInfo).port,
-    open: () => open,
+    port,
+    opened: () => clients.size,
+    open: () => stillOpen(clients),
     close: () => {
       sockets.forEach((socket) => socket.destroy());
       server.close();
@@ -62,7 +70,7 @@ async function listen(onConnection: (socket: net.Socket) => void) {
 }
 
 describe('a server that accepts the connection and never speaks', () => {
-  type Outcome = Awaited<ReturnType<typeof settleWatchingRejections<void>>> & { leftOpen: number };
+  type Outcome = Awaited<ReturnType<typeof settleWatchingRejections<void>>> & { opened: number; leftOpen: number };
   const outcomes = new Map<string, Outcome>();
   const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -83,7 +91,7 @@ describe('a server that accepts the connection and never speaks', () => {
           })
         );
         await clientClosedConnections(server);
-        outcomes.set(type, { ...outcome, leftOpen: server.open() });
+        outcomes.set(type, { ...outcome, opened: server.opened(), leftOpen: server.open() });
       })
     );
   }, 30_000);
@@ -95,7 +103,7 @@ describe('a server that accepts the connection and never speaks', () => {
   });
 
   it.each(Object.keys(ENGINES) as NetworkConnectorType[])('%s fails the connect at connection_timeout', (type) => {
-    const { result, unhandled, leftOpen } = outcomes.get(type)!;
+    const { result, unhandled, opened, leftOpen } = outcomes.get(type)!;
 
     expect(result.error, 'the connect must fail').toBeDefined();
     // connection_timeout, the grace after it, and room for a loaded machine.
@@ -103,6 +111,8 @@ describe('a server that accepts the connection and never speaks', () => {
     // What a tool call on the source answers.
     expect(classifyConnectionError(result.error, type, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
     expect(unhandled).toEqual([]);
+    // Zero means the driver's sockets were not seen, and the next check checked nothing.
+    expect(opened, "the driver's sockets to the server").toBeGreaterThan(0);
     expect(leftOpen, 'connections the failed connect left open').toBe(0);
   });
 });
@@ -197,6 +207,7 @@ describe('a MongoDB server that answers the handshake and never the ping', () =>
     expect(unhandled).toEqual([]);
     // The connection the ping went out on, and the monitor's.
     await clientClosedConnections(server);
+    expect(server.opened()).toBe(2);
     expect(server.open()).toBe(0);
   }, 20_000);
 
