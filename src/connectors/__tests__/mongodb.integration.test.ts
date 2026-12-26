@@ -594,6 +594,25 @@ describe("MongoDB connector", () => {
       expect(types).toMatchObject({ ts: "timestamp", dotAll: "regex" });
     });
 
+    it("round-trips a reference with an Int64 id, and the largest timestamp", async () => {
+      const document = {
+        _id: "reference",
+        owner: { $ref: "users", $id: { $numberLong: "9007199254740993" }, $db: "crm", tenant: { $numberLong: "9007199254740993" } },
+        // An Int64 of 0 was left as a bigint, which failed the whole read
+        none: { $ref: "users", $id: { $numberLong: "0" } },
+        end: { $timestamp: { t: 4294967295, i: 4294967295 } },
+      };
+      expect(await run("rw", { insert: "values", documents: [document] })).toMatchObject({ success: true });
+
+      const read = await run("rw", { find: "values", filter: { _id: "reference" } });
+      expect(read.data.rows).toEqual([{ ...document, none: { $ref: "users", $id: 0 } }]);
+
+      for (const field of ["owner", "none", "end"] as const) {
+        const found = await run("rw", { count: "values", query: { _id: "reference", [field]: read.data.rows[0][field] } });
+        expect(found.data.rows, field).toEqual([{ n: 1 }]);
+      }
+    });
+
     it.each([
       ["one past the largest Int64", "9223372036854775808"],
       ["one past the smallest Int64", "-9223372036854775809"],
