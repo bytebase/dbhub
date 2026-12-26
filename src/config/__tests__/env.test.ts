@@ -8,6 +8,7 @@ import {
   resolveHost,
   resolveId,
   resolveOracleThick,
+  resolveTransport,
   resolveSourceConfigs,
 } from '../env.js';
 import { loadTomlConfig } from '../toml-loader.js';
@@ -477,6 +478,34 @@ describe('Environment Configuration Tests', () => {
         expect(() => resolveHost()).toThrow('process.exit: 1');
         expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--host requires a value'));
       });
+    });
+  });
+
+  describe('resolveTransport', () => {
+    beforeEach(() => {
+      delete process.env.TRANSPORT;
+    });
+
+    it.each([
+      ['--transport in any case', {}, ['--transport', 'HTTP'], 'http'],
+      ['TRANSPORT in any case', { TRANSPORT: 'Http' }, [], 'http'],
+      // TRANSPORT is a generic name, so another program's value is not an error
+      ['an unrecognized TRANSPORT as stdio', { TRANSPORT: 'smtp' }, [], 'stdio'],
+    ])('reads %s', (_label, env, argv, type) => {
+      Object.assign(process.env, env);
+      process.argv = ['node', 'script.js', ...argv];
+
+      expect(resolveTransport().type).toBe(type);
+    });
+
+    it.each([
+      ['an unknown value', ['--transport=streamable-http']],
+      ['no value', ['--transport']],
+    ])('exits when --transport has %s', (_label, argv) => {
+      process.argv = ['node', 'script.js', ...argv];
+
+      expect(() => resolveTransport()).toThrow('process.exit: 1');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid --transport value'));
     });
   });
 
