@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { isSqlConnectorType, type Connector } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
-import { BUILTIN_TOOL_SEARCH_OBJECTS } from "./builtin-tools.js";
-import { resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
+import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
 /**
  * Object types that can be searched
@@ -659,7 +658,7 @@ async function searchIndexes(
 /**
  * Create a search_database_objects tool handler
  */
-export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
+export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
   return async (args: any, extra: any) => {
     const {
       object_type,
@@ -679,8 +678,7 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
 
     return runToolRequest(
       {
-        sourceId,
-        toolName: resolveTrackedToolName(sourceId, BUILTIN_TOOL_SEARCH_OBJECTS),
+        binding,
         sql: `search_objects(object_type=${object_type}, pattern=${pattern}, schema=${schema || "all"}, table=${table || "all"}, detail_level=${detail_level})`,
         extra,
         describeError: (error) => ({
@@ -692,8 +690,6 @@ export function createSearchDatabaseObjectsToolHandler(sourceId?: string) {
         const source = await connect();
         // One view for the whole search, where the engine's objects come from a sample
         const connector = source.beginSearch?.() ?? source;
-
-        // Tool is already registered, so it's enabled (no need to check)
 
         // Validate table parameter
         if (table) {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { SourceConfig, TomlConfig } from "../../types/config.js";
 import type { ToolDefinition } from "../../tools/index.js";
-import { assertRegistrable, prepareConfig } from "../prepare.js";
+import { assertRegistrable, prepareConfig, sourceConfigEquals } from "../prepare.js";
 
 const sqlite = (id: string, extra: Partial<SourceConfig> = {}): SourceConfig => ({
   id,
@@ -28,20 +28,21 @@ describe("prepareConfig", () => {
 
     const prepared = prepareConfig(config);
 
-    expect(prepared.sources).toBe(config.sources);
-    expect(prepared.definitions.map(({ name, sourceId }) => [name, sourceId])).toEqual([
+    expect([...prepared.sources.values()].map((source) => source.config)).toEqual(config.sources);
+    const { definitions } = prepared.tools;
+    expect(definitions.map(({ name, sourceId }) => [name, sourceId])).toEqual([
       ["execute_sql_app", "app"],
       ["find_row", "app"],
       ["execute_command_cache", "cache"],
       ["search_objects_cache", "cache"],
     ]);
     // Each definition carries the registry's own settings object for its tool.
-    expect(prepared.definitions[0].tool).toBe(prepared.registry.getBuiltinToolConfig("execute_sql", "app"));
-    expect(prepared.definitions[0].config.description).toContain("[READ-ONLY MODE]");
+    expect(definitions[0].tool).toBe(prepared.tools.getBuiltinToolConfig("execute_sql", "app"));
+    expect(definitions[0].config.description).toContain("[READ-ONLY MODE]");
   });
 
   it("names built-in tools by the source count of the configuration it is given", () => {
-    expect(prepareConfig({ sources: [sqlite("app")] }).definitions.map((d) => d.name)).toEqual([
+    expect(prepareConfig({ sources: [sqlite("app")] }).tools.definitions.map((d) => d.name)).toEqual([
       "execute_sql",
       "search_objects",
     ]);
@@ -72,6 +73,38 @@ describe("prepareConfig", () => {
     it("a source description that is not a string", () => {
       expect(() => prepareConfig({ sources: [sqlite("app", { description: 123 as unknown as string })] })).toThrow();
     });
+  });
+});
+
+describe("sourceConfigEquals", () => {
+  it("ignores the read-only marker on an in-memory DuckDB source, so a reload keeps its data", () => {
+    const memory: SourceConfig = { id: "m", type: "duckdb", dsn: "duckdb:///:memory:" };
+    expect(sourceConfigEquals(memory, { ...memory, tools_read_only: true })).toBe(true);
+    const file: SourceConfig = { id: "f", type: "duckdb", dsn: "duckdb:///tmp/x.duckdb" };
+    expect(sourceConfigEquals(file, { ...file, tools_read_only: true })).toBe(false);
+  });
+
+  it("ignores key order and undefined fields", () => {
+    expect(sourceConfigEquals(
+      { id: "x", type: "postgres", dsn: "postgres://h/d", lazy: undefined },
+      { type: "postgres", id: "x", dsn: "postgres://h/d" },
+    )).toBe(true);
+  });
+
+  it("detects a changed field", () => {
+    expect(sourceConfigEquals(
+      { id: "x", type: "postgres", dsn: "postgres://h/d" },
+      { id: "x", type: "postgres", dsn: "postgres://h/d", query_timeout: 5 },
+    )).toBe(false);
+  });
+
+  // A bigint cannot go through JSON.stringify, so the comparison must not use it.
+  it("compares session values by value and type, including bigint", () => {
+    const source = (x: number | bigint) => ({ id: "x", type: "mysql" as const, session: { x } });
+    const big = 9223372036854775807n;
+    expect(sourceConfigEquals(source(big), source(big))).toBe(true);
+    expect(sourceConfigEquals(source(big), source(big - 1n))).toBe(false);
+    expect(sourceConfigEquals(source(5n), source(5))).toBe(false);
   });
 });
 

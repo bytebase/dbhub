@@ -11,7 +11,7 @@ import {
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
 import { ConnectorManager } from "../manager.js";
-import { createSearchDatabaseObjectsToolHandler } from "../../tools/search-objects.js";
+import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
 import { bigIntReplacer } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
@@ -264,19 +264,21 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("searches every schema of the database when none is given", async () => {
       const manager = new ConnectorManager();
-      await manager.connectWithSources([
-        {
-          id: "duck",
-          type: "duckdb",
-          dsn: "duckdb:///:memory:",
-          init_script:
-            "CREATE TABLE users(id INT); CREATE SCHEMA staging; CREATE TABLE staging.stg_users(raw_id INT); " +
-            "CREATE VIEW staging.latest AS SELECT raw_id FROM staging.stg_users",
-        },
-      ]);
+      await startConfig(manager, {
+        sources: [
+          {
+            id: "duck",
+            type: "duckdb",
+            dsn: "duckdb:///:memory:",
+            init_script:
+              "CREATE TABLE users(id INT); CREATE SCHEMA staging; CREATE TABLE staging.stg_users(raw_id INT); " +
+              "CREATE VIEW staging.latest AS SELECT raw_id FROM staging.stg_users",
+          },
+        ],
+      });
       try {
         const search = async (args: Record<string, string>) => {
-          const response = await createSearchDatabaseObjectsToolHandler("duck")(
+          const response = await liveToolHandler("duck", "search_objects")(
             { pattern: "%", detail_level: "names", ...args },
             null
           );

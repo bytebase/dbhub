@@ -6,17 +6,17 @@
 import {
   isSqlConnectorType,
   type Connector,
-  type ConnectorType,
   type SqlConnectorType,
   type SQLResultSet,
 } from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
+import { isLiveTool, type Source } from "../config/live.js";
+import type { ToolConfig } from "../types/config.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName } from "./client-identifier.js";
 import { classifyConnectionError } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
-import { normalizeSourceId } from "./normalize-id.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
 import { buildSqlComment, removeSqlComment } from "./sql-comment.js";
 
@@ -27,15 +27,6 @@ export interface RequestMetadata {
   sourceId: string;
   toolName: string;
   sql: string;
-}
-
-/**
- * Normalize source ID to handle optional parameter
- * @param sourceId Optional source ID from tool arguments
- * @returns Effective source ID ("default" if not provided)
- */
-export function getEffectiveSourceId(sourceId?: string): string {
-  return sourceId || "default";
 }
 
 /**
@@ -55,24 +46,6 @@ export function toStatementsPayload(
     // (and complete results don't pay the extra tokens).
     ...(set.truncated ? { truncated: true } : {}),
   }));
-}
-
-/**
- * Resolve the tool name a handler was actually registered under, for request
- * tracking. Mirrors resolveBuiltinToolNaming in tool-metadata.ts: single-source
- * deployments keep the bare tool name (no suffix, regardless of the source's
- * own id), while multi-source ones suffix with the *normalized* source id.
- * Do not substitute a plain `sourceId === "default"` check here - that only
- * happens to match in the no-`--id` single-source case, and silently
- * diverges from the registered name for `--id`-configured single sources or
- * multi-source ids containing characters normalizeSourceId rewrites.
- */
-export function resolveTrackedToolName(sourceId: string | undefined, baseName: string): string {
-  const isSingleSource = ConnectorManager.getAvailableSourceIds().length === 1;
-  if (isSingleSource) {
-    return baseName;
-  }
-  return `${baseName}_${normalizeSourceId(getEffectiveSourceId(sourceId))}`;
 }
 
 /**
@@ -136,32 +109,20 @@ export function trackToolRequest(
 }
 
 /**
- * If `error` is a recognized connection/access failure for the given source,
- * return a classified tool error response; otherwise return null so the caller
- * falls back to its generic error handling.
- *
- * @param rawSourceId     config lookup key (undefined => default source)
- * @param displaySourceId human-readable id used in the message + details
+ * If `error` is a recognized connection/access failure for the source, return
+ * a classified tool error response; otherwise return null so the caller falls
+ * back to its generic error handling.
  */
-export function tryClassifyConnectionError(
+function tryClassifyConnectionError(
   error: unknown,
-  rawSourceId: string | undefined,
-  displaySourceId: string
+  source: Source
 ): ReturnType<typeof createToolErrorResponse> | null {
-  // Defensive: getSourceConfig throws if the manager is uninitialized. Keep
-  // this helper as total as classifyConnectionError itself — never throw from
-  // within a caller's catch block.
-  let connectorType: ConnectorType | undefined;
-  try {
-    connectorType = ConnectorManager.getSourceConfig(rawSourceId)?.type;
-  } catch {
-    return null;
-  }
-  if (!connectorType) return null;
-  const classified = classifyConnectionError(error, connectorType, displaySourceId);
+  const { id, type } = source.config;
+  if (!type) return null;
+  const classified = classifyConnectionError(error, type, id);
   if (!classified) return null;
   return createToolErrorResponse(classified.message, classified.code, {
-    source_id: displaySourceId,
+    source_id: id,
   });
 }
 
@@ -223,13 +184,24 @@ function withoutSqlComment(error: unknown, sqlComment: string): unknown {
 export type ToolResponse = ReturnType<typeof createToolSuccessResponse> & { isError?: boolean };
 
 /**
+ * What a tool's handler is bound to when its definition is built: the objects
+ * one configuration holds for the tool and its source, and the name the tool
+ * is exposed under there. A reload that edits or removes either one replaces
+ * the object, which is how a call finds out that it was overtaken.
+ */
+export interface ToolBinding<T extends ToolConfig = ToolConfig> {
+  /** The name the tool is registered under, which request tracking records. */
+  name: string;
+  source: Source;
+  tool: T;
+}
+
+/**
  * What runToolRequest needs to know about a tool call besides its body.
  */
 export interface ToolRequest {
-  /** Source the tool is bound to (undefined => the default source) */
-  sourceId: string | undefined;
-  /** Name the request is tracked under — see resolveTrackedToolName */
-  toolName: string;
+  /** The tool being called and the source it runs on */
+  binding: ToolBinding;
   /** SQL, or a description of the request, shown in the request trace */
   sql: string;
   /** MCP extra context, for client identification */
@@ -258,9 +230,18 @@ export interface ToolAttribution {
 }
 
 /**
- * The shell every tool handler shares: connect to the source (lazily), run the
- * tool, shape the response, classify connection failures, and record the
- * request — whatever the outcome — in the request trace.
+ * The shell every tool handler shares: check that the call still belongs to
+ * the live configuration, connect to the source (lazily), run the tool, shape
+ * the response, classify connection failures, and record the request —
+ * whatever the outcome — in the request trace.
+ *
+ * A call runs under the tool and source it was dispatched with, or is refused
+ * with CONFIG_CHANGED. Its arguments were parsed against that tool's schema,
+ * so running them under edited settings could silently substitute a default.
+ * The check is made before the body runs, so a call to a tool that a reload
+ * removed opens no connection and runs no init_script, and again in the step
+ * that hands the body its connector, which is where a call is cleared to
+ * proceed. A reload after that does not recall the call.
  *
  * The body gets `connect` rather than a connector so it can validate its input
  * before a (possibly lazy) connection is opened. It returns the response data
@@ -272,27 +253,51 @@ export async function runToolRequest<T>(
   request: ToolRequest,
   body: (
     connect: () => Promise<Connector>,
-    effectiveSourceId: string,
+    sourceId: string,
     attribution: ToolAttribution
   ) => Promise<T>
 ): Promise<ToolResponse> {
   const startTime = Date.now();
-  const effectiveSourceId = getEffectiveSourceId(request.sourceId);
+  const { name, source, tool } = request.binding;
+  const sourceId = source.config.id;
   const attribution: ToolAttribution = {
-    toolName: request.toolName,
-    sqlComment: buildSqlComment({ action: request.toolName, client: getClientName(request.extra) }),
+    toolName: name,
+    sqlComment: buildSqlComment({ action: name, client: getClientName(request.extra) }),
   };
   let success = true;
   let errorMessage: string | undefined;
 
+  const assertUnchanged = (): void => {
+    if (!isLiveTool(source, tool)) {
+      throw new ToolError(
+        `Tool '${name}' or its source '${sourceId}' was changed by a configuration reload before this call ran, ` +
+          "so it was not run. Retry the call.",
+        "CONFIG_CHANGED"
+      );
+    }
+  };
+
   try {
+    assertUnchanged();
     const data = await body(
       async () => {
-        // Ensure the source is connected (handles lazy connections)
-        await ConnectorManager.ensureConnected(request.sourceId);
-        return ConnectorManager.getCurrentConnector(request.sourceId);
+        try {
+          // Connects this call's source object, not whichever source now has its id.
+          await ConnectorManager.connect(source);
+        } catch (error) {
+          // A connect overtaken by a reload ends however it ends; say what happened.
+          assertUnchanged();
+          throw error;
+        }
+        // Checked in the step that returns the connector, with nothing awaited between.
+        assertUnchanged();
+        const connector = source.connection?.connector;
+        if (!connector) {
+          throw new Error(`Source '${sourceId}' is not connected`);
+        }
+        return connector;
       },
-      effectiveSourceId,
+      sourceId,
       attribution
     );
     return createToolSuccessResponse(data);
@@ -312,7 +317,7 @@ export async function runToolRequest<T>(
 
     // A connection/access failure is not a problem with the request itself —
     // classify and return it cleanly, ahead of any tool-specific shaping.
-    const classified = tryClassifyConnectionError(error, request.sourceId, effectiveSourceId);
+    const classified = tryClassifyConnectionError(error, source);
     if (classified) return classified;
 
     const described = request.describeError?.(error) ?? {
@@ -323,7 +328,7 @@ export async function runToolRequest<T>(
     return createToolErrorResponse(described.message, described.code);
   } finally {
     trackToolRequest(
-      { sourceId: effectiveSourceId, toolName: request.toolName, sql: request.sql },
+      { sourceId, toolName: name, sql: request.sql },
       startTime,
       request.extra,
       success,

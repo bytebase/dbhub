@@ -1,37 +1,37 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExecuteSqlToolHandler } from '../execute-sql.js';
-import { ConnectorManager } from '../../connectors/manager.js';
-import { getToolRegistry } from '../registry.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
-import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import type { ExecuteSqlToolConfig, SourceConfig } from '../../types/config.js';
+import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 // Mock dependencies
 vi.mock('../../connectors/manager.js');
-vi.mock('../registry.js');
 
 describe('execute-sql tool', () => {
   let mockConnector: Connector;
-  const mockGetCurrentConnector = vi.mocked(ConnectorManager.getCurrentConnector);
-  const mockGetToolRegistry = vi.mocked(getToolRegistry);
+  // The tool's settings (readonly, max_rows), as its [[tools]] entry gives them
+  let settings: Partial<ExecuteSqlToolConfig>;
 
-  // Run a handler (bound to test_source unless given) and parse its response
-  const execute = async (sql: string, handler = createExecuteSqlToolHandler('test_source')) => {
+  // A handler bound to `connector` as the connection of its source
+  const handlerFor = (
+    connector: Connector = mockConnector,
+    { name, source }: { name?: string; source?: Partial<SourceConfig> } = {}
+  ) =>
+    createExecuteSqlToolHandler(
+      bindTool(connector, { name: 'execute_sql', source: 'test_source', ...settings }, { name, source })
+    );
+
+  // Run a handler (bound to the default mock connector unless given) and parse its response
+  const execute = async (sql: string, handler = handlerFor()) => {
     const result: any = await handler({ sql }, null);
     return { result, parsed: parseToolResponse(result) };
   };
 
   beforeEach(() => {
     mockConnector = createMockConnector('sqlite');
-    // Single-source by default, so resolveTrackedToolName resolves to the
-    // bare tool name; multi-source naming is covered separately below.
-    vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(['test_source']);
-    mockGetCurrentConnector.mockReturnValue(mockConnector);
-
-    // Mock tool registry to return empty config (no readonly, no max_rows)
-    mockGetToolRegistry.mockReturnValue({
-      getBuiltinToolConfig: vi.fn().mockReturnValue({}),
-    } as any);
+    // No readonly, no max_rows
+    settings = {};
   });
 
   afterEach(() => {
@@ -69,7 +69,7 @@ describe('execute-sql tool', () => {
       vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
       const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
 
-      await createExecuteSqlToolHandler('test_source')({ sql: 'SELECT 1' }, extra);
+      await handlerFor()({ sql: 'SELECT 1' }, extra);
 
       expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT 1', {
         readonly: false,
@@ -106,7 +106,7 @@ describe('execute-sql tool', () => {
       const addSpy = vi.spyOn(requestStore, 'add').mockClear();
       const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
 
-      const result: any = await createExecuteSqlToolHandler('test_source')({ sql: 'SELECT 1 /' }, extra);
+      const result: any = await handlerFor()({ sql: 'SELECT 1 /' }, extra);
 
       const expected = message('');
       expect(result.isError).toBe(true);
@@ -115,39 +115,25 @@ describe('execute-sql tool', () => {
       expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
     });
 
-    // Wire a connector whose executeSQL fails with a network error, plus the
-    // source config the connection-error classifier looks up for it.
-    const mockUnreachable = (sourceId: string, sourceConfig: unknown) => {
+    // A handler whose connector fails executeSQL with a network error, on a
+    // source of the type the connection-error classifier reads.
+    const unreachable = (type: SourceConfig['type'] | undefined) => {
       const econn: any = new Error('connect ECONNREFUSED 127.0.0.1:5432');
       econn.code = 'ECONNREFUSED';
-      mockGetCurrentConnector.mockReturnValue({
-        id: 'postgres',
-        getId: () => sourceId,
-        executeSQL: vi.fn().mockRejectedValue(econn),
-      } as any);
-      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue(sourceConfig as any);
+      const connector = createMockConnector('postgres', 'prod', { executeSQL: vi.fn().mockRejectedValue(econn) });
+      return handlerFor(connector, { source: { id: 'prod', type } });
     };
 
-    it.each([
-      ['a named source', 'prod', { id: 'prod', type: 'postgres' }, 'prod'],
-      ['the unnamed single source, displayed as "default"', undefined, { type: 'postgres' }, 'default'],
-    ])(
-      'returns SOURCE_UNREACHABLE when the connector of %s throws a network error',
-      async (_, sourceId, sourceConfig, displayId) => {
-        mockUnreachable(displayId, sourceConfig);
+    it('returns SOURCE_UNREACHABLE, naming the source, when its connector throws a network error', async () => {
+      const { result, parsed } = await execute('SELECT 1', unreachable('postgres'));
 
-        const { result, parsed } = await execute('SELECT 1', createExecuteSqlToolHandler(sourceId));
+      expect(result.isError).toBe(true);
+      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
+      expect(parsed.details.source_id).toBe('prod');
+    });
 
-        expect(result.isError).toBe(true);
-        expect(parsed.code).toBe('SOURCE_UNREACHABLE');
-        expect(parsed.details.source_id).toBe(displayId);
-      }
-    );
-
-    it('falls through to EXECUTION_ERROR when the source config is null', async () => {
-      mockUnreachable('prod', null);
-
-      const { result, parsed } = await execute('SELECT 1', createExecuteSqlToolHandler('prod'));
+    it('falls through to EXECUTION_ERROR when the source has no type to classify the error by', async () => {
+      const { result, parsed } = await execute('SELECT 1', unreachable(undefined));
 
       expect(result.isError).toBe(true);
       expect(parsed.code).toBe('EXECUTION_ERROR');
@@ -160,10 +146,8 @@ describe('execute-sql tool', () => {
     // src/utils/__tests__/sql-access-policy.test.ts. These tests only prove
     // the handler wires into that policy.
     beforeEach(() => {
-      // Set per-source readonly mode via tool registry (simulates TOML config)
-      mockGetToolRegistry.mockReturnValue({
-        getBuiltinToolConfig: vi.fn().mockReturnValue({ readonly: true, max_rows: 100 }),
-      } as any);
+      // The tool's readonly mode, as its [[tools]] entry sets it
+      settings = { readonly: true, max_rows: 100 };
     });
 
     it('should allow SELECT statements, passing readonly and max_rows on to the connector', async () => {
@@ -194,12 +178,8 @@ describe('execute-sql tool', () => {
 
     it('should say so when PostgreSQL SQL was refused because it could not be parsed', async () => {
       const postgres = createMockConnector('postgres', 'pg_source');
-      mockGetCurrentConnector.mockReturnValue(postgres);
 
-      const { result, parsed } = await execute(
-        'SELECT * FORM users',
-        createExecuteSqlToolHandler('pg_source')
-      );
+      const { result, parsed } = await execute('SELECT * FORM users', handlerFor(postgres));
 
       expect(result.isError).toBe(true);
       expect(parsed.code).toBe('READONLY_VIOLATION');
@@ -210,12 +190,8 @@ describe('execute-sql tool', () => {
 
     it('should not let a quote inside a MySQL # comment hide a write', async () => {
       const mysql = createMockConnector('mysql', 'mysql_source');
-      mockGetCurrentConnector.mockReturnValue(mysql);
 
-      const { parsed } = await execute(
-        "SELECT 1 # it's a note\n; DROP TABLE users",
-        createExecuteSqlToolHandler('mysql_source')
-      );
+      const { parsed } = await execute("SELECT 1 # it's a note\n; DROP TABLE users", handlerFor(mysql));
 
       expect(parsed.code).toBe('READONLY_VIOLATION');
       expect(mysql.executeSQL).not.toHaveBeenCalled();
@@ -223,10 +199,9 @@ describe('execute-sql tool', () => {
 
     it('should allow a query that starts with a MySQL # comment', async () => {
       const mysql = createMockConnector('mysql', 'mysql_source');
-      mockGetCurrentConnector.mockReturnValue(mysql);
       vi.mocked(mysql.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
 
-      const { parsed } = await execute('# list users\nSELECT * FROM users', createExecuteSqlToolHandler('mysql_source'));
+      const { parsed } = await execute('# list users\nSELECT * FROM users', handlerFor(mysql));
 
       expect(parsed.success).toBe(true);
     });
@@ -235,13 +210,9 @@ describe('execute-sql tool', () => {
       'should allow a %s SELECT written without a space after the keyword',
       async (type) => {
         const connector = createMockConnector(type, `${type}_source`);
-        mockGetCurrentConnector.mockReturnValue(connector);
         vi.mocked(connector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
 
-        const { parsed } = await execute(
-          'SELECT(SELECT COUNT(*) FROM orders) AS n',
-          createExecuteSqlToolHandler(`${type}_source`)
-        );
+        const { parsed } = await execute('SELECT(SELECT COUNT(*) FROM orders) AS n', handlerFor(connector));
 
         expect(parsed.success).toBe(true);
         expect(connector.executeSQL).toHaveBeenCalled();
@@ -249,11 +220,9 @@ describe('execute-sql tool', () => {
     );
 
     it('should forward the connector dialect to the classifier (MySQL conditional comment bypass)', async () => {
-      mockGetCurrentConnector.mockReturnValue(createMockConnector('mysql', 'mysql_source'));
-
       const { parsed } = await execute(
         'SELECT 1; /*!50000 DROP TABLE users */',
-        createExecuteSqlToolHandler('mysql_source')
+        handlerFor(createMockConnector('mysql', 'mysql_source'))
       );
 
       expect(parsed.code).toBe('READONLY_VIOLATION');
@@ -272,8 +241,8 @@ describe('execute-sql tool', () => {
     });
   });
 
-  describeRequestTracking('execute_sql', async (sourceId) => {
+  describeRequestTracking('execute_sql', async (name) => {
     vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-    await createExecuteSqlToolHandler(sourceId)({ sql: 'SELECT 1' }, null);
+    await handlerFor(mockConnector, { name })({ sql: 'SELECT 1' }, null);
   });
 });

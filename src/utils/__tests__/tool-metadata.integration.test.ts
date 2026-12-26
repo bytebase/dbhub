@@ -1,13 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { ConnectorManager } from "../../connectors/manager.js";
-import { setupManagerWithFixture, FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
+import { setupManagerWithFixture, FIXTURES } from "../../__fixtures__/helpers.js";
 import {
   getExecuteSqlMetadata,
   getExplainSqlMetadata,
   getHealthCheckMetadata,
   getSearchObjectsMetadata,
 } from "../tool-metadata.js";
-import { initializeToolRegistry } from "../../tools/registry.js";
 
 // Import SQLite connector to ensure it's registered
 import "../../connectors/sqlite/index.js";
@@ -21,8 +20,6 @@ describe("tool-metadata description propagation", () => {
     //   writable_limited: no description, writable + max_rows
     //   writable_unlimited: no description, writable + no limits
     manager = await setupManagerWithFixture(FIXTURES.READONLY_MAXROWS);
-    const { sources, tools } = loadFixtureConfig(FIXTURES.READONLY_MAXROWS);
-    initializeToolRegistry({ sources, tools: tools || [] });
   }, 30000);
 
   afterAll(async () => {

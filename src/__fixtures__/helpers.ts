@@ -8,8 +8,10 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadTomlConfig } from '../config/toml-loader.js';
+import { getLiveConfig, type Config } from '../config/live.js';
+import { prepareConfig } from '../config/prepare.js';
 import { ConnectorManager } from '../connectors/manager.js';
-import type { SourceConfig } from '../types/config.js';
+import type { SourceConfig, TomlConfig } from '../types/config.js';
 import fs from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -92,12 +94,51 @@ export function loadFixtureConfig(fixtureName: string): { sources: SourceConfig[
  * ```
  */
 export async function setupManagerWithFixture(fixtureName: string): Promise<ConnectorManager> {
-  const { sources } = loadFixtureConfig(fixtureName);
+  const { sources, tools } = loadFixtureConfig(fixtureName);
   const manager = new ConnectorManager();
-  await manager.connectWithSources(sources);
+  await startConfig(manager, { sources, tools });
   return manager;
 }
 
+/**
+ * Prepare a configuration and make it the live one, as startup does: its
+ * sources that are not `lazy` are connected when this resolves.
+ *
+ * @returns The configuration that is now live
+ */
+export async function startConfig(manager: ConnectorManager, config: TomlConfig): Promise<Config> {
+  const prepared = prepareConfig(config);
+  await manager.start(prepared);
+  return prepared;
+}
+
+/**
+ * Reload to `config`, as an edit of the configuration file does: prepare it
+ * against the live configuration, then publish it. Sources that are new or
+ * changed connect in the background.
+ *
+ * @returns The configuration that is now live
+ */
+export function reloadConfigTo(manager: ConnectorManager, config: TomlConfig): Config {
+  const prepared = prepareConfig(config, getLiveConfig());
+  manager.publishConfig(prepared);
+  return prepared;
+}
+
+/**
+ * The handler the live configuration registers for a built-in or custom tool
+ * of a source, found by the tool's configured name (`execute_sql`, not
+ * `execute_sql_prod`).
+ */
+export function liveToolHandler(sourceId: string, toolName: string): (args: any, extra: any) => Promise<any> {
+  const definition = getLiveConfig().tools.definitions.find(
+    (candidate) => candidate.sourceId === sourceId && candidate.tool.name === toolName
+  );
+  if (!definition) {
+    throw new Error(`Source '${sourceId}' has no tool '${toolName}' in the live configuration`);
+  }
+  return definition.handler;
+}
 
 /**
  * Available TOML test fixtures

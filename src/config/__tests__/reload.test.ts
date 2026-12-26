@@ -1,0 +1,498 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ConnectorManager } from "../../connectors/manager.js";
+import { ConnectorRegistry } from "../../connectors/interface.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
+import { getLiveConfig, type Source } from "../live.js";
+import { prepareConfig } from "../prepare.js";
+import { reloadConfig } from "../reload.js";
+import { loadTomlConfig } from "../toml-loader.js";
+
+/**
+ * A reload from the file to the tool call, with the real loader, preparation,
+ * manager and handlers. Only the database is a stub: a connector whose connect
+ * and close the test can hold open, to stand where a reload overtakes them.
+ */
+interface StubConnector {
+  id: string;
+  /** The connection string and init script it was connected with. */
+  dsn: string;
+  initScript: string | undefined;
+  connect: Mock;
+  disconnect: Mock;
+  executeSQL: Mock;
+  /** Settle a connect that was held open. */
+  finishConnect: (error?: Error) => void;
+  /** Settle a close that was held open. */
+  finishClose: () => void;
+}
+
+function stubConnectors() {
+  const instances: StubConnector[] = [];
+  /** What the next connector created does; each setting is used once. */
+  const next: { holdConnect?: boolean; holdClose?: boolean; connectError?: Error; id?: string } = {};
+
+  const prototype = {
+    id: "postgres",
+    clone: () => {
+      const { holdConnect, holdClose, connectError, id = "postgres" } = next;
+      next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
+      let finishConnect: (error?: Error) => void = () => {};
+      let finishClose: () => void = () => {};
+
+      const instance: StubConnector = {
+        id,
+        dsn: "",
+        initScript: undefined,
+        connect: vi.fn((dsn: string, initScript?: string) => {
+          instance.dsn = dsn;
+          instance.initScript = initScript;
+          if (connectError) return Promise.reject(connectError);
+          if (!holdConnect) return Promise.resolve();
+          return new Promise<void>((resolve, reject) => {
+            finishConnect = (error) => (error ? reject(error) : resolve());
+          });
+        }),
+        disconnect: vi.fn(() =>
+          holdClose ? new Promise<void>((resolve) => { finishClose = resolve; }) : Promise.resolve()
+        ),
+        // Each row says which database answered.
+        executeSQL: vi.fn(async (sql: string) => ({
+          resultSets: [{ sql, rows: [{ answered_by: instance.dsn }], rowCount: 1 }],
+        })),
+        finishConnect: (error) => finishConnect(error),
+        finishClose: () => finishClose(),
+      };
+      instances.push(instance);
+      return instance;
+    },
+  };
+  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(prototype as any);
+  return { instances, next };
+}
+
+const source = (id: string, host: string, extra = ""): string =>
+  `[[sources]]\nid = "${id}"\ndsn = "postgres://u:p@${host}/${id}"\n${extra}\n`;
+
+const tool = (name: string, sourceId: string, extra = ""): string =>
+  `[[tools]]\nname = "${name}"\nsource = "${sourceId}"\n${extra}\n`;
+
+const report = (sourceId: string, extra = ""): string =>
+  tool("report", sourceId, `description = "Report"\nstatement = "SELECT 1"\n${extra}`);
+
+describe("configuration reload", () => {
+  let dir: string;
+  let configPath: string;
+  let originalArgv: string[];
+  let manager: ConnectorManager;
+  let instances: StubConnector[];
+  let next: ReturnType<typeof stubConnectors>["next"];
+  let errorSpy: MockInstance;
+
+  /** Start the server's configuration from a file, as startup does. */
+  async function startWith(toml: string): Promise<void> {
+    fs.writeFileSync(configPath, toml);
+    const file = loadTomlConfig()!;
+    await manager.start(prepareConfig({ sources: file.sources, tools: file.tools }));
+  }
+
+  /** Save the file and reload it, as the watcher does once the file is quiet. */
+  function reloadTo(toml: string): void {
+    fs.writeFileSync(configPath, toml);
+    reloadConfig(manager);
+  }
+
+  const liveSource = (id: string): Source => getLiveConfig().sources.get(id)!;
+  const servedToolNames = (): string[] => getLiveConfig().tools.definitions.map((definition) => definition.name);
+  const logged = (message: string): boolean => errorSpy.mock.calls.some(([first]) => first === message);
+
+  /** Call a tool of the live configuration and parse its response. */
+  const call = async (handler: (args: any, extra: any) => Promise<any>, args: Record<string, unknown>) => {
+    const response = await handler(args, undefined);
+    return { isError: response.isError === true, ...JSON.parse(response.content[0].text) };
+  };
+  const query = (sourceId: string) => call(liveToolHandler(sourceId, "execute_sql"), { sql: "SELECT 1" });
+  const answeredBy = (result: any): string => result.data.statements[0].rows[0].answered_by;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-reload-"));
+    configPath = path.join(dir, "dbhub.toml");
+    originalArgv = process.argv;
+    process.argv = ["node", "dbhub", `--config=${configPath}`];
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    ({ instances, next } = stubConnectors());
+    manager = new ConnectorManager();
+  });
+
+  afterEach(async () => {
+    process.argv = originalArgv;
+    await manager.disconnect();
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe("a file that is rejected", () => {
+    it.each([
+      ["is not valid TOML", "[[sources]\n", "Failed to load TOML configuration"],
+      ["has no sources", "# nothing here\n", "Failed to load TOML configuration"],
+      [
+        "has two source ids that make one tool name",
+        source("sales-eu", "db") + source("sales_eu", "db"),
+        "both expose a tool named 'execute_sql_sales_eu'",
+      ],
+      [
+        "names a tool the server cannot register",
+        source("app", "db") + source("logs", "db") + tool("constructor", "app", 'description = "x"\nstatement = "SELECT 1"'),
+        "Tool 'constructor' on source 'app' cannot be registered",
+      ],
+    ])("%s: the same sources, connections and tools are served", async (_reason, toml, message) => {
+      await startWith(source("app", "db") + source("logs", "db"));
+      const before = getLiveConfig();
+      const connections = [...before.sources.values()].map((entry) => entry.connection);
+
+      expect(() => reloadTo(toml)).toThrow(message);
+
+      expect(getLiveConfig()).toBe(before);
+      expect([...getLiveConfig().sources.values()].map((entry) => entry.connection)).toEqual(connections);
+      expect(instances).toHaveLength(2);
+      expect(instances.every((instance) => instance.disconnect.mock.calls.length === 0)).toBe(true);
+      expect((await query("app")).success).toBe(true);
+    });
+
+    it("is gone: the reload fails and nothing changes", async () => {
+      await startWith(source("app", "db"));
+      const before = getLiveConfig();
+      fs.rmSync(configPath);
+
+      expect(() => reloadConfig(manager)).toThrow("not found");
+      expect(getLiveConfig()).toBe(before);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("what an edit reconnects", () => {
+    it("keeps every source and connection for an edit to tools alone", async () => {
+      const sources = source("app", "db") + source("logs", "db");
+      await startWith(sources + tool("execute_sql", "app", "readonly = true"));
+      const [app, logs] = [liveSource("app"), liveSource("logs")];
+      const tools = getLiveConfig().tools;
+      const logsSearch = tools.getEnabledToolConfigs("logs").find((config) => config.name === "search_objects");
+      const appExecute = tools.getEnabledToolConfigs("app")[0];
+
+      reloadTo(sources + tool("execute_sql", "app", "readonly = false") + report("app"));
+
+      expect(liveSource("app")).toBe(app);
+      expect(liveSource("logs")).toBe(logs);
+      expect(instances).toHaveLength(2);
+      expect(instances.every((instance) => instance.disconnect.mock.calls.length === 0)).toBe(true);
+      expect(logged("Configuration reloaded: 0 sources added, 0 changed, 0 removed.")).toBe(true);
+      expect(servedToolNames()).toEqual(["execute_sql_app", "report", "execute_sql_logs", "search_objects_logs"]);
+      // A tool the edit left alone is the same object; an edited one is new.
+      const reloaded = getLiveConfig().tools;
+      expect(reloaded.getEnabledToolConfigs("logs")).toContain(logsSearch);
+      expect(reloaded.getEnabledToolConfigs("app")[0]).not.toBe(appExecute);
+    });
+
+    // The mark is how the file is opened, so the connection has to be made again.
+    it.each(["sqlite", "duckdb"])(
+      "replaces a file-backed %s source when a tool edit changes whether it is read-only",
+      async (scheme) => {
+        const shop = `[[sources]]\nid = "shop"\ndsn = "${scheme}://${dir}/shop.db"\n`;
+        await startWith(shop + tool("execute_sql", "shop", "readonly = true"));
+        const before = liveSource("shop");
+        expect(before.config.tools_read_only).toBe(true);
+
+        reloadTo(shop + tool("execute_sql", "shop", "readonly = false"));
+        await manager.ensureConnected("shop");
+
+        expect(liveSource("shop")).not.toBe(before);
+        expect(logged("Configuration reloaded: 0 sources added, 1 changed, 0 removed.")).toBe(true);
+        expect(instances).toHaveLength(2);
+        expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+        expect(instances[0].connect.mock.calls[0][2]).toMatchObject({ requireExistingFile: true });
+        expect(instances[1].connect.mock.calls[0][2]).not.toHaveProperty("requireExistingFile");
+        expect(liveSource("shop").connection?.connector).toBe(instances[1]);
+      }
+    );
+
+    it("keeps an in-memory DuckDB database that is open across the same edit, and says so", async () => {
+      const memory = `[[sources]]\nid = "mem"\ndsn = "duckdb:///:memory:"\n`;
+      await startWith(memory + tool("execute_sql", "mem", "readonly = true"));
+      const before = liveSource("mem");
+
+      reloadTo(memory + tool("execute_sql", "mem", "readonly = false"));
+
+      expect(liveSource("mem")).toBe(before);
+      expect(instances).toHaveLength(1);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+      expect(
+        logged(
+          "Config reload: source 'mem' is an in-memory DuckDB database; its read-only lockdown " +
+            "stays on until restart, so its data is kept."
+        )
+      ).toBe(true);
+    });
+
+    it("gives an in-memory DuckDB database that was never opened the new setting", async () => {
+      const memory = `[[sources]]\nid = "mem"\ndsn = "duckdb:///:memory:"\nlazy = true\n`;
+      await startWith(memory + tool("execute_sql", "mem", "readonly = true"));
+      const before = liveSource("mem");
+
+      reloadTo(memory + tool("execute_sql", "mem", "readonly = false"));
+
+      expect(liveSource("mem")).not.toBe(before);
+      expect(liveSource("mem").config.tools_read_only).toBeUndefined();
+      expect(instances).toHaveLength(0);
+    });
+
+    // An open under way holds no data yet. Kept, the source would open again
+    // under the mark it was started with, without the lockdown the file asks for.
+    it.each([
+      ["fails", new Error("could not allocate")],
+      ["succeeds", undefined],
+    ])(
+      "gives an in-memory DuckDB database that was still opening the new setting, when that open %s",
+      async (_outcome, failure) => {
+        const memory = `[[sources]]\nid = "mem"\ndsn = "duckdb:///:memory:"\nlazy = true\n`;
+        await startWith(memory + tool("execute_sql", "mem", "readonly = false"));
+        next.id = "duckdb";
+        next.holdConnect = true;
+        const waiting = query("mem");
+        await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+        reloadTo(memory + tool("execute_sql", "mem", "readonly = true"));
+        instances[0].finishConnect(failure);
+
+        expect((await waiting).isError).toBe(true);
+        expect(liveSource("mem").config.tools_read_only).toBe(true);
+
+        next.id = "duckdb";
+        expect((await query("mem")).success).toBe(true);
+        expect(instances).toHaveLength(2);
+        expect(instances[0].connect.mock.calls[0][2]).not.toHaveProperty("readonly");
+        expect(instances[1].connect.mock.calls[0][2]).toMatchObject({ readonly: true });
+        // What the first open produced, if anything, is not the database being served.
+        expect(instances[0].disconnect).toHaveBeenCalledTimes(failure ? 0 : 1);
+        expect(liveSource("mem").connection?.connector).toBe(instances[1]);
+      }
+    );
+
+    it("renames the built-in tools when one source becomes two, and keeps the first one's connection", async () => {
+      await startWith(source("app", "db"));
+      const app = liveSource("app");
+      const bareHandler = liveToolHandler("app", "execute_sql");
+      expect(servedToolNames()).toEqual(["execute_sql", "search_objects"]);
+
+      reloadTo(source("app", "db") + source("logs", "db"));
+      await manager.ensureConnected("logs");
+
+      expect(servedToolNames()).toEqual([
+        "execute_sql_app",
+        "search_objects_app",
+        "execute_sql_logs",
+        "search_objects_logs",
+      ]);
+      expect(liveSource("app")).toBe(app);
+      expect(app.connection?.connector).toBe(instances[0]);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+      // The source and the tool's settings are what they were, so a call
+      // dispatched under the old name still runs.
+      expect((await call(bareHandler, { sql: "SELECT 1" })).success).toBe(true);
+    });
+  });
+
+  describe("a source that cannot connect", () => {
+    it("fails its own calls with the error, leaves the others answering, and recovers with a corrected file", async () => {
+      await startWith(source("app", "old") + source("logs", "db"));
+      const refused = (): Error => new Error("password authentication failed for user \"u\"");
+
+      next.connectError = refused();
+      reloadTo(source("app", "wrong") + source("logs", "db"));
+      await vi.waitFor(() =>
+        expect(logged("Config reload: source 'app' failed to connect: password authentication failed for user \"u\"")).toBe(true)
+      );
+      expect(logged("Configuration reloaded: 0 sources added, 1 changed, 0 removed.")).toBe(true);
+      expect(logged("Config reload: 'app' will retry on its next call.")).toBe(true);
+      // The reload itself went through: the old connection is closed, not restored.
+      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+      expect(manager.getSourceIds()).toEqual(["app", "logs"]);
+
+      // Each call tries again and reports what the database said.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        next.connectError = refused();
+        const failed = await query("app");
+        expect(failed.isError).toBe(true);
+        expect(failed.error).toContain("password authentication failed");
+      }
+      expect(answeredBy(await query("logs"))).toContain("@db/logs");
+      expect(instances[1].disconnect).not.toHaveBeenCalled();
+
+      reloadTo(source("app", "fixed") + source("logs", "db"));
+      expect(answeredBy(await query("app"))).toContain("@fixed/app");
+    });
+  });
+
+  describe("edits that overtake a connect", () => {
+    it("keeps one connection, for the last file, after three edits to a source that is connecting", async () => {
+      await startWith(source("app", "v0"));
+
+      next.holdConnect = true;
+      reloadTo(source("app", "v1"));
+      await vi.waitFor(() => expect(instances).toHaveLength(2));
+      reloadTo(source("app", "v2"));
+      reloadTo(source("app", "v3"));
+
+      instances[1].finishConnect();
+      await manager.ensureConnected("app");
+
+      // v1 closed what it opened, v2 never started, v3 is what is served.
+      expect(instances.map((instance) => instance.dsn)).toEqual([
+        "postgres://u:p@v0/app",
+        "postgres://u:p@v1/app",
+        "postgres://u:p@v3/app",
+      ]);
+      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+      expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
+      expect(instances[2].disconnect).not.toHaveBeenCalled();
+      expect(liveSource("app").connection?.connector).toBe(instances[2]);
+      expect(errorSpy.mock.calls.some(([first]) => String(first).includes("failed to connect"))).toBe(false);
+    });
+
+    it("never starts the middle connect when a source is replaced twice while its first close is pending", async () => {
+      next.holdClose = true;
+      await startWith(source("app", "v0"));
+
+      reloadTo(source("app", "v1"));
+      reloadTo(source("app", "v2"));
+      instances[0].finishClose();
+      await manager.ensureConnected("app");
+
+      expect(instances.map((instance) => instance.dsn)).toEqual(["postgres://u:p@v0/app", "postgres://u:p@v2/app"]);
+      expect(liveSource("app").connection?.connector).toBe(instances[1]);
+    });
+  });
+
+  describe("what a call sees", () => {
+    it("refuses a call to a removed tool on a lazy source without opening a connection", async () => {
+      const app = source("app", "db", 'lazy = true\ninit_script = "CREATE TABLE t (id int)"');
+      await startWith(app + tool("execute_sql", "app") + report("app"));
+      const removed = liveToolHandler("app", "report");
+
+      reloadTo(app + tool("execute_sql", "app"));
+      const refusedCall = await call(removed, {});
+
+      expect(refusedCall).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
+      expect(refusedCall.error).toBe(
+        "Tool 'report' or its source 'app' was changed by a configuration reload before this call ran, " +
+          "so it was not run. Retry the call."
+      );
+      // No connection, so no login and no init_script, for a tool that is gone.
+      expect(instances).toHaveLength(0);
+    });
+
+    it("refuses a call to a tool of a removed source", async () => {
+      await startWith(source("app", "db") + source("logs", "db"));
+      const removed = liveToolHandler("logs", "execute_sql");
+
+      reloadTo(source("app", "db"));
+
+      expect(await call(removed, { sql: "SELECT 1" })).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
+      expect(instances[1].executeSQL).not.toHaveBeenCalled();
+    });
+
+    it("refuses a call that was waiting to connect when its tool was edited, and runs the retry", async () => {
+      const app = source("app", "db", "lazy = true");
+      await startWith(app + tool("execute_sql", "app", "readonly = true"));
+      next.holdConnect = true;
+      const waiting = call(liveToolHandler("app", "execute_sql"), { sql: "DELETE FROM t" });
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(app + tool("execute_sql", "app", "readonly = false"));
+      instances[0].finishConnect();
+
+      // Checked under the read-only tool it was sent to, it must not run under the writable one.
+      expect(await waiting).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
+      expect(instances[0].executeSQL).not.toHaveBeenCalled();
+
+      // The source was not edited: the retry uses the connection the first call opened.
+      const retry = await call(liveToolHandler("app", "execute_sql"), { sql: "DELETE FROM t" });
+      expect(retry.success).toBe(true);
+      expect(instances).toHaveLength(1);
+      expect(instances[0].executeSQL).toHaveBeenCalledWith("DELETE FROM t", expect.objectContaining({ readonly: false }));
+    });
+
+    it("refuses a call that was waiting to connect when its source was edited, and runs the retry", async () => {
+      await startWith(source("app", "old", "lazy = true"));
+      next.holdConnect = true;
+      const waiting = query("app");
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(source("app", "new", "lazy = true"));
+      instances[0].finishConnect();
+
+      expect(await waiting).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
+      // The connection it opened belongs to settings that are gone.
+      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+      expect(instances[0].executeSQL).not.toHaveBeenCalled();
+
+      expect(answeredBy(await query("app"))).toContain("@new/app");
+    });
+
+    it("runs a call whose tool and source the reload did not touch", async () => {
+      await startWith(source("app", "db", "lazy = true") + source("logs", "old", "lazy = true"));
+      next.holdConnect = true;
+      const waiting = query("app");
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(source("app", "db", "lazy = true") + source("logs", "new", "lazy = true") + report("logs"));
+      instances[0].finishConnect();
+
+      expect(answeredBy(await waiting)).toContain("@db/app");
+    });
+
+    it("lets a call that already has its connection finish on it", async () => {
+      await startWith(source("app", "old"));
+      let finishQuery!: () => void;
+      instances[0].executeSQL.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishQuery = () => resolve({ resultSets: [{ rows: [{ answered_by: "old" }], rowCount: 1 }] });
+        })
+      );
+      const running = query("app");
+      await vi.waitFor(() => expect(instances[0].executeSQL).toHaveBeenCalled());
+
+      reloadTo(source("app", "new"));
+      finishQuery();
+
+      // Not recalled: the statement may already have run.
+      expect(answeredBy(await running)).toBe("old");
+    });
+
+    // Arguments are parsed against the schema the call was sent to. Run under
+    // the new settings, the argument that schema did not know would be dropped
+    // and the new default used in its place, with nothing to say so.
+    it("refuses a call sent to a custom tool before an edit that adds a parameter with a default", async () => {
+      await startWith(source("app", "db") + report("app"));
+      const before = liveToolHandler("app", "report");
+
+      reloadTo(
+        source("app", "db") +
+          tool(
+            "report",
+            "app",
+            'description = "Report"\nstatement = "SELECT * FROM t LIMIT $1"\n' +
+              '[[tools.parameters]]\nname = "limit"\ntype = "integer"\ndescription = "Rows"\ndefault = 10'
+          )
+      );
+
+      expect(await call(before, { limit: 500 })).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
+      expect(instances[0].executeSQL).not.toHaveBeenCalled();
+
+      const retry = await call(liveToolHandler("app", "report"), { limit: 500 });
+      expect(retry.success).toBe(true);
+      expect(instances[0].executeSQL).toHaveBeenCalledWith("SELECT * FROM t LIMIT $1", expect.any(Object), [500]);
+    });
+  });
+});

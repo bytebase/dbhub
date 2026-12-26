@@ -3,9 +3,12 @@
  * `vi.mock('../../connectors/manager.js')` itself (vi.mock is per test file).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { ConnectorManager } from '../../connectors/manager.js';
+import { setLiveConfig, type Source } from '../../config/live.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, ConnectorType } from '../../connectors/interface.js';
+import type { ToolRegistry } from '../registry.js';
+import type { SourceConfig, ToolConfig } from '../../types/config.js';
+import type { ToolBinding } from '../../utils/tool-handler-helpers.js';
 
 /**
  * A connector whose required methods are bare vi.fn()s. The optional ones
@@ -38,33 +41,48 @@ export const createMockConnector = (
 export const parseToolResponse = (response: any) => JSON.parse(response.content[0].text);
 
 /**
- * Registers the request-tracking tests of a built-in tool: the trace must
- * carry the name the tool was registered under, which is not derivable from a
- * plain `sourceId === "default"` check (see resolveTrackedToolName). Each
- * built-in passes its own base name to that helper, so each is checked.
+ * What a handler is given when its definition is built: the tool, and its
+ * source connected to `connector`. The two are made the whole of the live
+ * configuration, so the handler's own check that they are live passes. The
+ * source takes its id from the tool and its type from the connector unless
+ * `source` says otherwise; `name` is the name the tool is exposed under.
+ */
+export function bindTool<T extends ToolConfig>(
+  connector: Connector,
+  tool: T,
+  { name = tool.name, source = {} }: { name?: string; source?: Partial<SourceConfig> } = {}
+): ToolBinding<T> {
+  const bound: Source = {
+    config: { id: tool.source, type: connector.id, ...source },
+    connection: { connector },
+  };
+  setLiveConfig({
+    sources: new Map([[bound.config.id, bound]]),
+    tools: {
+      getEnabledToolConfigs: (sourceId: string) => (sourceId === bound.config.id ? [tool] : []),
+    } as unknown as ToolRegistry,
+  });
+  return { name, source: bound, tool };
+}
+
+/**
+ * Registers the request-tracking test of a built-in tool: the trace must
+ * carry the name the tool is exposed under, which its definition gives the
+ * handler (a bare name for a single source, a suffixed one otherwise).
  *
- * @param callTool arranges a successful call and invokes the handler bound to `sourceId`
+ * @param callTool arranges a successful call to a handler bound under `name`
  */
 export function describeRequestTracking(
   baseName: string,
-  callTool: (sourceId: string) => Promise<unknown>
+  callTool: (name: string) => Promise<unknown>
 ): void {
   describe('request tracking', () => {
-    it.each([
-      ['the bare tool name for a single source configured with --id (not "default")', ['prod'], 'prod', baseName],
-      [
-        'the normalized, suffixed tool name for a multi-source id with special characters',
-        ['prod-pg', 'staging'],
-        'prod-pg',
-        `${baseName}_prod_pg`,
-      ],
-    ])('tracks %s', async (_, sourceIds, sourceId, toolName) => {
-      vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(sourceIds);
+    it.each([baseName, `${baseName}_prod_pg`])('tracks the tool as %s when it is exposed under that name', async (name) => {
       const addSpy = vi.spyOn(requestStore, 'add').mockClear();
 
-      await callTool(sourceId);
+      await callTool(name);
 
-      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ toolName }));
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ toolName: name }));
     });
   });
 }

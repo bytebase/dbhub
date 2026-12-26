@@ -4,10 +4,8 @@ import { Decimal128, Long, MongoClient, ObjectId } from "mongodb";
 import { ConnectorManager } from "../manager.js";
 import { MongoDBConnector } from "../mongodb/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
-import { initializeToolRegistry } from "../../tools/registry.js";
-import { createExecuteCommandToolHandler } from "../../tools/execute-command.js";
-import { createHealthCheckToolHandler } from "../../tools/health-check.js";
-import { createSearchDatabaseObjectsToolHandler } from "../../tools/search-objects.js";
+import { prepareConfig } from "../../config/prepare.js";
+import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
 import { getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
 import { MONGODB_COMMAND_CLASSES } from "../../utils/mongodb-command-policy.js";
@@ -45,10 +43,10 @@ describe("MongoDB connector", () => {
 
   const parse = (response: any) => JSON.parse(response.content[0].text);
   const run = async (sourceId: string, command: Record<string, unknown>, database?: string) =>
-    parse(await createExecuteCommandToolHandler(sourceId)({ command, ...(database ? { database } : {}) }, null));
+    parse(await liveToolHandler(sourceId, "execute_command")({ command, ...(database ? { database } : {}) }, null));
   const search = async (sourceId: string, args: Record<string, unknown>) =>
     parse(
-      await createSearchDatabaseObjectsToolHandler(sourceId)(
+      await liveToolHandler(sourceId, "search_objects")(
         { pattern: "%", detail_level: "names", limit: 100, ...args },
         null
       )
@@ -90,8 +88,7 @@ describe("MongoDB connector", () => {
     await shop.createCollection("open_orders", { viewOn: "orders", pipeline: [{ $match: { status: "open" } }] });
 
     manager = new ConnectorManager();
-    await manager.connectWithSources(sources());
-    initializeToolRegistry({ sources: sources(), tools });
+    await startConfig(manager, { sources: sources(), tools });
   }, 180_000);
 
   afterAll(async () => {
@@ -106,12 +103,11 @@ describe("MongoDB connector", () => {
 
   describe("tool list", () => {
     it("gives a MongoDB source execute_command and search_objects by default", () => {
-      initializeToolRegistry({ sources: sources(), tools: tools.filter((tool) => tool.source !== "rw") });
-      try {
-        expect(getToolsForSource("rw").map((tool) => tool.name)).toEqual(["execute_command_rw", "search_objects_rw"]);
-      } finally {
-        initializeToolRegistry({ sources: sources(), tools });
-      }
+      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "rw") });
+      expect(getToolsForSource("rw", defaults).map((tool) => tool.name)).toEqual([
+        "execute_command_rw",
+        "search_objects_rw",
+      ]);
     });
 
     it("describes the command shapes and the read-only and max_rows settings", () => {
@@ -130,7 +126,7 @@ describe("MongoDB connector", () => {
   });
 
   describe("search_objects", () => {
-    const connector = () => ConnectorManager.getCurrentConnector("ro");
+    const connector = () => manager.getConnector("ro");
 
     it("lists databases as schemas, defaulting to the one in the DSN", async () => {
       expect(await connector().getSchemas()).toContain("shop");
@@ -593,7 +589,7 @@ describe("MongoDB connector", () => {
       }
 
       // And the field sample reads a collection that holds them
-      const columns = await ConnectorManager.getCurrentConnector("rw").getTableSchema("values", "shop");
+      const columns = await manager.getConnector("rw").getTableSchema("values", "shop");
       const types = Object.fromEntries(columns.map((column) => [column.column_name, column.data_type]));
       expect(types).toMatchObject({ ts: "timestamp", dotAll: "regex" });
     });
@@ -737,7 +733,7 @@ describe("MongoDB connector", () => {
   });
 
   describe("health_check", () => {
-    const health = async () => parse(await createHealthCheckToolHandler("ro")({}, null));
+    const health = async () => parse(await liveToolHandler("ro", "health_check")({}, null));
 
     it("is listed for the source that enables it", () => {
       expect(getToolsForSource("ro").map((tool) => tool.name)).toEqual([

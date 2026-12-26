@@ -1,33 +1,44 @@
+import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { SourceConfig, TomlConfig } from "../types/config.js";
 import { buildDSNFromSource } from "./toml-loader.js";
+import type { Config, Source } from "./live.js";
 import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
+import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "../utils/duckdb-dsn.js";
 import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { buildToolDefinitions, type ToolDefinition } from "../tools/index.js";
 
-/** A configuration that has been checked and can be served. */
-export interface PreparedConfig {
-  /** In file order; the first is the default. */
-  sources: SourceConfig[];
-  registry: ToolRegistry;
-  definitions: ToolDefinition[];
-}
-
 /**
- * Check a configuration by building everything the server would serve from
- * it, without connecting to anything: each source's connection string, the
- * tool registry and every tool definition, which are then registered on a
- * server that is thrown away. A configuration that gets through this cannot
- * fail later when its tools are registered for a client. Throws otherwise,
- * with nothing changed.
+ * Build a complete configuration from a file, without connecting to anything
+ * and without changing anything: each source's connection string, the tool
+ * registry and every tool definition, which are then registered on a server
+ * that is thrown away. A configuration that gets through this cannot fail
+ * later when it is published or when its tools are registered for a client.
+ * Throws otherwise.
+ *
+ * `live` is the configuration being served, if there is one. A source or a
+ * tool whose settings are equal to the live one keeps the live object, with
+ * its connection; a changed one gets a new object. The comparison is made
+ * once, here, and everything after tells changed from unchanged by identity.
+ * Tool definitions are always built again, because a built-in tool's name
+ * depends on how many sources the file has.
  */
-export function prepareConfig(config: TomlConfig): PreparedConfig {
-  prepareSources(config.sources);
-  const registry = new ToolRegistry(config);
-  const definitions = buildToolDefinitions({ sources: config.sources, registry });
+export function prepareConfig(file: TomlConfig, live?: Config): Config {
+  prepareSources(file.sources);
+
+  const sources = new Map<string, Source>();
+  for (const config of file.sources) {
+    const current = live?.sources.get(config.id);
+    sources.set(config.id, current && keepsSource(current, config) ? current : { config });
+  }
+
+  const tools = new ToolRegistry(file, live?.tools);
+  const config: Config = { sources, tools };
+  const definitions = buildToolDefinitions(config);
   assertRegistrable(definitions);
-  return { sources: config.sources, registry, definitions };
+  tools.definitions = definitions;
+  return config;
 }
 
 /**
@@ -39,6 +50,61 @@ function prepareSources(sources: SourceConfig[]): void {
   const types = sources.map((source) => getDatabaseTypeFromDSN(buildDSNFromSource(source)));
   if (types.includes("postgres")) {
     assertPostgresParserLoaded();
+  }
+}
+
+/**
+ * Whether a live source serves the settings a file gives its id. Equal
+ * settings do. So does an in-memory DuckDB database that is open when only
+ * its read-only mark changed: reconnecting would drop its data.
+ *
+ * One that is still opening has no data to keep, so it is replaced like any
+ * changed source. Kept, it would retry a failed open with the mark it was
+ * started under, and come up without the lockdown the file now asks for.
+ */
+function keepsSource(live: Source, next: SourceConfig): boolean {
+  if (!sourceConfigEquals(live.config, next)) {
+    return false;
+  }
+  if (live.config.tools_read_only === next.tools_read_only) {
+    return true;
+  }
+  // Only an in-memory DuckDB source compares equal across a changed mark.
+  if (!live.connection) {
+    return false;
+  }
+  console.error(
+    `Config reload: source '${next.id}' is an in-memory DuckDB database; its read-only lockdown ` +
+      `stays ${live.config.tools_read_only ? "on" : "off"} until restart, so its data is kept.`
+  );
+  return true;
+}
+
+// An omitted optional field and one explicitly set to undefined are equivalent.
+function definedFields(source: SourceConfig) {
+  return Object.fromEntries(Object.entries(source).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * Whether two sources have the same settings. The read-only mark on an
+ * in-memory DuckDB source is left out of the comparison: see keepsSource.
+ */
+export function sourceConfigEquals(a: SourceConfig, b: SourceConfig): boolean {
+  if (a.tools_read_only !== b.tools_read_only && isDuckdbMemorySource(a)) {
+    a = { ...a, tools_read_only: b.tools_read_only };
+  }
+  return isDeepStrictEqual(definedFields(a), definedFields(b));
+}
+
+function isDuckdbMemorySource(source: SourceConfig): boolean {
+  if (source.type !== "duckdb" && !source.dsn?.startsWith(DUCKDB_DSN_PREFIX)) {
+    return false;
+  }
+  try {
+    const dsn = source.dsn ?? buildDuckdbDSN(source.database ?? "");
+    return parseDuckdbDsn(dsn).kind === "memory";
+  } catch {
+    return false;
   }
 }
 

@@ -51,6 +51,7 @@
         "pages": [
           "docs/config/command-line",
           "docs/config/toml",
+          "docs/config/hot-reload",
           "docs/config/read-only-mode",
           "docs/config/query-attribution",
           "docs/config/debug"

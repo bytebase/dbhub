@@ -22,29 +22,13 @@ TOML configuration enables:
 - **Per-tool settings**: Apply different restrictions (readonly, max_rows) per tool
 - **Custom tools**: Define reusable, parameterized SQL operations as MCP tools
 - **Environment variable interpolation**: Use `${VAR}` syntax to avoid hardcoding credentials
-- **Hot reload**: Automatically detect config changes and reload connections without restarting
+- **[Hot reload](/docs/config/hot-reload)**: Edit the file while DBHub runs; the new configuration is served without a restart
 
 ## Hot Reload
 
-When using TOML configuration, DBHub automatically watches `dbhub.toml` for changes and reloads database connections without requiring a server restart.
+DBHub watches `dbhub.toml` and reloads it when it changes, with no restart over either transport. A reload is all or nothing: the new file is live, or the error is logged and the configuration that was running keeps running.
 
-**How it works:**
-
-1. DBHub detects file changes and waits 500ms (debounce) to handle editors that write in multiple steps
-2. The new configuration is parsed and validated — if invalid, existing connections are preserved
-3. The new source list is compared with the running one, and only what changed is applied: new `[[sources]]` entries are connected, removed ones are disconnected, and edited ones are reconnected. Sources that did not change keep serving queries throughout
-4. If a changed source fails to connect, that source alone is rolled back to its previous configuration; a new source that fails to connect is skipped. The other sources are unaffected
-
-```
-# Edit dbhub.toml while DBHub is running — changes apply automatically
-# No server restart needed
-```
-
-<Note>
-**STDIO transport limitation:** In STDIO mode (the default for Claude Desktop, Cursor, etc.), hot reload updates the underlying database connections and tool settings, but clients won't see newly added or removed tools until a full server restart. This is because STDIO clients discover tools once at startup.
-
-HTTP transport (`--transport http`) creates a fresh server per request, so all changes — including added/removed tools — take effect immediately.
-</Note>
+See [Hot Reload](/docs/config/hot-reload) for which edits reconnect a database, what a tool call sees, and what happens when a database does not answer.
 
 ## Environment Variable Interpolation
 

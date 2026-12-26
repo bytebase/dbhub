@@ -43,7 +43,12 @@ import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js"
  * Load and parse TOML configuration file
  * Returns the parsed sources array, tools array, and the source of the config file
  */
-export function loadTomlConfig(): { sources: SourceConfig[]; tools?: TomlConfig['tools']; source: string } | null {
+export function loadTomlConfig(): {
+  sources: SourceConfig[];
+  tools?: TomlConfig['tools'];
+  source: string;
+  configPath: string;
+} | null {
   const configPath = resolveTomlConfigPath();
   if (!configPath) {
     return null;
@@ -109,6 +114,7 @@ export function loadTomlConfig(): { sources: SourceConfig[]; tools?: TomlConfig[
       sources,
       tools: parsedToml.tools,
       source: path.basename(configPath),
+      configPath,
     };
   } catch (error) {
     if (error instanceof Error) {

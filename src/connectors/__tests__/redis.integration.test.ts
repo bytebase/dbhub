@@ -6,9 +6,8 @@ import { createClient } from "@redis/client";
 import { ConnectorManager } from "../manager.js";
 import { RedisConnector } from "../redis/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
-import { initializeToolRegistry } from "../../tools/registry.js";
-import { createExecuteCommandToolHandler } from "../../tools/execute-command.js";
-import { createSearchDatabaseObjectsToolHandler } from "../../tools/search-objects.js";
+import { prepareConfig } from "../../config/prepare.js";
+import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
 import { getExecuteCommandMetadata, getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
 import { REDIS_READ_COMMANDS } from "../../utils/redis-command-policy.js";
@@ -65,10 +64,10 @@ describe("Redis connector", () => {
 
   const parse = (response: any) => JSON.parse(response.content[0].text);
   const run = async (sourceId: string, command: unknown[]) =>
-    parse(await createExecuteCommandToolHandler(sourceId)({ command }, null));
+    parse(await liveToolHandler(sourceId, "execute_command")({ command }, null));
   const search = async (sourceId: string, args: Record<string, unknown>) =>
     parse(
-      await createSearchDatabaseObjectsToolHandler(sourceId)(
+      await liveToolHandler(sourceId, "search_objects")(
         { pattern: "%", detail_level: "names", limit: 100, ...args },
         null
       )
@@ -130,8 +129,7 @@ describe("Redis connector", () => {
     await send("SELECT", "0");
 
     manager = new ConnectorManager();
-    await manager.connectWithSources(sources());
-    initializeToolRegistry({ sources: sources(), tools });
+    await startConfig(manager, { sources: sources(), tools });
   }, 180_000);
 
   afterAll(async () => {
@@ -146,15 +144,11 @@ describe("Redis connector", () => {
 
   describe("tool list", () => {
     it("gives a Redis source execute_command and search_objects by default", () => {
-      initializeToolRegistry({ sources: sources(), tools: tools.filter((tool) => tool.source !== "cache") });
-      try {
-        expect(getToolsForSource("cache").map((tool) => tool.name)).toEqual([
-          "execute_command_cache",
-          "search_objects_cache",
-        ]);
-      } finally {
-        initializeToolRegistry({ sources: sources(), tools });
-      }
+      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "cache") });
+      expect(getToolsForSource("cache", defaults).map((tool) => tool.name)).toEqual([
+        "execute_command_cache",
+        "search_objects_cache",
+      ]);
     });
 
     it.each(["cache", "ro", "rw"])("advertises execute_command on '%s' as read-only, whatever readonly says", (id) => {
@@ -284,7 +278,7 @@ describe("Redis connector", () => {
     it("returns an integer beyond 2^53 with every digit, as a reply and inside a JSON document", async () => {
       // No read command replies with so large an integer, so ask the connector
       // for one directly: INCRBY 0 returns the stored number as an integer reply.
-      const connector = ConnectorManager.getCurrentConnector("cache") as RedisConnector;
+      const connector = manager.getConnector("cache") as RedisConnector;
       expect((await connector.executeCommand(["INCRBY", "counter", "0"], {})).rows).toEqual([BIG]);
       expect((await run("cache", ["STRLEN", "greeting"])).data.result).toBe(5);
       // The stored text of a number is a string reply, and stays text
@@ -556,7 +550,7 @@ describe("Redis connector", () => {
         expect(column).toMatchObject({ type: "string", nullable: true });
       }
       // A namespace of another type lists no fields
-      expect(await ConnectorManager.getCurrentConnector("cache").getTableSchema("queue", "0")).toEqual([]);
+      expect(await manager.getConnector("cache").getTableSchema("queue", "0")).toEqual([]);
     });
 
     it("estimates totals for a database larger than the sample, and says so", async () => {
@@ -574,7 +568,7 @@ describe("Redis connector", () => {
     });
 
     it("reads a key that is not UTF-8 by its bytes, and counts it apart from the key it is shown as", async () => {
-      const connector = ConnectorManager.getCurrentConnector("cache");
+      const connector = manager.getConnector("cache");
       // Both are listed under the name "0xff"
       expect(await connector.getTableRowCount!("0xff", "0")).toBe(2);
       // HSCAN went to the byte ff, not to the four characters

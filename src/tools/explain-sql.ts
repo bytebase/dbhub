@@ -11,8 +11,7 @@ import {
 } from "../utils/allowed-keywords.js";
 import { validatePostgresExplain } from "../utils/postgres-sql.js";
 import type { SqlConnectorType } from "../connectors/interface.js";
-import { BUILTIN_TOOL_EXPLAIN_SQL } from "./builtin-tools.js";
-import { requireSqlDialect, resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
+import { requireSqlDialect, runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
 // Schema for explain_sql tool. See execute-sql.ts for why the raw shape is
 // exported separately from the wrapped z.object().
@@ -107,21 +106,17 @@ function validateCleanedExplainInput(cleaned: string): string | null {
 }
 
 /**
- * Create an explain_sql tool handler for a specific source
- * @param sourceId - The source ID this handler is bound to. Registration
- * (see tools/index.ts) always passes a concrete id ("default" or an actual
- * source id) - undefined is only meaningful for direct/test invocation,
- * where it's treated the same as "default" via getEffectiveSourceId.
- * @returns A handler function bound to the specified source
+ * Create an explain_sql tool handler
+ * @param binding - The tool and the source this handler is bound to
+ * @returns A handler function bound to that tool and source
  */
-export function createExplainSqlToolHandler(sourceId?: string) {
+export function createExplainSqlToolHandler(binding: ToolBinding) {
   return async (args: any, extra: any) => {
     const { sql } = args as { sql: string };
 
     return runToolRequest(
       {
-        sourceId,
-        toolName: resolveTrackedToolName(sourceId, BUILTIN_TOOL_EXPLAIN_SQL),
+        binding,
         sql,
         extra,
       },

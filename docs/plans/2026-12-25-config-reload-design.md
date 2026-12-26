@@ -1,7 +1,8 @@
 # Configuration reload: validate, then swap
 
-**Approved in review, 2026-12-25.** Unscheduled. This changes how every
-deployment with a TOML file reloads it, and adds no option.
+**Approved in review, 2026-12-25.** Implemented; ships in the release after
+2.7.0. This changes how every deployment with a TOML file reloads it, and
+adds no option.
 [Per-principal tool access](2026-12-22-per-principal-tool-access-design.md)
 builds on it and ships after it.
 
@@ -163,7 +164,8 @@ Unchanged:
 - An in-memory database loses its data when its settings change. The
   exception stays: an in-memory DuckDB database that is already open keeps
   its object, connection and data when only its `tools_read_only` mark
-  changes.
+  changes. One that is still opening is replaced: it holds no data, and
+  kept it would retry a failed open under the old mark.
 - What a driver does to a statement running on a connection being closed.
 
 ## Implementation

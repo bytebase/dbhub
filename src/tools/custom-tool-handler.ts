@@ -12,6 +12,7 @@ import {
   runToolRequest,
   ToolError,
   toStatementsPayload,
+  type ToolBinding,
 } from "../utils/tool-handler-helpers.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 
@@ -95,8 +96,8 @@ export function buildZodSchemaFromParameters(
  * Wrapped input schema per tool config, cached by config object identity.
  * createServer() runs per HTTP request, and both registration and the handler
  * need the same schema — the cache means each ToolConfig's schema is built
- * once (hot reload produces new config objects, so stale entries just get
- * garbage collected).
+ * once (a reload gives an edited tool a new config object, so stale entries
+ * just get garbage collected).
  */
 const customToolInputSchemas = new WeakMap<CustomToolConfig, z.ZodObject<Record<string, z.ZodTypeAny>>>();
 
@@ -111,10 +112,11 @@ export function getCustomToolInputSchema(toolConfig: CustomToolConfig): z.ZodObj
 
 /**
  * Create a custom tool handler for a user-defined SQL tool
- * @param toolConfig Tool configuration from TOML
+ * @param binding The tool, as configured in TOML, and the source it runs on
  * @returns Handler function compatible with MCP server.registerTool
  */
-export function createCustomToolHandler(toolConfig: CustomToolConfig) {
+export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) {
+  const toolConfig = binding.tool;
   // Same schema object the tool was registered with (cached per config)
   const zodSchema = getCustomToolInputSchema(toolConfig);
 
@@ -123,8 +125,7 @@ export function createCustomToolHandler(toolConfig: CustomToolConfig) {
 
     return runToolRequest(
       {
-        sourceId: toolConfig.source,
-        toolName: toolConfig.name,
+        binding,
         sql: toolConfig.statement,
         extra,
         describeError: (error) => {

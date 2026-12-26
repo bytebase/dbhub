@@ -95,14 +95,15 @@ Behaviour that belongs to the database engine rather than to a connector branch 
 
 ### Shared helpers for other tests
 
-- `src/tools/__tests__/helpers.ts` — `createMockConnector()`, `parseToolResponse()`, `describeRequestTracking()` for tool handler tests. Error-envelope shaping lives in `runToolRequest` and is tested once, in `execute-sql.test.ts`.
+- `src/tools/__tests__/helpers.ts` — `createMockConnector()`, `bindTool()`, `parseToolResponse()`, `describeRequestTracking()` for tool handler tests. Error-envelope shaping lives in `runToolRequest` and is tested once, in `execute-sql.test.ts`.
 - `src/api/__tests__/test-server.ts` — `startApiServer(routes)` serves API handlers on an ephemeral port.
 - `src/__tests__/spawn-http-server.ts` — `spawnHttpServer(bindHost?)` starts the real server as a child process in an isolated working directory.
+- `src/__tests__/spawn-stdio-server.ts` — `spawnStdioServer({ toml, era, subscribe? })` starts the real server over stdio on a TOML file, connected to an MCP client in either protocol era; `reload(toml)` saves a new file and waits for the server to act on it.
 
 ### Test Fixtures
 
 Located in `src/__fixtures__/`:
-- `helpers.ts` — Utilities: `fixtureTomlPath()`, `loadFixtureConfig()`, `setupManagerWithFixture()`
+- `helpers.ts` — Utilities: `fixtureTomlPath()`, `loadFixtureConfig()`, `setupManagerWithFixture()`; `startConfig()` and `reloadConfigTo()` make a configuration the live one as startup and a reload do, and `liveToolHandler()` returns the handler it registers for a tool
 - `toml/multi-sqlite.toml` — Three in-memory SQLite databases (database_a, database_b, database_c)
 - `toml/readonly-maxrows.toml` — Sources with readonly/max_rows tool configurations
 - `toml/tunneled-credentials.toml` — A lazy (never connected) PostgreSQL source with a database password and SSH tunnel credentials, for asserting what the sources API exposes and withholds
@@ -120,7 +121,8 @@ await manager.disconnect();
 Unit tests use vitest mocking:
 ```typescript
 vi.mock('../../connectors/manager.js');  // Mock ConnectorManager
-vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(mockConnector);
+// A handler is bound to its source and tool; bindTool makes both the live configuration.
+const handler = createExecuteSqlToolHandler(bindTool(mockConnector, { name: 'execute_sql', source: 'default' }));
 ```
 
 SSH tunnel tests mock `SSHTunnel.prototype.establish` to avoid real SSH connections while testing config passing.

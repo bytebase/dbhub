@@ -1,7 +1,7 @@
 # Configuration reload: implementation plan
 
-**Plan, 2026-12-25. PR 1 is written, on `feat/config-reload-groundwork`;
-PR 2 is not started.** It carries out the
+**Plan, 2026-12-25. PR 1 is merged (#640); PR 2 is written, on
+`feat/config-reload`.** It carries out the
 [config reload design](2026-12-25-config-reload-design.md). Where the two
 disagree, the design is right and this file is the one to fix.
 
@@ -132,10 +132,13 @@ are listed in the pull request.
 ### 4. Publish, and the watcher
 
 **The live configuration.** A new `src/config/live.ts` holds one `Config`
-behind `getLiveConfig()`. `getToolRegistry()` and the manager's static
-getters read through it. `initializeToolRegistry` is deleted. The six test
-files that call it get one helper that prepares and publishes a
-configuration.
+behind `getLiveConfig()`. `initializeToolRegistry` is deleted, and so is
+`getToolRegistry()`: the registry is `getLiveConfig().tools`. Of the
+manager's static getters, the two the API uses read through the live
+configuration and the rest are deleted (handlers hold their `Source`). The
+test files that initialized the registry get helpers that prepare and
+publish a configuration (`startConfig`, `reloadConfigTo` and
+`liveToolHandler` in [helpers.ts](../../src/__fixtures__/helpers.ts)).
 
 **Reusing objects.** `prepareConfig` takes the live configuration as a
 second argument and returns the design's `Config`, whose registry now
@@ -170,6 +173,9 @@ keyed by source ID, that outlives `Source` objects.
 - A queued connect checks that its source is still live before it starts.
 - A connect that finishes on a detached source closes what it opened.
 - Closing uses the existing `closeReplacedConnection`.
+- The IAM token refresh of MySQL and MariaDB runs on the same chain, so a
+  reload that replaces a source mid-refresh closes the old pool and opens
+  the new one after the refresh has settled.
 
 **The watcher** takes one synchronous callback and calls it after the
 debounce: `prepareConfig(loadTomlConfig(), getLiveConfig())`, then
@@ -205,6 +211,9 @@ Tests:
     timers).
   - One source becoming two renames the built-in tools and keeps the
     first source's connection.
+
+  The 30-second case is in `manager.test.ts`, next to the other tests
+  that run on fake timers.
 - The existing tests for the shared IAM credential helper and for the
   in-memory DuckDB mark pass unedited.
 

@@ -1,33 +1,28 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { createHealthCheckToolHandler } from "../health-check.js";
-import { ConnectorManager } from "../../connectors/manager.js";
-import type { HealthCheckResult } from "../../connectors/interface.js";
-import { createMockConnector, describeRequestTracking, parseToolResponse } from "./helpers.js";
+import type { Connector, HealthCheckResult } from "../../connectors/interface.js";
+import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from "./helpers.js";
 
 vi.mock("../../connectors/manager.js");
 
 describe("health-check tool", () => {
-  const mockGetCurrentConnector = vi.mocked(ConnectorManager.getCurrentConnector);
+  // A handler bound to `connector`, exposed under `name`
+  const handlerFor = (connector: Connector, name?: string) =>
+    createHealthCheckToolHandler(bindTool(connector, { name: "health_check", source: "test_source" }, { name }));
 
-  // Bind the mocked manager to a postgres connector reporting `health`
-  const useHealthCheck = (health: HealthCheckResult, sourceId: string = "test_source") => {
-    mockGetCurrentConnector.mockReturnValue(
-      createMockConnector("postgres", sourceId, { getHealthCheck: vi.fn().mockResolvedValue(health) })
+  // A handler bound to a postgres connector reporting `health`
+  const useHealthCheck = (health: HealthCheckResult, name?: string) =>
+    handlerFor(
+      createMockConnector("postgres", "test_source", { getHealthCheck: vi.fn().mockResolvedValue(health) }),
+      name
     );
-  };
-
-  beforeEach(() => {
-    // Single-source by default, so resolveTrackedToolName resolves to the
-    // bare tool name; multi-source naming is covered separately below.
-    vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(["test_source"]);
-  });
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
   it("returns connections and buffer_cache in snake_case", async () => {
-    useHealthCheck({
+    const handler = useHealthCheck({
       connections: {
         total: 10,
         active: 2,
@@ -45,7 +40,6 @@ describe("health-check tool", () => {
       },
     });
 
-    const handler = createHealthCheckToolHandler("test_source");
     const result = await handler({}, null);
     const parsed = parseToolResponse(result);
 
@@ -71,9 +65,7 @@ describe("health-check tool", () => {
   });
 
   it("returns UNSUPPORTED when the connector has no getHealthCheck implementation", async () => {
-    mockGetCurrentConnector.mockReturnValue(createMockConnector("sqlite", "test_source"));
-
-    const handler = createHealthCheckToolHandler("test_source");
+    const handler = handlerFor(createMockConnector("sqlite", "test_source"));
     const result = await handler({}, null);
 
     expect(result.isError).toBe(true);
@@ -81,8 +73,7 @@ describe("health-check tool", () => {
     expect(parsed.code).toBe("UNSUPPORTED");
   });
 
-  describeRequestTracking("health_check", async (sourceId) => {
-    useHealthCheck({} as HealthCheckResult, sourceId);
-    await createHealthCheckToolHandler(sourceId)({}, null);
+  describeRequestTracking("health_check", async (name) => {
+    await useHealthCheck({} as HealthCheckResult, name)({}, null);
   });
 });

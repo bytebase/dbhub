@@ -16,119 +16,194 @@ import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
 import { isMongodbDsn } from "../utils/mongodb-dsn.js";
 import { isRedisDsn } from "../utils/redis-dsn.js";
-import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
+import {
+  findLiveConfig,
+  getLiveConfig,
+  isLiveSource,
+  runPublishHook,
+  setLiveConfig,
+  type Config,
+  type Source,
+} from "../config/live.js";
 
-// Singleton instance for global access
+export type { Source } from "../config/live.js";
+
+// The manager the static methods use: the one created last.
 let managerInstance: ConnectorManager | null = null;
 const AWS_IAM_TOKEN_REFRESH_MS = 14 * 60 * 1000; // refresh before 15-minute token expiry
-// How long a pool replaced by an IAM refresh gets to close before it is abandoned.
+// How long a replaced connection gets to close before it is abandoned.
 const REPLACED_CONNECTION_CLOSE_TIMEOUT_MS = 30 * 1000;
+// How long a close or a connect waits for the one queued before it on the same source.
+const SOURCE_QUEUE_WAIT_MS = 30 * 1000;
 
-/**
- * Everything the manager holds for one source. An object is the unit: it is
- * created when the source is registered and dropped when it is removed or
- * replaced, so an operation that started on one can tell by identity whether
- * its source is still the registered one.
- */
-export interface Source {
-  config: SourceConfig;
-  /** Present while the source is connected. */
-  connection?: { connector: Connector; tunnel?: SSHTunnel };
-  /** The connect under way, if any, shared by every caller waiting on it. */
-  connecting?: Promise<void>;
-  /** The next AWS IAM token refresh (MySQL and MariaDB). */
-  refreshTimer?: NodeJS.Timeout;
+const NO_SOURCES: ReadonlyMap<string, Source> = new Map();
+
+/** Thrown by a connect whose source a reload replaced or removed before it finished. */
+function detachedSourceError(sourceId: string): Error {
+  return new Error(`Source '${sourceId}' was replaced or removed by a configuration reload`);
+}
+
+/** Resolves when `promise` (which never rejects) does, or after `ms`, whichever is first. */
+function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    void promise.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /**
- * Manages database connectors and provides a unified interface to work with them
- * Now supports multiple database connections with unique IDs
+ * Opens and closes the connections of the live configuration's sources, and
+ * publishes a new configuration in their place.
+ *
+ * The sources themselves belong to the live configuration (config/live.ts);
+ * the manager holds only what outlives a source object.
  */
 export class ConnectorManager {
-  // In source order; the first is the default. A source without a connection
-  // connects on first use, whether it is `lazy` or lost its connection.
-  private sources: Map<string, Source> = new Map();
   private isDisconnecting = false;
   // A socket timeout does not cancel a credential helper. Share its in-flight
   // attempt across retries of the same config, but never across changed profiles.
   private pendingIamTokens = new WeakMap<SourceConfig, Promise<string>>();
+  // The last close or connect queued for each source id. It orders them across
+  // replacements of the source, so it is keyed by id and outlives the objects:
+  // a new connection opens after the one it replaces has closed.
+  private queues = new Map<string, Promise<void>>();
 
   constructor() {
-    if (!managerInstance) {
-      managerInstance = this;
-    }
+    managerInstance = this;
+  }
+
+  /** The live sources, in order; the first is the default. */
+  private get sources(): ReadonlyMap<string, Source> {
+    return findLiveConfig()?.sources ?? NO_SOURCES;
   }
 
   /**
-   * Initialize and connect to multiple databases using source configurations
-   * This is the new multi-source connection method
+   * Publish the first configuration and connect its sources. One that is not
+   * `lazy` connects before this returns, in file order, and a failure rejects:
+   * the server does not start without a database it was told to connect to.
    */
-  async connectWithSources(sources: SourceConfig[]): Promise<void> {
-    if (sources.length === 0) {
-      throw new Error("No sources provided");
-    }
-    this.assertPostgresParserFor(sources);
-
-    const eagerCount = sources.filter(s => !s.lazy).length;
+  async start(config: Config): Promise<void> {
+    const { fresh } = this.publish(config);
+    const eagerCount = fresh.filter((source) => !source.config.lazy).length;
     if (eagerCount > 0) {
       console.error(`Connecting to ${eagerCount} database source(s)...`);
     }
 
-    // Registered in the order given, so the first source is the default
-    // whether or not it is lazy.
-    for (const config of sources) {
-      await this.register(config);
+    for (const source of fresh) {
+      if (source.config.lazy) {
+        const dsn = buildDSNFromSource(source.config);
+        console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
+      } else {
+        await this.connect(source);
+      }
     }
   }
 
   /**
-   * A PostgreSQL source needs the SQL parser its read-only classifier runs on.
-   * Checked when sources are registered, lazy ones included and before any of
-   * them connects, so a parser that failed to load stops startup (or the
-   * reload adding the source) instead of failing that source's first query.
+   * Make a prepared configuration the live one. Synchronous, and it cannot
+   * fail: everything that can throw was done when the configuration was
+   * prepared. From the next statement on, every call is answered from `next`.
+   *
+   * A source that is the same object in both configurations is untouched.
+   * Every other source of the old one loses its connection, which is closed
+   * in the background, and every new one that is not `lazy` starts to connect.
+   * A source that cannot connect is logged and tried again by its next call:
+   * that is the source's problem, not a failed reload.
    */
-  private assertPostgresParserFor(sources: SourceConfig[]): void {
-    const hasPostgres = sources.some(
-      (source) => getDatabaseTypeFromDSN(buildDSNFromSource(source)) === "postgres"
+  publishConfig(next: Config): void {
+    const { fresh, changed, removed } = this.publish(next);
+    for (const source of fresh) {
+      if (!source.config.lazy) {
+        this.connectInBackground(source);
+      }
+    }
+    console.error(
+      `Configuration reloaded: ${fresh.length - changed} sources added, ${changed} changed, ${removed} removed.`
     );
-    if (hasPostgres) {
-      assertPostgresParserLoaded();
+  }
+
+  /** Swap the live configuration, and return the sources that are new in it. */
+  private publish(next: Config): { fresh: Source[]; changed: number; removed: number } {
+    const previous = findLiveConfig();
+    setLiveConfig(next);
+
+    let changed = 0;
+    let removed = 0;
+    for (const [id, source] of previous?.sources ?? NO_SOURCES) {
+      const successor = next.sources.get(id);
+      if (successor === source) {
+        continue;
+      }
+      if (successor) {
+        changed++;
+      } else {
+        removed++;
+      }
+      this.detach(source);
     }
+
+    runPublishHook();
+
+    const fresh = [...next.sources.values()].filter((source) => previous?.sources.get(source.config.id) !== source);
+    return { fresh, changed, removed };
   }
 
   /**
-   * Register a source: a lazy one connects on first use, any other connects
-   * now and is registered only once that succeeds.
+   * Take a source that is no longer live out of service: stop its token
+   * refresh and close its connection, after whatever is already queued for
+   * its id. A connect still under way on it closes what it opens.
    */
-  private async register(config: SourceConfig): Promise<void> {
-    const source: Source = { config };
-    if (config.lazy) {
-      const dsn = buildDSNFromSource(config);
-      console.error(`  - ${config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
-      this.sources.set(config.id, source);
-      return;
-    }
+  private detach(source: Source): void {
+    clearTimeout(source.refreshTimer);
+    source.refreshTimer = undefined;
 
-    // Connected before it is registered. While a reload replaces a source the
-    // old tools are still the ones being served, and a call to one of them
-    // must not find the new source and run its old statement there.
-    await this.connect(source);
-    this.sources.set(config.id, source);
+    const connection = source.connection;
+    source.connection = undefined;
+    if (connection) {
+      const { id } = source.config;
+      void this.enqueue(id, () => this.closeReplacedConnection(id, connection.connector, connection.tunnel));
+    }
   }
 
-  /** Whether a source is registered and has neither connected nor started to. */
-  isLazyPending(sourceId: string): boolean {
-    // A first connection under way counts as connected: it may already hold data.
-    const source = this.sources.get(sourceId);
-    return source !== undefined && !source.connection && !source.connecting;
+  private connectInBackground(source: Source): void {
+    const { id } = source.config;
+    this.connect(source).then(
+      () => console.error(`Config reload: source '${id}' connected.`),
+      (error) => {
+        // Replaced again before it connected: the newer source reports for the id.
+        if (!isLiveSource(source)) {
+          return;
+        }
+        console.error(`Config reload: source '${id}' failed to connect: ${(error as Error)?.message ?? error}`);
+        console.error(`Config reload: '${id}' will retry on its next call.`);
+      }
+    );
   }
 
   /**
-   * Wait for a source's connection if one is under way (its outcome is
-   * ignored), so a caller then sees whether the source connected.
+   * Run `operation` after the one queued before it for the same source id,
+   * waiting at most SOURCE_QUEUE_WAIT_MS for that one. Past the limit the two
+   * overlap, which for an embedded database can mean a file-lock error from
+   * the new connection; the next call tries again.
    */
-  async settleConnection(sourceId: string): Promise<void> {
-    await this.sources.get(sourceId)?.connecting?.catch(() => undefined);
+  private enqueue(sourceId: string, operation: () => Promise<void>): Promise<void> {
+    const previous = this.queues.get(sourceId);
+    const run = previous ? settledWithin(previous, SOURCE_QUEUE_WAIT_MS).then(operation) : operation();
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.queues.set(sourceId, settled);
+    void settled.then(() => {
+      if (this.queues.get(sourceId) === settled) {
+        this.queues.delete(sourceId);
+      }
+    });
+    return run;
   }
 
   /**
@@ -143,23 +218,37 @@ export class ConnectorManager {
           `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
         );
       } else {
-        throw new Error("No sources configured. Call connectWithSources() first.");
+        throw new Error("No sources configured.");
       }
-    }
-
-    if (source.connection) {
-      return;
-    }
-    if (!source.connecting) {
-      console.error(`Lazy connecting to source '${source.config.id}'...`);
     }
     return this.connect(source);
   }
 
-  /** Connect a source, sharing one attempt between concurrent callers. */
-  private connect(source: Source): Promise<void> {
+  /**
+   * Connect a source that has no connection: one that is `lazy`, one whose
+   * connection failed, or one that lost it to a failed IAM refresh. Concurrent
+   * callers share one attempt. Rejects when the source stops being live
+   * before the attempt finishes.
+   */
+  connect(source: Source): Promise<void> {
+    if (source.connection) {
+      return Promise.resolve();
+    }
     if (!source.connecting) {
-      const attempt: Promise<void> = this.connectSource(source).finally(() => {
+      const { id } = source.config;
+      if (isLiveSource(source) && source.config.lazy) {
+        console.error(`Lazy connecting to source '${id}'...`);
+      }
+      const attempt: Promise<void> = this.enqueue(id, async () => {
+        // Queued behind the close of the source this one replaced, and it may
+        // have been replaced in turn while it waited. Not starting saves a
+        // login, a tunnel and an init_script for settings already gone, and
+        // the wait they would add to the connect that matters.
+        if (!isLiveSource(source)) {
+          throw detachedSourceError(id);
+        }
+        await this.connectSource(source);
+      }).finally(() => {
         if (source.connecting === attempt) {
           source.connecting = undefined;
         }
@@ -169,24 +258,23 @@ export class ConnectorManager {
     return source.connecting;
   }
 
+  /** Connect a source with the manager in use (for tool handlers). */
+  static connect(source: Source): Promise<void> {
+    if (!managerInstance) {
+      throw new Error("ConnectorManager not initialized");
+    }
+    return managerInstance.connect(source);
+  }
+
   private defaultSource(): Source | undefined {
     return this.sources.values().next().value;
   }
 
   /**
-   * Static method to ensure a source is connected (for tool handlers)
-   */
-  static async ensureConnected(sourceId?: string): Promise<void> {
-    if (!managerInstance) {
-      throw new Error("ConnectorManager not initialized");
-    }
-    return managerInstance.ensureConnected(sourceId);
-  }
-
-  /**
    * Open a source's connection (and tunnel) and store it on the source. Until
    * that last step the source is untouched, so a failed attempt leaves any
-   * connection it already has in place.
+   * connection it already has in place. A connection opened for a source that
+   * is no longer live is closed, and the attempt rejects.
    */
   private async connectSource(entry: Source): Promise<void> {
     const source = entry.config;
@@ -315,8 +403,8 @@ export class ConnectorManager {
 
     // Everything from here until the connection is stored can fail (no connector for
     // the DSN, connect rejected). If it does, close the tunnel established for this
-    // attempt: the source may be retried (lazy connection, failed IAM refresh, next
-    // config reload), and each retry would otherwise open a new tunnel and orphan this
+    // attempt: the source may be retried (by its next call, or by a failed IAM
+    // refresh), and each retry would otherwise open a new tunnel and orphan this
     // one's SSH clients and local listener.
     let connector: Connector;
     try {
@@ -396,6 +484,14 @@ export class ConnectorManager {
       throw error;
     }
 
+    // A reload replaced or removed the source while this was connecting.
+    // Nothing will use this connection or close it, so it is closed here,
+    // before whatever is queued behind this connect for the same id starts.
+    if (!isLiveSource(entry)) {
+      await this.closeReplacedConnection(sourceId, connector, tunnel);
+      throw detachedSourceError(sourceId);
+    }
+
     entry.connection = { connector, tunnel };
 
     // MySQL/MariaDB still rotate pools; PostgreSQL authenticates on demand.
@@ -403,83 +499,15 @@ export class ConnectorManager {
   }
 
   /**
-   * Add a single source without touching the others. Eager sources connect now;
-   * lazy ones are registered and connect on first use. Used by the TOML hot reload
-   * to apply only the entries that changed.
-   */
-  async addSource(source: SourceConfig): Promise<void> {
-    if (this.sources.has(source.id)) {
-      throw new Error(`Source '${source.id}' already exists`);
-    }
-    this.assertPostgresParserFor([source]);
-    await this.register(source);
-  }
-
-  /**
-   * Disconnect and forget a single source, leaving every other source's pool and
-   * tunnel untouched. Resolves silently for an unknown id.
-   */
-  async removeSource(sourceId: string): Promise<void> {
-    const source = this.sources.get(sourceId);
-    if (!source) {
-      return;
-    }
-    // Forgotten in the step this is called in, before anything is awaited: a
-    // call that arrives while the source closes finds no such source, where it
-    // would otherwise start a connection on it that nothing would close.
-    this.sources.delete(sourceId);
-    clearTimeout(source.refreshTimer);
-
-    // Let an in-flight connection or IAM refresh settle, so the connection we
-    // tear down is the one that ends up on the source, not a stale one that an
-    // outstanding reconnect would otherwise leave open after we return.
-    if (source.connecting) {
-      await source.connecting.catch(() => undefined);
-    }
-    // A connect that finished meanwhile armed the timer again.
-    clearTimeout(source.refreshTimer);
-    source.refreshTimer = undefined;
-
-    const connection = source.connection;
-    source.connection = undefined;
-    if (connection) {
-      try {
-        await connection.connector.disconnect();
-        console.error(`Disconnected from source '${sourceId}'`);
-      } catch (error) {
-        console.error(`Error disconnecting from source '${sourceId}':`, error);
-      }
-      if (connection.tunnel) {
-        try {
-          await connection.tunnel.close();
-        } catch (error) {
-          console.error(`Error closing SSH tunnel for source '${sourceId}':`, error);
-        }
-      }
-    }
-  }
-
-  /**
-   * Reorder known sources to match `orderedIds` (the first entry is the default
-   * source). Unknown ids are ignored; known ids missing from the list keep their
-   * relative order after the listed ones.
-   */
-  reorderSources(orderedIds: string[]): void {
-    const ordered = orderedIds.filter(id => this.sources.has(id));
-    const listed = new Set(ordered);
-    const ids = [...ordered, ...this.getSourceIds().filter(id => !listed.has(id))];
-    this.sources = new Map(ids.map(id => [id, this.sources.get(id)!]));
-  }
-
-  /**
-   * Close all database connections
+   * Close all database connections. No configuration is live afterwards.
    */
   async disconnect(): Promise<void> {
     // Set shutdown flag first to prevent IAM refresh timers from firing during teardown
     this.isDisconnecting = true;
 
     // Stop all IAM refresh timers before disconnecting connectors
-    const sources = [...this.sources.values()];
+    const config = findLiveConfig();
+    const sources = [...(config?.sources.values() ?? [])];
     for (const source of sources) {
       clearTimeout(source.refreshTimer);
       source.refreshTimer = undefined;
@@ -510,7 +538,11 @@ export class ConnectorManager {
     for (const source of sources) {
       source.connection = undefined;
     }
-    this.sources.clear();
+    // A connect still under way finds its source no longer live and closes
+    // what it opens. Left alone if another configuration was published meanwhile.
+    if (findLiveConfig() === config) {
+      setLiveConfig(undefined);
+    }
     this.isDisconnecting = false;
   }
 
@@ -528,7 +560,7 @@ export class ConnectorManager {
           `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
         );
       } else {
-        throw new Error("No sources connected. Call connectWithSources() first.");
+        throw new Error("No sources connected.");
       }
     }
 
@@ -536,31 +568,10 @@ export class ConnectorManager {
   }
 
   /**
-   * Get the current active connector instance
-   * This is used by resource and tool handlers
-   * @param sourceId - Optional source ID. If not provided, returns default (first) connector
-   */
-  static getCurrentConnector(sourceId?: string): Connector {
-    if (!managerInstance) {
-      throw new Error("ConnectorManager not initialized");
-    }
-    return managerInstance.getConnector(sourceId);
-  }
-
-
-  /**
    * Get all available source IDs
    */
   getSourceIds(): string[] {
     return [...this.sources.keys()];
-  }
-
-  /** Get all available source IDs */
-  static getAvailableSourceIds(): string[] {
-    if (!managerInstance) {
-      throw new Error("ConnectorManager not initialized");
-    }
-    return managerInstance.getSourceIds();
   }
 
   /**
@@ -580,23 +591,17 @@ export class ConnectorManager {
   }
 
   /**
-   * Get source configuration by ID (static method for external access)
+   * The configuration of a live source (static method for external access)
    */
-  static getSourceConfig(sourceId?: string): SourceConfig | null {
-    if (!managerInstance) {
-      throw new Error("ConnectorManager not initialized");
-    }
-    return managerInstance.getSourceConfig(sourceId);
+  static getSourceConfig(sourceId: string): SourceConfig | null {
+    return getLiveConfig().sources.get(sourceId)?.config ?? null;
   }
 
   /**
-   * Get all source configurations (static method for external access)
+   * The configurations of the live sources, in order (static method for external access)
    */
   static getAllSourceConfigs(): SourceConfig[] {
-    if (!managerInstance) {
-      throw new Error("ConnectorManager not initialized");
-    }
-    return managerInstance.getAllSourceConfigs();
+    return [...getLiveConfig().sources.values()].map((source) => source.config);
   }
 
   /**
@@ -628,9 +633,10 @@ export class ConnectorManager {
       if (this.isDisconnecting) {
         return;
       }
-      // Failure handling and cleanup run in the step the refresh ends in, so no
-      // caller sees the source with neither a connection nor a way to get one.
-      const run = (async () => {
+      // Queued like every other connect and close of this source id, so a
+      // reload that replaces the source mid-refresh closes the old connection
+      // and opens the new one after the refresh has settled.
+      void this.enqueue(config.id, async () => {
         try {
           await this.refreshIamSourceConnection(source);
         } catch (error) {
@@ -639,19 +645,15 @@ export class ConnectorManager {
             error
           );
         } finally {
-          source.connecting = undefined;
-          // Continue rotating only while this exact source is still registered and
+          // Continue rotating only while this exact source is still live and
           // connected, and we are not shutting down. A source whose refresh failed
           // has no connection, and its next successful connectSource() re-arms the
           // timer. A source removed or replaced mid-refresh must not re-arm.
-          if (!this.isDisconnecting && this.isLive(source) && source.connection) {
+          if (!this.isDisconnecting && isLiveSource(source) && source.connection) {
             this.scheduleIamRefresh(source);
           }
         }
-      })();
-      // The connect under way, so removeSource() waits for the refresh instead of
-      // racing it. It never rejects.
-      source.connecting = run;
+      });
     }, AWS_IAM_TOKEN_REFRESH_MS);
     timer.unref?.();
     source.refreshTimer = timer;
@@ -668,7 +670,7 @@ export class ConnectorManager {
   private async refreshIamSourceConnection(source: Source): Promise<void> {
     const sourceId = source.config.id;
     const existing = source.connection;
-    if (this.isDisconnecting || !source.config.aws_iam_auth || !existing || !this.isLive(source)) {
+    if (this.isDisconnecting || !source.config.aws_iam_auth || !existing || !isLiveSource(source)) {
       return;
     }
 
@@ -678,60 +680,54 @@ export class ConnectorManager {
       // Stores the new connection on the source when it succeeds.
       await this.connectSource(source);
     } catch (error) {
+      // A reload replaced or removed the source mid-refresh. It took the old
+      // pool off the source and closes it, and the connect closed its own.
+      if (!isLiveSource(source)) {
+        return;
+      }
       // The old pool's token is about to expire, so do not keep serving from it.
       // Without a connection the next tool call reconnects (e.g. after the user
       // re-authenticates) and reports the real cause.
       if (source.connection === existing) {
         source.connection = undefined;
       }
-      this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
+      void this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
       throw error;
     }
 
-    this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
+    void this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
   }
 
   /**
-   * Close a connector (and its tunnel) that is no longer registered, without making
-   * the caller wait. A pool can take hours to close when one of its connections is
-   * stuck, so the close is abandoned after a time limit; a failure is only logged.
+   * Close a connector (and its tunnel) that no source holds any more. A pool
+   * can take hours to close when one of its connections is stuck, so the close
+   * is abandoned after a time limit; a failure is only logged. Never rejects.
    */
-  private closeReplacedConnection(sourceId: string, connector: Connector, tunnel?: SSHTunnel): void {
-    void (async () => {
-      let timer: NodeJS.Timeout | undefined;
+  private async closeReplacedConnection(sourceId: string, connector: Connector, tunnel?: SSHTunnel): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const timeLimit = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`timed out after ${REPLACED_CONNECTION_CLOSE_TIMEOUT_MS / 1000} s`)),
+          REPLACED_CONNECTION_CLOSE_TIMEOUT_MS
+        );
+        timer.unref?.();
+      });
+      await Promise.race([connector.disconnect(), timeLimit]);
+    } catch (error) {
+      console.error(`Error closing the replaced connection for source '${sourceId}':`, error);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    // Closed after the pool, which was connected through it.
+    if (tunnel) {
       try {
-        const timeLimit = new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`timed out after ${REPLACED_CONNECTION_CLOSE_TIMEOUT_MS / 1000} s`)),
-            REPLACED_CONNECTION_CLOSE_TIMEOUT_MS
-          );
-          timer.unref?.();
-        });
-        await Promise.race([connector.disconnect(), timeLimit]);
+        await tunnel.close();
       } catch (error) {
-        console.error(`Error closing the replaced connection for source '${sourceId}':`, error);
-      } finally {
-        clearTimeout(timer);
+        console.error(`Error closing the replaced SSH tunnel for source '${sourceId}':`, error);
       }
-
-      // Closed after the pool, which was connected through it.
-      if (tunnel) {
-        try {
-          await tunnel.close();
-        } catch (error) {
-          console.error(`Error closing the replaced SSH tunnel for source '${sourceId}':`, error);
-        }
-      }
-    })();
-  }
-
-  /**
-   * True while `source` is the object registered under its id. Identity tells
-   * an in-flight operation whether its source was removed or replaced
-   * underneath it.
-   */
-  private isLive(source: Source): boolean {
-    return this.sources.get(source.config.id) === source;
+    }
   }
 
   /**
