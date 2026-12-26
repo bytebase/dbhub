@@ -7,6 +7,7 @@ import {
   splitSQLStatementVariants,
   blankCommentsAndStrings,
   dropCommentOnlyStatements,
+  splitForResultCount,
 } from "../sql-parser.js";
 
 describe("stripCommentsAndStrings", () => {
@@ -371,6 +372,35 @@ describe("dropCommentOnlyStatements", () => {
     ["input that is only a comment, left for the engine", "postgres", "-- nothing here", ["-- nothing here"]],
   ])("handles %s", (_label, dialect, sql, expected) => {
     expect(dropCommentOnlyStatements(splitSQLStatements(sql, dialect), dialect)).toEqual(expected);
+  });
+});
+
+describe("splitForResultCount", () => {
+  const escaped = String.raw`SELECT 'O\'Brien'; -- lookup`;
+  const moved = String.raw`SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+
+  it.each(["mysql", "mariadb"] as const)("picks the reading with that many statements on %s", (dialect) => {
+    // Backslash escapes: a statement and a comment. Without them: one statement.
+    expect(splitForResultCount(escaped, 2, dialect)).toEqual([String.raw`SELECT 'O\'Brien'`, "-- lookup"]);
+    expect(splitForResultCount(escaped, 1, dialect)).toEqual([escaped]);
+  });
+
+  it.each(["mysql", "mariadb"] as const)("gives none when two readings have that many on %s", (dialect) => {
+    const [byDefault, noBackslashEscapes] = splitSQLStatementVariants(moved, dialect);
+    expect(byDefault).toHaveLength(3);
+    expect(noBackslashEscapes).toHaveLength(3);
+    expect(byDefault).not.toEqual(noBackslashEscapes);
+
+    expect(splitForResultCount(moved, 3, dialect)).toBeUndefined();
+  });
+
+  it("gives none when no reading has that many", () => {
+    expect(splitForResultCount(escaped, 3, "mysql")).toBeUndefined();
+    expect(splitForResultCount("SELECT 1; SELECT 2", 1, "mysql")).toBeUndefined();
+  });
+
+  it("gives the one split of text every reading splits alike", () => {
+    expect(splitForResultCount("SELECT 1; SELECT 2", 2, "mysql")).toEqual(["SELECT 1", "SELECT 2"]);
   });
 });
 

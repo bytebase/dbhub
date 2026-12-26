@@ -777,6 +777,8 @@ describe("SQLRowLimiter", () => {
       ["SELECT 'values' AS \"values\"", false],
       ["SELECT x$values FROM t", false], // `$` is part of the name
       ["SELECT :values, @values, $values", false], // parameters
+      ["SELECT 1 UNION ALL \uFEFFVALUES(2)", true], // SQLite skips a BOM in front of a token
+      ["SELECT x\uFEFFvalues FROM t", false], // but inside a name it is part of the name
     ])("wraps a SQLite query that ends in VALUES: %s -> %s", (sql, wraps) => {
       const appended = sql.startsWith("VALUES") ? sql : `${sql}\nLIMIT 100`;
       expect(SQLRowLimiter.applyMaxRows(sql, 100, "sqlite")).toBe(

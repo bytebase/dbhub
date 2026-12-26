@@ -247,13 +247,14 @@ export class SQLRowLimiter {
   /** Whether the statement's last SELECT or VALUES is a VALUES clause, which SQLite allows no LIMIT after. */
   private static endsInValues(sql: string): boolean {
     // `$`, `:` and `@` are part of a name or a parameter (x$values, :values), where JS \b sees a boundary.
+    // A BOM is skipped only after that boundary, as in findTopLevelLimit.
     const last = this.findTopLevelMatch(
       sql,
-      /\(|\)|(?<![\w$:@\u0080-\uFFFF])(?:select|values)(?![\w$\u0080-\uFFFF])/gi,
+      /\(|\)|(?<![\w$:@\u0080-\uFFFF])\uFEFF*(select|values)(?![\w$\u0080-\uFFFF])/gi,
       "last",
       "sqlite"
     );
-    return last?.[0].toLowerCase() === "values";
+    return last?.[1]?.toLowerCase() === "values";
   }
 
   /** Parse a whole integer count, skipping the offset in LIMIT offset, count. */

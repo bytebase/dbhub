@@ -24,13 +24,15 @@ function answer(sql: string, okPacket: object, column: object) {
 }
 
 let sent: string[] = [];
+// What the server returns, for a test whose SQL the splitting above would misread.
+let serverAnswer: ((okPacket: object, column: object) => unknown[]) | undefined;
 
 function fakePool(version: string, okPacket: object, column: object) {
   const conn = {
     threadId: 1,
     query: vi.fn(async (options: { sql: string }) => {
       sent.push(options.sql);
-      return answer(options.sql, okPacket, column);
+      return serverAnswer ? serverAnswer(okPacket, column) : answer(options.sql, okPacket, column);
     }),
     release: vi.fn(),
     destroy: vi.fn(),
@@ -69,6 +71,7 @@ describe.each(connectors)(
   (_name, make, dsn) => {
     beforeEach(() => {
       sent = [];
+      serverAnswer = undefined;
     });
 
     async function run(sql: string, options = {}) {
@@ -110,8 +113,9 @@ describe.each(connectors)(
 
     // Under NO_BACKSLASH_ESCAPES the string ends at the backslash, so where this
     // splits depends on sql_mode and it is sent as written. The server then
-    // answers the comment too, and each result set must still name its statement.
-    it("keeps the comment's result set when the batch is sent as written", async () => {
+    // answers the comment too. Two results fit only the default reading (the
+    // other makes one statement of it), so each set can be named.
+    it("names the result sets of a batch sent as written when one reading fits their number", async () => {
       const sql = String.raw`SELECT * FROM users WHERE name = 'O\'Brien'; -- lookup`;
 
       const { resultSets } = await run(sql, { sqlComment: "a='b'" });
@@ -121,6 +125,28 @@ describe.each(connectors)(
         String.raw`SELECT * FROM users WHERE name = 'O\'Brien'`,
         "-- lookup",
       ]);
+    });
+
+    // Three statements under either reading, at different semicolons: by default
+    // the string runs from 'C: to don', and "-- note" is a statement of its own.
+    // The server, in the mode the batch sets, ends the string at the backslash
+    // and returns n from the second SELECT.
+    it("leaves the result sets unnamed when two readings fit their number", async () => {
+      const sql = String.raw`SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+      serverAnswer = (okPacket, column) => [
+        [okPacket, [[1]], [[2]]],
+        [undefined, [column], [column]],
+      ];
+
+      const { resultSets } = await run(sql, { maxRows: 5 });
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [], rowCount: 0 },
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [{ n: 2 }], rowCount: 1 },
+      ]);
+      expect(resultSets.map((set) => set.sql)).toEqual([undefined, undefined, undefined]);
     });
   }
 );

@@ -421,6 +421,26 @@ export abstract class MySQLFamilyIntegrationTest<
         });
       });
 
+      it('names the result sets of a batch sent as written only when one split fits them', async () => {
+        await this.withConnector(undefined, async (connector) => {
+          // Two results: only the default reading makes two statements of this.
+          const named = await connector.executeSQL(`SELECT 'O\\'Brien' AS name; -- lookup`, {});
+          expect(named.resultSets.map((set) => set.sql)).toEqual([`SELECT 'O\\'Brien' AS name`, '-- lookup']);
+          expect(named.resultSets[0].rows).toEqual([{ name: "O'Brien" }]);
+
+          // Three statements by default and three in the mode the batch sets,
+          // split at different semicolons: n comes from the second SELECT, which
+          // the default reading takes for part of a string.
+          const moved = await connector.executeSQL(
+            `SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\\' AS path; SELECT 2 AS n -- don't; -- note`,
+            {}
+          );
+          expect(moved.resultSets).toHaveLength(3);
+          expect(moved.resultSets[2].rows).toEqual([{ n: 2 }]);
+          expect(moved.resultSets.map((set) => set.sql)).toEqual([undefined, undefined, undefined]);
+        });
+      });
+
       it('still caps the rows of a batch it has to send as written', async () => {
         await this.withConnector(undefined, async (connector) => {
           // Splits one way by default and another with NO_BACKSLASH_ESCAPES,

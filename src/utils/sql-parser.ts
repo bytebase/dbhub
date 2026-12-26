@@ -687,6 +687,22 @@ export function hasConsistentSplit(sql: string, statements: string[], dialect: S
 }
 
 /**
+ * The statements of a batch that was sent as written and answered with
+ * `count` results, when the text alone does not say where it splits (see
+ * hasConsistentSplit). A reading with another number of statements is not the
+ * server's. If the readings that are left agree on every boundary, that is the
+ * split. If two of them differ, the results cannot be told apart by their
+ * number, and there is none.
+ */
+export function splitForResultCount(sql: string, count: number, dialect: SqlConnectorType): string[] | undefined {
+  const [first, ...rest] = getAppendScanners(dialect)
+    .map((scanToken) => splitWith(sql, scanToken, dialect))
+    .filter((statements) => statements.length === count);
+  const agreed = rest.every((other) => other.every((statement, i) => statement === first[i]));
+  return agreed ? first : undefined;
+}
+
+/**
  * Where a statement is inside a compound body: a block of statements of its
  * own, each ended by `;`, that runs from one `BEGIN` to its `END`. Only the
  * two forms that reach a driver as one statement are tracked: a SQLite trigger

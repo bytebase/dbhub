@@ -244,28 +244,34 @@ Host db
       expect(result?.privateKey).toBe(realpathSync(keyPath));
     });
 
-    it('should expand %j to the ProxyJump of the stanza, and to nothing without one', () => {
-      const viaBastion = join(tempDir, 'key-bastion.example.com');
-      const direct = join(tempDir, 'key-');
-      writeFileSync(viaBastion, 'fake-key');
-      writeFileSync(direct, 'fake-key');
+    // What `ssh -G -o ProxyJump=<value> -o ControlPath=key-%j` prints (OpenSSH 10.5).
+    it.each([
+      ['bastion.example.com', 'key-bastion.example.com'],
+      ['alice@bastion:2222', 'key-bastion'],
+      ['ssh://bastion', 'key-bastion'],
+      ['ssh://alice@bastion:2222', 'key-bastion'],
+      // The hop that connects to the target is the last one
+      ['a@first:22,ssh://b@second:2200', 'key-second'],
+      ['none', 'key-'],
+      ['NONE', 'key-'],
+      [undefined, 'key-'],
+      // Not a jump host ssh accepts: %j stays, and the entry is passed over
+      ['ssh://bastion/path', 'fallback'],
+    ])('should expand the jump host token for ProxyJump %s', (proxyJump, expected) => {
+      for (const name of ['key-', 'key-none', 'key-first', 'fallback', expected]) {
+        writeFileSync(join(tempDir, name), 'fake-key');
+      }
 
-      const jumped = parse('db', `
+      const result = parse('db', `
 Host db
   HostName db.example.com
   User deploy
-  ProxyJump bastion.example.com
+${proxyJump === undefined ? '' : `  ProxyJump ${proxyJump}`}
   IdentityFile ${tempDir}/key-%j
-`);
-      const plain = parse('db', `
-Host db
-  HostName db.example.com
-  User deploy
-  IdentityFile ${tempDir}/key-%j
+  IdentityFile ${tempDir}/fallback
 `);
 
-      expect(jumped?.privateKey).toBe(realpathSync(viaBastion));
-      expect(plain?.privateKey).toBe(realpathSync(direct));
+      expect(result?.privateKey).toBe(realpathSync(join(tempDir, expected)));
     });
 
     it('should expand %k, %l, %L and %i in identity file', () => {
