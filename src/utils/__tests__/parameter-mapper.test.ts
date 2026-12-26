@@ -140,6 +140,44 @@ describe("Parameter Mapper", () => {
     });
   });
 
+  describe("SQL that looks like another database's placeholder", () => {
+    it.each<[string, string, SqlConnectorType, number]>([
+      ["a money constant", "SELECT id FROM orders WHERE total > $100 AND customer_id = @p1", "sqlserver", 1],
+      ["a money constant without parameters", "SELECT id FROM orders WHERE total > $1000.50", "sqlserver", 0],
+      ["a user variable", "SELECT @p1 := 5, name FROM users WHERE id = ?", "mysql", 1],
+      ["a user variable without parameters", "SELECT @p1 := MAX(id) FROM users", "mariadb", 0],
+      ["a name with a $", "SELECT tab$1.col$2 FROM tab$1 WHERE id = :1", "oracle", 1],
+      ["a name with a $ and its own placeholder", "SELECT col$2 FROM t WHERE id = $1", "postgres", 1],
+      ["a name with a $ without parameters", "SELECT col$1 FROM t", "duckdb", 0],
+      ["a database link", "SELECT name FROM users@p1", "oracle", 0],
+    ])("should not read %s as a parameter: %j for %s", (_label, sql, connector, count) => {
+      expect(countParameters(sql, connector)).toBe(count);
+      expect(() => validateParameters(sql, [idParam].slice(0, count), connector)).not.toThrow();
+    });
+
+    it.each<[string, SqlConnectorType, RegExp]>([
+      ["SELECT * FROM users WHERE id = $1", "sqlserver", /has 0 parameter\(s\), but 1 .*Placeholders for sqlserver are @p1, @p2, @p3/],
+      ["SELECT * FROM users WHERE id = @p1", "mysql", /has 0 parameter\(s\), but 1 .*Placeholders for mysql are \?, \?, \?/],
+      ["SELECT * FROM users WHERE id = @p1", "postgres", /Invalid parameter syntax for postgres/],
+      ["SELECT * FROM users WHERE id = $1", "sqlite", /Invalid parameter syntax for sqlite/],
+    ])("should still reject a tool whose parameter is not in its database's style: %j for %s", (sql, connector, message) => {
+      expect(() => validateParameters(sql, [idParam], connector)).toThrow(message);
+    });
+
+    // SQLite binds NULL to a placeholder it gets no value for, so a mix that
+    // loads returns no rows instead of an error
+    it.each<[string, SqlConnectorType]>([
+      ["SELECT * FROM users WHERE id = ? AND name = $1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = :1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = @p1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = $1", "mysql"],
+      ["SELECT * FROM users WHERE id = ? AND name = :1", "mysql"],
+      ["SELECT * FROM users WHERE id = :1 AND name = $1", "oracle"],
+    ])("should reject a mix of placeholder styles: %j for %s", (sql, connector) => {
+      expect(() => validateParameters(sql, [idParam], connector)).toThrow(`Invalid parameter syntax for ${connector}`);
+    });
+  });
+
   describe("ClickHouse {pN:Type} placeholders", () => {
     it("should count placeholders by their highest index, whatever the type", () => {
       const sql =
