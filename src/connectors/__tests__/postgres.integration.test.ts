@@ -9,7 +9,7 @@ import { setApplicationVersion } from '../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../interface.js';
 import { requestStore } from '../../requests/index.js';
 import { runToolRequest } from '../../utils/tool-handler-helpers.js';
-import { startConfig } from '../../__fixtures__/helpers.js';
+import { liveToolHandler, startConfig } from '../../__fixtures__/helpers.js';
 import { bindTool } from '../../tools/__tests__/helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
@@ -288,6 +288,37 @@ describe('PostgreSQL Connector Integration Tests', () => {
   });
 
   describe('PostgreSQL-specific Features', () => {
+    it('should report the row count of a partitioned table from its partitions', async () => {
+      // Autovacuum analyzes the partitions but never the partitioned table itself
+      await postgresTest.connector.executeSQL(`
+        CREATE TABLE measurements (id integer, taken_on date) PARTITION BY RANGE (taken_on);
+        CREATE TABLE measurements_2024 PARTITION OF measurements FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+        CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+        INSERT INTO measurements SELECT g, DATE '2024-06-01' FROM generate_series(1, 20) g;
+        INSERT INTO measurements SELECT g, DATE '2025-06-01' FROM generate_series(1, 10) g;
+        ANALYZE measurements_2024;
+        ANALYZE measurements_2025;
+      `, {});
+      const manager = new ConnectorManager();
+      try {
+        await startConfig(manager, { sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
+        const response = await liveToolHandler('pg', 'search_objects')(
+          { object_type: 'table', pattern: 'measurements%', detail_level: 'summary' },
+          null
+        );
+        const results = JSON.parse(response.content[0].text).data.results;
+
+        expect(results.map((r: { name: string; row_count: number | null }) => [r.name, r.row_count])).toEqual([
+          ['measurements', 30],
+          ['measurements_2024', 20],
+          ['measurements_2025', 10],
+        ]);
+      } finally {
+        await manager.disconnect();
+        await postgresTest.connector.executeSQL('DROP TABLE measurements', {});
+      }
+    });
+
     it('should leave the temporary schemas of other sessions out of getSchemas', async () => {
       // The session's pg_temp_N / pg_toast_temp_N stay in pg_namespace after it ends
       const other = new PostgresConnector();

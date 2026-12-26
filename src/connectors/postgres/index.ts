@@ -515,9 +515,17 @@ export class PostgresConnector implements Connector {
       // Use the configured default schema (from search_path config, defaults to 'public')
       const schemaToUse = schema || this.defaultSchema;
 
+      // Autovacuum never analyzes a partitioned table itself, only its
+      // partitions, so the parent's reltuples stays -1 unless someone runs
+      // ANALYZE on it by hand. Add up the leaf partitions instead.
       const result = await client.query(
         `
-        SELECT c.reltuples::bigint as count
+        SELECT (CASE WHEN c.relkind = 'p' THEN (
+            SELECT sum(p.reltuples) FILTER (WHERE p.reltuples >= 0)
+            FROM pg_partition_tree(c.oid) pt
+            JOIN pg_class p ON p.oid = pt.relid
+            WHERE pt.isleaf
+          ) ELSE c.reltuples END)::bigint as count
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relname = $1
@@ -527,7 +535,7 @@ export class PostgresConnector implements Connector {
         [tableName, schemaToUse]
       );
 
-      if (result.rows.length > 0) {
+      if (result.rows.length > 0 && result.rows[0].count !== null) {
         const count = Number(result.rows[0].count);
         return count >= 0 ? count : null;
       }
