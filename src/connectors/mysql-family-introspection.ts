@@ -95,14 +95,12 @@ export async function getTableIndexes(query: MySQLFamilyQuery, tableName: string
 
     const queryParams = schema ? [schema, tableName] : [tableName];
 
-    // Get information about indexes
+    // Get information about indexes. SELECT * rather than a column list: the
+    // key part of a MySQL 8.0.13+ functional index has no COLUMN_NAME, only an
+    // EXPRESSION, and MariaDB and older MySQL have no EXPRESSION column to name.
     const indexRows = await query(
       `
-      SELECT 
-        INDEX_NAME,
-        COLUMN_NAME,
-        NON_UNIQUE,
-        SEQ_IN_INDEX
+      SELECT *
       FROM 
         INFORMATION_SCHEMA.STATISTICS 
       WHERE 
@@ -117,7 +115,7 @@ export async function getTableIndexes(query: MySQLFamilyQuery, tableName: string
 
     return groupIndexColumns(indexRows, (row) => ({
       indexName: row.INDEX_NAME,
-      columnName: row.COLUMN_NAME,
+      columnName: row.COLUMN_NAME ?? row.EXPRESSION,
       isUnique: row.NON_UNIQUE === 0, // In MySQL and MariaDB, NON_UNIQUE=0 means the index is unique
       isPrimary: row.INDEX_NAME === "PRIMARY",
     }));
