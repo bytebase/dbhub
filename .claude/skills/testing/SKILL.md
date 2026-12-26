@@ -68,6 +68,8 @@ Run without Docker (in-memory SQLite or no database):
 - `src/connectors/__tests__/multi-sqlite-sources.integration.test.ts`
 - `src/__tests__/json-rpc-integration.test.ts`
 - `src/__tests__/http-bind-host.integration.test.ts`
+- `src/__tests__/http-auth.integration.test.ts`
+- `src/tools/__tests__/register-tools.integration.test.ts`
 - `src/api/__tests__/sources.integration.test.ts`
 - `src/api/__tests__/requests.integration.test.ts`
 - `src/config/__tests__/ssh-config-integration.test.ts`
@@ -97,7 +99,7 @@ Behaviour that belongs to the database engine rather than to a connector branch 
 
 - `src/tools/__tests__/helpers.ts` — `createMockConnector()`, `bindTool()`, `parseToolResponse()`, `describeRequestTracking()` for tool handler tests. Error-envelope shaping lives in `runToolRequest` and is tested once, in `execute-sql.test.ts`.
 - `src/api/__tests__/test-server.ts` — `startApiServer(routes)` serves API handlers on an ephemeral port.
-- `src/__tests__/spawn-http-server.ts` — `spawnHttpServer(bindHost?)` starts the real server as a child process in an isolated working directory.
+- `src/__tests__/spawn-http-server.ts` — `spawnHttpServer({ bindHost?, dsn?, config?, env?, args? })` starts the real server over HTTP as a child process in an isolated working directory. With `config` (TOML text) the server runs on that file, and `reload(toml)` saves a new one and waits for the server to act on it.
 - `src/__tests__/spawn-stdio-server.ts` — `spawnStdioServer({ toml, era, subscribe? })` starts the real server over stdio on a TOML file, connected to an MCP client in either protocol era; `reload(toml)` saves a new file and waits for the server to act on it.
 
 ### Test Fixtures

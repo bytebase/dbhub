@@ -1,4 +1,4 @@
-import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { McpServer, createMcpHandler, type McpRequestContext } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import express from "express";
@@ -167,8 +167,10 @@ See documentation for more details on configuring database connections.
       : null;
 
     // Create MCP server factory function (used per HTTP request and per stdio connection)
-    // Note: a configuration must be live before this is called
-    const createServer = (): { server: McpServer; tools: RegisteredToolHandle[] } => {
+    // Note: a configuration must be live before this is called. The SDK's
+    // context says who the server is built for (`authInfo`, over HTTP only);
+    // every caller is served the same tools, so it is not read.
+    const createServer = (_ctx: McpRequestContext): { server: McpServer; tools: RegisteredToolHandle[] } => {
       const server = new McpServer(
         {
           name: SERVER_NAME,
@@ -318,7 +320,7 @@ See documentation for more details on configuring database connections.
       // the same per-request idiom DBHub hand-wired before. It also validates
       // the 2026-07-28 standard headers (Mcp-Method / Mcp-Name) against the
       // body on the modern path.
-      const mcpHandler = createMcpHandler(() => createServer().server, {
+      const mcpHandler = createMcpHandler((ctx) => createServer(ctx).server, {
         maxSubscriptions: MAX_HTTP_SUBSCRIPTIONS,
         onerror: logMcpError("handler"),
       });
@@ -403,8 +405,8 @@ See documentation for more details on configuring database connections.
       // last one built is the one serving the connection.
       let serving: { server: McpServer; tools: RegisteredToolHandle[] } | undefined;
       const stdioHandle = serveStdio(
-        () => {
-          const built = createServer();
+        (ctx) => {
+          const built = createServer(ctx);
           serving = built;
           // Deprecated in the SDK, but the only source of the client name for a
           // 2025-era stdio client (it identifies itself once, in `initialize`).
