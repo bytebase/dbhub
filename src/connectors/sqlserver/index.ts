@@ -678,10 +678,16 @@ export class SQLServerConnector implements Connector {
 
       const parameterResult = await request.query(parameterQuery);
 
+      // A scalar function's return value is listed here too, at
+      // ORDINAL_POSITION 0 with no name; it is reported as return_type.
+      const parameters = parameterResult.recordset.filter(
+        (param: { ORDINAL_POSITION: number }) => param.ORDINAL_POSITION > 0
+      );
+
       // Format the parameter list
       let parameterList = "";
-      if (parameterResult.recordset.length > 0) {
-        parameterList = parameterResult.recordset
+      if (parameters.length > 0) {
+        parameterList = parameters
           .map(
             (param: {
               CHARACTER_MAXIMUM_LENGTH: number;
