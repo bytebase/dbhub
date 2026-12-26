@@ -1,7 +1,7 @@
 # Configuration reload: implementation plan
 
-**Plan, 2026-12-25. PR 1 is merged (#640); PR 2 is written, on
-`feat/config-reload`.** It carries out the
+**Plan, 2026-12-25. Both pull requests are merged (#640, #655) and shipped
+in 2.7.1.** It carries out the
 [config reload design](2026-12-25-config-reload-design.md). Where the two
 disagree, the design is right and this file is the one to fix.
 
@@ -289,13 +289,21 @@ Tests, in `reload.test.ts`, with the held-open connector:
 
 ## By hand, before merging PR 2
 
-- From Claude Code over stdio, edit the file and see whether the tool list
-  updates without a restart. Record which clients act on the notice. The
-  design leaves this unchecked.
-- Reload a PostgreSQL source with a wrong password. Check the three log
-  lines, that calls return the authentication error, and that correcting
-  the file recovers it.
-- Reload a file-backed DuckDB source and confirm no lock error.
+None of these ran before the merge. The second and third ran on 2026-12-25
+against 2.7.1. The design's
+[Checked by hand](2026-12-25-config-reload-design.md#checked-by-hand) says
+what they showed.
+
+- **Not done.** From Claude Code over stdio, edit the file and see whether
+  the tool list updates without a restart. Record which clients act on the
+  notice. The design leaves this unchecked.
+- **Done, passed.** Reload a PostgreSQL source with a wrong password. Check
+  the three log lines, that calls return the authentication error, and that
+  correcting the file recovers it. Calls return `AUTH_FAILED` with a
+  message naming the source. The database's own text is only in the log.
+  The design said "the real error" and is corrected.
+- **Done, passed.** Reload a file-backed DuckDB source and confirm no lock
+  error.
 
 ## Not in this plan
 

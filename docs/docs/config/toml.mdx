@@ -26,7 +26,7 @@ TOML configuration enables:
 
 ## Hot Reload
 
-DBHub watches `dbhub.toml` and reloads it when it changes, with no restart over either transport. A reload is all or nothing: the new file is live, or the error is logged and the configuration that was running keeps running.
+DBHub watches `dbhub.toml` and reloads it when it changes, with no restart over stdio or HTTP. A reload is all or nothing. Either the new file is live, or DBHub logs the error and keeps serving the configuration it had.
 
 See [Hot Reload](/docs/config/hot-reload) for which edits reconnect a database, what a tool call sees, and what happens when a database does not answer.
 

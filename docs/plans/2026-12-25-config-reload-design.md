@@ -1,8 +1,8 @@
 # Configuration reload: validate, then swap
 
-**Approved in review, 2026-12-25.** Implemented; ships in the release after
-2.7.0. This changes how every deployment with a TOML file reloads it, and
-adds no option.
+**Approved in review, 2026-12-25.** Implemented in #640 and #655, and
+shipped in 2.7.1. This changes how every deployment with a TOML file reloads
+it, and adds no option.
 [Per-principal tool access](2026-12-22-per-principal-tool-access-design.md)
 builds on it and ships after it.
 
@@ -82,8 +82,11 @@ Config reload: source 'production' failed to connect: password authentication fa
 Config reload: 'production' will retry on its next call.
 ```
 
-Each call to that source tries to connect and returns the real error.
-Concurrent calls share one attempt. Fixing the file fixes the source.
+Each call to that source tries to connect, so each is a login attempt.
+A failure DBHub recognizes comes back classified, with a message that names
+the source: `AUTH_FAILED`, `SOURCE_UNREACHABLE` or `TUNNEL_FAILED`. The
+database's own text is in the server log, not in the response. Concurrent
+calls share one attempt. Fixing the file fixes the source.
 
 There is no rollback. A rolled-back source runs on settings the file no
 longer contains, and the only sign is a log line.
@@ -231,6 +234,30 @@ The result should be less code than today's reload.
 - The existing tests for a shared IAM credential helper and for the
   in-memory DuckDB mark still pass.
 - A close that hangs lets the next connect start after 30 seconds.
+
+## Checked by hand
+
+On 2.7.1, 2026-12-25, with the server on HTTP, one PostgreSQL 17 source and
+one file-backed DuckDB source in the same file.
+
+- **A wrong PostgreSQL password.** The three log lines above appeared as
+  written. Two calls each made one more login attempt and returned
+  `AUTH_FAILED`. The DuckDB source kept answering. Restoring the password
+  logged `source 'production' connected.` and the next call ran.
+- **A file-backed DuckDB source.** Three edits reopened it: `READ_ONLY`
+  when all its tools became read-only, read-write when one became writable
+  again, and once for a changed source setting. Five more source edits
+  followed, 600 ms apart, with a query after each. Every reload ended in
+  `connected.` and every query answered. Rows written before a reopen were
+  there after it. No lock error was logged.
+- **Not checked.** Whether an MCP client over stdio shows the new tool list
+  without a restart. `stdio-reload.integration.test.ts` shows the server
+  sends the notice. Which clients act on it is open.
+
+The first check also showed a noisy log. The PostgreSQL connector prints
+its own `Failed to connect to PostgreSQL database:` with the driver's whole
+error object, before the reload's lines and again on every call to the
+source.
 
 ## Deferred
 

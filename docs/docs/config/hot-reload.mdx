@@ -3,19 +3,19 @@ title: "Hot Reload"
 description: "What DBHub does when dbhub.toml changes while it is running: which edits reconnect a database, what a tool call sees, and what happens when the new file is wrong"
 ---
 
-DBHub watches its [TOML configuration file](/docs/config/toml) and reloads it when the file changes. There is nothing to turn on, and no restart is needed over either transport.
+DBHub watches its [TOML configuration file](/docs/config/toml) and reloads it when the file changes. There is nothing to turn on and nothing to restart, over stdio or HTTP.
 
 A reload has two outcomes. Either the whole file is live, or nothing changed. DBHub never serves a mix of the old file and the new one.
 
-The file is watched only when DBHub started from it. [`--demo`](/docs/config/command-line#param-demo) takes priority over `--config`: a server started with both runs on the demo database and ignores the file, however often it is saved.
+DBHub watches the file only if it started from it. [`--demo`](/docs/config/command-line#param-demo) takes priority over `--config`, so a server started with both runs on the demo database and never reads the file.
 
 ## What a Reload Does
 
 DBHub waits until the file has been quiet for 500 ms, so an editor that saves in several steps causes one reload. Then:
 
-1. **Prepare.** DBHub reads the file and builds everything it would serve: every source's connection string, every tool, and each tool's name and input schema. Nothing connects yet. If any of this fails, the error is logged and the configuration that was live stays live.
-2. **Publish.** The new configuration replaces the old one in a single step. From the next tool call on, every answer comes from the new file. Connections of sources that were removed or changed are closed.
-3. **Connect.** Each source that was added or changed connects in the background, unless it sets [`lazy = true`](/docs/config/toml#param-lazy). Sources the edit did not touch keep their connections and keep answering throughout.
+1. **Prepare.** DBHub reads the file and builds everything it would serve: each source's connection string, and each tool with its name and input schema. Nothing connects yet. If any of it fails, DBHub logs the error and keeps serving the configuration it had.
+2. **Publish.** The new configuration replaces the old one in a single step, and the next tool call is answered from the new file. DBHub closes the connections of sources that were removed or changed.
+3. **Connect.** Each added or changed source connects in the background, unless it sets [`lazy = true`](/docs/config/toml#param-lazy). Sources the edit did not touch keep their connections and keep answering.
 
 ```
 Detected change in /etc/dbhub/dbhub.toml, reloading configuration...
@@ -38,22 +38,28 @@ Only a change to a source's own settings touches its connection.
 | The order of the sources | Kept | Next call. The first source is the default |
 | A file DBHub cannot load | Kept | Never. The log says why |
 
-Two cases reconnect a source although its own settings did not change:
+### When `readonly` Reconnects a File
 
-- **File-backed SQLite and DuckDB.** DBHub connects to a database file differently when every tool on it is read-only. Making its last writable tool `readonly = true`, or making one writable again, therefore reconnects the source.
-  - **DuckDB** opens the file `READ_ONLY` and locks the engine's configuration.
-  - **SQLite** only requires that the file already exists, where it would otherwise create an empty one. The file is still opened writable, and read-only is enforced on each tool call.
+DBHub connects to a SQLite or DuckDB file differently when no tool on it can write. An edit that makes the last writable tool `readonly = true`, or makes one writable again, reconnects the source.
 
-  The source's `init_script` runs again on the reconnect. On SQLite it can still write to the file, whatever the tools are set to.
-- **In-memory databases.** A `:memory:` database lives in its connection, so any change to the source's settings starts it empty. DBHub does not reconnect an in-memory DuckDB database that is already open just because the read-only state of its tools changed: the data is kept, and the log says the engine's read-only lockdown stays as it was until a restart. One that has not finished opening holds no data yet, so it is opened again under the new setting.
+- **DuckDB** opens the file `READ_ONLY` and locks the engine's configuration.
+- **SQLite** requires that the file already exists, where it would otherwise create an empty one. It still opens the file writable, and enforces read-only on each tool call.
+
+The reconnect runs the source's `init_script` again. On SQLite that script can still write to the file, whatever the tools are set to.
+
+### In-Memory Databases
+
+A `:memory:` database lives in its connection, so a reconnect empties it. Editing the source's settings does that.
+
+Editing a tool's `readonly` does not. DBHub keeps an open in-memory database and its data. On DuckDB the engine's read-only lockdown then stays as it was when the database was opened, until a restart, and the log says so. A DuckDB database that has not finished opening holds no data yet, so DBHub opens it again under the new setting.
 
 <Note>
-With one source, the built-in tools are named `execute_sql` and `search_objects`. With more than one, each carries its source id: `execute_sql_production`. Adding a second source therefore renames the first source's tools. Its connection is kept.
+With one source, the built-in tools are named `execute_sql` and `search_objects`. With more than one, each carries its source id, as in `execute_sql_production`. Adding a second source renames the first source's tools. Its connection is kept.
 </Note>
 
 ## When the New File Is Wrong
 
-A file that cannot be loaded changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, and a custom tool the server could not register.
+A file DBHub cannot load changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, and a custom tool the server cannot register.
 
 ```
 Detected change in /etc/dbhub/dbhub.toml, reloading configuration...
@@ -64,7 +70,7 @@ DBHub keeps watching. Fix the file and save it again.
 
 ## When a Database Does Not Answer
 
-A file can be valid and still name a database DBHub cannot reach: a wrong password, a host that is down. That is not a failed reload. The new settings are live, and the source is tried again on each call.
+A valid file can still name a database DBHub cannot reach, because of a wrong password or a host that is down. That is not a failed reload. The new settings are live, and each call to the source tries to connect again.
 
 ```
 Configuration reloaded: 0 sources added, 1 changed, 0 removed.
@@ -72,26 +78,27 @@ Config reload: source 'production' failed to connect: password authentication fa
 Config reload: 'production' will retry on its next call.
 ```
 
-- Every call to that source tries to connect and returns the database's own error. Calls that arrive together share one attempt.
-- The other sources are not affected.
-- Correcting the file reloads it and reconnects the source.
+- Each call returns an error that names the source: `AUTH_FAILED` for rejected credentials, `SOURCE_UNREACHABLE` for a host that does not answer. The database's own message is in DBHub's log.
+- Calls that arrive together share one attempt.
+- The other sources keep answering.
+- Correcting the file reconnects the source.
 
-There is no rollback to the previous settings. A source that quietly kept running on settings the file no longer contains would be harder to notice than one that reports an error.
+DBHub does not roll back to the previous settings. A source running on settings the file no longer contains is harder to notice than one that returns an error.
 
 <Warning>
-Each call to a source with a wrong password is a login attempt. Where repeated failures lock an account, fix the file before clients keep retrying.
+Each call to a source with a wrong password is a login attempt. If the database locks an account after repeated failures, fix the file before clients retry.
 </Warning>
 
-Startup is stricter than a reload: a source that cannot connect stops DBHub from starting, unless it is `lazy`.
+Startup is stricter. A source that cannot connect stops DBHub from starting, unless it is `lazy`.
 
 ## What a Tool Call Sees
 
 A call runs under the tool and the source it was sent to, or it does not run.
 
 - A call that arrives after the reload is answered from the new file.
-- A call that already has its connection when the reload happens finishes on that connection. What the database does with a statement whose connection is being closed is up to its driver.
-- A call that was still waiting to connect when its own tool or source was edited is refused with the code `CONFIG_CHANGED`. It was not run, and the client can send it again.
-- A call to a tool or source the edit did not touch is not affected.
+- A call that already has its connection finishes on that connection. What happens to a statement whose connection is being closed is up to the database driver.
+- A call still waiting to connect when its own tool or source was edited is refused with `CONFIG_CHANGED`. It did not run, and the client can send it again.
+- A call to a tool and source the edit did not touch runs as usual.
 
 ```json
 {
@@ -101,20 +108,18 @@ A call runs under the tool and the source it was sent to, or it does not run.
 }
 ```
 
-Any edit to the call's tool or source refuses it, including a changed `max_rows`. A call's arguments were checked against the tool as it was, and running them under different settings could quietly change what the call does.
+Any edit to the call's tool or source refuses it, even a changed `max_rows`. DBHub checked the call's arguments against the tool as it was, and running them under other settings could change what the call does.
 
 ## What Clients See
 
-**stdio.** The server replaces its registered tools when a reload is published. The tool list is current, a removed tool is unknown, and arguments are checked against the new schemas. DBHub then sends one `notifications/tools/list_changed`. Whether the tools shown in your editor or chat client update without a restart depends on whether that client acts on the notice.
+**stdio.** When a reload is published, the server replaces its registered tools. The tool list is current, a removed tool is unknown, and DBHub checks arguments against the new schemas. It then sends one `notifications/tools/list_changed`. A 2025-11-25 client gets the notice unasked. A 2026-07-28 client gets it only on a subscription it opened. Whether your editor or chat client shows the new tools without a restart depends on whether it acts on the notice.
 
-A client speaking the 2026-07-28 revision of MCP receives the notice only if it opened a subscription for it. A 2025-11-25 client is sent it unasked.
+**HTTP.** DBHub serves each request from the configuration that is live when the request arrives. It sends no notice over HTTP, so a client sees the new tools the next time it lists them.
 
-**HTTP.** Each request is served from the configuration that is live when it arrives. DBHub sends no notice over HTTP, so a client sees the new tools the next time it lists them.
-
-On either transport, a 2026-07-28 client may reuse a tool list it fetched for up to five minutes. Its calls are answered from the new file in the meantime: a tool that was removed is unknown, whatever the cached list says.
+On either transport, a 2026-07-28 client may reuse a tool list it fetched for up to five minutes. DBHub still answers its calls from the new file, so a removed tool is unknown whatever the cached list says.
 
 ## Replacing the File
 
-Editors and deployment tools often write a new file and rename it over the old one. DBHub follows the path, not the file it first opened, so a rename over the file and an edit to the target of a symlink are both picked up.
+Editors and deployment tools often write a new file and rename it over the old one. DBHub follows the path, not the file it first opened, so it picks up a rename over the file and an edit to the target of a symlink.
 
-Prefer a rename to writing the file in place. A file read while it is half-written can be valid TOML that ends before its `[[tools]]` sections, which would give a source its default, writable tools until the rest arrives.
+Prefer a rename to writing the file in place. A file read half-written can be valid TOML that ends before its `[[tools]]` sections. A source with no `[[tools]]` gets its default tools, which are writable, until the rest of the file arrives.
