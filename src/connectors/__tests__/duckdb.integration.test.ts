@@ -10,6 +10,7 @@ import {
   type DatabaseTestConfig,
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
+import { bigIntReplacer } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
 class DuckDBTestFile implements TestContainer {
@@ -52,9 +53,6 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
           bigInteger: "9007199254740993::BIGINT",
           binary: "from_hex('48656c6c6f')",
           nullDate: "NULL::DATE",
-        },
-        knownGaps: {
-          binary: "the driver's text for a BLOB, where printable bytes are characters",
         },
       },
     };
@@ -167,6 +165,25 @@ describe("DuckDB Connector Integration Tests", () => {
         huge: "170141183460469231731687303715884105727",
         d: "1.10",
       });
+    });
+
+    it("returns the bytes of a BLOB, nested ones included, with and without max_rows", async () => {
+      const c = await open("duckdb:///:memory:");
+      const blob = "from_hex('00ff48')";
+      const sql = `SELECT ${blob} AS b, ''::BLOB AS empty, NULL::BLOB AS missing, [${blob}, NULL] AS list,
+        {'k': ${blob}} AS struct, MAP {'k': ${blob}} AS map, '\\x00\\xFFH' AS text FROM range(2)`;
+      for (const maxRows of [undefined, 1]) {
+        const { rows } = (await c.executeSQL(sql, { maxRows })).resultSets[0];
+        expect(JSON.parse(JSON.stringify(rows[0], bigIntReplacer))).toEqual({
+          b: "0x00ff48",
+          empty: "0x",
+          missing: null,
+          list: ["0x00ff48", null],
+          struct: { k: "0x00ff48" },
+          map: [{ key: "k", value: "0x00ff48" }],
+          text: "\\x00\\xFFH",
+        });
+      }
     });
 
     it("binds positional parameters", async () => {
@@ -286,12 +303,18 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(Number(count.resultSets[0].rows[0].n)).toBe(1);
     });
 
+    // The scripts below fail in DuckDB's parser, on a missing comma. A parser
+    // error quotes the line back, literals included, which is what must be
+    // masked. A script that parses and fails later (an unknown parameter, say)
+    // is reported without its text, and to get that far DuckDB first downloads
+    // the httpfs extension that owns `TYPE s3`, which took this test past its
+    // timeout on a runner with an empty extension cache.
     it("masks the SQL literals of a failed init_script", async () => {
       const error = await open(
         "duckdb:///:memory:",
-        "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'sup3rs3cret', BOGUS 'x')"
+        "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'sup3rs3cret' BOGUS 'x')"
       ).catch((e: Error) => e);
-      expect(String(error)).toMatch(/init_script failed/);
+      expect(String(error)).toMatch(/init_script failed: Parser Error.*SECRET '\*+'/s);
       expect(String(error)).not.toMatch(/sup3rs3cret|AKIAEXAMPLE/);
       expect((error as Error).cause).toBeUndefined();
     });
@@ -309,12 +332,12 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("masks dollar-quoted, E'' and unterminated literals of a failed init_script", async () => {
       for (const script of [
-        "CREATE SECRET s (TYPE s3, SECRET $$sup3rs3cret$$, BOGUS 1)",
-        "CREATE SECRET s (TYPE s3, SECRET E'sup3rs3cret', BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET $$sup3rs3cret$$ BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET E'sup3rs3cret' BOGUS 1)",
         "CREATE SECRET s (TYPE s3, SECRET 'sup3rs3cret",
       ]) {
         const error = await open("duckdb:///:memory:", script).catch((e: Error) => e);
-        expect(String(error)).toMatch(/init_script failed/);
+        expect(String(error)).toMatch(/init_script failed: Parser Error.*SECRET '\*+'/s);
         expect(String(error)).not.toMatch(/sup3rs3cret/);
       }
     });

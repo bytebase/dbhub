@@ -157,6 +157,7 @@ Use SQL LIKE pattern syntax for flexible matching:
 
 - `%` - Matches any sequence of characters
 - `_` - Matches exactly one character
+- `\` - Escapes a following `%`, `_` or `\` so it matches literally
 - Case-insensitive matching
 
 **Examples:**
@@ -164,6 +165,7 @@ Use SQL LIKE pattern syntax for flexible matching:
 - `%_id` → Matches "user_id", "order_id", "product_id"
 - `test_` → Matches "test_1", "test_a" (but not "test_10")
 - `%user%` → Matches "users", "user_profiles", "app_users"
+- `user\_%` → Matches "user_profiles", "user_sessions" (but not "users")
 
 ## Token Efficiency
 

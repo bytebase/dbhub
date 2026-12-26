@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi, type MockInstance } from 'vitest';
-import ssh2, { Client, type ConnectConfig } from 'ssh2';
+import { Client, type ConnectConfig } from 'ssh2';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { SSHTunnel } from '../ssh-tunnel.js';
 import type { SSHTunnelConfig } from '../../types/ssh.js';
+import { generateEd25519KeyPair } from '../../__fixtures__/ssh-keys.js';
 
 const host = { host: 'ssh.example.com', username: 'testuser' };
 const connectCalls: ConnectConfig[] = [];
@@ -167,7 +168,7 @@ describe('SSHTunnel', () => {
     });
 
     describe('with an encrypted private key', () => {
-      const { private: encryptedKey, public: publicKey } = ssh2.utils.generateKeyPairSync('ed25519', {
+      const { private: encryptedKey, public: publicKey } = generateEd25519KeyPair({
         cipher: 'aes256-cbc', passphrase: 'secret', rounds: 16,
       });
       const base64Key = Buffer.from(encryptedKey).toString('base64');

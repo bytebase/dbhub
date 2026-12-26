@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { parseSSHConfig, looksLikeSSHAlias, resolveSymlink, parseJumpHost, parseJumpHosts, resolveJumpHosts } from '../ssh-config-parser.js';
 import { mkdtempSync, writeFileSync, rmSync, symlinkSync, mkdirSync, realpathSync, unlinkSync } from 'fs';
-import { tmpdir, homedir } from 'os';
+import { tmpdir, homedir, hostname, userInfo } from 'os';
 import { join } from 'path';
 
 /**
@@ -212,6 +212,52 @@ Host tilde-test
 
       // Path is resolved to real path (e.g., on macOS /var -> /private/var)
       expect(result?.privateKey).toBe(realpathSync(mockKeyPath));
+    });
+
+    it('should expand %d, %r and %h in identity file', () => {
+      mkdirSync(join(fakeHome, '.ssh'));
+      const keyPath = join(fakeHome, '.ssh', 'deploy@db.example.com');
+      writeFileSync(keyPath, 'fake-key');
+
+      const result = parse('db', `
+Host db
+  HostName db.example.com
+  User deploy
+  IdentityFile %d/.ssh/%r@%h
+`);
+
+      expect(result?.privateKey).toBe(realpathSync(keyPath));
+    });
+
+    it('should expand %n, %p, %u and %% in identity file', () => {
+      const keyPath = join(tempDir, `db-2222-${userInfo().username}-100%`);
+      writeFileSync(keyPath, 'fake-key');
+
+      const result = parse('db', `
+Host db
+  HostName db.example.com
+  User deploy
+  Port 2222
+  IdentityFile ${tempDir}/%n-%p-%u-100%%
+`);
+
+      expect(result?.privateKey).toBe(realpathSync(keyPath));
+    });
+
+    it('should expand %k, %l, %L and %i in identity file', () => {
+      const localHost = hostname();
+      const keyPath = join(tempDir, `db-key_${localHost}_${localHost.split('.')[0]}_${userInfo().uid}`);
+      writeFileSync(keyPath, 'fake-key');
+
+      const result = parse('db', `
+Host db
+  HostName db.example.com
+  User deploy
+  HostKeyAlias db-key
+  IdentityFile ${tempDir}/%k_%l_%L_%i
+`);
+
+      expect(result?.privateKey).toBe(realpathSync(keyPath));
     });
 
     it('should fall back to a default ~/.ssh key when no IdentityFile is specified', () => {
@@ -430,6 +476,21 @@ User ubuntu
 `);
     expect(resolveJumpHosts('bastion-eu', configPath)).toEqual([
       { host: 'bastion-eu.example.com', port: 22, username: 'ubuntu' },
+    ]);
+  });
+
+  it('expands tokens in a jump alias IdentityFile', () => {
+    const keyPath = join(tempDir, 'bastion-eu.example.com.key');
+    writeFileSync(keyPath, '-----BEGIN OPENSSH PRIVATE KEY-----\n');
+    writeFileSync(configPath, `
+Host bastion-*
+HostName %h.example.com
+IdentityFile ${tempDir}/%r.key
+IdentityFile ${tempDir}/%h.key
+`);
+    // No User in the stanza: %r is left as is, so that entry is passed over.
+    expect(resolveJumpHosts('bastion-eu', configPath)).toEqual([
+      { host: 'bastion-eu.example.com', port: 22, privateKey: realpathSync(keyPath) },
     ]);
   });
 

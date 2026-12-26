@@ -940,6 +940,15 @@ describe("SQLite Connector Integration Tests", () => {
     });
 
     it.each([
+      'SELECT 1 AS n UNION VALUES (2), (3)',
+      'WITH x AS (SELECT 1) VALUES (1), (2), (3)',
+    ])('should apply maxRows to a query that ends in VALUES: %s', async (sql) => {
+      const { resultSets } = await sqliteTest.connector.executeSQL(sql, { maxRows: 2 });
+      expect(resultSets[0].rows.map((row) => Object.values(row).map(Number))).toEqual([[1], [2]]);
+      expect(resultSets[0].truncated).toBe(true);
+    });
+
+    it.each([
       'SELECT 1 AS n, 2 AS n LIMIT -1',
       'SELECT 1 AS limit$1, 2 AS n, 3 AS n',
     ])('should keep repeated column names with maxRows for %s', async (sql) => {

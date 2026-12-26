@@ -53,16 +53,30 @@ export const searchDatabaseObjectsInputSchema = z.object(searchDatabaseObjectsSc
 
 /**
  * Convert SQL LIKE pattern to JavaScript regex
- * Supports % (any chars) and _ (single char)
+ * Supports % (any chars) and _ (single char), and a backslash before %, _ or
+ * another backslash to match that character literally, as LIKE does by
+ * default on PostgreSQL and MySQL (`order\_%` finds `order_items` but not
+ * `orders`). A backslash before anything else is kept as is.
  */
 function likePatternToRegex(pattern: string): RegExp {
-  // Escape special regex characters except % and _
-  const escaped = pattern
-    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/%/g, ".*")
-    .replace(/_/g, ".");
+  const literal = (char: string) => char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let source = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    const next = pattern[i + 1];
+    if (char === "\\" && (next === "%" || next === "_" || next === "\\")) {
+      source += literal(next);
+      i++;
+    } else if (char === "%") {
+      source += ".*";
+    } else if (char === "_") {
+      source += ".";
+    } else {
+      source += literal(char);
+    }
+  }
 
-  return new RegExp(`^${escaped}$`, "i");
+  return new RegExp(`^${source}$`, "i");
 }
 
 /**

@@ -107,9 +107,11 @@ describe('explain-sql tool', () => {
       }
     );
 
-    it('rejects a PostgreSQL statement the splitter would send separately', async () => {
-      // One string constant to the parser; the splitter does not read the tag.
-      await expectInvalidInput('SELECT $\u00e9$; COMMIT; $\u00e9$', 'single SQL statement');
+    it('accepts semicolons inside a PostgreSQL dollar quote with a non-ASCII tag', async () => {
+      const { result } = await explain('SELECT $\u00e9$; COMMIT; $\u00e9$');
+
+      expect(result.isError).toBeFalsy();
+      expect(mockConnector.executeSQL).toHaveBeenCalledOnce();
     });
 
     it('rejects input already starting with EXPLAIN', async () => {

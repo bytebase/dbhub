@@ -8,7 +8,7 @@ import {
   getDefaultPortForType,
   obfuscateDSNPassword,
 } from "../utils/dsn-obfuscate.js";
-import { SafeURL, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";
+import { SafeURL, bracketIPv6, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";
 import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
@@ -801,6 +801,6 @@ export class ConnectorManager {
       )
       .join("&");
 
-    return `${protocol}://${encodedUser}:${encodedToken}@${hostname}:${port}${path}${query ? `?${query}` : ""}`;
+    return `${protocol}://${encodedUser}:${encodedToken}@${bracketIPv6(hostname)}:${port}${path}${query ? `?${query}` : ""}`;
   }
 }

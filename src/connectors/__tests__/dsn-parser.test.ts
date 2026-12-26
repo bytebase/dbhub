@@ -755,6 +755,13 @@ describe('DSN Parser - Oracle', () => {
     expect(config.pool.connectString).toBe('db:1521/FREEPDB1');
   });
 
+  it('brackets an IPv6 host in the Easy Connect string only', async () => {
+    const service = await parser.parse('oracle://app:secret@[::1]:1521/FREEPDB1');
+    expect(service.pool.connectString).toBe('[::1]:1521/FREEPDB1');
+    const sid = await parser.parse('oracle://app:secret@[::1]:1521/?sid=ORCL');
+    expect(sid.pool.connectString).toContain('(HOST=::1)');
+  });
+
   it('uses a connect descriptor for ?sid=', async () => {
     const config = await parser.parse('oracle://app:secret@db:1522/?sid=ORCL');
     expect(config.pool.connectString).toBe(

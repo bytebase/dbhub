@@ -48,9 +48,16 @@ export function buildZodSchemaFromParameters(
       case "boolean":
         fieldSchema = z.boolean().describe(param.description);
         break;
-      case "array":
-        fieldSchema = z.array(z.unknown()).describe(param.description);
+      case "array": {
+        // List string values in the published schema, as for a string parameter.
+        const allowed = param.allowed_values;
+        const item =
+          allowed?.length && allowed.every((value) => typeof value === "string")
+            ? z.enum(allowed as [string, ...string[]])
+            : z.unknown();
+        fieldSchema = z.array(item).describe(param.description);
         break;
+      }
       default:
         throw new Error(`Unsupported parameter type: ${param.type}`);
     }
@@ -60,9 +67,13 @@ export function buildZodSchemaFromParameters(
       if (param.type === "string") {
         fieldSchema = z.enum(param.allowed_values as [string, ...string[]]).describe(param.description);
       } else {
-        // For non-string types, use refine to validate against allowed values
+        // For non-string types, use refine to validate against allowed values.
+        // For an array, the allowed values are those of its elements.
         fieldSchema = fieldSchema.refine(
-          (val) => param.allowed_values!.includes(val),
+          (val) =>
+            (Array.isArray(val) ? val : [val]).every((item) =>
+              param.allowed_values!.includes(item)
+            ),
           {
             message: `Value must be one of: ${param.allowed_values.join(", ")}`,
           }

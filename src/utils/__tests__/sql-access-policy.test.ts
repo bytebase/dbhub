@@ -155,6 +155,25 @@ describe("sqlVerdict", () => {
   });
 });
 
+describe("classifyStatement with no space after the leading keyword", () => {
+  const engines = ["mysql", "mariadb", "sqlite", "sqlserver", "oracle", "clickhouse"] as const;
+
+  it.each(engines)("reads SELECT( and SELECT* as SELECT on %s", (engine) => {
+    expect(classifyStatement("SELECT(price * qty) AS total FROM orders", engine)).toBe("read");
+    expect(classifyStatement("SELECT*FROM orders", engine)).toBe("read");
+  });
+
+  it.each(engines)("still refuses a write behind such a SELECT on %s", (engine) => {
+    expect(classifySQL("SELECT(1); DELETE FROM orders", engine)).not.toBe("read");
+  });
+
+  it("does not take a longer word that starts with a keyword for that keyword", () => {
+    // A batch that starts with a bare name runs that procedure on SQL Server
+    expect(classifyStatement("select1", "sqlserver")).not.toBe("read");
+    expect(classifyStatement("selected(1)", "sqlserver")).not.toBe("read");
+  });
+});
+
 describe("classifySQL with backslash-escaped quotes", () => {
   it.each([
     ["mysql", String.raw`SELECT '\' , '; DROP TABLE t; SELECT ''`, "ddl"],

@@ -3,11 +3,12 @@ import { connect, createServer, type AddressInfo, type Server, type Socket } fro
 import ssh2 from 'ssh2';
 import { SSHTunnel } from '../ssh-tunnel.js';
 import type { JumpHost, SSHTunnelConfig } from '../../types/ssh.js';
+import { generateEd25519KeyPair } from '../../__fixtures__/ssh-keys.js';
 
 // Drops SSH connections of a real in-process ssh2 server on the loopback
 // interface, with an echo server standing in for the database.
 
-const { private: hostKey } = ssh2.utils.generateKeyPairSync('ed25519');
+const { private: hostKey } = generateEd25519KeyPair();
 
 function listen(server: { listen: Server['listen'] }): Promise<void> {
   return new Promise((resolve) => {

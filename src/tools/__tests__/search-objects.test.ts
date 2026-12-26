@@ -523,6 +523,40 @@ describe('search_database_objects tool', () => {
     });
   });
 
+  describe('LIKE escapes', () => {
+    beforeEach(() => {
+      vi.mocked(mockConnector.getTables).mockResolvedValue([
+        'order_items',
+        'orders',
+        'orderXitems',
+        'discount%rates',
+        'discounts',
+        'path\\dir',
+      ]);
+    });
+
+    it.each([
+      // [description, pattern, expected matches]
+      ['match an escaped _ literally', 'order\\_%', ['order_items']],
+      ['match an escaped % literally', 'discount\\%%', ['discount%rates']],
+      ['match an escaped backslash literally', 'path\\\\dir', ['path\\dir']],
+      ['keep a backslash before any other character', 'path\\dir', ['path\\dir']],
+      ['still treat an unescaped _ as a wildcard', 'order_items', ['order_items', 'orderXitems']],
+    ])('should %s', async (_, pattern, expected) => {
+      const { parsed } = await search({ object_type: 'table', pattern, detail_level: 'names' });
+      expect(parsed.data.results.map((r: any) => r.name)).toEqual(expected);
+    });
+
+    it('should apply escapes to column searches too', async () => {
+      vi.mocked(mockConnector.getTables).mockResolvedValue(['orders']);
+      vi.mocked(mockConnector.getTableSchema).mockResolvedValue([idColumn, col('user_id', 'INTEGER'), col('userXid', 'INTEGER')]);
+
+      const { parsed } = await search({ object_type: 'column', pattern: 'user\\_id', detail_level: 'names' });
+
+      expect(parsed.data.results.map((r: any) => r.name)).toEqual(['user_id']);
+    });
+  });
+
   describe('default schema scoping', () => {
     // Simulates a MySQL/MariaDB connector whose getSchemas() lists every
     // database on the server, but getDefaultSchema() reports the DSN-configured

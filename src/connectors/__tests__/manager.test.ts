@@ -299,6 +299,16 @@ describe("ConnectorManager IAM DSN rewrite", () => {
     expect(dsn).toContain("sslmode=require");
     expect(dsn).not.toContain("sslmode=disable");
   });
+
+  it("should keep the brackets of an IPv6 host", async () => {
+    mocks.generateRdsAuthToken.mockResolvedValue("token");
+
+    const source = makeIamSource("mysql://dbuser:ignored@[2001:db8::10]:3306/mydb");
+    const dsn = await (new ConnectorManager() as any).buildConnectionDSN(source, {});
+
+    expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith(expect.objectContaining({ hostname: "2001:db8::10" }));
+    expect(dsn).toContain("@[2001:db8::10]:3306/mydb");
+  });
 });
 
 describe("ConnectorManager PostgreSQL pool configuration", () => {

@@ -9,7 +9,7 @@ import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import type { SourceConfig } from "../types/config.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-obfuscate.js";
-import { SafeURL } from "../utils/safe-url.js";
+import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
 import { buildDuckdbDSN, isDuckdbRemoteTarget, normalizeDuckdbDsn } from "../utils/duckdb-dsn.js";
@@ -262,7 +262,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
 
   // Construct DSN
   const protocol = dbType.toLowerCase() === 'postgresql' ? 'postgres' : dbType.toLowerCase();
-  const dsn = `${protocol}://${encodedUser}:${encodedPassword}@${dbHost}:${port}/${encodedDbName}`;
+  const dsn = `${protocol}://${encodedUser}:${encodedPassword}@${bracketIPv6(dbHost as string)}:${port}/${encodedDbName}`;
 
   return {
     dsn,

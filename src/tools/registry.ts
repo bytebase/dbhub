@@ -112,7 +112,10 @@ export class ToolRegistry {
     if (allowed.length === 0) {
       throw new Error(`${label}: allowed_values cannot be empty`);
     }
-    if (param.default !== undefined && !allowed.includes(param.default)) {
+    // An array parameter's default is checked element by element, as its arguments are.
+    const defaults =
+      param.type === "array" && Array.isArray(param.default) ? param.default : [param.default];
+    if (param.default !== undefined && !defaults.every((value) => allowed.includes(value))) {
       throw new Error(`${label}: default value '${param.default}' is not in allowed_values: ${allowed.join(", ")}`);
     }
   }
