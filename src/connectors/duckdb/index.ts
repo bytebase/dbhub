@@ -539,14 +539,7 @@ export class DuckDBConnector implements Connector {
     this.externalAccessDisabled = false;
   }
 
-  /** The schema an unqualified name resolves to (DuckDB's current schema, normally `main`). */
-  async getDefaultSchema(): Promise<string | null> {
-    return this.serialize(async () => {
-      const rows = await this.query("SELECT current_schema() AS schema");
-      return (rows[0]?.schema as string | undefined) ?? null;
-    });
-  }
-
+  /** `schema`, or the one an unqualified name resolves to (DuckDB's current schema, normally `main`). */
   private async resolveSchema(schema?: string): Promise<string> {
     if (schema) {
       return schema;

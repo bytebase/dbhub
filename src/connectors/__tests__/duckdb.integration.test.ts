@@ -10,6 +10,8 @@ import {
   type DatabaseTestConfig,
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
+import { ConnectorManager } from "../manager.js";
+import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
 import { bigIntReplacer } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
@@ -258,6 +260,45 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(await c.getSchemas()).toEqual(["main", "s2"]);
       expect(await c.getTables()).toEqual(["top_t"]);
       expect(await c.getTables("s2")).toEqual(["inner_t"]);
+    });
+
+    it("searches every schema of the database when none is given", async () => {
+      const manager = new ConnectorManager();
+      await startConfig(manager, {
+        sources: [
+          {
+            id: "duck",
+            type: "duckdb",
+            dsn: "duckdb:///:memory:",
+            init_script:
+              "CREATE TABLE users(id INT); CREATE SCHEMA staging; CREATE TABLE staging.stg_users(raw_id INT); " +
+              "CREATE VIEW staging.latest AS SELECT raw_id FROM staging.stg_users",
+          },
+        ],
+      });
+      try {
+        const search = async (args: Record<string, string>) => {
+          const response = await liveToolHandler("duck", "search_objects")(
+            { pattern: "%", detail_level: "names", ...args },
+            null
+          );
+          return JSON.parse(response.content[0].text).data.results;
+        };
+
+        expect(await search({ object_type: "schema" })).toEqual([{ name: "main" }, { name: "staging" }]);
+        expect(await search({ object_type: "table" })).toEqual([
+          { name: "users", schema: "main" },
+          { name: "stg_users", schema: "staging" },
+        ]);
+        expect(await search({ object_type: "view" })).toEqual([{ name: "latest", schema: "staging" }]);
+        expect(await search({ object_type: "column", pattern: "raw%" })).toEqual([
+          { name: "raw_id", table: "stg_users", schema: "staging" },
+          { name: "raw_id", table: "latest", schema: "staging" },
+        ]);
+        expect(await search({ object_type: "table", schema: "main" })).toEqual([{ name: "users", schema: "main" }]);
+      } finally {
+        await manager.disconnect();
+      }
     });
 
     it("caps every query form at max_rows without materializing the rest", async () => {

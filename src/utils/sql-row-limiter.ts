@@ -541,10 +541,21 @@ export class SQLRowLimiter {
    * Apply maxRows limit to a row-returning query using SQL Server TOP syntax
    */
   static applyMaxRowsForSQLServer(sql: string, maxRows: number | undefined): string {
-    if (!maxRows || !this.isSelectQuery(sql, "sqlserver")) {
+    if (!maxRows || !this.isSelectQuery(sql, "sqlserver") || this.hasSqlServerForJsonOrXml(sql)) {
       return sql;
     }
     return this.applyTopToQuery(sql, maxRows);
+  }
+
+  /**
+   * A statement-level `FOR JSON` / `FOR XML` clause. It folds every row into
+   * one JSON or XML document, so a TOP would cut rows out of that document
+   * without the single row that comes back ever showing it. Such a statement
+   * is left as written. A FOR XML inside a subquery (the `STUFF(... FOR XML
+   * PATH(''))` idiom) does not count.
+   */
+  private static hasSqlServerForJsonOrXml(sql: string): boolean {
+    return this.findTopLevelMatch(sql, /\(|\)|\bfor\s+(?:json|xml)\b/gi, "first", "sqlserver") !== null;
   }
 
   /**
@@ -632,7 +643,7 @@ export class SQLRowLimiter {
     sql: string,
     maxRows: number | undefined
   ): MaxRowsRewrite {
-    if (!maxRows || !this.isSelectQuery(sql, "sqlserver")) {
+    if (!maxRows || !this.isSelectQuery(sql, "sqlserver") || this.hasSqlServerForJsonOrXml(sql)) {
       return { sql, probeApplied: false };
     }
     // The statement's own literal cap: the FETCH count of a top-level OFFSET

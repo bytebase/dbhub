@@ -22,6 +22,24 @@ export const PARAMETER_STYLES = {
   duckdb: "positional", // ?, ?, ? (DuckDB also reads $1, but one style per connector)
 } as const;
 
+type ParameterStyle = (typeof PARAMETER_STYLES)[SqlConnectorType];
+
+/** Each style as an error message shows it */
+const PARAMETER_EXAMPLES: Record<ParameterStyle, string> = {
+  numbered: "$1, $2, $3",
+  positional: "?, ?, ?",
+  named: "@p1, @p2, @p3",
+  colon: ":1, :2, :3",
+  braced: "{p1:String}, {p2:UInt32}",
+};
+
+/**
+ * PostgreSQL `$1` and SQL Server `@p1`. Neither is a placeholder at the end of a
+ * name: `col$1` is a column, and `users@p1` a table over an Oracle database link.
+ */
+const NUMBERED_PARAMETER = /(?<![\p{L}\p{N}_$])\$\d+/u;
+const NAMED_PARAMETER = /(?<![\p{L}\p{N}_$])@p\d+/u;
+
 /**
  * ClickHouse placeholder: `{p1:Type}`. The type is part of the placeholder
  * (the server parses the value as that type), so only the `{pN:` head is
@@ -71,7 +89,7 @@ function colonPlaceholderText(cleanedSQL: string, connectorType?: SqlConnectorTy
 export function detectParameterStyle(
   statement: string,
   connectorType?: SqlConnectorType
-): "numbered" | "positional" | "named" | "colon" | "braced" | "none" {
+): ParameterStyle | "none" {
   // Strip comments and strings (with the dialect's quoting rules, e.g. Oracle
   // q'[...]' literals) to avoid matching parameters inside them
   const cleanedSQL = stripCommentsAndStrings(statement, connectorType);
@@ -82,13 +100,15 @@ export function detectParameterStyle(
     return BRACED_PARAMETER.test(cleanedSQL) ? "braced" : "none";
   }
 
-  // Check for PostgreSQL-style numbered parameters ($1, $2, etc.)
-  if (/\$\d+/.test(cleanedSQL)) {
+  // Check for PostgreSQL-style numbered parameters ($1, $2, etc.).
+  // In SQL Server `$100` is a money constant.
+  if (connectorType !== "sqlserver" && NUMBERED_PARAMETER.test(cleanedSQL)) {
     return "numbered";
   }
 
-  // Check for SQL Server-style named parameters (@p1, @p2, etc.)
-  if (/@p\d+/.test(cleanedSQL)) {
+  // Check for SQL Server-style named parameters (@p1, @p2, etc.).
+  // In MySQL and MariaDB `@p1` is a user variable.
+  if (connectorType !== "mysql" && connectorType !== "mariadb" && NAMED_PARAMETER.test(cleanedSQL)) {
     return "named";
   }
 
@@ -135,17 +155,9 @@ export function validateParameterStyle(
   }
 
   if (detectedStyle !== expectedStyle) {
-    const examples = {
-      numbered: "$1, $2, $3",
-      positional: "?, ?, ?",
-      named: "@p1, @p2, @p3",
-      colon: ":1, :2, :3",
-      braced: "{p1:String}, {p2:UInt32}",
-    };
-
     throw new Error(
       `Invalid parameter syntax for ${connectorType}. ` +
-        `Expected ${expectedStyle} style (${examples[expectedStyle]}), ` +
+        `Expected ${expectedStyle} style (${PARAMETER_EXAMPLES[expectedStyle]}), ` +
         `but found ${detectedStyle} style in statement.`
     );
   }
@@ -165,9 +177,9 @@ export function countParameters(statement: string, connectorType?: SqlConnectorT
 
   switch (style) {
     case "numbered":
-      return countIndexedParameters(cleanedSQL, /\$\d+/g, "$", "numbered");
+      return countIndexedParameters(cleanedSQL, new RegExp(NUMBERED_PARAMETER, "gu"), "$", "numbered");
     case "named":
-      return countIndexedParameters(cleanedSQL, /@p\d+/g, "@p", "named");
+      return countIndexedParameters(cleanedSQL, new RegExp(NAMED_PARAMETER, "gu"), "@p", "named");
     case "colon":
       return countIndexedParameters(
         colonPlaceholderText(cleanedSQL, connectorType),
@@ -242,7 +254,10 @@ export function validateParameters(
   if (paramCount !== definedCount) {
     throw new Error(
       `Parameter count mismatch: SQL statement has ${paramCount} parameter(s), ` +
-        `but ${definedCount} parameter(s) defined in tool configuration.`
+        `but ${definedCount} parameter(s) defined in tool configuration.` +
+        (paramCount === 0
+          ? ` Placeholders for ${connectorType} are ${PARAMETER_EXAMPLES[PARAMETER_STYLES[connectorType]]}.`
+          : "")
     );
   }
 }

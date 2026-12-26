@@ -82,6 +82,41 @@ describe('MySQL Connector Integration Tests', () => {
     });
   });
 
+  describe('functional indexes', () => {
+    it('names a functional key part by its expression', async () => {
+      // A functional key part has no COLUMN_NAME in INFORMATION_SCHEMA.STATISTICS,
+      // only an EXPRESSION.
+      const table = 'dbhub_functional_index_probe';
+      try {
+        await mysqlTest.connector.executeSQL(
+          `CREATE TABLE ${table} (id INT PRIMARY KEY, email VARCHAR(100), created_at DATETIME)`,
+          {}
+        );
+        await mysqlTest.connector.executeSQL(
+          `CREATE UNIQUE INDEX idx_lower_email ON ${table} ((LOWER(email)))`,
+          {}
+        );
+        await mysqlTest.connector.executeSQL(
+          `CREATE INDEX idx_email_year ON ${table} (email, (YEAR(created_at)))`,
+          {}
+        );
+
+        const indexes = await mysqlTest.connector.getTableIndexes(table);
+        const byName = Object.fromEntries(indexes.map((index) => [index.index_name, index]));
+
+        expect(byName.idx_lower_email).toEqual({
+          index_name: 'idx_lower_email',
+          column_names: ['lower(`email`)'],
+          is_unique: true,
+          is_primary: false,
+        });
+        expect(byName.idx_email_year.column_names).toEqual(['email', 'year(`created_at`)']);
+      } finally {
+        await mysqlTest.connector.executeSQL(`DROP TABLE IF EXISTS ${table}`, {});
+      }
+    });
+  });
+
   describe('completion_type = 1 (CHAIN)', () => {
     it('should not leave a chained transaction open after rolling back a failed batch', async () => {
       // With CHAIN, a bare ROLLBACK starts a new transaction at once, so the
