@@ -303,12 +303,18 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(Number(count.resultSets[0].rows[0].n)).toBe(1);
     });
 
+    // The scripts below fail in DuckDB's parser, on a missing comma. A parser
+    // error quotes the line back, literals included, which is what must be
+    // masked. A script that parses and fails later (an unknown parameter, say)
+    // is reported without its text, and to get that far DuckDB first downloads
+    // the httpfs extension that owns `TYPE s3`, which took this test past its
+    // timeout on a runner with an empty extension cache.
     it("masks the SQL literals of a failed init_script", async () => {
       const error = await open(
         "duckdb:///:memory:",
-        "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'sup3rs3cret', BOGUS 'x')"
+        "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'sup3rs3cret' BOGUS 'x')"
       ).catch((e: Error) => e);
-      expect(String(error)).toMatch(/init_script failed/);
+      expect(String(error)).toMatch(/init_script failed: Parser Error.*SECRET '\*+'/s);
       expect(String(error)).not.toMatch(/sup3rs3cret|AKIAEXAMPLE/);
       expect((error as Error).cause).toBeUndefined();
     });
@@ -326,12 +332,12 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("masks dollar-quoted, E'' and unterminated literals of a failed init_script", async () => {
       for (const script of [
-        "CREATE SECRET s (TYPE s3, SECRET $$sup3rs3cret$$, BOGUS 1)",
-        "CREATE SECRET s (TYPE s3, SECRET E'sup3rs3cret', BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET $$sup3rs3cret$$ BOGUS 1)",
+        "CREATE SECRET s (TYPE s3, SECRET E'sup3rs3cret' BOGUS 1)",
         "CREATE SECRET s (TYPE s3, SECRET 'sup3rs3cret",
       ]) {
         const error = await open("duckdb:///:memory:", script).catch((e: Error) => e);
-        expect(String(error)).toMatch(/init_script failed/);
+        expect(String(error)).toMatch(/init_script failed: Parser Error.*SECRET '\*+'/s);
         expect(String(error)).not.toMatch(/sup3rs3cret/);
       }
     });

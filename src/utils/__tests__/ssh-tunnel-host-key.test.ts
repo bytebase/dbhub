@@ -4,6 +4,7 @@ import type { AddressInfo } from 'net';
 import ssh2 from 'ssh2';
 import { SSHTunnel } from '../ssh-tunnel.js';
 import type { SSHTunnelConfig } from '../../types/ssh.js';
+import { generateEd25519KeyPair } from '../../__fixtures__/ssh-keys.js';
 
 // Exercises host key verification against a real in-process ssh2 server on the
 // loopback interface, so the check runs inside an actual SSH handshake.
@@ -11,7 +12,7 @@ import type { SSHTunnelConfig } from '../../types/ssh.js';
 const USERNAME = 'dbhub';
 const PASSWORD = 'tunnel-secret';
 
-const hostKeys = ssh2.utils.generateKeyPairSync('ed25519');
+const hostKeys = generateEd25519KeyPair();
 
 /** The fingerprint `ssh-keygen -lf` would print for the server's public key. */
 const serverFingerprint = `SHA256:${createHash('sha256')
