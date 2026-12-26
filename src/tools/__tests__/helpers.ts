@@ -3,6 +3,7 @@
  * `vi.mock('../../connectors/manager.js')` itself (vi.mock is per test file).
  */
 import { describe, it, expect, vi } from 'vitest';
+import { buildAccessState } from '../../access/grants.js';
 import { setLiveConfig, type Source } from '../../config/live.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, ConnectorType } from '../../connectors/interface.js';
@@ -46,24 +47,39 @@ export const parseToolResponse = (response: any) => JSON.parse(response.content[
  * configuration, so the handler's own check that they are live passes. The
  * source takes its id from the tool and its type from the connector unless
  * `source` says otherwise; `name` is the name the tool is exposed under.
+ * `grantedTo` names principals the live configuration grants the tool to, for
+ * a call made as one of them (see `asPrincipal`).
  */
 export function bindTool<T extends ToolConfig>(
   connector: Connector,
   tool: T,
-  { name = tool.name, source = {} }: { name?: string; source?: Partial<SourceConfig> } = {}
+  { name = tool.name, source = {}, grantedTo = [] }: { name?: string; source?: Partial<SourceConfig>; grantedTo?: string[] } = {}
 ): ToolBinding<T> {
   const bound: Source = {
     config: { id: tool.source, type: connector.id, ...source },
     connection: { connector },
   };
-  setLiveConfig({
-    sources: new Map([[bound.config.id, bound]]),
-    tools: {
-      getEnabledToolConfigs: (sourceId: string) => (sourceId === bound.config.id ? [tool] : []),
-    } as unknown as ToolRegistry,
-  });
+  const tools = {
+    getEnabledToolConfigs: (sourceId: string) => (sourceId === bound.config.id ? [tool] : []),
+  } as unknown as ToolRegistry;
+  const access =
+    grantedTo.length === 0
+      ? undefined
+      : buildAccessState(
+          {
+            principals: grantedTo.map((id) => ({ id, token: `${id}-token` })),
+            groups: [],
+            iam: [{ source: bound.config.id, tools: [tool.name], members: grantedTo }],
+          },
+          tools,
+          []
+        );
+  setLiveConfig({ sources: new Map([[bound.config.id, bound]]), tools, access });
   return { name, source: bound, tool };
 }
+
+/** What a handler is given for a call the HTTP middleware found to be a named principal's. */
+export const asPrincipal = (id: string) => ({ http: { authInfo: { token: '', clientId: id, scopes: [] } } });
 
 /**
  * Registers the request-tracking test of a built-in tool: the trace must

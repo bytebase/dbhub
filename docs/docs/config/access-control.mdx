@@ -241,6 +241,38 @@ A Redis key name can itself be data, such as `session:<token>` or `user:<email>`
 
 **Any grant on a source can make DBHub log in to it.** A source whose settings stopped working [is tried again by each call](/docs/config/hot-reload#when-a-database-does-not-answer), and each try is a login attempt. Where repeated failures lock a database account, a principal that holds only `search_objects` can lock it for every caller.
 
+## Attribution
+
+A call by a principal is recorded under its ID in three places. The ID is the one DBHub matched the request's token to, not something the client says about itself.
+
+| Where | What | Survives a restart |
+| --- | --- | --- |
+| [Request trace](/docs/workbench/request-trace) | A Principal column beside the client | No. It holds 100 requests per source in memory |
+| Server log | One line per call on stderr | Yes, wherever stderr is collected |
+| Database | A `principal` key in the [statement tag](/docs/config/query-attribution) | Yes, in the database's own views and logs |
+
+Calls made with an operator token, without authentication or over stdio have no principal, and nothing is added for them.
+
+**The log line** is written when the call ends:
+
+```
+access principal=alice source=production tool=execute_sql outcome=ok duration_ms=42
+```
+
+| Field | Value |
+| --- | --- |
+| `principal` | The principal's ID |
+| `source` | The source's ID |
+| `tool` | The tool's name as a rule lists it: `execute_sql`, not `execute_sql_production` |
+| `outcome` | `ok`, or the error code the call was answered with, such as `READONLY_VIOLATION`, `EXECUTION_ERROR`, `SOURCE_UNREACHABLE` or `CONFIG_CHANGED` |
+| `duration_ms` | How long the call took, in milliseconds |
+
+- The line never holds the SQL, the command, its arguments or an error message. Those can hold data, and stderr is often shipped elsewhere.
+- `source` and `tool` are percent-encoded and cut to 64 characters, as in the statement tag, so a value never contains a space or a line break.
+- A call to a tool the principal is not granted never runs, and writes no line.
+
+**The statement tag** reaches PostgreSQL, MySQL, MariaDB, SQL Server and ClickHouse. Oracle, SQLite, DuckDB, MongoDB and Redis carry no `principal`, and some calls [are sent untagged](/docs/config/query-attribution#what-is-not-tagged). The log line is written for every engine and every call.
+
 ## Reload
 
 The access sections are part of `dbhub.toml`, and DBHub [reloads the file](/docs/config/hot-reload) when it changes. They go live with the rest of the file or not at all.

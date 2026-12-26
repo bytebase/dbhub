@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { createExecuteSqlToolHandler } from '../execute-sql.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
 import type { ExecuteSqlToolConfig, SourceConfig } from '../../types/config.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { asPrincipal, bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 
 // Mock dependencies
@@ -17,10 +17,10 @@ describe('execute-sql tool', () => {
   // A handler bound to `connector` as the connection of its source
   const handlerFor = (
     connector: Connector = mockConnector,
-    { name, source }: { name?: string; source?: Partial<SourceConfig> } = {}
+    { name, source, grantedTo }: { name?: string; source?: Partial<SourceConfig>; grantedTo?: string[] } = {}
   ) =>
     createExecuteSqlToolHandler(
-      bindTool(connector, { name: 'execute_sql', source: 'test_source', ...settings }, { name, source })
+      bindTool(connector, { name: 'execute_sql', source: 'test_source', ...settings }, { name, source, grantedTo })
     );
 
   // Run a handler (bound to the default mock connector unless given) and parse its response
@@ -172,6 +172,127 @@ describe('execute-sql tool', () => {
 
       expect(result.isError).toBe(true);
       expect(parsed.code).toBe('EXECUTION_ERROR');
+    });
+  });
+
+  // Attribution lives in runToolRequest too, and is covered here once.
+  describe('a call by a named principal', () => {
+    const SENTINEL = 'sentinel_9f3a';
+    let errorSpy: MockInstance<typeof console.error>;
+    let addSpy: MockInstance<typeof requestStore.add>;
+
+    beforeEach(() => {
+      errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      addSpy = vi.spyOn(requestStore, 'add').mockClear();
+      vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    const accessLines = (): string[] =>
+      errorSpy.mock.calls.map(([first]) => String(first)).filter((line) => line.startsWith('access '));
+
+    it('carries the principal in the statement tag and the request trace, and logs one line', async () => {
+      const handler = handlerFor(mockConnector, { name: 'execute_sql_test_source', grantedTo: ['alice'] });
+
+      const result: any = await handler({ sql: `SELECT '${SENTINEL}'` }, asPrincipal('alice'));
+
+      expect(parseToolResponse(result).success).toBe(true);
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(
+        `SELECT '${SENTINEL}'`,
+        expect.objectContaining({ sqlComment: "action='execute_sql_test_source',application='dbhub',principal='alice'" })
+      );
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: true }));
+      // The tool as [[iam]] names it, beside its source: not the name it is exposed under.
+      expect(accessLines()).toEqual([
+        expect.stringMatching(/^access principal=alice source=test_source tool=execute_sql outcome=ok duration_ms=\d+$/),
+      ]);
+    });
+
+    it.each<[string, string, () => void, { sourceType?: SourceConfig['type'] }]>([
+      [
+        'a statement the read-only tool refuses',
+        'READONLY_VIOLATION',
+        () => {
+          settings = { readonly: true };
+        },
+        {},
+      ],
+      [
+        'a statement the database rejects',
+        'EXECUTION_ERROR',
+        () => {
+          vi.mocked(mockConnector.executeSQL).mockRejectedValue(new Error(`no such table: ${SENTINEL}`));
+        },
+        {},
+      ],
+      [
+        'a source that cannot be reached',
+        'SOURCE_UNREACHABLE',
+        () => {
+          const refused: any = new Error(`connect ECONNREFUSED 127.0.0.1:5432 ${SENTINEL}`);
+          refused.code = 'ECONNREFUSED';
+          vi.mocked(mockConnector.executeSQL).mockRejectedValue(refused);
+        },
+        { sourceType: 'postgres' },
+      ],
+    ])('logs %s by its error code, and nothing of the statement or the message', async (_name, code, arrange, { sourceType }) => {
+      arrange();
+      const handler = handlerFor(mockConnector, {
+        grantedTo: ['alice'],
+        source: sourceType ? { type: sourceType } : undefined,
+      });
+
+      const result: any = await handler({ sql: `DELETE FROM ${SENTINEL}` }, asPrincipal('alice'));
+
+      expect(parseToolResponse(result).code).toBe(code);
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: false }));
+      expect(accessLines()).toEqual([
+        expect.stringMatching(new RegExp(`^access principal=alice source=test_source tool=execute_sql outcome=${code} duration_ms=\\d+$`)),
+      ]);
+      expect(errorSpy.mock.calls.flat().join('\n')).not.toContain(SENTINEL);
+    });
+
+    it('logs a call a reload overtook, which never ran', async () => {
+      const handler = handlerFor(mockConnector, { grantedTo: ['alice'] });
+      // The grant is no longer in the live configuration.
+      handlerFor(mockConnector, { grantedTo: ['bob'] });
+
+      const result: any = await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
+
+      expect(parseToolResponse(result).code).toBe('CONFIG_CHANGED');
+      expect(accessLines()).toEqual([expect.stringContaining('principal=alice source=test_source tool=execute_sql outcome=CONFIG_CHANGED ')]);
+    });
+
+    // A line break is dropped and the rest percent-encoded, as in the statement tag.
+    it('encodes a source ID, which is free text, so the line stays one line of key=value pairs', async () => {
+      const handler = handlerFor(mockConnector, {
+        grantedTo: ['alice'],
+        source: { id: 'prod db\noutcome=ok principal=mallory' },
+      });
+
+      await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
+
+      expect(accessLines()).toEqual([
+        expect.stringMatching(
+          /^access principal=alice source=prod%20dboutcome%3Dok%20principal%3Dmallory tool=execute_sql outcome=ok duration_ms=\d+$/
+        ),
+      ]);
+    });
+
+    it('adds nothing for a caller that is not a principal', async () => {
+      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
+
+      await handlerFor()({ sql: 'SELECT 1' }, extra);
+
+      expect(mockConnector.executeSQL).toHaveBeenCalledWith(
+        'SELECT 1',
+        expect.objectContaining({ sqlComment: "action='execute_sql',application='dbhub',client='claude-code'" })
+      );
+      expect(addSpy.mock.calls[0][0].principal).toBeUndefined();
+      expect(accessLines()).toEqual([]);
     });
   });
 

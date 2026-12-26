@@ -7,16 +7,23 @@ import { hasConsistentSplit, splitSQLStatements, stripCommentsAndStringsAppendRe
 export interface SqlCommentFields {
   /** Tool name as the client called it */
   action: string;
-  /** MCP client name, when known */
+  /** MCP client name, when known. The client reports it about itself. */
   client?: string;
+  /** ID of the named principal whose token made the call, which DBHub verified */
+  principal?: string;
 }
 
 const MAX_VALUE_LENGTH = 64;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
 
-// Encode every character outside RFC 3986's unreserved set. In particular,
-// encodeURIComponent alone leaves * and ' in client-controlled text.
-function encodeValue(value: string): string {
+/**
+ * A value as the tag carries it: control characters dropped, cut to 64
+ * characters, and every character outside RFC 3986's unreserved set
+ * percent-encoded. In particular, encodeURIComponent alone leaves * and ' in
+ * client-controlled text. What is left has no space, quote, `=` or line
+ * break, so the access log line uses it for its values too.
+ */
+export function encodeValue(value: string): string {
   const cleaned = value.replace(CONTROL_CHARACTERS, "").slice(0, MAX_VALUE_LENGTH);
   // Truncation can split a surrogate pair, which encodeURIComponent rejects.
   return encodeURIComponent(toUSVString(cleaned)).replace(/[!'()*]/g, (c) =>
@@ -34,6 +41,7 @@ export function buildSqlComment(fields: SqlCommentFields): string {
     ["action", fields.action],
     ["application", APPLICATION_NAME],
     ["client", fields.client],
+    ["principal", fields.principal],
   ];
   return pairs
     .filter((pair): pair is [string, string] => typeof pair[1] === "string" && pair[1] !== "")
