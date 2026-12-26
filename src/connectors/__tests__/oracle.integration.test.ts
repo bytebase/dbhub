@@ -214,15 +214,20 @@ describe('Oracle Connector Integration Tests', () => {
   });
 
   describe('Oracle-specific: indexes', () => {
-    it('names function-based and DESC index keys by what they index', async () => {
-      await oracleTest.connector.executeSQL('CREATE TABLE index_probe (a NUMBER, b VARCHAR2(20))', {});
+    it('names function-based and DESC index keys by what they index, and virtual-column keys by the column', async () => {
+      await oracleTest.connector.executeSQL(
+        'CREATE TABLE index_probe (a NUMBER, b VARCHAR2(20), v NUMBER GENERATED ALWAYS AS (a * 2) VIRTUAL)',
+        {}
+      );
       await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_upper_b ON index_probe (UPPER(b))', {});
       await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_a_b ON index_probe (a, b DESC)', {});
+      await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_v ON index_probe (v)', {});
 
       const indexes = await oracleTest.connector.getTableIndexes('index_probe');
       expect(Object.fromEntries(indexes.map((i) => [i.index_name, i.column_names]))).toEqual({
         IDX_PROBE_UPPER_B: ['UPPER("B")'],
         IDX_PROBE_A_B: ['A', 'B'],
+        IDX_PROBE_V: ['V'],
       });
     });
   });

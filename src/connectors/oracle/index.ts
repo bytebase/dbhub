@@ -588,10 +588,15 @@ export class OracleConnector implements Connector {
          JOIN all_ind_columns ic
            ON ic.index_owner = i.owner
           AND ic.index_name = i.index_name
+         LEFT JOIN all_tab_cols tc
+           ON tc.owner = ic.table_owner
+          AND tc.table_name = ic.table_name
+          AND tc.column_name = ic.column_name
          LEFT JOIN all_ind_expressions ie
            ON ie.index_owner = ic.index_owner
           AND ie.index_name = ic.index_name
           AND ie.column_position = ic.column_position
+          AND tc.user_generated = 'NO'
          LEFT JOIN all_constraints pk
            ON pk.owner = i.table_owner
           AND pk.table_name = i.table_name
@@ -620,7 +625,9 @@ export class OracleConnector implements Connector {
    * function-based key, and a DESC key, on a hidden virtual column, so
    * ALL_IND_COLUMNS names it SYS_NC00005$ and the key itself is in
    * ALL_IND_EXPRESSIONS. A DESC key on a plain column reads back as the
-   * quoted column ("NAME"); report that as the column name.
+   * quoted column ("NAME"); report that as the column name. An index on a
+   * user-defined virtual column has an expression row too, so the query
+   * only takes the expression when the key column is one Oracle generated.
    */
   private static indexKeyName(columnName: string, expression: string | null): string {
     const text = expression?.trim();
