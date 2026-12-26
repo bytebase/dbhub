@@ -79,6 +79,10 @@ describe("stripCommentsAndStrings", () => {
       ["a $$ block right after a number", "postgres", "SELECT 1$$;$$", "SELECT 1 "],
       ["a $tag$ with digits after the first character", "postgres", "DO $tag1$ body; $tag1$", "DO  "],
       ["an $outer$ block that a $$ inside it does not close", "postgres", "DO $outer$ x := 'text; with $$ inside'; $outer$; SELECT 1", "DO  ; SELECT 1"],
+      ["a $tag$ with non-ASCII letters", "postgres", "SELECT $\u00e9$?$\u00e9$, $a\u4f60$;$a\u4f60$", "SELECT  ,  "],
+      ["a $tag$ with non-ASCII letters", "duckdb", "SELECT $\u00e9$?$\u00e9$", "SELECT  "],
+      ["a $tag$ with non-ASCII letters, left as plain text", "clickhouse", "SELECT $\u00e9$?$\u00e9$", "SELECT $\u00e9$?$\u00e9$"],
+      ["a -- comment that ends at a carriage return", "postgres", "SELECT 1 -- note\r+ 2", "SELECT 1  \r+ 2"],
       ["dollar-quoting, left as plain text", "mysql", "SELECT $$a$$", "SELECT $$a$$"],
       ["dollar-quoting, left as plain text", "sqlserver", "SELECT $$a$$", "SELECT $$a$$"],
 

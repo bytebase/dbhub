@@ -83,10 +83,14 @@ describe("PostgreSQL AST classification", () => {
     const commented = "SELECT 1 AS a$$ -- $$ ; COMMIT; DELETE FROM t";
     expect(splitSQLStatements(commented, "postgres")).toEqual([commented]);
     expect(classifyPostgresSQL(commented)).toBe("read");
-    // One string constant to the parser, but the splitter does not read a
-    // non-ASCII tag and would send COMMIT on its own.
-    const split = "SELECT $\u00e9$; COMMIT; $\u00e9$";
-    expect(splitSQLStatements(split, "postgres")).toContain("COMMIT");
+    // One string constant to both.
+    const tagged = "SELECT $\u00e9$; COMMIT; $\u00e9$";
+    expect(splitSQLStatements(tagged, "postgres")).toEqual([tagged]);
+    expect(classifyPostgresSQL(tagged)).toBe("read");
+    // One statement to the parser, but the splitter does not know rule actions
+    // and would send the DELETE on its own.
+    const split = "CREATE RULE r AS ON INSERT TO t DO (SELECT 1; DELETE FROM u)";
+    expect(splitSQLStatements(split, "postgres")).toContain("DELETE FROM u)");
     expect(classifyPostgresSQL(split)).toBe("unknown");
     expect(classifyPostgresSQL("SELECT 1; -- done")).toBe("read");
   });
@@ -116,7 +120,9 @@ describe("PostgreSQL AST classification", () => {
   it("reports the parser's error, with PostgreSQL's 1-based position", () => {
     expect(postgresSyntaxError("SELECT * FORM t")).toBe('syntax error at or near "FORM" (position 10)');
     // Readable as a whole, but not as the pieces the connector would send.
-    expect(postgresSyntaxError("SELECT $\u00e9$; COMMIT; $\u00e9$")).toMatch(/unterminated/);
+    expect(postgresSyntaxError("CREATE RULE r AS ON INSERT TO t DO (SELECT 1; DELETE FROM u)")).toBe(
+      "syntax error at end of input"
+    );
     expect(postgresSyntaxError("DELETE FROM t")).toBeNull();
     expect(postgresSyntaxError("-- comment")).toBeNull();
     expect(postgresSyntaxError("")).toBeNull();
