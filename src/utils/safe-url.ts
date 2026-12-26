@@ -5,6 +5,17 @@
  * that may contain special characters in passwords or other parts
  */
 
+import { isIPv6 } from "net";
+
+/**
+ * A host as written before `:port`: an IPv6 address in brackets, so that its
+ * colons are not read as the port separator. Anything else is returned as it
+ * is, including a `host:port` pair, which a `host` field has always accepted.
+ */
+export function bracketIPv6(host: string): string {
+  return isIPv6(host) ? `[${host}]` : host;
+}
+
 /**
  * SafeURL class implements a parser for handling DSN strings
  * with special characters that might break the standard URL constructor
