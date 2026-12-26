@@ -283,6 +283,7 @@ describe("MongoDB Extended JSON", () => {
         zero: { $ref: "users", $id: Long.fromNumber(0) },
         compound: { $ref: "users", $id: { region: "eu", n: Long.fromString("9007199254740993") } },
         extra: { $ref: "users", $id: new ObjectId("65f0c0ffee0000000000abcd"), $db: "crm", tenant: Long.fromString("9007199254740993") },
+        emptyDb: { $ref: "users", $id: 1, $db: "" },
       };
       const read = BSON.deserialize(BSON.serialize(stored), { useBigInt64: true });
       expect(read.big).toBeInstanceOf(BSON.DBRef);
@@ -292,9 +293,19 @@ describe("MongoDB Extended JSON", () => {
         zero: { $ref: "users", $id: 0 },
         compound: { $ref: "users", $id: { region: "eu", n: { $numberLong: "9007199254740993" } } },
         extra: { $ref: "users", $id: { $oid: "65f0c0ffee0000000000abcd" }, $db: "crm", tenant: { $numberLong: "9007199254740993" } },
+        emptyDb: { $ref: "users", $id: 1, $db: "" },
       });
       // MongoDB compares documents field by field, in order
       expect(Object.keys(written.extra)).toEqual(["$ref", "$id", "$db", "tenant"]);
+    });
+
+    it("keeps an Int64 exact inside the scope of a Code", () => {
+      const stored = { js: new BSON.Code("f", { n: Long.fromString("9007199254740993"), in: [Long.fromNumber(5)] }), plain: new BSON.Code("g") };
+      const read = BSON.deserialize(BSON.serialize(stored), { useBigInt64: true });
+      expect(serializeDocument(read)).toEqual({
+        js: { $code: "f", $scope: { n: { $numberLong: "9007199254740993" }, in: [5] } },
+        plain: { $code: "g" },
+      });
     });
 
     it("keeps a Timestamp, which extends Long, as a $timestamp", () => {
