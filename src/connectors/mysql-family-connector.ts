@@ -17,6 +17,7 @@ import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { appendSqlComment, prepareSqlBatch } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
+import { stripCommentsAndStrings } from "../utils/sql-parser.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -125,12 +126,19 @@ export abstract class MySQLFamilyConnector implements Connector {
     options: ExecuteOptions,
     runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
   ): Promise<SQLResult> {
-    const { statements, consistentSplit, sqlComment } = prepareSqlBatch(sql, this.id, options.sqlComment);
+    const { statements: allStatements, consistentSplit, sqlComment } = prepareSqlBatch(sql, this.id, options.sqlComment);
+    // A comment after the last `;` splits off as a fragment with no SQL in it.
+    // Sent as is, the server answers it with an OK packet of its own, so a
+    // single statement comes back with an extra, empty result set. Drop those
+    // (and rebuild the batch without them), unless that would leave nothing
+    // to run.
+    const withSql = allStatements.filter((s) => stripCommentsAndStrings(s, this.id).trim().length > 0);
+    const statements = withSql.length > 0 ? withSql : allStatements;
     // With ambiguous sql_mode boundaries, send the original batch and cap
     // the returned rows locally. Rebuilding it could expose commented SQL.
     const probes: boolean[] = [];
     let processedSQL = sql;
-    if (consistentSplit && (options.maxRows || sqlComment)) {
+    if (consistentSplit && (options.maxRows || sqlComment || statements.length < allStatements.length)) {
       processedSQL = statements.map((statement) => {
         const rewrite = SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id);
         probes.push(rewrite.probeApplied);
