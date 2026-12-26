@@ -379,8 +379,11 @@ export class SQLServerConnector implements Connector {
                  i.is_primary_key,
                  c.name AS column_name,
                  ic.key_ordinal,
-                 -- A columnstore index has no key columns and reports every
-                 -- column as included; list those as its columns.
+                 -- A columnstore index (type 5, 6) has no key columns and
+                 -- reports every column as included; list those as its
+                 -- columns. XML (3) and spatial (4) indexes don't support
+                 -- INCLUDE, so their column is always is_included_column = 0.
+                 -- https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-index-columns-transact-sql
                  CASE WHEN ic.is_included_column = 1 AND i.type NOT IN (5, 6)
                       THEN 1 ELSE 0 END AS is_included
           FROM sys.indexes i
