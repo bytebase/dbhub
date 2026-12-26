@@ -271,15 +271,9 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
    *
    * The container may have no TLS set up, so `require` passes either with an
    * encrypted session or with a connection refused for that reason
-   * (`requireFailure`). `requireDeadlineMs` gives up on a driver that keeps
-   * retrying instead of reporting the refusal.
+   * (`requireFailure`).
    */
-  createSSLTests(
-    { requireFailure = /SSL|does not support SSL/, requireDeadlineMs }: {
-      requireFailure?: RegExp;
-      requireDeadlineMs?: number;
-    } = {}
-  ): void {
+  createSSLTests({ requireFailure = /SSL|does not support SSL/ }: { requireFailure?: RegExp } = {}): void {
     const dsnWith = (sslmode: string): string =>
       `${this.connectionString}${this.connectionString.includes('?') ? '&' : '?'}sslmode=${sslmode}`;
 
@@ -296,16 +290,8 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
 
       it('should handle SSL mode require connection', async () => {
         const connector = this.createConnector();
-        const connecting = connector.connect(dsnWith('require'));
         try {
-          await (requireDeadlineMs === undefined
-            ? connecting
-            : Promise.race([
-                connecting,
-                new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error('Connection timeout')), requireDeadlineMs)
-                ),
-              ]));
+          await connector.connect(dsnWith('require'));
         } catch (error) {
           // A failed connect() has already torn its own pool down.
           expect(error).toBeInstanceOf(Error);

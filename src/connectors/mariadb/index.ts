@@ -21,6 +21,7 @@ import {
 } from "../../utils/readonly-transaction.js";
 import {
   clientQueryTimeoutMs,
+  isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
@@ -96,7 +97,9 @@ class MariadbDSNParser implements DSNParser {
           connectTimeout: connectionTimeoutSeconds * 1000
         }),
         // Server-side limit: the driver applies `queryTimeout` on each new
-        // connection as the session variable max_statement_time.
+        // connection as the session variable max_statement_time. It sends
+        // that statement without waiting for it; see stray-rejections.ts for
+        // what happens when the connection closes first.
         ...(queryTimeoutSeconds !== undefined && {
           queryTimeout: queryTimeoutSeconds * 1000
         }),
@@ -161,6 +164,56 @@ class MariadbDSNParser implements DSNParser {
 }
 
 /**
+ * Open one connection with the pool's settings and close it. Rejects with the
+ * driver's own error, after one attempt.
+ *
+ * Nothing is run on it. createConnection() resolves once the server has
+ * accepted the login and the session is set up, all inside `connectTimeout`;
+ * the driver drops that timer when it resolves, so a query here would wait
+ * with no limit on a server that stopped answering. end() sends the quit and
+ * does not wait for a reply.
+ */
+async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Promise<void> {
+  const connection = await mariadb.createConnection(connectionConfig);
+  await closeQuietly(() => connection.end());
+}
+
+/** The driver's `connectTimeout` when none is configured. */
+const MARIADB_DEFAULT_CONNECT_TIMEOUT_MS = 1000;
+
+/**
+ * Run `SELECT 1` on a connection of the pool, and give the server `timeoutMs`
+ * to answer: what it was given to accept the login.
+ *
+ * The driver has no client-side timer once a connection is open, so without
+ * this a server that accepts the login and then stops answering would hold
+ * connect() for good, and with it every call waiting on the same connect.
+ *
+ * The query runs on a connection taken from the pool, not through
+ * pool.query(), so one that timed out can be discarded here. Left in the
+ * pool it would keep pool.end() waiting ten seconds for it.
+ */
+async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Promise<void> {
+  const connection = await pool.getConnection();
+  try {
+    await withClientQueryDeadline(connection.query("SELECT 1"), timeoutMs);
+  } catch (error) {
+    if (!isClientSideTimeout(error)) {
+      await closeQuietly(() => connection.release());
+      throw error;
+    }
+    connection.destroy();
+    // ETIMEDOUT: the source is there and is not answering, which a caller
+    // reports as it does a connect that timed out.
+    throw Object.assign(
+      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
+      { code: "ETIMEDOUT" }
+    );
+  }
+  await closeQuietly(() => connection.release());
+}
+
+/**
  * MariaDB Connector Implementation
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
@@ -188,6 +241,15 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // Identifies DBHub in performance_schema.session_connect_attrs, on a
       // server that has performance_schema on (it is off by default).
       connectionConfig.connectAttributes = { program_name: getApplicationName() };
+
+      // One connection, opened and closed, before there is a pool. A pool
+      // that cannot connect keeps trying for its whole `acquireTimeout` (10 s)
+      // and then rejects with its own "pool timeout": a wrong password was
+      // ten login attempts, enough to lock an account, and a refused port
+      // took ten seconds to report. A single connection fails at once, with
+      // the error the server or the socket gave.
+      await probeConnection(connectionConfig);
+
       this.pool = mariadb.createPool(connectionConfig);
 
       // The mariadb pool keeps `minimumIdle` connections open in the background
@@ -198,11 +260,12 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // is all that is needed here. The typings omit this event, but the runtime
       // Pool is an EventEmitter.
       //
-      // The pool emits the same event while the probe below waits for a first
-      // connection. That is not a background retry: the probe fails, this
-      // method closes the pool, and whoever asked for the connection reports
-      // the failure. So the listener is installed from the start, to keep the
-      // event handled, and logs only once the probe has succeeded.
+      // The pool emits the same event while the query below waits for its
+      // first connection, which can still fail if the server went away after
+      // the probe above. That is not a background retry: the query fails,
+      // this method closes the pool, and whoever asked for the connection
+      // reports the failure. So the listener is installed from the start, to
+      // keep the event handled, and logs only once the query has succeeded.
       let connected = false;
       (this.pool as unknown as NodeJS.EventEmitter).on("error", (err: Error) => {
         if (!connected) {
@@ -214,10 +277,14 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         );
       });
 
-      // Test the connection. No server detection here: MySQL-compatible
-      // servers (TiDB, Apache Doris, ...) are special-cased on the MySQL
-      // connector only, and are expected to be reached through `mysql://`.
-      await this.pool.query("SELECT 1");
+      // Wait for the pool's first connection, so a call finds it ready. No
+      // server detection here: MySQL-compatible servers (TiDB, Apache Doris,
+      // ...) are special-cased on the MySQL connector only, and are expected
+      // to be reached through `mysql://`.
+      await checkFirstConnection(
+        this.pool,
+        connectionConfig.connectTimeout ?? MARIADB_DEFAULT_CONNECT_TIMEOUT_MS
+      );
       connected = true;
     } catch (err) {
       // Tear down the pool if it was created before the failure, otherwise it

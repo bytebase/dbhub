@@ -58,6 +58,8 @@ vi.mock("mysql2/promise", () => ({
 
 vi.mock("mariadb", () => ({
   createPool: (...args: any[]) => mariadbCreatePool(...args),
+  // The one connection connect() opens and closes before it creates the pool.
+  createConnection: async () => ({ query: async () => [{ 1: 1 }], end: async () => undefined }),
 }));
 
 const { MySQLConnector } = await import("../mysql/index.js");
@@ -129,8 +131,18 @@ async function connectMysql(pool: any, config?: { queryTimeoutSeconds?: number }
 
 async function connectMariadb(pool: any, config?: { queryTimeoutSeconds?: number }) {
   mariadbCreatePool.mockReturnValue(pool);
+  // connect() runs its first query on a connection it takes from the pool.
+  // Give it one of its own, so the pool's connection and getConnection record
+  // only what the calls under test do.
+  const getConnection = pool.getConnection;
+  pool.getConnection = vi.fn(async () => ({
+    query: vi.fn(async () => [{ 1: 1 }]),
+    release: vi.fn(),
+    destroy: vi.fn(),
+  }));
   const connector = new MariaDBConnector();
   await connector.connect("mariadb://user:pass@localhost:3306/db", undefined, config);
+  pool.getConnection = getConnection;
   return connector;
 }
 

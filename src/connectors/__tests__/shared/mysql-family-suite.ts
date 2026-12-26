@@ -11,7 +11,7 @@ import { bindTool } from '../../../tools/__tests__/helpers.js';
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
   /** Passed to createSSLTests: how `sslmode=require` fails on a container without TLS. */
-  ssl?: { requireFailure?: RegExp; requireDeadlineMs?: number };
+  ssl?: { requireFailure?: RegExp };
   /** A utf8mb4 collation the server has that is not the driver's default for the charset. */
   collation: string;
   /** How `query_timeout` shows up on this server and in this driver. */
