@@ -2,6 +2,7 @@ import type { Connector } from "../connectors/interface.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { SourceConfig, ToolConfig } from "../types/config.js";
 import type { SSHTunnel } from "../utils/ssh-tunnel.js";
+import { isGranted, type AccessState } from "../access/grants.js";
 
 /**
  * Everything held for one source. An object is the unit: a reload that
@@ -25,6 +26,13 @@ export interface Config {
   sources: Map<string, Source>;
   /** The tools of every source, and the definitions they are registered with. */
   tools: ToolRegistry;
+  /**
+   * Which HTTP principal may call which tool. Absent until a configuration
+   * has a principal. From then on every configuration has it, with nobody in
+   * it once the file has no principal left (see prepareConfig), so removing
+   * the last principal cannot turn HTTP authentication off.
+   */
+  access?: AccessState;
 }
 
 let live: Config | undefined;
@@ -62,6 +70,15 @@ export function isLiveSource(source: Source): boolean {
  */
 export function isLiveTool(source: Source, tool: ToolConfig): boolean {
   return isLiveSource(source) && live!.tools.getEnabledToolConfigs(source.config.id).includes(tool);
+}
+
+/**
+ * True while the live configuration grants `principal` the tool, by the name
+ * it is configured under. A reload that revokes the grant, or removes the
+ * principal, makes this false from the moment it is published.
+ */
+export function isLiveGrant(principal: string, source: Source, tool: ToolConfig): boolean {
+  return isGranted(live?.access, principal, source.config.id, tool.name);
 }
 
 /**

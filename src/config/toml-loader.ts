@@ -1,8 +1,9 @@
 import fs from "fs";
 import path from "path";
 import toml from "@iarna/toml";
-import type { SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
+import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
+import { maskedSyntaxErrorMessage, principalName, validateAccessConfig } from "./access-config.js";
 import { parseConnectionInfoFromDSN, getDefaultPortForType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -29,11 +30,9 @@ import { supportsSessionSettings, validateSessionSettings } from "../utils/sessi
 import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
-  BUILTIN_TOOL_EXPLAIN_SQL,
-  BUILTIN_TOOL_HEALTH_CHECK,
-  BUILTIN_TOOL_SEARCH_OBJECTS,
   isBuiltinToolName,
   isExecuteTool,
+  toolMisfitMessage,
   toolsAreReadOnly,
 } from "../tools/builtin-tools.js";
 import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
@@ -41,11 +40,13 @@ import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js"
 
 /**
  * Load and parse TOML configuration file
- * Returns the parsed sources array, tools array, and the source of the config file
+ * Returns the parsed sources array, tools array, the access sections when the
+ * file has principals, and the source of the config file
  */
 export function loadTomlConfig(): {
   sources: SourceConfig[];
   tools?: TomlConfig['tools'];
+  access?: AccessConfig;
   source: string;
   configPath: string;
 } | null {
@@ -57,7 +58,7 @@ export function loadTomlConfig(): {
   try {
     // Some Windows tools write a BOM, which the TOML parser rejects
     const fileContent = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
-    const rawToml = toml.parse(fileContent) as unknown as TomlConfig;
+    const rawToml = parseToml(fileContent);
 
     // An unresolved placeholder would reach the driver verbatim (e.g. as the
     // password), failing every login and eventually locking the account. Check
@@ -70,6 +71,19 @@ export function loadTomlConfig(): {
           const name = typeof source?.id === "string" ? `'${source.id}'` : `#${index + 1}`;
           throw new Error(
             `source ${name} references unset environment variable(s): ${missing.join(", ")}`
+          );
+        }
+      });
+    }
+
+    // The same for a principal: an unset ${ALICE_TOKEN} would otherwise make
+    // that literal text a working token.
+    if (Array.isArray(rawToml.principals)) {
+      rawToml.principals.forEach((principal, index) => {
+        const missing = findUnresolvedEnvVars(principal);
+        if (missing.length > 0) {
+          throw new Error(
+            `principal ${principalName(principal, index)} references unset environment variable(s): ${missing.join(", ")}`
           );
         }
       });
@@ -89,6 +103,7 @@ export function loadTomlConfig(): {
     // Process first to populate fields from DSN (like type), then validate
     const sources = processSourceConfigs(parsedToml.sources, configPath);
     validateTomlConfig({ ...parsedToml, sources }, configPath);
+    const access = validateAccessConfig(parsedToml, sources);
 
     // Not set for `:memory:`: the marker changes the source config, and a
     // config reload reconnects a changed source, discarding in-memory data.
@@ -113,6 +128,7 @@ export function loadTomlConfig(): {
     return {
       sources,
       tools: parsedToml.tools,
+      ...(access ? { access } : {}),
       source: path.basename(configPath),
       configPath,
     };
@@ -123,6 +139,19 @@ export function loadTomlConfig(): {
       );
     }
     throw error;
+  }
+}
+
+/**
+ * Parse the file. A syntax error is reported without the values on the lines
+ * it quotes: see maskedSyntaxErrorMessage.
+ */
+function parseToml(fileContent: string): TomlConfig {
+  try {
+    return toml.parse(fileContent) as unknown as TomlConfig;
+  } catch (error) {
+    const masked = maskedSyntaxErrorMessage(error, fileContent);
+    throw masked === undefined ? error : new Error(masked);
   }
 }
 
@@ -237,6 +266,13 @@ function validateToolsConfig(
       );
     }
 
+    if ((tool as { members?: unknown }).members !== undefined) {
+      throw new Error(
+        `Configuration file ${configPath}: tool '${tool.name}' cannot have a 'members' field. ` +
+          `Grant a tool to callers with an [[iam]] rule.`
+      );
+    }
+
     // Check for duplicate tool+source combination
     const pairKey = `${tool.name}:${tool.source}`;
     if (toolSourcePairs.has(pairKey)) {
@@ -308,75 +344,29 @@ function validateToolsConfig(
   }
 }
 
-/** Where a user who gave a SQL-configured DBHub a MongoDB connection string should go. */
-const MONGODB_DOCS_URL = "https://dbhub.ai/docs/supported-databases#mongodb";
-const REDIS_DOCS_URL = "https://dbhub.ai/docs/supported-databases#redis";
+/** Where a user who gave a SQL-configured DBHub a MongoDB or Redis connection string should go. */
+const OWN_CONFIG_DOCS: Partial<Record<string, { engine: string; url: string }>> = {
+  mongodb: { engine: "MongoDB", url: "https://dbhub.ai/docs/supported-databases#mongodb" },
+  redis: { engine: "Redis", url: "https://dbhub.ai/docs/supported-databases#redis" },
+};
 
 /**
- * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB source,
- * and execute_command on a SQL source. There is no alias between execute_sql
- * and execute_command, so each message names the tool to use instead.
+ * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB or Redis
+ * source, and execute_command on a SQL source. The wording is
+ * toolMisfitMessage's, which an [[iam]] rule naming such a tool gets too.
  */
 function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
-  if (source.type === "redis") {
-    validateToolFitsRedisSource(tool, source, configPath);
+  const misfit = toolMisfitMessage(tool.name, source);
+  if (misfit === null) {
     return;
   }
-  if (source.type !== "mongodb") {
-    if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND) {
-      throw new Error(
-        `Configuration file ${configPath}: Source "${source.id}" is ${source.type}, which has no ${BUILTIN_TOOL_EXECUTE_COMMAND} tool. ` +
-          `Use ${BUILTIN_TOOL_EXECUTE_SQL}.`
-      );
-    }
-    return;
-  }
-
-  const prefix = `Configuration file ${configPath}: Source "${source.id}" is MongoDB, which has no`;
-  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
-    // The bundle and plugin ship a fixed TOML with execute_sql, so this is
-    // what a user who gave one of them a MongoDB connection string reads.
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
-        `The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: ${MONGODB_DOCS_URL}`
-    );
-  }
-  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool. Explain is itself a command: ` +
-        `run {"explain": {"find": ...}} through ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-    );
-  }
-  if (!isBuiltinToolName(tool.name)) {
-    throw new Error(
-      `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-    );
-  }
-}
-
-/** A Redis source takes execute_command and search_objects, and nothing that runs SQL. */
-function validateToolFitsRedisSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
-  if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND || tool.name === BUILTIN_TOOL_SEARCH_OBJECTS) {
-    return;
-  }
-  const prefix = `Configuration file ${configPath}: Source "${source.id}" is Redis, which has no`;
-  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
-        `The DBHub bundle and plugin are configured for SQL databases. To use Redis, run DBHub with your own configuration: ${REDIS_DOCS_URL}`
-    );
-  }
-  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
-    throw new Error(`${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool: Redis has no query plans. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`);
-  }
-  if (tool.name === BUILTIN_TOOL_HEALTH_CHECK) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool. Run ["INFO"] through ${BUILTIN_TOOL_EXECUTE_COMMAND} for memory, clients and keyspace statistics.`
-    );
-  }
-  throw new Error(
-    `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-  );
+  // The bundle and plugin ship a fixed TOML with execute_sql, so this is what
+  // a user who gave one of them a MongoDB or Redis connection string reads.
+  const docs = tool.name === BUILTIN_TOOL_EXECUTE_SQL ? OWN_CONFIG_DOCS[source.type ?? ""] : undefined;
+  const ownConfig = docs
+    ? `\nThe DBHub bundle and plugin are configured for SQL databases. To use ${docs.engine}, run DBHub with your own configuration: ${docs.url}`
+    : "";
+  throw new Error(`Configuration file ${configPath}: ${misfit}${ownConfig}`);
 }
 
 /**

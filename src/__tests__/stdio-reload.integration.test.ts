@@ -164,3 +164,39 @@ describe('stdio server started with --demo and --config', () => {
     expect(fromFile.rejected ?? fromFile.body).toMatch(/report.*not found/i);
   }, 30_000);
 });
+
+// Grants are checked against a token, which only an HTTP request carries.
+// A stdio client is whoever started the process, and it is served every tool.
+describe('stdio server whose file names principals', () => {
+  const alice = (tools: string[]): string =>
+    `[[principals]]\nid = "alice"\ntoken = "alice-token"\n\n` +
+    `[[iam]]\nsource = "app"\ntools = ${JSON.stringify(tools)}\nmembers = ["alice"]\n`;
+  let server: SpawnedStdioServer;
+
+  beforeAll(async () => {
+    server = await spawnStdioServer({ toml: (dir) => base(dir) + alice(['report']), era: '2026-07-28' });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  it('serves every tool, and says that the grants do not apply to it', async () => {
+    expect(await server.listToolNames()).toEqual(['execute_sql', 'report']);
+    expect(rows(await server.callTool('execute_sql', { sql: 'SELECT 7 AS answer' }))).toEqual([{ answer: 7 }]);
+
+    const logs = server.logs.join('');
+    expect(logs).toContain('Access control: 1 principal, 0 groups, 1 grant\n');
+    expect(logs).toContain(
+      'Access control: grants restrict HTTP callers only. This stdio server serves every tool to its client.\n'
+    );
+  });
+
+  it('checks the access sections on a reload all the same, and keeps serving every tool', async () => {
+    expect(await server.reload(base(server.dir) + alice(['no_such_tool']))).toBe('rejected');
+    expect(server.logs.join('')).toContain("source 'app' has no tool 'no_such_tool'");
+
+    expect(await server.reload(base(server.dir) + alice(['execute_sql']))).toBe('reloaded');
+    expect(await server.listToolNames()).toEqual(['execute_sql', 'report']);
+  });
+});

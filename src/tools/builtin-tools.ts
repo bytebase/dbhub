@@ -94,3 +94,39 @@ export function isCustomToolConfig(tool: ToolConfig): tool is CustomToolConfig {
 export function isAlwaysReadOnlyTool(name: string): boolean {
   return ALWAYS_READ_ONLY_TOOL_NAMES.includes(name);
 }
+
+/**
+ * Why a tool cannot be on a source of this engine, or null when it can: SQL
+ * tools on a MongoDB or Redis source, and execute_command on a SQL source.
+ * There is no alias between execute_sql and execute_command, so the message
+ * names the tool to use instead.
+ */
+export function toolMisfitMessage(toolName: string, source: { id: string; type?: string }): string | null {
+  if (source.type !== "mongodb" && source.type !== "redis") {
+    return toolName === BUILTIN_TOOL_EXECUTE_COMMAND
+      ? `Source "${source.id}" is ${source.type}, which has no ${BUILTIN_TOOL_EXECUTE_COMMAND} tool. Use ${BUILTIN_TOOL_EXECUTE_SQL}.`
+      : null;
+  }
+
+  const isRedis = source.type === "redis";
+  const prefix = `Source "${source.id}" is ${isRedis ? "Redis" : "MongoDB"}, which has no`;
+  switch (toolName) {
+    case BUILTIN_TOOL_EXECUTE_COMMAND:
+    case BUILTIN_TOOL_SEARCH_OBJECTS:
+      return null;
+    case BUILTIN_TOOL_EXECUTE_SQL:
+      return `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`;
+    case BUILTIN_TOOL_EXPLAIN_SQL:
+      return isRedis
+        ? `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool: Redis has no query plans. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
+        : `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool. Explain is itself a command: ` +
+            `run {"explain": {"find": ...}} through ${BUILTIN_TOOL_EXECUTE_COMMAND}.`;
+    case BUILTIN_TOOL_HEALTH_CHECK:
+      // MongoDB is the one command engine with a health check.
+      return isRedis
+        ? `${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool. Run ["INFO"] through ${BUILTIN_TOOL_EXECUTE_COMMAND} for memory, clients and keyspace statistics.`
+        : null;
+    default:
+      return `${prefix} custom tools: tool '${toolName}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`;
+  }
+}

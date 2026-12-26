@@ -10,11 +10,11 @@ import {
   type SQLResultSet,
 } from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
-import { isLiveTool, type Source } from "../config/live.js";
+import { isLiveGrant, isLiveTool, type Source } from "../config/live.js";
 import type { ToolConfig } from "../types/config.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
-import { getClientIdentifier, getClientName } from "./client-identifier.js";
+import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
@@ -244,6 +244,11 @@ export interface ToolAttribution {
  * that hands the body its connector, which is where a call is cleared to
  * proceed. A reload after that does not recall the call.
  *
+ * A call by a named principal is checked against its grant in the same
+ * places, and refused with the same error: a tool the caller lost reads
+ * exactly like a tool a reload removed. A principal is only ever handed a
+ * tool it is granted, so the refusal means a reload revoked it meanwhile.
+ *
  * The body gets `connect` rather than a connector so it can validate its input
  * before a (possibly lazy) connection is opened. It returns the response data
  * on success and throws on failure: a ToolError for a failure it diagnosed
@@ -271,8 +276,9 @@ export async function runToolRequest<T>(
   // after that can be lost after the database did what it was sent.
   let stage: FailureStage = "connecting";
 
+  const principal = getPrincipalId(request.extra);
   const assertUnchanged = (): void => {
-    if (!isLiveTool(source, tool)) {
+    if (!isLiveTool(source, tool) || (principal !== undefined && !isLiveGrant(principal, source, tool))) {
       throw new ToolError(
         `Tool '${name}' or its source '${sourceId}' was changed by a configuration reload before this call ran, ` +
           "so it was not run. Retry the call.",

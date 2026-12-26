@@ -9,6 +9,7 @@ import { getLiveConfig, type Source } from "../live.js";
 import { prepareConfig } from "../prepare.js";
 import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
+import { NO_PRINCIPALS } from "../../access/grants.js";
 
 /**
  * A reload from the file to the tool call, with the real loader, preparation,
@@ -82,6 +83,22 @@ const tool = (name: string, sourceId: string, extra = ""): string =>
 const report = (sourceId: string, extra = ""): string =>
   tool("report", sourceId, `description = "Report"\nstatement = "SELECT 1"\n${extra}`);
 
+const principal = (id: string, token = `${id}-token`): string => `[[principals]]\nid = "${id}"\ntoken = "${token}"\n`;
+
+const grant = (sourceId: string, tools: string[], members: string[]): string =>
+  `[[iam]]\nsource = "${sourceId}"\ntools = ${JSON.stringify(tools)}\nmembers = ${JSON.stringify(members)}\n`;
+
+/** What a handler is given for a call the HTTP middleware found to be a named principal's. */
+const as = (principalId: string) => ({ http: { authInfo: { token: "", clientId: principalId, scopes: [] } } });
+
+const CONFIG_CHANGED = (toolName: string, sourceId: string) => ({
+  isError: true,
+  code: "CONFIG_CHANGED",
+  error:
+    `Tool '${toolName}' or its source '${sourceId}' was changed by a configuration reload before this call ran, ` +
+    "so it was not run. Retry the call.",
+});
+
 describe("configuration reload", () => {
   let dir: string;
   let configPath: string;
@@ -92,16 +109,18 @@ describe("configuration reload", () => {
   let errorSpy: MockInstance;
 
   /** Start the server's configuration from a file, as startup does. */
-  async function startWith(toml: string): Promise<void> {
+  async function startWith(toml: string, operatorTokens: string[] = []): Promise<void> {
     fs.writeFileSync(configPath, toml);
     const file = loadTomlConfig()!;
-    await manager.start(prepareConfig({ sources: file.sources, tools: file.tools }));
+    await manager.start(
+      prepareConfig({ sources: file.sources, tools: file.tools, access: file.access, operatorTokens })
+    );
   }
 
   /** Save the file and reload it, as the watcher does once the file is quiet. */
-  function reloadTo(toml: string): void {
+  function reloadTo(toml: string, operatorTokens: string[] = []): void {
     fs.writeFileSync(configPath, toml);
-    reloadConfig(manager);
+    reloadConfig(manager, operatorTokens);
   }
 
   const liveSource = (id: string): Source => getLiveConfig().sources.get(id)!;
@@ -109,9 +128,13 @@ describe("configuration reload", () => {
   const logged = (message: string): boolean => errorSpy.mock.calls.some(([first]) => first === message);
   const timesLogged = (message: string): number => errorSpy.mock.calls.filter(([first]) => first === message).length;
 
-  /** Call a tool of the live configuration and parse its response. */
-  const call = async (handler: (args: any, extra: any) => Promise<any>, args: Record<string, unknown>) => {
-    const response = await handler(args, undefined);
+  /** Call a tool of the live configuration and parse its response. `extra` says who calls: see `as`. */
+  const call = async (
+    handler: (args: any, extra: any) => Promise<any>,
+    args: Record<string, unknown>,
+    extra?: unknown
+  ) => {
+    const response = await handler(args, extra);
     return { isError: response.isError === true, ...JSON.parse(response.content[0].text) };
   };
   const query = (sourceId: string) => call(liveToolHandler(sourceId, "execute_sql"), { sql: "SELECT 1" });
@@ -606,6 +629,214 @@ describe("configuration reload", () => {
       const retry = await call(liveToolHandler("app", "report"), { limit: 500 });
       expect(retry.success).toBe(true);
       expect(instances[0].executeSQL).toHaveBeenCalledWith("SELECT * FROM t LIMIT $1", expect.any(Object), [500]);
+    });
+  });
+
+  describe("access rules", () => {
+    const ALICE_MAY_QUERY = principal("alice") + grant("app", ["execute_sql"], ["alice"]);
+    const queryAs = (principalId: string, sourceId = "app") =>
+      call(liveToolHandler(sourceId, "execute_sql"), { sql: "SELECT 1" }, as(principalId));
+
+    it("go live with an edit to them alone, which keeps every source, tool and connection", async () => {
+      const sources = source("app", "db", "lazy = true") + source("logs", "db");
+      await startWith(sources + ALICE_MAY_QUERY);
+      const [app, logs] = [liveSource("app"), liveSource("logs")];
+      const toolsBefore = ["app", "logs"].flatMap((id) => getLiveConfig().tools.getEnabledToolConfigs(id));
+      next.holdConnect = true;
+      const waiting = queryAs("alice");
+      await vi.waitFor(() => expect(instances).toHaveLength(2));
+
+      reloadTo(sources + ALICE_MAY_QUERY + principal("bob") + grant("logs", ["search_objects"], ["bob"]));
+      instances[1].finishConnect();
+
+      expect(liveSource("app")).toBe(app);
+      expect(liveSource("logs")).toBe(logs);
+      const toolsAfter = ["app", "logs"].flatMap((id) => getLiveConfig().tools.getEnabledToolConfigs(id));
+      expect(toolsAfter).toHaveLength(toolsBefore.length);
+      toolsAfter.forEach((config, index) => expect(config).toBe(toolsBefore[index]));
+      expect(instances.every((instance) => instance.disconnect.mock.calls.length === 0)).toBe(true);
+      // A call that was waiting to connect across the edit runs: its grant still stands.
+      expect(answeredBy(await waiting)).toContain("@db/app");
+      expect(getLiveConfig().access!.summary).toMatchObject({ principals: 2, rules: 2 });
+      // Nothing else would show that the edit took effect.
+      expect(logged("Configuration reloaded: 0 sources added, 0 changed, 0 removed.")).toBe(true);
+      expect(logged("Access control: 2 principals, 0 groups, 2 grants")).toBe(true);
+    });
+
+    it("are absent from a configuration that never had a principal, before and after a reload", async () => {
+      await startWith(source("app", "db"));
+      expect(getLiveConfig().access).toBeUndefined();
+
+      reloadTo(source("app", "db") + report("app"));
+
+      expect(getLiveConfig().access).toBeUndefined();
+      expect(errorSpy.mock.calls.some(([first]) => String(first).startsWith("Access control:"))).toBe(false);
+    });
+
+    it.each([
+      [
+        "a rule for a principal that is not defined",
+        ALICE_MAY_QUERY + grant("app", ["search_objects"], ["bob"]),
+        "[[iam]] entry 2 (source 'app'): member 'bob' is not a principal.",
+      ],
+      [
+        "a rule for a tool its source does not have",
+        ALICE_MAY_QUERY + grant("app", ["report"], ["alice"]),
+        "[[iam]] entry 2 (source 'app'): source 'app' has no tool 'report'.",
+      ],
+      [
+        "a principal with an operator's token",
+        ALICE_MAY_QUERY + principal("bob", "the-operator-token"),
+        "[[principals]] entry 2 ('bob'): its token is also an operator token",
+      ],
+    ])("change nothing when the file has %s", async (_name, access, message) => {
+      await startWith(source("app", "db") + ALICE_MAY_QUERY, ["the-operator-token"]);
+      const before = getLiveConfig();
+
+      expect(() => reloadTo(source("app", "db") + access, ["the-operator-token"])).toThrow(message);
+
+      expect(getLiveConfig()).toBe(before);
+      expect(getLiveConfig().access).toBe(before.access);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+      expect((await queryAs("alice")).success).toBe(true);
+    });
+
+    it("reject a file whole when a source changes engine and a rule still names its old tool", async () => {
+      await startWith(source("app", "db", "lazy = true") + ALICE_MAY_QUERY);
+      const before = getLiveConfig();
+
+      expect(() =>
+        reloadTo(`[[sources]]\nid = "app"\ndsn = "mongodb://u:p@db:27017/app"\nlazy = true\n` + ALICE_MAY_QUERY)
+      ).toThrow(`[[iam]] entry 1 (source 'app'): Source "app" is MongoDB, which has no execute_sql tool. Use execute_command.`);
+
+      expect(getLiveConfig()).toBe(before);
+      expect(servedToolNames()).toEqual(["execute_sql", "search_objects"]);
+    });
+
+    it("stay, with nobody in them, when a file removes every principal", async () => {
+      await startWith(source("app", "db") + ALICE_MAY_QUERY);
+
+      reloadTo(source("app", "db"));
+
+      // HTTP asks for a token as long as this is present, and no token is accepted.
+      expect(getLiveConfig().access).toBe(NO_PRINCIPALS);
+      expect(
+        logged(
+          "Access control: the configuration has no principal left. HTTP authentication stays on until DBHub is restarted."
+        )
+      ).toBe(true);
+      expect(await queryAs("alice")).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+
+      // Not for one reload only.
+      const withLogs = source("app", "db") + source("logs", "db", "lazy = true");
+      reloadTo(withLogs);
+      expect(getLiveConfig().access).toBe(NO_PRINCIPALS);
+
+      // Principals written back are served again.
+      reloadTo(withLogs + ALICE_MAY_QUERY);
+      expect(getLiveConfig().access!.summary.principals).toBe(1);
+      expect((await queryAs("alice")).success).toBe(true);
+    });
+
+    it("do not apply to a call that is not a principal's", async () => {
+      await startWith(source("app", "db") + principal("alice") + grant("app", ["search_objects"], ["alice"]));
+
+      // An operator token, or stdio: the handler is given no principal.
+      expect((await query("app")).success).toBe(true);
+    });
+
+    it("refuse a principal's call to a tool it holds no grant for, without opening a connection", async () => {
+      await startWith(
+        source("app", "db", "lazy = true") + principal("alice") + grant("app", ["search_objects"], ["alice"])
+      );
+
+      expect(await queryAs("alice")).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+      expect(await queryAs("nobody")).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+      expect(instances).toHaveLength(0);
+    });
+
+    it("let a call that has its connection finish when its grant is revoked", async () => {
+      await startWith(source("app", "db") + ALICE_MAY_QUERY);
+      let finishQuery: () => void = () => {};
+      instances[0].executeSQL.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishQuery = () => resolve({ resultSets: [{ rows: [{ answered_by: "before the edit" }], rowCount: 1 }] });
+          })
+      );
+      const running = queryAs("alice");
+      await vi.waitFor(() => expect(instances[0].executeSQL).toHaveBeenCalled());
+
+      reloadTo(source("app", "db") + principal("alice"));
+      finishQuery();
+
+      // Not recalled: the statement may already have run.
+      expect(answeredBy(await running)).toBe("before the edit");
+      expect(await queryAs("alice")).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+    });
+
+    it("refuse a call that was waiting to connect when its grant was revoked, and only that caller's", async () => {
+      const app = source("app", "db", "lazy = true");
+      const bob = principal("bob") + grant("app", ["execute_sql"], ["bob"]);
+      await startWith(app + ALICE_MAY_QUERY + bob);
+      next.holdConnect = true;
+      const [alice, stillGranted] = [queryAs("alice"), queryAs("bob")];
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(app + principal("alice") + bob);
+      instances[0].finishConnect();
+
+      // The answer a removed tool gets, word for word.
+      expect(await alice).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+      expect(answeredBy(await stillGranted)).toContain("@db/app");
+      // The source was not edited: its connection is kept, and one call ran on it.
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+      expect(instances[0].executeSQL).toHaveBeenCalledTimes(1);
+    });
+
+    it("answer a revoked call with CONFIG_CHANGED, not the driver's error, when its connect fails", async () => {
+      const app = source("app", "db", "lazy = true");
+      const bob = principal("bob") + grant("app", ["execute_sql"], ["bob"]);
+      await startWith(app + ALICE_MAY_QUERY + bob);
+      next.holdConnect = true;
+      const [alice, stillGranted] = [queryAs("alice"), queryAs("bob")];
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(app + principal("alice") + bob);
+      instances[0].finishConnect(new Error('password authentication failed for user "u"'));
+
+      expect(await alice).toMatchObject(CONFIG_CHANGED("execute_sql", "app"));
+      // The caller whose grant stands is told about the database.
+      const failed = await stillGranted;
+      expect(failed.isError).toBe(true);
+      expect(failed.code).not.toBe("CONFIG_CHANGED");
+    });
+
+    it("never run a tool's replacement SQL under a grant the same edit took away", async () => {
+      const app = source("app", "db", "lazy = true");
+      await startWith(app + report("app") + principal("alice") + grant("app", ["report"], ["alice"]));
+      next.holdConnect = true;
+      const waiting = call(liveToolHandler("app", "report"), {}, as("alice"));
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      // One edit: the tool now deletes, and it is Bob's, not Alice's.
+      reloadTo(
+        app +
+          tool("report", "app", 'description = "Report"\nstatement = "DELETE FROM audit_log"') +
+          principal("alice") +
+          principal("bob") +
+          grant("app", ["report"], ["bob"])
+      );
+      instances[0].finishConnect();
+
+      expect(await waiting).toMatchObject(CONFIG_CHANGED("report", "app"));
+      // Nor through the tool as it is now, which the server no longer lists for her.
+      expect(await call(liveToolHandler("app", "report"), {}, as("alice"))).toMatchObject(CONFIG_CHANGED("report", "app"));
+      expect(instances[0].executeSQL).not.toHaveBeenCalled();
+
+      expect((await call(liveToolHandler("app", "report"), {}, as("bob"))).success).toBe(true);
+      expect(instances[0].executeSQL).toHaveBeenCalledTimes(1);
+      expect(instances[0].executeSQL.mock.calls[0][0]).toBe("DELETE FROM audit_log");
     });
   });
 });

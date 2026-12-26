@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { getClientName, setStdioClientInfoProvider } from "../client-identifier.js";
+import { getClientName, getPrincipalId, setStdioClientInfoProvider } from "../client-identifier.js";
 
 const httpCtx = (userAgent?: string, envelope?: Record<string, unknown>) => ({
   mcpReq: { envelope },
@@ -36,5 +36,28 @@ describe("getClientName", () => {
   it("is undefined on stdio when nothing is known", () => {
     expect(getClientName({})).toBeUndefined();
     expect(getClientName(undefined)).toBeUndefined();
+  });
+});
+
+describe("getPrincipalId", () => {
+  it("is the ID the HTTP middleware verified", () => {
+    const ctx = { http: { authInfo: { token: "", clientId: "alice", scopes: [] } } };
+    expect(getPrincipalId(ctx)).toBe("alice");
+  });
+
+  it.each([
+    ["an operator or open HTTP caller, which has no authInfo", httpCtx("claude-code/2.1.0")],
+    ["stdio, which has no HTTP request", { mcpReq: {} }],
+    ["an authInfo with no client ID", { http: { authInfo: { token: "", scopes: [] } } }],
+    ["an empty client ID", { http: { authInfo: { token: "", clientId: "", scopes: [] } } }],
+    ["a client ID that is not a string", { http: { authInfo: { clientId: 7 } } }],
+    ["no context", undefined],
+  ])("is undefined for %s", (_name, ctx) => {
+    expect(getPrincipalId(ctx)).toBeUndefined();
+  });
+
+  it("does not take a principal from what the client sends", () => {
+    const ctx = httpCtx("alice", { "io.modelcontextprotocol/clientInfo": { name: "alice" } });
+    expect(getPrincipalId(ctx)).toBeUndefined();
   });
 });

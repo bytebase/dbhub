@@ -117,6 +117,13 @@ passes `access` through.
   file for every user, because a token line cannot be told from any other.
   A mistyped `password` line stops being printed too.
 
+  As built, the frame is rebuilt from the file and the rule is stricter. A
+  line keeps its key and `=` only when it starts with a key of at most 30
+  characters, and a table header is kept whole. Every other line is masked
+  whole: a line of a multi-line string, a YAML-style `token: x`, a comment,
+  and a value sitting on a line of its own, which would otherwise read as a
+  long key.
+
 Whether a tool exists on a source is not checked here. The loader runs
 before the registry, and the registry is what knows a source's default
 pair. That check is step 4.
@@ -240,8 +247,23 @@ Tests, in `http-auth.integration.test.ts`, each in both protocol eras:
   `[[tools]]` entry. A principal sees the Redis tool's `readOnlyHint` as an
   operator does. These two belong in the MongoDB and Redis integration
   files, which have the containers.
+
+  As built, they are in `http-auth.integration.test.ts` with the rest, on
+  `lazy = true` sources. Listing tools connects to nothing, so no container
+  is needed and the cases run wherever the HTTP suite does.
 - A principal's `tools/list` response carries no cache fields. An
   operator's does.
+
+  As built, the test is for `ttlMs: 0`. Measured: with no hint the SDK
+  still sends `ttlMs: 0` and `cacheScope: "private"` on a 2026-07-28
+  response, and a 2025-era response has the fields for nobody.
+
+Settled when the step started, in both eras: an `authInfo` with an empty
+`token` reaches the factory and the handlers unchanged. With no tool
+registered the SDK answers `tools/list` with `-32601`, so the factory
+declares `capabilities: { tools: { listChanged: true } }`, which gives
+`{ "tools": [] }` and leaves `initialize` and `server/discover` as they
+were.
 
 ### 7. Reload
 
