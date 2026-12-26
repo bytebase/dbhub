@@ -8,6 +8,8 @@ export interface IndexColumnRow {
   columnName: string;
   isUnique: boolean;
   isPrimary: boolean;
+  /** A non-key column stored in the index (SQL Server's INCLUDE) */
+  isIncluded?: boolean;
 }
 
 /**
@@ -15,6 +17,7 @@ export interface IndexColumnRow {
  * index. Rows are expected in index order, then column position, which is how
  * every connector's query sorts them; columns are kept in the order received,
  * and an index's uniqueness and primary-key flags are taken from its first row.
+ * A row marked as included goes to `included_columns`, not the key columns.
  *
  * `describe` reads the four values out of the driver's row shape, which
  * differs per catalog (INFORMATION_SCHEMA.STATISTICS, sys.indexes,
@@ -26,7 +29,7 @@ export function groupIndexColumns<Row>(
 ): TableIndex[] {
   const indexes = new Map<string, TableIndex>();
   for (const row of rows) {
-    const { indexName, columnName, isUnique, isPrimary } = describe(row);
+    const { indexName, columnName, isUnique, isPrimary, isIncluded } = describe(row);
     let index = indexes.get(indexName);
     if (!index) {
       index = {
@@ -37,7 +40,11 @@ export function groupIndexColumns<Row>(
       };
       indexes.set(indexName, index);
     }
-    index.column_names.push(columnName);
+    if (isIncluded) {
+      (index.included_columns ??= []).push(columnName);
+    } else {
+      index.column_names.push(columnName);
+    }
   }
   return Array.from(indexes.values());
 }
