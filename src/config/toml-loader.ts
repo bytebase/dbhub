@@ -50,7 +50,8 @@ export function loadTomlConfig(): { sources: SourceConfig[]; tools?: TomlConfig[
   }
 
   try {
-    const fileContent = fs.readFileSync(configPath, "utf-8");
+    // Some Windows tools write a BOM, which the TOML parser rejects
+    const fileContent = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
     const rawToml = toml.parse(fileContent) as unknown as TomlConfig;
 
     // An unresolved placeholder would reach the driver verbatim (e.g. as the
