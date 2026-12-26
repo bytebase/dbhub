@@ -60,6 +60,18 @@ const fakeMariadbConnection = (query = vi.fn().mockResolvedValue([{ 1: 1 }])) =>
   end: vi.fn().mockResolvedValue(undefined),
 });
 
+// A connection as the mariadb pool hands it out, and a pool that hands it out.
+const fakeMariadbPoolConnection = (query = vi.fn().mockResolvedValue([{ 1: 1 }])) => ({
+  query,
+  release: vi.fn().mockResolvedValue(undefined),
+  destroy: vi.fn(),
+});
+const fakeMariadbPool = (connection = fakeMariadbPoolConnection()) => ({
+  getConnection: vi.fn().mockResolvedValue(connection),
+  end: vi.fn().mockResolvedValue(undefined),
+  on: vi.fn(),
+});
+
 describe("connect() failure cleanup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -78,7 +90,7 @@ describe("connect() failure cleanup", () => {
   // Each driver's pool factory, the pool method connect() probes with, and the one that closes it.
   it.each([
     ["MySQL", MySQLConnector, mysqlCreatePool, "query", "end", "mysql://u:p@localhost:3306/db"],
-    ["MariaDB", MariaDBConnector, mariadbCreatePool, "query", "end", "mariadb://u:p@localhost:3306/db"],
+    ["MariaDB", MariaDBConnector, mariadbCreatePool, "getConnection", "end", "mariadb://u:p@localhost:3306/db"],
     ["PostgreSQL", PostgresConnector, pgPoolCtor, "connect", "end", "postgres://u:p@localhost:5432/db"],
     ["SQL Server", SQLServerConnector, mssqlPoolCtor, "connect", "close", "sqlserver://u:p@localhost:1433/db"],
   ])("%s closes the pool when the connection probe fails", async (_name, Connector, poolFactory, probe, closer, dsn) => {
@@ -121,7 +133,7 @@ describe("connect() failure cleanup", () => {
     it("runs nothing: being open is the answer", async () => {
       const connection = fakeMariadbConnection();
       mariadbCreateConnection.mockResolvedValue(connection);
-      mariadbCreatePool.mockReturnValue({ query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() });
+      mariadbCreatePool.mockReturnValue(fakeMariadbPool());
 
       const connector = new MariaDBConnector();
       await connector.connect(DSN);
@@ -137,7 +149,7 @@ describe("connect() failure cleanup", () => {
       const closedFirst: boolean[] = [];
       mariadbCreatePool.mockImplementation(() => {
         closedFirst.push(connection.end.mock.calls.length === 1);
-        return { query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() };
+        return fakeMariadbPool();
       });
 
       const connector = new MariaDBConnector();
@@ -153,10 +165,77 @@ describe("connect() failure cleanup", () => {
       const connection = fakeMariadbConnection();
       connection.end.mockRejectedValue(new Error("end exploded"));
       mariadbCreateConnection.mockResolvedValue(connection);
-      mariadbCreatePool.mockReturnValue({ query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() });
+      mariadbCreatePool.mockReturnValue(fakeMariadbPool());
 
       const connector = new MariaDBConnector();
       await expect(connector.connect(DSN)).resolves.toBeUndefined();
+      await connector.disconnect();
+    });
+  });
+
+  // The driver has no client-side timer on an open connection. A server that
+  // accepts the login and then stops answering would hold connect() for
+  // good, and with it every call waiting on the same connect.
+  describe("MariaDB's first query on the pool", () => {
+    const DSN = "mariadb://u:p@localhost:3306/db";
+    const neverAnswers = () => vi.fn().mockReturnValue(new Promise(() => {}));
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ["connection_timeout", { connectionTimeoutSeconds: 3 }, 3000],
+      ["the driver's own connect timeout when none is set", undefined, 1000],
+    ])("gives the server %s to answer, then discards the connection and closes the pool", async (_name, config, ms) => {
+      vi.useFakeTimers();
+      const connection = fakeMariadbPoolConnection(neverAnswers());
+      const pool = fakeMariadbPool(connection);
+      mariadbCreatePool.mockReturnValue(pool);
+
+      const connecting = new MariaDBConnector().connect(DSN, undefined, config);
+      const outcome = connecting.then(
+        () => "connected",
+        (error) => error
+      );
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(connection.destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      // ETIMEDOUT: reported to a caller as a source that cannot be reached.
+      expect(await outcome).toMatchObject({
+        code: "ETIMEDOUT",
+        message: `Connected, but the server did not answer the first query within ${ms}ms`,
+      });
+      // Discarded, not released: left in the pool it would hold pool.end().
+      expect(connection.destroy).toHaveBeenCalledTimes(1);
+      expect(connection.release).not.toHaveBeenCalled();
+      expect(connection.destroy.mock.invocationCallOrder[0]).toBeLessThan(pool.end.mock.invocationCallOrder[0]);
+      expect(pool.end).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the connection to the pool when the query fails on its own", async () => {
+      const connection = fakeMariadbPoolConnection(vi.fn().mockRejectedValue(PROBE_FAILURE));
+      const pool = fakeMariadbPool(connection);
+      mariadbCreatePool.mockReturnValue(pool);
+
+      await expect(new MariaDBConnector().connect(DSN)).rejects.toBe(PROBE_FAILURE);
+
+      expect(connection.release).toHaveBeenCalledTimes(1);
+      expect(connection.destroy).not.toHaveBeenCalled();
+      expect(pool.end).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the connection to the pool when the server answers", async () => {
+      const connection = fakeMariadbPoolConnection();
+      mariadbCreatePool.mockReturnValue(fakeMariadbPool(connection));
+
+      const connector = new MariaDBConnector();
+      await connector.connect(DSN);
+
+      expect(connection.query).toHaveBeenCalledWith("SELECT 1");
+      expect(connection.release).toHaveBeenCalledTimes(1);
+      expect(connection.destroy).not.toHaveBeenCalled();
       await connector.disconnect();
     });
   });

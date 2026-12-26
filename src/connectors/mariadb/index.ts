@@ -21,6 +21,7 @@ import {
 } from "../../utils/readonly-transaction.js";
 import {
   clientQueryTimeoutMs,
+  isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
@@ -96,7 +97,9 @@ class MariadbDSNParser implements DSNParser {
           connectTimeout: connectionTimeoutSeconds * 1000
         }),
         // Server-side limit: the driver applies `queryTimeout` on each new
-        // connection as the session variable max_statement_time.
+        // connection as the session variable max_statement_time. It sends
+        // that statement without waiting for it; see stray-rejections.ts for
+        // what happens when the connection closes first.
         ...(queryTimeoutSeconds !== undefined && {
           queryTimeout: queryTimeoutSeconds * 1000
         }),
@@ -175,6 +178,41 @@ async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Prom
   await closeQuietly(() => connection.end());
 }
 
+/** The driver's `connectTimeout` when none is configured. */
+const MARIADB_DEFAULT_CONNECT_TIMEOUT_MS = 1000;
+
+/**
+ * Run `SELECT 1` on a connection of the pool, and give the server `timeoutMs`
+ * to answer: what it was given to accept the login.
+ *
+ * The driver has no client-side timer once a connection is open, so without
+ * this a server that accepts the login and then stops answering would hold
+ * connect() for good, and with it every call waiting on the same connect.
+ *
+ * The query runs on a connection taken from the pool, not through
+ * pool.query(), so one that timed out can be discarded here. Left in the
+ * pool it would keep pool.end() waiting ten seconds for it.
+ */
+async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Promise<void> {
+  const connection = await pool.getConnection();
+  try {
+    await withClientQueryDeadline(connection.query("SELECT 1"), timeoutMs);
+  } catch (error) {
+    if (!isClientSideTimeout(error)) {
+      await closeQuietly(() => connection.release());
+      throw error;
+    }
+    connection.destroy();
+    // ETIMEDOUT: the source is there and is not answering, which a caller
+    // reports as it does a connect that timed out.
+    throw Object.assign(
+      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
+      { code: "ETIMEDOUT" }
+    );
+  }
+  await closeQuietly(() => connection.release());
+}
+
 /**
  * MariaDB Connector Implementation
  */
@@ -243,7 +281,10 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // server detection here: MySQL-compatible servers (TiDB, Apache Doris,
       // ...) are special-cased on the MySQL connector only, and are expected
       // to be reached through `mysql://`.
-      await this.pool.query("SELECT 1");
+      await checkFirstConnection(
+        this.pool,
+        connectionConfig.connectTimeout ?? MARIADB_DEFAULT_CONNECT_TIMEOUT_MS
+      );
       connected = true;
     } catch (err) {
       // Tear down the pool if it was created before the failure, otherwise it

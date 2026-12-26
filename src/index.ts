@@ -4,12 +4,16 @@ import { cliInfoOutput } from "./config/cli-info.js";
 import { main, SERVER_VERSION } from "./server.js";
 import { fatalErrorText } from "./utils/error-text.js";
 import { loadConnectors } from "./utils/module-loader.js";
+import { ignoreMariadbStrayRejections } from "./connectors/mariadb/stray-rejections.js";
 
 const info = cliInfoOutput(process.argv.slice(2), SERVER_VERSION);
 if (info !== null) {
   process.stdout.write(info);
   process.exit(0);
 }
+
+// Before any connection is opened: see stray-rejections.ts.
+ignoreMariadbStrayRejections();
 
 // Each load function uses a string literal so the bundler can resolve it.
 const connectorModules = [

@@ -25,6 +25,12 @@ class FakePgPool extends EventEmitter {
 
 class FakeMariadbPool extends EventEmitter {
   query = vi.fn().mockResolvedValue([{ version: "11.4.0-MariaDB" }]);
+  // connect() runs its first query on a connection it takes from the pool.
+  getConnection = vi.fn().mockResolvedValue({
+    query: vi.fn().mockResolvedValue([{ 1: 1 }]),
+    release: vi.fn(),
+    destroy: vi.fn(),
+  });
   end = vi.fn().mockResolvedValue(undefined);
 }
 
@@ -101,12 +107,12 @@ describe("pool 'error' listener", () => {
 
   // When the server goes away between connect()'s first connection and the
   // pool's, the pool emits 'error' ("Error during pool initialization") while
-  // its first query is still waiting, and the query then rejects. The connect
-  // failed: whoever asked for it reports that once, and nothing is retrying,
-  // because connect() closes the pool.
+  // connect() is still waiting for a connection, and that wait then rejects.
+  // The connect failed: whoever asked for it reports that once, and nothing is
+  // retrying, because connect() closes the pool.
   it("MariaDB does not report a background retry while its first connection is failing", async () => {
     const refused = new Error("connect ECONNREFUSED ::1:3306");
-    mariadbPool.query = vi.fn().mockImplementation(async () => {
+    mariadbPool.getConnection = vi.fn().mockImplementation(async () => {
       // A real EventEmitter: with no listener this emit would throw.
       mariadbPool.emit("error", new Error("Error during pool initialization", { cause: refused }));
       throw new Error("pool timeout: failed to retrieve a connection from pool after 10002ms", { cause: refused });

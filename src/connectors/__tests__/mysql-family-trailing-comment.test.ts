@@ -30,7 +30,11 @@ let serverAnswer: ((okPacket: object, column: object) => unknown[]) | undefined;
 function fakePool(version: string, okPacket: object, column: object) {
   const conn = {
     threadId: 1,
-    query: vi.fn(async (options: { sql: string }) => {
+    query: vi.fn(async (options: { sql: string } | string) => {
+      // MariaDB's connect() runs its first query here, as a plain string.
+      if (typeof options === "string") {
+        return [{ 1: 1 }];
+      }
       sent.push(options.sql);
       return serverAnswer ? serverAnswer(okPacket, column) : answer(options.sql, okPacket, column);
     }),
