@@ -217,3 +217,49 @@ describe('OracleConnector thick mode', () => {
     expect(createPool).not.toHaveBeenCalled();
   });
 });
+
+describe('OracleConnector.getTableIndexes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // The catalog rows for
+  //   CREATE TABLE users (id NUMBER PRIMARY KEY, name VARCHAR2(100), email VARCHAR2(100), age NUMBER);
+  //   CREATE INDEX idx_users_lower_email ON users (LOWER(email));
+  //   CREATE INDEX idx_users_age_name ON users (age, name DESC);
+  // Function-based and DESC keys sit on hidden SYS_NC columns in ALL_IND_COLUMNS,
+  // with the key itself in ALL_IND_EXPRESSIONS.COLUMN_EXPRESSION.
+  const catalog = [
+    { INDEX_NAME: 'IDX_USERS_AGE_NAME', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'AGE', COLUMN_EXPRESSION: null },
+    { INDEX_NAME: 'IDX_USERS_AGE_NAME', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'SYS_NC00006$', COLUMN_EXPRESSION: '"NAME"' },
+    { INDEX_NAME: 'IDX_USERS_LOWER_EMAIL', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'SYS_NC00005$', COLUMN_EXPRESSION: 'LOWER("EMAIL")' },
+    { INDEX_NAME: 'SYS_C008201', UNIQUENESS: 'UNIQUE', IS_PRIMARY: 1, COLUMN_NAME: 'ID', COLUMN_EXPRESSION: null },
+  ];
+
+  // Answers with the columns the statement selects, as the server would.
+  function project(sql: string) {
+    const list = /SELECT\s+([\s\S]*?)\s+FROM\s/i.exec(sql)![1];
+    const names = list.split(',').map((item) => item.trim().split(/[\s.]+/).pop()!.toUpperCase());
+    return catalog.map((row) => Object.fromEntries(names.map((name) => [name, row[name as keyof typeof row]])));
+  }
+
+  it('names function-based and DESC keys by what they index, not their SYS_NC column', async () => {
+    const connection = {
+      execute: vi.fn(async (sql: string) => ({ rows: /all_ind_columns/i.test(sql) ? project(sql) : [] })),
+      close: vi.fn(async () => {}),
+    };
+    const pool = { getConnection: vi.fn(async () => connection), close: vi.fn(async () => {}) };
+    vi.spyOn(oracledb, 'createPool').mockImplementation((async () => pool) as unknown as typeof oracledb.createPool);
+
+    const connector = new OracleConnector();
+    await connector.connect('oracle://app:secret@db/FREEPDB1');
+    const indexes = await connector.getTableIndexes('users');
+    await connector.disconnect();
+
+    expect(indexes).toEqual([
+      { index_name: 'IDX_USERS_AGE_NAME', column_names: ['AGE', 'NAME'], is_unique: false, is_primary: false },
+      { index_name: 'IDX_USERS_LOWER_EMAIL', column_names: ['LOWER("EMAIL")'], is_unique: false, is_primary: false },
+      { index_name: 'SYS_C008201', column_names: ['ID'], is_unique: true, is_primary: true },
+    ]);
+  });
+});

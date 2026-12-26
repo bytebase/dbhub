@@ -576,16 +576,22 @@ export class OracleConnector implements Connector {
         UNIQUENESS: string;
         IS_PRIMARY: number;
         COLUMN_NAME: string;
+        COLUMN_EXPRESSION: string | null;
       }>(
         { module: "search_objects", action: "getTableIndexes" },
         `SELECT i.index_name,
                 i.uniqueness,
                 CASE WHEN pk.constraint_name IS NOT NULL THEN 1 ELSE 0 END AS is_primary,
-                ic.column_name
+                ic.column_name,
+                ie.column_expression
          FROM all_indexes i
          JOIN all_ind_columns ic
            ON ic.index_owner = i.owner
           AND ic.index_name = i.index_name
+         LEFT JOIN all_ind_expressions ie
+           ON ie.index_owner = ic.index_owner
+          AND ie.index_name = ic.index_name
+          AND ie.column_position = ic.column_position
          LEFT JOIN all_constraints pk
            ON pk.owner = i.table_owner
           AND pk.table_name = i.table_name
@@ -600,13 +606,28 @@ export class OracleConnector implements Connector {
 
       return groupIndexColumns(rows, (row) => ({
         indexName: row.INDEX_NAME,
-        columnName: row.COLUMN_NAME,
+        columnName: OracleConnector.indexKeyName(row.COLUMN_NAME, row.COLUMN_EXPRESSION),
         isUnique: row.UNIQUENESS === "UNIQUE",
         isPrimary: Number(row.IS_PRIMARY) === 1,
       }));
     } catch (error) {
       throw new Error(`Failed to get indexes for table ${tableName}: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * The name to report for one key of an index. Oracle stores a
+   * function-based key, and a DESC key, on a hidden virtual column, so
+   * ALL_IND_COLUMNS names it SYS_NC00005$ and the key itself is in
+   * ALL_IND_EXPRESSIONS. A DESC key on a plain column reads back as the
+   * quoted column ("NAME"); report that as the column name.
+   */
+  private static indexKeyName(columnName: string, expression: string | null): string {
+    const text = expression?.trim();
+    if (!text) {
+      return columnName;
+    }
+    return /^"([^"]+)"$/.exec(text)?.[1] ?? text;
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {

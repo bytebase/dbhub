@@ -213,6 +213,20 @@ describe('Oracle Connector Integration Tests', () => {
     });
   });
 
+  describe('Oracle-specific: indexes', () => {
+    it('names function-based and DESC index keys by what they index', async () => {
+      await oracleTest.connector.executeSQL('CREATE TABLE index_probe (a NUMBER, b VARCHAR2(20))', {});
+      await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_upper_b ON index_probe (UPPER(b))', {});
+      await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_a_b ON index_probe (a, b DESC)', {});
+
+      const indexes = await oracleTest.connector.getTableIndexes('index_probe');
+      expect(Object.fromEntries(indexes.map((i) => [i.index_name, i.column_names]))).toEqual({
+        IDX_PROBE_UPPER_B: ['UPPER("B")'],
+        IDX_PROBE_A_B: ['A', 'B'],
+      });
+    });
+  });
+
   describe('Oracle-specific: stored procedure detail', () => {
     it('returns the OUT parameter and PL/SQL source of a procedure', async () => {
       const proc = await oracleTest.connector.getStoredProcedureDetail('calculate_total_age');
