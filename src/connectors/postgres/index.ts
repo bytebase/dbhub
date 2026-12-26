@@ -517,14 +517,19 @@ export class PostgresConnector implements Connector {
 
       // Autovacuum never analyzes a partitioned table itself, only its
       // partitions, so the parent's reltuples stays -1 unless someone runs
-      // ANALYZE on it by hand. Add up the leaf partitions instead.
+      // ANALYZE on it by hand. Add up the leaf partitions instead, walking
+      // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
       const result = await client.query(
         `
         SELECT (CASE WHEN c.relkind = 'p' THEN (
-            SELECT sum(p.reltuples) FILTER (WHERE p.reltuples >= 0)
-            FROM pg_partition_tree(c.oid) pt
-            JOIN pg_class p ON p.oid = pt.relid
-            WHERE pt.isleaf
+            WITH RECURSIVE tree AS (
+              SELECT c.oid
+              UNION ALL
+              SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.oid
+            )
+            SELECT sum(p.reltuples::float8) FILTER (WHERE p.reltuples >= 0)
+            FROM tree JOIN pg_class p ON p.oid = tree.oid
+            WHERE p.relkind <> 'p'
           ) ELSE c.reltuples END)::bigint as count
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
