@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import type { AccessConfig, SourceConfig } from "../types/config.js";
+import type { AccessConfig } from "../types/config.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { isBuiltinToolName, toolMisfitMessage } from "../tools/builtin-tools.js";
 
 /**
  * Who may call what: the access sections of one configuration, with its
@@ -52,24 +51,32 @@ export const NO_PRINCIPALS: AccessState = Object.freeze({
  * Build the access state of a configuration from its file's access sections,
  * which the loader has checked for shape and references. This checks what the
  * loader could not: that each granted tool is one its source has, by the
- * registry built from the same file, and that no principal's token is also an
- * operator token.
+ * registry built from the same file, and what involves the operator tokens.
  *
- * Throws on the first problem. No message holds a token: like the loader, it
- * quotes a name only when it is known to be one (src/config/access-config.ts).
+ * Throws on the first problem. Like the loader, it names an entry by its
+ * place and quotes no value from these sections.
  */
-export function buildAccessState(
-  access: AccessConfig,
-  registry: ToolRegistry,
-  sources: SourceConfig[],
-  operatorTokens: string[]
-): AccessState {
+export function buildAccessState(access: AccessConfig, registry: ToolRegistry, operatorTokens: string[]): AccessState {
+  // An ID is logged: at startup, after a reload, by whatever records who
+  // called. `id = "bot-${ALICE_TOKEN}"` would put a token in each of them.
+  const bearerTokens = [...access.principals.map((principal) => principal.token), ...operatorTokens];
+  for (const [section, entries] of [["principals", access.principals], ["groups", access.groups]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (bearerTokens.some((token) => id.includes(token))) {
+        throw new Error(
+          `[[${section}]] entry ${index + 1}: 'id' contains a bearer token. An ID is written to logs. ` +
+            `Choose a name without it.`
+        );
+      }
+    });
+  }
+
   const operatorDigests = operatorTokens.map(digestToken);
   const tokens = access.principals.map((principal, index) => {
     const digest = digestToken(principal.token);
     if (operatorDigests.some((operator) => operator.equals(digest))) {
       throw new Error(
-        `[[principals]] entry ${index + 1} ('${principal.id}'): its token is also an operator token ` +
+        `[[principals]] entry ${index + 1}: its token is also an operator token ` +
           `(--auth-token or DBHUB_AUTH_TOKEN). A principal needs a token of its own.`
       );
     }
@@ -80,37 +87,17 @@ export function buildAccessState(
     access.principals.map((principal) => [principal.id, new Map<string, Set<string>>()])
   );
   const membersOfGroup = new Map(access.groups.map((group) => [group.id, group.members]));
-  const toolNames = new Set(
-    sources.flatMap((source) => registry.getEnabledToolConfigs(source.id).map((tool) => tool.name))
-  );
 
   access.iam.forEach((rule, index) => {
-    const source = sources.find((candidate) => candidate.id === rule.source);
-    if (!source) {
-      throw new Error(`[[iam]] entry ${index + 1}: 'source' is not a source of this file.`);
-    }
-    const label = `[[iam]] entry ${index + 1} (source '${rule.source}')`;
+    const label = `[[iam]] entry ${index + 1}`;
     const sourceTools = registry.getEnabledToolConfigs(rule.source).map((tool) => tool.name);
-    rule.tools.forEach((tool, position) => {
-      if (sourceTools.includes(tool)) {
-        return;
-      }
-      // A built-in of the other kind of engine gets the loader's wording.
-      const misfit = isBuiltinToolName(tool) ? toolMisfitMessage(tool, source) : null;
-      if (misfit) {
-        throw new Error(`${label}: ${misfit}`);
-      }
-      // Quoted when it is a tool's name, here or on another source. Anything
-      // else is given by its place in the list: it may not be a name at all.
-      const what =
-        isBuiltinToolName(tool) || toolNames.has(tool)
-          ? `source '${rule.source}' has no tool '${tool}'`
-          : `tool ${position + 1} is not a tool of source '${rule.source}'`;
+    const missing = rule.tools.findIndex((tool) => !sourceTools.includes(tool));
+    if (missing !== -1) {
       throw new Error(
-        `${label}: ${what}. Its tools are ${sourceTools.join(", ")}. ` +
-          `A rule cannot enable a tool: add a [[tools]] entry for it.`
+        `${label}: tool ${missing + 1} is not a tool of source '${rule.source}'. ` +
+          `Its tools are ${sourceTools.join(", ")}. A rule cannot enable a tool: add a [[tools]] entry for it.`
       );
-    });
+    }
 
     const principals = rule.members.flatMap((member) =>
       member.startsWith(GROUP_PREFIX) ? (membersOfGroup.get(member.slice(GROUP_PREFIX.length)) ?? []) : [member]

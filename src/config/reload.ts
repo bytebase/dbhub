@@ -18,7 +18,7 @@ import { describeAccess } from "../access/grants.js";
  * needed to change: a principal's token in the file must not be one of them.
  */
 export function reloadConfig(connectorManager: ConnectorManager, operatorTokens: string[] = []): void {
-  const file = loadTomlConfig(operatorTokens);
+  const file = loadTomlConfig();
   if (!file) {
     throw new Error("the TOML configuration file could not be found");
   }

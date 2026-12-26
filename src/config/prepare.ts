@@ -59,7 +59,7 @@ export function prepareConfig(file: ConfigInput, live?: Config): Config {
  */
 function prepareAccess(file: ConfigInput, tools: ToolRegistry, live?: Config): AccessState | undefined {
   if (file.access) {
-    return buildAccessState(file.access, tools, file.sources, file.operatorTokens ?? []);
+    return buildAccessState(file.access, tools, file.operatorTokens ?? []);
   }
   return live?.access ? NO_PRINCIPALS : undefined;
 }

@@ -34,7 +34,7 @@ describe("effective grants", () => {
   const stateOf = (toml: string, operatorTokens: string[] = []): AccessState => {
     fs.writeFileSync(configPath, toml);
     const file = loadTomlConfig()!;
-    return buildAccessState(file.access!, new ToolRegistry(file), file.sources, operatorTokens);
+    return buildAccessState(file.access!, new ToolRegistry(file), operatorTokens);
   };
 
   /** The grants as plain data, sorted: { alice: { production: ["execute_sql", "search_objects"] } }. */
@@ -161,58 +161,37 @@ describe("effective grants", () => {
       [
         "a tool the source has disabled",
         POSTGRES + ONLY_SEARCH + principal("alice") + rule("production", ["search_objects", "execute_sql"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): source 'production' has no tool 'execute_sql'. " +
+        "[[iam]] entry 1: tool 2 is not a tool of source 'production'. " +
           "Its tools are search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "a tool nothing defines",
         POSTGRES + principal("alice") + rule("production", ["weekly_signups"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): tool 1 is not a tool of source 'production'. " +
+        "[[iam]] entry 1: tool 1 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "a tool by the name it is exposed under",
         POSTGRES + MONGODB + principal("alice") + rule("production", ["execute_sql_production"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): tool 1 is not a tool of source 'production'. " +
+        "[[iam]] entry 1: tool 1 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "execute_sql on a MongoDB source",
         MONGODB + principal("alice") + rule("orders", ["execute_sql"], ["alice"]),
-        `[[iam]] entry 1 (source 'orders'): Source "orders" is MongoDB, which has no execute_sql tool. Use execute_command.`,
-      ],
-      [
-        "execute_sql on a Redis source",
-        REDIS + principal("alice") + rule("cache", ["execute_sql"], ["alice"]),
-        `[[iam]] entry 1 (source 'cache'): Source "cache" is Redis, which has no execute_sql tool. Use execute_command.`,
+        "[[iam]] entry 1: tool 1 is not a tool of source 'orders'. " +
+          "Its tools are execute_command, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "execute_command on a SQL source",
-        POSTGRES + principal("alice") + rule("production", ["execute_command"], ["alice"]),
-        `[[iam]] entry 1 (source 'production'): Source "production" is postgres, which has no execute_command tool. Use execute_sql.`,
-      ],
-      [
-        "a custom tool of another source, by its name",
-        POSTGRES +
-          `[[sources]]
-id = "staging"
-dsn = "postgres://u:p@localhost/staging"
-` +
-          `[[tools]]
-name = "weekly_signups"
-source = "staging"
-description = "Signups"
-statement = "SELECT 1"
-` +
-          principal("alice") +
-          rule("production", ["weekly_signups"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): source 'production' has no tool 'weekly_signups'. " +
+        POSTGRES + principal("alice") + rule("production", ["search_objects", "execute_command"], ["alice"]),
+        "[[iam]] entry 1: tool 2 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "a custom tool's name on a MongoDB source",
         MONGODB + principal("alice") + rule("orders", ["weekly_signups"], ["alice"]),
-        "[[iam]] entry 1 (source 'orders'): tool 1 is not a tool of source 'orders'. " +
+        "[[iam]] entry 1: tool 1 is not a tool of source 'orders'. " +
           "Its tools are execute_command, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
@@ -221,7 +200,7 @@ statement = "SELECT 1"
           principal("alice") +
           rule("production", ["search_objects"], ["alice"]) +
           rule("production", ["explain_sql"], ["alice"]),
-        "[[iam]] entry 2 (source 'production'): source 'production' has no tool 'explain_sql'. " +
+        "[[iam]] entry 2: tool 1 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
     ])("rejects %s", (_name, toml, message) => {
@@ -239,8 +218,24 @@ statement = "SELECT 1"
 
       expect(() => stateOf(toml, operatorTokens)).toThrow(
         new Error(
-          "[[iam]] entry 1 (source 'production'): tool 2 is not a tool of source 'production'. " +
+          "[[iam]] entry 1: tool 2 is not a tool of source 'production'. " +
             "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it."
+        )
+      );
+    });
+
+    // An ID is logged on a load that succeeds: the summary names every
+    // principal without a grant, which this principal would be.
+    it.each<[string, string, string[], string]>([
+      ["its own token", principal("alice-token", "alice-token"), [], "principals"],
+      ["its own token after a prefix", principal("bot-alice-token", "alice-token"), [], "principals"],
+      ["the token of a principal defined after it", principal("bot-bob-token-1", "t") + principal("bob"), [], "principals"],
+      ["an operator token", principal("bot-operator-secret-42"), ["operator-secret-42"], "principals"],
+      ["a principal's token, in a group's ID", principal("alice") + group("team-alice-token", ["alice"]), [], "groups"],
+    ])("rejects an ID that contains %s", (_name, access, operatorTokens, section) => {
+      expect(() => stateOf(POSTGRES + access, operatorTokens)).toThrow(
+        new Error(
+          `[[${section}]] entry 1: 'id' contains a bearer token. An ID is written to logs. Choose a name without it.`
         )
       );
     });
@@ -250,7 +245,7 @@ statement = "SELECT 1"
 
       expect(() => stateOf(toml, ["another-operator-token", "shared-with-operators"])).toThrow(
         new Error(
-          "[[principals]] entry 2 ('bob'): its token is also an operator token (--auth-token or DBHUB_AUTH_TOKEN). " +
+          "[[principals]] entry 2: its token is also an operator token (--auth-token or DBHUB_AUTH_TOKEN). " +
             "A principal needs a token of its own."
         )
       );

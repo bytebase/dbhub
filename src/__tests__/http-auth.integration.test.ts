@@ -483,7 +483,7 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
 
     expect(await server.reload(rejected)).toBe('rejected');
 
-    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): tool 1 is not a tool of source 'main'.");
+    expect(logged()).toContain("[[iam]] entry 1: tool 1 is not a tool of source 'main'.");
     expect((await mcp(server, '2026-07-28', 'alice-token-2', 'tools/list')).status).toBe(401);
     expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
   });
@@ -499,7 +499,7 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
     const rotation =
       MAIN + principal('alice', 'rotated-in') + grant('main', ['search_objects'], ['alice-token']) + BOB;
     expect(await server.reload(rotation)).toBe('rejected');
-    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): member 1 is not a principal.");
+    expect(logged()).toContain("[[iam]] entry 1: member 1 is not a principal.");
 
     // An ID built from its own token. No rule names it, and a principal
     // without a grant is one the reload summary would name.

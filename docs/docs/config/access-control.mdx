@@ -179,7 +179,7 @@ A file with `[[groups]]` or `[[iam]]` and no `[[principals]]` is rejected.
 - **A principal's token cannot also be an operator token** from `--auth-token`.
 - **To rotate a token**, change it and let DBHub [reload the file](#reload). The principal keeps its ID and grants. The old token stops working with that reload.
 
-DBHub never prints a token. A syntax error in the file is reported with the values on the surrounding lines masked. An error about a member, source or tool that matches nothing says where it is (`member 2`) and leaves the value out, because it may be a credential written where a name belongs, such as `members = ["${ALICE_TOKEN}"]`. An ID that contains a token is rejected, since IDs appear in logs. A token also stops at the HTTP layer: tools receive the caller's ID, and the `Authorization` header is removed before a request reaches them.
+DBHub never prints a token. A syntax error in the file is reported by its row and column, without the line. An error in these sections says where the problem is, such as `[[iam]] entry 2: member 1 is not a principal`, and leaves the value out, because it may be a credential written where a name belongs, such as `members = ["${ALICE_TOKEN}"]`. An ID that contains a token is rejected, since IDs appear in logs. A token also stops at the HTTP layer: tools receive the caller's ID, and the `Authorization` header is removed before a request reaches them.
 
 ## How a Call Is Decided
 

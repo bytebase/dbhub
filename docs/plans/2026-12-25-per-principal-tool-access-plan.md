@@ -17,7 +17,7 @@ Four pull requests, in the commit order below. Each commit leaves
 | PR | What | Behavior change |
 | --- | --- | --- |
 | 1 | Groundwork: test harness, registration takes a filter | None |
-| 2 | Access control: config, enforcement, reload, docs | Yes, only when `[[principals]]` is present, except step 3's masked syntax errors |
+| 2 | Access control: config, enforcement, reload, docs | Yes, only when `[[principals]]` is present, except step 3's shorter syntax errors |
 | 3 | Attribution: statement tag, trace field, log line | Yes, only for named principals |
 | 4 | Session-state check per SQL engine | Tests and docs only |
 
@@ -108,8 +108,9 @@ passes `access` through.
   rejected. Unknown principals, groups and sources are rejected.
 - **Orphans.** `[[groups]]` or `[[iam]]` without `[[principals]]` is
   rejected.
-- **Messages** carry the file, the section with its index, and the offending
-  ID. They never carry a token.
+- **Messages** carry the file, the section with its index, and the field
+  and position of what is wrong. They never carry a token, or any other
+  value from the access sections.
 - **Syntax errors.** `@iarna/toml` prints the offending line. Measured: a
   malformed `token = sekrit` line is echoed whole. Before rethrowing, mask
   everything after `=` on each line of the error's code frame. The row,
@@ -117,23 +118,21 @@ passes `access` through.
   file for every user, because a token line cannot be told from any other.
   A mistyped `password` line stops being printed too.
 
-  As built, the frame is rebuilt from the file and the rule is stricter. A
-  line keeps its key and `=` only when the key is a setting DBHub has
-  (`SETTING_NAMES`, typed from the config interfaces), and a table header is
-  kept whole. Every other line is masked whole: a line of a multi-line
-  string, a YAML-style `token: x`, a comment, a `[sources.session]` setting,
-  and a value sitting on a line of its own. A length limit on the key was
-  not enough for the last one: a short base64 token ends in `=` and read as
-  a key.
+  As built, it is simpler and stricter: the code frame is dropped, and the
+  error is the parser's first line (what it expected, row and column).
+  Masking each line needed to tell a key from a value, and a short base64
+  token on a line of its own ends in `=` and read as a key. Printing nothing
+  of the file has no such case.
 
-  Validation errors are covered as well. A reference that matches nothing
-  is reported by its field and position (`member 2`, `tool 1`) and its value
-  is never printed: `members = ["${OLD_TOKEN}"]`, written where `"alice"`
-  was meant, resolves to a credential. Checking the value against the
-  file's tokens is not enough, because during a rotation the old token is
-  no longer in the file, the running configuration keeps only its digest,
-  and a rejected reload leaves it working. An ID that contains a
-  principal's or an operator's token is rejected, since IDs are logged on a
+  Validation errors are covered as well. No message quotes a value from the
+  access sections: an entry is named by its place (`[[iam]] entry 2`) and
+  what is wrong by field and position (`member 2`, `tool 1`).
+  `members = ["${OLD_TOKEN}"]`, written where `"alice"` was meant, resolves
+  to a credential. Checking the value against the file's tokens is not
+  enough, because during a rotation the old token is no longer in the file,
+  the running configuration keeps only its digest, and a rejected reload
+  leaves it working. An ID that contains a principal's or an operator's
+  token is rejected when the grants are built, since IDs are logged on a
   successful load too.
 
 Whether a tool exists on a source is not checked here. The loader runs
@@ -157,12 +156,11 @@ buildAccessState(access, registry, sources, operatorTokens): AccessState
   `registry.getEnabledToolConfigs(source)`. This covers defaults, explicit
   tools and custom tools, and a command source's `execute_command` with no
   engine-specific code.
-- **Engine misfit wording.** Split the message out of
-  `validateToolFitsSource` in
-  [toml-loader.ts](../../src/config/toml-loader.ts) into a function that
-  returns it, and reuse it: `execute_sql` on a MongoDB or Redis source says
-  to use `execute_command`, and the reverse. Any other missing tool lists
-  the tools the source has.
+- **Engine misfit wording.** Not built. A rule naming a tool its source
+  does not have gets one message whatever the tool: its position in the
+  rule and the tools the source has, which already says to use
+  `execute_command` on a MongoDB or Redis source. `validateToolFitsSource`
+  is unchanged.
 - **Collisions** between a principal token and an operator token are
   rejected here, because the loader does not know the operator tokens.
 - **Expansion.** Groups are expanded once into
@@ -468,7 +466,7 @@ Decided on 2026-12-25.
 
 | Question | Decision | Step |
 | --- | --- | --- |
-| Are values masked in TOML syntax errors? | Yes, across the whole file, for every user. | 3 |
+| Are values masked in TOML syntax errors? | The lines are not printed at all, for every user. | 3 |
 | Does this plan carry its own reload machinery? | No. Reload moved to its own design, which ships first. | 7 |
 
 Three earlier decisions went with the second one: the drain limit, who

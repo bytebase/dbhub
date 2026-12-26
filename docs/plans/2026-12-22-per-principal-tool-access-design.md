@@ -415,12 +415,10 @@ group expansion. Warn by ID when a principal has no grants.
   statement tag cuts a value. Reject empty tokens, duplicate tokens and
   collisions with operator tokens. Redact secrets in parser errors,
   diagnostics and API responses. A TOML syntax error quotes three lines of
-  the file, so it is rebuilt with values masked: a line keeps its key and
-  `=` when the key is a setting DBHub has, a table header is kept whole,
-  and any other line (a continued string, a YAML-style `token: x`, a value
-  on its own line) is masked whole. A validation error gives a reference
-  that matches nothing by its field and position, never by its value: it
-  may be a credential written where a name belongs
+  the file, so only its first line is kept: what the parser expected, and
+  the row and column. A validation error names an entry by its place and
+  what is wrong by field and position, and quotes no value from the access
+  sections: one may be a credential written where a name belongs
   (`members = ["${OLD_TOKEN}"]`). An ID that contains a token is rejected.
 - Reject a token that references an unset environment variable. The loader
   checks for unset variables only under `[[sources]]` today and leaves an

@@ -677,17 +677,17 @@ describe("configuration reload", () => {
       [
         "a rule for a principal that is not defined",
         ALICE_MAY_QUERY + grant("app", ["search_objects"], ["bob"]),
-        "[[iam]] entry 2 (source 'app'): member 1 is not a principal.",
+        "[[iam]] entry 2: member 1 is not a principal.",
       ],
       [
         "a rule for a tool its source does not have",
         ALICE_MAY_QUERY + grant("app", ["report"], ["alice"]),
-        "[[iam]] entry 2 (source 'app'): tool 1 is not a tool of source 'app'.",
+        "[[iam]] entry 2: tool 1 is not a tool of source 'app'.",
       ],
       [
         "a principal with an operator's token",
         ALICE_MAY_QUERY + principal("bob", "the-operator-token"),
-        "[[principals]] entry 2 ('bob'): its token is also an operator token",
+        "[[principals]] entry 2: its token is also an operator token",
       ],
     ])("change nothing when the file has %s", async (_name, access, message) => {
       await startWith(source("app", "db") + ALICE_MAY_QUERY, ["the-operator-token"]);
@@ -707,7 +707,7 @@ describe("configuration reload", () => {
 
       expect(() =>
         reloadTo(`[[sources]]\nid = "app"\ndsn = "mongodb://u:p@db:27017/app"\nlazy = true\n` + ALICE_MAY_QUERY)
-      ).toThrow(`[[iam]] entry 1 (source 'app'): Source "app" is MongoDB, which has no execute_sql tool. Use execute_command.`);
+      ).toThrow(`[[iam]] entry 1: tool 1 is not a tool of source 'app'. Its tools are execute_command, search_objects.`);
 
       expect(getLiveConfig()).toBe(before);
       expect(servedToolNames()).toEqual(["execute_sql", "search_objects"]);

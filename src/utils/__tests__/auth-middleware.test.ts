@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { z } from "zod";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
-import { bearerAuth, operatorsOnly } from "../auth-token.js";
+import { bearerAuth } from "../auth-token.js";
 import { getPrincipalId } from "../client-identifier.js";
 import { NO_PRINCIPALS, digestToken, type AccessState } from "../../access/grants.js";
 
@@ -12,7 +12,8 @@ import { NO_PRINCIPALS, digestToken, type AccessState } from "../../access/grant
  * The auth middleware in front of the MCP SDK, as server.ts mounts it: what
  * of a request reaches the server factory and a tool handler. The SDK copies
  * the request's headers to handlers on its own, so this is checked against
- * the SDK itself, in both protocol eras, and not against a stub.
+ * the SDK itself, in both protocol eras, and not against a stub. Which
+ * requests are refused is tested in http-auth.integration.test.ts.
  */
 
 const OPERATOR = "operator-token";
@@ -40,14 +41,11 @@ interface Seen {
 describe("bearerAuth in front of the MCP SDK", () => {
   let server: Server;
   let baseUrl: string;
-  let liveAccess: AccessState | undefined = access;
-  let operatorTokens = [OPERATOR];
 
   beforeAll(async () => {
     const app = express();
     app.use(express.json());
-    // Rebuilt per request, so a test can change who is accepted.
-    app.use((req, res, next) => bearerAuth(operatorTokens.map(digestToken), () => liveAccess)(req, res, next));
+    app.use(bearerAuth([digestToken(OPERATOR)], () => access));
 
     const mcpHandler = createMcpHandler((factoryCtx) => {
       const mcp = new McpServer({ name: "probe", version: "1.0.0" });
@@ -71,11 +69,6 @@ describe("bearerAuth in front of the MCP SDK", () => {
       void mcpNodeHandler(req, res, req.body);
     });
 
-    app.use(operatorsOnly);
-    app.get("/api/echo", (req, res) => {
-      res.json({ authorization: req.headers.authorization ?? null });
-    });
-
     server = await new Promise<Server>((resolve) => {
       const listening = app.listen(0, () => resolve(listening));
     });
@@ -91,7 +84,7 @@ describe("bearerAuth in front of the MCP SDK", () => {
   });
 
   /** Call the probe tool as a client of the given era, and return the HTTP status and what it saw. */
-  async function whoami(era: Era, authorization?: string): Promise<{ status: number; seen?: Seen; body: any }> {
+  async function whoami(era: Era, authorization: string): Promise<{ status: number; seen?: Seen; body: any }> {
     const modern = era === "2026-07-28";
     const response = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
@@ -99,7 +92,7 @@ describe("bearerAuth in front of the MCP SDK", () => {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         "X-Request-Tag": "kept",
-        ...(authorization === undefined ? {} : { Authorization: authorization }),
+        Authorization: authorization,
         ...(modern ? { "Mcp-Protocol-Version": era, "Mcp-Method": "tools/call", "Mcp-Name": "whoami" } : {}),
       },
       body: JSON.stringify({
@@ -153,51 +146,6 @@ describe("bearerAuth in front of the MCP SDK", () => {
       expect(seen).toMatchObject({ factoryAuthInfo: null, handlerAuthInfo: null, principal: null });
       expect(seen!.headers).not.toHaveProperty("authorization");
       expect(JSON.stringify(seen)).not.toContain(OPERATOR);
-    });
-
-    it.each([
-      ["no token", undefined, "Missing or malformed Authorization header. Expected: Bearer <token>"],
-      ["an unknown token", "Bearer carol-token", "Invalid bearer token"],
-    ])("answers %s with 401 before the SDK is reached", async (_name, authorization, message) => {
-      const { status, seen, body } = await whoami(era, authorization);
-
-      expect(status).toBe(401);
-      expect(body).toEqual({ error: "Unauthorized", message });
-      expect(seen).toBeUndefined();
-    });
-  });
-
-  it("removes whatever Authorization header a request carries when authentication is off", async () => {
-    [liveAccess, operatorTokens] = [undefined, []];
-    try {
-      const { status, seen } = await whoami("2026-07-28", "Bearer a-proxy-credential");
-
-      expect(status).toBe(200);
-      expect(seen).toMatchObject({ factoryAuthInfo: null, principal: null });
-      expect(JSON.stringify(seen)).not.toContain("a-proxy-credential");
-    } finally {
-      [liveAccess, operatorTokens] = [access, [OPERATOR]];
-    }
-  });
-
-  describe("operatorsOnly, on the routes after the MCP endpoint", () => {
-    const echo = (authorization: string) => fetch(`${baseUrl}/api/echo`, { headers: { Authorization: authorization } });
-
-    it("answers a principal with 403", async () => {
-      const response = await echo(`Bearer ${ALICE}`);
-
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({
-        error: "Forbidden",
-        message: "This token is for the MCP endpoint (/mcp) only.",
-      });
-    });
-
-    it("lets an operator through, without its token", async () => {
-      const response = await echo(`Bearer ${OPERATOR}`);
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ authorization: null });
     });
   });
 });
