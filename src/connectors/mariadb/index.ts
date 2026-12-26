@@ -216,7 +216,6 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      console.error("Failed to connect to MariaDB database:", err);
       throw err;
     }
   }

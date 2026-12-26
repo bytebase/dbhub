@@ -13,6 +13,7 @@ import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
+import { errorLine } from "../utils/error-text.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
 import { isMongodbDsn } from "../utils/mongodb-dsn.js";
 import { isRedisDsn } from "../utils/redis-dsn.js";
@@ -85,6 +86,8 @@ export class ConnectorManager {
    * Publish the first configuration and connect its sources. One that is not
    * `lazy` connects before this returns, in file order, and a failure rejects:
    * the server does not start without a database it was told to connect to.
+   * The failure is logged before this rejects, so the caller has nothing to
+   * report.
    */
   async start(config: Config): Promise<void> {
     const { fresh } = this.publish(config);
@@ -98,7 +101,14 @@ export class ConnectorManager {
         const dsn = buildDSNFromSource(source.config);
         console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
       } else {
-        await this.connect(source);
+        try {
+          await this.connect(source);
+        } catch (error) {
+          // The failure is already logged, as every failed connect is. What
+          // startup adds is that it stops here.
+          console.error(`Startup: source '${source.config.id}' could not connect, so DBHub will not start.`);
+          throw error;
+        }
       }
     }
   }
@@ -173,12 +183,13 @@ export class ConnectorManager {
     const { id } = source.config;
     this.connect(source).then(
       () => console.error(`Config reload: source '${id}' connected.`),
-      (error) => {
+      () => {
         // Replaced again before it connected: the newer source reports for the id.
         if (!isLiveSource(source)) {
           return;
         }
-        console.error(`Config reload: source '${id}' failed to connect: ${(error as Error)?.message ?? error}`);
+        // The failure is already logged, as every failed connect is. What a
+        // reload adds is that no call was waiting for this one to hear of it.
         console.error(`Config reload: '${id}' will retry on its next call.`);
       }
     );
@@ -229,6 +240,9 @@ export class ConnectorManager {
    * connection failed, or one that lost it to a failed IAM refresh. Concurrent
    * callers share one attempt. Rejects when the source stops being live
    * before the attempt finishes.
+   *
+   * Startup, a reload and a tool call all connect through here, and a failure
+   * is logged the same way for each (see connectSource).
    */
   connect(source: Source): Promise<void> {
     if (source.connection) {
@@ -271,12 +285,36 @@ export class ConnectorManager {
   }
 
   /**
+   * Open a source's connection, and log it when that fails. Every connection
+   * of every engine is opened here: at startup, by a reload, by a tool call
+   * on a source that has none, and by an IAM token refresh.
+   *
+   * The log line is the same for all of them, one line with what the driver
+   * said, and this is the only place it is written. Connectors do not log a
+   * failed connect, and a tool call answers with a classified error
+   * (AUTH_FAILED, SOURCE_UNREACHABLE) that leaves the driver's text out. A
+   * caller adds only what is its own: startup that it stops, a reload that
+   * the source is tried again by its next call.
+   */
+  private async connectSource(source: Source): Promise<void> {
+    try {
+      await this.openConnection(source);
+    } catch (error) {
+      // Replaced while it connected: the failure is not the live source's.
+      if (isLiveSource(source)) {
+        console.error(`Source '${source.config.id}' failed to connect: ${errorLine(error)}`);
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Open a source's connection (and tunnel) and store it on the source. Until
    * that last step the source is untouched, so a failed attempt leaves any
    * connection it already has in place. A connection opened for a source that
    * is no longer live is closed, and the attempt rejects.
    */
-  private async connectSource(entry: Source): Promise<void> {
+  private async openConnection(entry: Source): Promise<void> {
     const source = entry.config;
     const sourceId = source.id;
     const config: ConnectorConfig = {};
@@ -639,10 +677,11 @@ export class ConnectorManager {
       void this.enqueue(config.id, async () => {
         try {
           await this.refreshIamSourceConnection(source);
-        } catch (error) {
+        } catch {
+          // The failure is already logged, as every failed connect is. What a
+          // refresh adds is that the source lost the connection it had.
           console.error(
-            `Error refreshing AWS IAM auth token for source '${config.id}':`,
-            error
+            `AWS IAM token refresh: source '${config.id}' has no connection now, and reconnects on its next call.`
           );
         } finally {
           // Continue rotating only while this exact source is still live and

@@ -46,6 +46,13 @@ Run the same command the client runs in a terminal to see it. For Claude Code, `
 npx @bytebase/dbhub@latest --transport stdio --dsn "sqlite:///./shop.db"
 ```
 
+The line that starts with `Source` carries what the database said:
+
+```
+Source 'production' failed to connect: password authentication failed for user "report_reader"
+Startup: source 'production' could not connect, so DBHub will not start.
+```
+
 A common cause with SQLite is the path: `sqlite:///shop.db` is `/shop.db` at the root of the filesystem. Use `sqlite:///./shop.db` for a relative path. The startup output prints the absolute path DBHub opened, and the error names the file it could not open. See the [SQLite DSN formats](/docs/config/command-line#param-dsn).
 
 ### Database Connection Errors

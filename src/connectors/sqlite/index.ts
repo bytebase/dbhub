@@ -315,7 +315,6 @@ export class SQLiteConnector implements Connector {
       const db = this.db;
       this.db = null;
       await closeQuietly(() => db.close());
-      console.error("Failed to connect to SQLite database:", error);
       throw error;
     }
   }

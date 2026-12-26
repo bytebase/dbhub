@@ -78,7 +78,7 @@ The new settings are live whether or not the database answers.
 
 ```
 Configuration reloaded: 0 sources added, 1 changed, 0 removed.
-Config reload: source 'production' failed to connect: password authentication failed for user "report_reader"
+Source 'production' failed to connect: password authentication failed for user "report_reader"
 Config reload: 'production' will retry on its next call.
 ```
 
@@ -254,10 +254,20 @@ one file-backed DuckDB source in the same file.
   without a restart. `stdio-reload.integration.test.ts` shows the server
   sends the notice. Which clients act on it is open.
 
-The first check also showed a noisy log. The PostgreSQL connector prints
-its own `Failed to connect to PostgreSQL database:` with the driver's whole
-error object, before the reload's lines and again on every call to the
-source.
+The first check also showed a noisy log on 2.7.1. The PostgreSQL connector
+printed its own `Failed to connect to PostgreSQL database:` with the
+driver's whole error object, before the reload's lines and again on every
+call to the source. MySQL, MariaDB and SQLite did the same, and the other
+engines logged nothing for a call's failed connect.
+
+Fixed since. Connectors no longer log a failed connect. The manager opens
+every connection in one function, `connectSource`, and writes one line when
+that fails, the same for every engine and for startup, a reload, a tool
+call and an IAM token refresh: `Source 'production' failed to connect:
+<what the driver said>`. On 2.7.1 the reload's line began `Config reload:
+source 'production' failed to connect:`. The caller adds one line of its
+own where it has something to add. Startup says it will not start, and a
+reload says the source is tried again by its next call.
 
 ## Deferred
 
