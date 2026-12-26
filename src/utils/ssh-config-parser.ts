@@ -39,7 +39,9 @@ const KEYWORDS = new Map(
 /**
  * Give the keywords of a parsed config their standard spelling. They are
  * case-insensitive (`Hostname` and `hostname` are common), but the library
- * matches stanzas and returns directives by the spelling in the file.
+ * matches stanzas and returns directives by the spelling in the file. This
+ * helper can go once ssh-config is at 5.1 or later: `compute()` then matches
+ * stanzas in any case, and `{ ignoreCase: true }` returns lower-case names.
  */
 function normalizeKeywords(config: ReturnType<typeof SSHConfig.parse>): void {
   for (const line of config) {
