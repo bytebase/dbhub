@@ -169,17 +169,17 @@ describe("access sections of the configuration file", () => {
       [
         "an ID with a character outside the set",
         SOURCE + principal("alice@example.com"),
-        "[[principals]] entry 1 ('alice@example.com'): 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
+        "[[principals]] entry 1: 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
       ],
       [
         "an ID of 65 characters",
         SOURCE + principal("a".repeat(65)),
-        `[[principals]] entry 1 ('${"a".repeat(65)}'): 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.`,
+        "[[principals]] entry 1: 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
       ],
       [
         "a group ID with a colon",
         SOURCE + principal("alice") + group("group:engineering", '["alice"]'),
-        "[[groups]] entry 1 ('group:engineering'): 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
+        "[[groups]] entry 1: 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
       ],
       [
         "two principals with one ID",
@@ -244,32 +244,32 @@ describe("access sections of the configuration file", () => {
       [
         "a group inside a group",
         SOURCE + principal("alice") + group("engineering", '["alice"]') + group("everyone", '["group:engineering"]'),
-        "[[groups]] entry 2 ('everyone'): member 'group:engineering' is a group. Groups cannot be nested: list its principals.",
+        "[[groups]] entry 2 ('everyone'): member 1 is a group. Groups cannot be nested: list its principals.",
       ],
       [
         "a group member that is not a principal",
         SOURCE + principal("alice") + group("engineering", '["alice", "bob"]'),
-        "[[groups]] entry 1 ('engineering'): member 'bob' is not a principal. A group lists principal IDs.",
+        "[[groups]] entry 1 ('engineering'): member 2 is not a principal. A group lists principal IDs.",
       ],
       [
         "a rule member that is not a principal",
         SOURCE + principal("alice") + rule('["bob"]'),
-        "[[iam]] entry 1 (source 'production'): member 'bob' is not a principal. Use a principal ID, or group:<id> for a group.",
+        "[[iam]] entry 1 (source 'production'): member 1 is not a principal. Use a principal ID, or group:<id> for a group.",
       ],
       [
         "a rule member naming a group that is not defined",
         SOURCE + principal("alice") + rule('["group:engineering"]'),
-        "[[iam]] entry 1 (source 'production'): member 'group:engineering' names a group that is not defined.",
+        "[[iam]] entry 1 (source 'production'): member 1 names a group that is not defined.",
       ],
       [
         "a rule member with another prefix",
         SOURCE + principal("alice") + rule('["user:alice"]'),
-        "[[iam]] entry 1 (source 'production'): member 'user:alice' has an unknown prefix. Use a principal ID, or group:<id> for a group.",
+        "[[iam]] entry 1 (source 'production'): member 1 has an unknown prefix. Use a principal ID, or group:<id> for a group.",
       ],
       [
         "a rule on a source the file does not have",
         `${SOURCE}${principal("alice")}[[iam]]\nsource = "staging"\ntools = ["search_objects"]\nmembers = ["alice"]\n`,
-        "[[iam]] entry 1 (source 'staging'): unknown source 'staging'. The sources are production.",
+        "[[iam]] entry 1: 'source' is not a source of this file. The sources are production.",
       ],
       [
         "a rule with no source",
@@ -279,7 +279,7 @@ describe("access sections of the configuration file", () => {
       [
         "the second rule, by its place in the file",
         SOURCE + principal("alice") + rule('["alice"]') + rule('["carol"]'),
-        "[[iam]] entry 2 (source 'production'): member 'carol' is not a principal. Use a principal ID, or group:<id> for a group.",
+        "[[iam]] entry 2 (source 'production'): member 1 is not a principal. Use a principal ID, or group:<id> for a group.",
       ],
       [
         "groups without principals",
@@ -314,89 +314,107 @@ describe("access sections of the configuration file", () => {
     });
   });
 
-  // `members = ["${ALICE_TOKEN}"]`, where "alice" was meant, is a reference
-  // whose value is a working token. A rejected reload leaves it working, so
-  // the message gives the reference's place in the file and not its value.
-  describe("a token written where a name belongs", () => {
+  // `members = ["${OLD_TOKEN}"]`, where "alice" was meant, is a reference
+  // whose value is a credential. DBHub cannot know that: during a rotation
+  // the old token is not in the file, and a rejected reload leaves it
+  // working. So a reference that matches nothing is given by its field and
+  // position, and its value is never printed.
+  describe("a credential written where a name belongs", () => {
     const SECRET = "s3cr3t-value-0123456789";
-    const NOT_SHOWN = "(not shown: it contains a bearer token)";
+    const OLD_SECRET = "0ld-s3cr3t-value-9876543210";
     const ALICE = principal("alice", "${ALICE_TOKEN}");
-    const ID_IS_A_TOKEN = "'id' is a bearer token. An ID is written to logs and error messages. Choose a name.";
 
     beforeEach(() => {
       vi.stubEnv("ALICE_TOKEN", SECRET);
+      vi.stubEnv("OLD_TOKEN", OLD_SECRET);
     });
 
-    it.each<[string, string, string]>([
-      [
-        "a rule's member, through the token's own variable",
-        ALICE + rule('["${ALICE_TOKEN}"]'),
-        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`,
-      ],
-      [
-        "a rule's member, written out, after one that is fine",
-        ALICE + rule(`["alice", "${SECRET}"]`),
-        `[[iam]] entry 1 (source 'production'): member 2 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`,
-      ],
-      [
-        "a rule's member, as a group",
-        ALICE + rule('["group:${ALICE_TOKEN}"]'),
-        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} names a group that is not defined.`,
-      ],
-      [
-        "a rule's member, under a prefix DBHub does not have",
-        ALICE + rule('["token:${ALICE_TOKEN}"]'),
-        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} has an unknown prefix. Use a principal ID, or group:<id> for a group.`,
-      ],
-      [
-        "a rule's source",
-        ALICE + '[[iam]]\nsource = "${ALICE_TOKEN}"\ntools = ["search_objects"]\nmembers = ["alice"]\n',
-        `[[iam]] entry 1: unknown source ${NOT_SHOWN}. The sources are production.`,
-      ],
-      [
-        "a group's member",
-        ALICE + group("engineering", '["alice", "${ALICE_TOKEN}"]'),
-        `[[groups]] entry 1 ('engineering'): member 2 ${NOT_SHOWN} is not a principal. A group lists principal IDs.`,
-      ],
-      [
-        "a group's member, as a group",
-        ALICE + group("engineering", '["group:${ALICE_TOKEN}"]'),
-        `[[groups]] entry 1 ('engineering'): member 1 ${NOT_SHOWN} is a group. Groups cannot be nested: list its principals.`,
-      ],
-      ["a principal's own ID", principal("${ALICE_TOKEN}", "${ALICE_TOKEN}"), `[[principals]] entry 1: ${ID_IS_A_TOKEN}`],
-      [
-        "the ID of a principal defined before the one whose token it is",
-        principal("${ALICE_TOKEN}", "bob-token") + ALICE,
-        `[[principals]] entry 1: ${ID_IS_A_TOKEN}`,
-      ],
-      ["a group's ID", ALICE + group("${ALICE_TOKEN}", '["alice"]'), `[[groups]] entry 1: ${ID_IS_A_TOKEN}`],
-    ])("does not print it as %s", (_name, access, message) => {
-      const rejected = rejection(SOURCE + access);
+    describe.each([
+      ["the file's own token", "${ALICE_TOKEN}"],
+      ["a token the file does not define, such as the one being rotated out", "${OLD_TOKEN}"],
+      ["that token written out", OLD_SECRET],
+    ])("%s", (_kind, value) => {
+      it.each<[string, string, string]>([
+        [
+          "a rule's member",
+          ALICE + rule(`["alice", "${value}"]`),
+          "[[iam]] entry 1 (source 'production'): member 2 is not a principal. Use a principal ID, or group:<id> for a group.",
+        ],
+        [
+          "a rule's member, as a group",
+          ALICE + rule(`["group:${value}"]`),
+          "[[iam]] entry 1 (source 'production'): member 1 names a group that is not defined.",
+        ],
+        [
+          "a rule's member, under a prefix DBHub does not have",
+          ALICE + rule(`["token:${value}"]`),
+          "[[iam]] entry 1 (source 'production'): member 1 has an unknown prefix. Use a principal ID, or group:<id> for a group.",
+        ],
+        [
+          "a rule's source",
+          `${ALICE}[[iam]]\nsource = "${value}"\ntools = ["search_objects"]\nmembers = ["alice"]\n`,
+          "[[iam]] entry 1: 'source' is not a source of this file. The sources are production.",
+        ],
+        [
+          "a group's member",
+          ALICE + group("engineering", `["alice", "${value}"]`),
+          "[[groups]] entry 1 ('engineering'): member 2 is not a principal. A group lists principal IDs.",
+        ],
+        [
+          "a group's member, as a group",
+          ALICE + group("engineering", `["group:${value}"]`),
+          "[[groups]] entry 1 ('engineering'): member 1 is a group. Groups cannot be nested: list its principals.",
+        ],
+        [
+          "an ID that is not a valid one",
+          principal(`${value}@example.com`, "${ALICE_TOKEN}"),
+          "[[principals]] entry 1: 'id' is not a valid ID. Use 1 to 64 letters, digits, underscores or hyphens.",
+        ],
+      ])("is not printed as %s", (_name, access, message) => {
+        const rejected = rejection(SOURCE + access);
 
-      expect(rejected).toBe(message);
-      expect(rejected).not.toContain(SECRET);
+        expect(rejected).toBe(message);
+        expect(rejected).not.toContain(SECRET);
+        expect(rejected).not.toContain(OLD_SECRET);
+      });
     });
 
-    it("does not print an operator token either", () => {
-      const rejected = rejection(SOURCE + principal("alice") + rule('["alice", "operator-secret-42"]'), [
-        "operator-secret-42",
-      ]);
+    // An ID is printed wherever DBHub says who a caller is, on a load that
+    // succeeds too: the startup summary names every principal without a grant.
+    describe("an ID with a token in it", () => {
+      const REFUSED = "'id' contains a bearer token. An ID is written to logs and error messages. Choose a name without it.";
 
-      expect(rejected).toBe(
-        `[[iam]] entry 1 (source 'production'): member 2 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`
-      );
-    });
+      it.each<[string, string, string]>([
+        ["a principal's own token", principal("${ALICE_TOKEN}", "${ALICE_TOKEN}"), `[[principals]] entry 1: ${REFUSED}`],
+        [
+          "its token after a prefix",
+          principal("bot-${ALICE_TOKEN}", "${ALICE_TOKEN}"),
+          `[[principals]] entry 1: ${REFUSED}`,
+        ],
+        [
+          "the token of a principal defined after it",
+          principal("bot-${ALICE_TOKEN}-1", "bob-token") + ALICE,
+          `[[principals]] entry 1: ${REFUSED}`,
+        ],
+        ["a group's ID", ALICE + group("team-${ALICE_TOKEN}", '["alice"]'), `[[groups]] entry 1: ${REFUSED}`],
+        [
+          "an operator token",
+          principal("bot-operator-secret-42") + rule('["bot-operator-secret-42"]'),
+          `[[principals]] entry 1: ${REFUSED}`,
+        ],
+      ])("is refused: %s", (_name, access, message) => {
+        const rejected = rejection(SOURCE + access, ["operator-secret-42"]);
 
-    it("does not print a token written out as an ID when another variable is unset", () => {
-      const rejected = rejection(SOURCE + principal(SECRET, SECRET, 'description = "${NOT_SET_ANYWHERE}"'));
+        expect(rejected).toBe(message);
+        expect(rejected).not.toContain(SECRET);
+        expect(rejected).not.toContain("operator-secret-42");
+      });
 
-      expect(rejected).toBe("principal #1 references unset environment variable(s): NOT_SET_ANYWHERE");
-    });
+      it("is not printed when another variable of the entry is unset", () => {
+        const rejected = rejection(SOURCE + principal(SECRET, SECRET, 'description = "${NOT_SET_ANYWHERE}"'));
 
-    it("still names what holds no token", () => {
-      expect(rejection(SOURCE + ALICE + rule('["bob"]'))).toBe(
-        "[[iam]] entry 1 (source 'production'): member 'bob' is not a principal. Use a principal ID, or group:<id> for a group."
-      );
+        expect(rejected).toBe("principal #1 references unset environment variable(s): NOT_SET_ANYWHERE");
+      });
     });
   });
 

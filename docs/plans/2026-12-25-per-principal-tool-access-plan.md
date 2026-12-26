@@ -126,11 +126,15 @@ passes `access` through.
   not enough for the last one: a short base64 token ends in `=` and read as
   a key.
 
-  Validation errors are covered as well. A value they quote from the access
-  sections goes through `TokenGuard`, which gives the value's place in its
-  list when it holds a token: `members = ["${ALICE_TOKEN}"]`, written where
-  `"alice"` was meant, resolves to a working token. An ID that is a token is
-  rejected outright, since IDs are logged.
+  Validation errors are covered as well. A reference that matches nothing
+  is reported by its field and position (`member 2`, `tool 1`) and its value
+  is never printed: `members = ["${OLD_TOKEN}"]`, written where `"alice"`
+  was meant, resolves to a credential. Checking the value against the
+  file's tokens is not enough, because during a rotation the old token is
+  no longer in the file, the running configuration keeps only its digest,
+  and a rejected reload leaves it working. An ID that contains a
+  principal's or an operator's token is rejected, since IDs are logged on a
+  successful load too.
 
 Whether a tool exists on a source is not checked here. The loader runs
 before the registry, and the registry is what knows a source's default

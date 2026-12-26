@@ -167,13 +167,13 @@ describe("effective grants", () => {
       [
         "a tool nothing defines",
         POSTGRES + principal("alice") + rule("production", ["weekly_signups"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): source 'production' has no tool 'weekly_signups'. " +
+        "[[iam]] entry 1 (source 'production'): tool 1 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
         "a tool by the name it is exposed under",
         POSTGRES + MONGODB + principal("alice") + rule("production", ["execute_sql_production"], ["alice"]),
-        "[[iam]] entry 1 (source 'production'): source 'production' has no tool 'execute_sql_production'. " +
+        "[[iam]] entry 1 (source 'production'): tool 1 is not a tool of source 'production'. " +
           "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
@@ -192,9 +192,27 @@ describe("effective grants", () => {
         `[[iam]] entry 1 (source 'production'): Source "production" is postgres, which has no execute_command tool. Use execute_sql.`,
       ],
       [
+        "a custom tool of another source, by its name",
+        POSTGRES +
+          `[[sources]]
+id = "staging"
+dsn = "postgres://u:p@localhost/staging"
+` +
+          `[[tools]]
+name = "weekly_signups"
+source = "staging"
+description = "Signups"
+statement = "SELECT 1"
+` +
+          principal("alice") +
+          rule("production", ["weekly_signups"], ["alice"]),
+        "[[iam]] entry 1 (source 'production'): source 'production' has no tool 'weekly_signups'. " +
+          "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
+      ],
+      [
         "a custom tool's name on a MongoDB source",
         MONGODB + principal("alice") + rule("orders", ["weekly_signups"], ["alice"]),
-        "[[iam]] entry 1 (source 'orders'): source 'orders' has no tool 'weekly_signups'. " +
+        "[[iam]] entry 1 (source 'orders'): tool 1 is not a tool of source 'orders'. " +
           "Its tools are execute_command, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it.",
       ],
       [
@@ -210,16 +228,18 @@ describe("effective grants", () => {
       expect(() => stateOf(toml)).toThrow(new Error(message));
     });
 
-    // The loader checks members and sources. Tool names are checked here, so this is where one is quoted.
+    // A name that matches no tool may not be a name at all. During a rotation
+    // the old token is not in the file, so it cannot be told from a typo.
     it.each<[string, string, string[]]>([
       ["a principal's token", "alice-token", []],
       ["an operator token", "operator-secret-42", ["operator-secret-42"]],
+      ["a token the file does not define", "0ld-s3cr3t-value-9876543210", []],
     ])("does not print %s written where a tool name belongs", (_name, secret, operatorTokens) => {
       const toml = POSTGRES + principal("alice") + rule("production", ["search_objects", secret], ["alice"]);
 
       expect(() => stateOf(toml, operatorTokens)).toThrow(
         new Error(
-          "[[iam]] entry 1 (source 'production'): source 'production' has no tool 2 (not shown: it contains a bearer token). " +
+          "[[iam]] entry 1 (source 'production'): tool 2 is not a tool of source 'production'. " +
             "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it."
         )
       );

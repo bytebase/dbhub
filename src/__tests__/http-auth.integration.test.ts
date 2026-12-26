@@ -483,9 +483,35 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
 
     expect(await server.reload(rejected)).toBe('rejected');
 
-    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): source 'main' has no tool 'no_such_tool'.");
+    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): tool 1 is not a tool of source 'main'.");
     expect((await mcp(server, '2026-07-28', 'alice-token-2', 'tools/list')).status).toBe(401);
     expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
+  });
+
+  // A rejected reload leaves the tokens of the running configuration
+  // working, so what it logs must not be one of them.
+  it('logs no token when a reload puts one where a name belongs', async () => {
+    await reset();
+    const logged = logsFromNow();
+
+    // A rotation that also names the old token as the rule's member. The
+    // file does not define that token any more; the server still accepts it.
+    const rotation =
+      MAIN + principal('alice', 'rotated-in') + grant('main', ['search_objects'], ['alice-token']) + BOB;
+    expect(await server.reload(rotation)).toBe('rejected');
+    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): member 1 is not a principal.");
+
+    // An ID built from its own token. No rule names it, and a principal
+    // without a grant is one the reload summary would name.
+    const named = START + principal('bot-carol-token', 'carol-token');
+    expect(await server.reload(named)).toBe('rejected');
+    expect(logged()).toContain("[[principals]] entry 3: 'id' contains a bearer token.");
+
+    expect(logged()).not.toMatch(/alice-token|rotated-in|carol-token/);
+    expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
+    for (const token of ['rotated-in', 'carol-token']) {
+      expect((await mcp(server, '2026-07-28', token, 'tools/list')).status).toBe(401);
+    }
   });
 
   it.each(ERAS)('stops listing a revoked tool, and answers a call to it as an unknown tool (%s)', async (era) => {

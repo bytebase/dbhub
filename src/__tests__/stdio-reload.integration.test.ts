@@ -194,7 +194,7 @@ describe('stdio server whose file names principals', () => {
 
   it('checks the access sections on a reload all the same, and keeps serving every tool', async () => {
     expect(await server.reload(base(server.dir) + alice(['no_such_tool']))).toBe('rejected');
-    expect(server.logs.join('')).toContain("source 'app' has no tool 'no_such_tool'");
+    expect(server.logs.join('')).toContain("tool 1 is not a tool of source 'app'");
 
     expect(await server.reload(base(server.dir) + alice(['execute_sql']))).toBe('reloaded');
     expect(await server.listToolNames()).toEqual(['execute_sql', 'report']);

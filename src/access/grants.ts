@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type { AccessConfig, SourceConfig } from "../types/config.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { isBuiltinToolName, toolMisfitMessage } from "../tools/builtin-tools.js";
-import { TokenGuard } from "./token-guard.js";
 
 /**
  * Who may call what: the access sections of one configuration, with its
@@ -56,7 +55,8 @@ export const NO_PRINCIPALS: AccessState = Object.freeze({
  * registry built from the same file, and that no principal's token is also an
  * operator token.
  *
- * Throws on the first problem. No message holds a token.
+ * Throws on the first problem. No message holds a token: like the loader, it
+ * quotes a name only when it is known to be one (src/config/access-config.ts).
  */
 export function buildAccessState(
   access: AccessConfig,
@@ -64,19 +64,12 @@ export function buildAccessState(
   sources: SourceConfig[],
   operatorTokens: string[]
 ): AccessState {
-  // What a message quotes from the file goes through this: see TokenGuard.
-  const guard = new TokenGuard([...access.principals.map((principal) => principal.token), ...operatorTokens]);
-  const named = (name: string, kind = ""): string => {
-    const quoted = guard.quote(name);
-    return quoted === undefined ? "" : ` (${kind}${quoted})`;
-  };
-
   const operatorDigests = operatorTokens.map(digestToken);
   const tokens = access.principals.map((principal, index) => {
     const digest = digestToken(principal.token);
     if (operatorDigests.some((operator) => operator.equals(digest))) {
       throw new Error(
-        `[[principals]] entry ${index + 1}${named(principal.id)}: its token is also an operator token ` +
+        `[[principals]] entry ${index + 1} ('${principal.id}'): its token is also an operator token ` +
           `(--auth-token or DBHUB_AUTH_TOKEN). A principal needs a token of its own.`
       );
     }
@@ -87,13 +80,16 @@ export function buildAccessState(
     access.principals.map((principal) => [principal.id, new Map<string, Set<string>>()])
   );
   const membersOfGroup = new Map(access.groups.map((group) => [group.id, group.members]));
+  const toolNames = new Set(
+    sources.flatMap((source) => registry.getEnabledToolConfigs(source.id).map((tool) => tool.name))
+  );
 
   access.iam.forEach((rule, index) => {
-    const label = `[[iam]] entry ${index + 1}${named(rule.source, "source ")}`;
     const source = sources.find((candidate) => candidate.id === rule.source);
     if (!source) {
-      throw new Error(`${label}: 'source' is not one of the sources.`);
+      throw new Error(`[[iam]] entry ${index + 1}: 'source' is not a source of this file.`);
     }
+    const label = `[[iam]] entry ${index + 1} (source '${rule.source}')`;
     const sourceTools = registry.getEnabledToolConfigs(rule.source).map((tool) => tool.name);
     rule.tools.forEach((tool, position) => {
       if (sourceTools.includes(tool)) {
@@ -101,11 +97,18 @@ export function buildAccessState(
       }
       // A built-in of the other kind of engine gets the loader's wording.
       const misfit = isBuiltinToolName(tool) ? toolMisfitMessage(tool, source) : null;
+      if (misfit) {
+        throw new Error(`${label}: ${misfit}`);
+      }
+      // Quoted when it is a tool's name, here or on another source. Anything
+      // else is given by its place in the list: it may not be a name at all.
+      const what =
+        isBuiltinToolName(tool) || toolNames.has(tool)
+          ? `source '${rule.source}' has no tool '${tool}'`
+          : `tool ${position + 1} is not a tool of source '${rule.source}'`;
       throw new Error(
-        misfit
-          ? `${label}: ${misfit}`
-          : `${label}: source '${rule.source}' has no ${guard.entry("tool", tool, position)}. ` +
-              `Its tools are ${sourceTools.join(", ")}. A rule cannot enable a tool: add a [[tools]] entry for it.`
+        `${label}: ${what}. Its tools are ${sourceTools.join(", ")}. ` +
+          `A rule cannot enable a tool: add a [[tools]] entry for it.`
       );
     });
 

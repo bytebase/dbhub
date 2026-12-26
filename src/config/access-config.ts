@@ -7,7 +7,7 @@ import type {
   SourceConfig,
   ToolConfig,
 } from "../types/config.js";
-import { NOT_SHOWN, TokenGuard } from "../access/token-guard.js";
+import { TokenGuard } from "../access/token-guard.js";
 
 /**
  * The access sections of the configuration file: `[[principals]]`,
@@ -15,9 +15,16 @@ import { NOT_SHOWN, TokenGuard } from "../access/token-guard.js";
  * loader. Whether a granted tool exists on its source is checked later, with
  * the tool registry (src/access/grants.ts).
  *
- * No message here holds a token. Every value a message quotes from the file
- * goes through a TokenGuard, because a token can be written where a name
- * belongs.
+ * No message here holds a token, and two rules keep it so:
+ *
+ * - A reference that matches nothing is reported by its field and position
+ *   (`member 2`), never by its value. `members = ["${OLD_TOKEN}"]`, written
+ *   where `"alice"` was meant, is a reference whose value is a credential,
+ *   and DBHub cannot tell that from a mistyped name: during a rotation the
+ *   old token is in neither the file nor memory, and a rejected reload leaves
+ *   it working.
+ * - A name is quoted once it is known to be one: a source of the file, or an
+ *   ID that requireId accepted, which refuses one with a token in it.
  */
 
 /** Letters, digits, underscores and hyphens. 64 is where the statement tag cuts a value. */
@@ -37,10 +44,11 @@ const isTable = (value: unknown): value is Table =>
 
 /**
  * `[[iam]] entry 2 (source 'production')`: the section, the entry's place in
- * it, and what it names. `name` is what the guard let through, if anything.
+ * it, and what it names. Pass `name` only once it is known to be a name: see
+ * the rules above.
  */
 function entryLabel(section: string, index: number, name?: string, nameKind = ""): string {
-  return `[[${section}]] entry ${index + 1}${name === undefined ? "" : ` (${nameKind}${name})`}`;
+  return `[[${section}]] entry ${index + 1}${name === undefined ? "" : ` (${nameKind}'${name}')`}`;
 }
 
 /** The entries of a section, each checked to be a table. An absent section has none. */
@@ -73,14 +81,20 @@ function rejectUnknownFields(entry: Table, allowed: string[], label: string): vo
   }
 }
 
-function requireId(entry: Table, label: string, guard: TokenGuard): string {
+/**
+ * The entry's ID, which from here on may be printed. `place` is the entry's
+ * label without a name, since the ID is not yet known to be one.
+ */
+function requireId(entry: Table, place: string, guard: TokenGuard): string {
   const { id } = entry;
   if (typeof id !== "string" || !ID_PATTERN.test(id)) {
-    throw new Error(`${label}: 'id' is ${id === undefined ? "missing" : "not a valid ID"}. ${ID_RULE}`);
+    throw new Error(`${place}: 'id' is ${id === undefined ? "missing" : "not a valid ID"}. ${ID_RULE}`);
   }
   // An ID is printed: in the startup summary, in errors, in whatever records who called.
-  if (guard.isToken(id)) {
-    throw new Error(`${label}: 'id' is a bearer token. An ID is written to logs and error messages. Choose a name.`);
+  if (guard.holds(id)) {
+    throw new Error(
+      `${place}: 'id' contains a bearer token. An ID is written to logs and error messages. Choose a name without it.`
+    );
   }
   return id;
 }
@@ -102,11 +116,11 @@ function requireStringList(entry: Table, field: string, label: string): string[]
 /**
  * Check the access sections of a parsed file and return them, or undefined
  * when the file has no principal. Throws on the first problem, naming the
- * section, the entry and the offending ID.
+ * section, the entry, and the field and position of what is wrong.
  *
  * `raw` is the file after `${VAR}` interpolation. `sources` are the file's
  * sources, which a rule must name one of. `operatorTokens` are the server's
- * own, which no message may print either.
+ * own, which an ID may not contain either.
  */
 export function validateAccessConfig(
   raw: { principals?: unknown; groups?: unknown; iam?: unknown },
@@ -116,7 +130,7 @@ export function validateAccessConfig(
   const principals = readSection(raw.principals, "principals");
   const groups = readSection(raw.groups, "groups");
   const iam = readSection(raw.iam, "iam");
-  // Before anything is quoted: every token of the file, valid or not.
+  // Every token of the file, valid or not, before any ID is accepted.
   const guard = new TokenGuard([...principals.map((entry) => entry.token), ...operatorTokens]);
 
   if (principals.length === 0) {
@@ -134,9 +148,9 @@ export function validateAccessConfig(
   const principalIds = new Set<string>();
   const tokens = new Set<string>();
   principals.forEach((entry, index) => {
-    const label = entryLabel("principals", index, guard.quote(entry.id));
+    const id = requireId(entry, entryLabel("principals", index), guard);
+    const label = entryLabel("principals", index, id);
     rejectUnknownFields(entry, PRINCIPAL_FIELDS, label);
-    const id = requireId(entry, label, guard);
     if (principalIds.has(id)) {
       throw new Error(`${label}: duplicate principal ID. Each principal needs its own.`);
     }
@@ -161,54 +175,53 @@ export function validateAccessConfig(
 
   const groupIds = new Set<string>();
   groups.forEach((entry, index) => {
-    const label = entryLabel("groups", index, guard.quote(entry.id));
+    const id = requireId(entry, entryLabel("groups", index), guard);
+    const label = entryLabel("groups", index, id);
     rejectUnknownFields(entry, GROUP_FIELDS, label);
-    const id = requireId(entry, label, guard);
     if (groupIds.has(id)) {
       throw new Error(`${label}: duplicate group ID. Each group needs its own.`);
     }
     groupIds.add(id);
 
     requireStringList(entry, "members", label).forEach((member, position) => {
-      const named = guard.entry("member", member, position);
+      const where = `member ${position + 1}`;
       if (member.startsWith(GROUP_PREFIX)) {
-        throw new Error(`${label}: ${named} is a group. Groups cannot be nested: list its principals.`);
+        throw new Error(`${label}: ${where} is a group. Groups cannot be nested: list its principals.`);
       }
       if (!principalIds.has(member)) {
-        throw new Error(`${label}: ${named} is not a principal. A group lists principal IDs.`);
+        throw new Error(`${label}: ${where} is not a principal. A group lists principal IDs.`);
       }
     });
   });
 
   const sourceIds = new Set(sources.map((source) => source.id));
   iam.forEach((entry, index) => {
-    const label = entryLabel("iam", index, guard.quote(entry.source), "source ");
-    rejectUnknownFields(entry, IAM_FIELDS, label);
     const { source } = entry;
+    const isSource = typeof source === "string" && sourceIds.has(source);
+    const label = entryLabel("iam", index, isSource ? source : undefined, "source ");
+    rejectUnknownFields(entry, IAM_FIELDS, label);
     if (typeof source !== "string" || source === "") {
       throw new Error(`${label}: 'source' must name one source.`);
     }
-    if (!sourceIds.has(source)) {
-      throw new Error(
-        `${label}: unknown source ${guard.quote(source) ?? NOT_SHOWN}. The sources are ${[...sourceIds].join(", ")}.`
-      );
+    if (!isSource) {
+      throw new Error(`${label}: 'source' is not a source of this file. The sources are ${[...sourceIds].join(", ")}.`);
     }
     requireStringList(entry, "tools", label);
 
     requireStringList(entry, "members", label).forEach((member, position) => {
-      const named = guard.entry("member", member, position);
+      const where = `member ${position + 1}`;
       if (member.startsWith(GROUP_PREFIX)) {
         const group = member.slice(GROUP_PREFIX.length);
         if (!groupIds.has(group)) {
-          throw new Error(`${label}: ${named} names a group that is not defined.`);
+          throw new Error(`${label}: ${where} names a group that is not defined.`);
         }
       } else if (member.includes(":")) {
         throw new Error(
-          `${label}: ${named} has an unknown prefix. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
+          `${label}: ${where} has an unknown prefix. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
         );
       } else if (!principalIds.has(member)) {
         throw new Error(
-          `${label}: ${named} is not a principal. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
+          `${label}: ${where} is not a principal. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
         );
       }
     });
@@ -223,12 +236,14 @@ export function validateAccessConfig(
 
 /**
  * The principal an unset-variable error names: its ID as the file has it
- * before interpolation, or its place in the file. A literal token written as
- * the ID is not printed.
+ * before interpolation, when that is an ID DBHub would accept, or else its
+ * place in the file. An ID with a `${VAR}` in it is not one, so nothing a
+ * variable resolves to is printed.
  */
 export function principalName(principal: unknown, index: number): string {
   const { id, token } = isTable(principal) ? principal : ({} as Table);
-  return new TokenGuard([token]).quote(id) ?? `#${index + 1}`;
+  const usable = typeof id === "string" && ID_PATTERN.test(id) && !new TokenGuard([token]).holds(id);
+  return usable ? `'${id}'` : `#${index + 1}`;
 }
 
 type KeysOf<T> = T extends unknown ? keyof T : never;

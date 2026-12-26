@@ -677,12 +677,12 @@ describe("configuration reload", () => {
       [
         "a rule for a principal that is not defined",
         ALICE_MAY_QUERY + grant("app", ["search_objects"], ["bob"]),
-        "[[iam]] entry 2 (source 'app'): member 'bob' is not a principal.",
+        "[[iam]] entry 2 (source 'app'): member 1 is not a principal.",
       ],
       [
         "a rule for a tool its source does not have",
         ALICE_MAY_QUERY + grant("app", ["report"], ["alice"]),
-        "[[iam]] entry 2 (source 'app'): source 'app' has no tool 'report'.",
+        "[[iam]] entry 2 (source 'app'): tool 1 is not a tool of source 'app'.",
       ],
       [
         "a principal with an operator's token",
