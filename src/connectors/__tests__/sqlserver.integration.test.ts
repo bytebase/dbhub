@@ -23,7 +23,7 @@ class SQLServerTestContainer implements TestContainer {
 class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContainer> {
   constructor() {
     const config: DatabaseTestConfig = {
-      expectedSchemas: ['dbo', 'INFORMATION_SCHEMA'],
+      expectedSchemas: ['dbo'],
       expectedTables: ['users', 'orders', 'products'],
       supportsStoredProcedures: true,
       expectedStoredProcedures: ['GetUserCount', 'CalculateTotalAge'],
@@ -437,6 +437,15 @@ describe('SQL Server Connector Integration Tests', () => {
   });
 
   describe('SQL Server-specific Features', () => {
+    it('should exclude the catalog and fixed database role schemas from getSchemas()', async () => {
+      const schemas = await sqlServerTest.connector.getSchemas();
+      expect(schemas).toContain('dbo');
+      expect(schemas).toContain('guest');
+      expect(schemas).not.toContain('sys');
+      expect(schemas).not.toContain('INFORMATION_SCHEMA');
+      expect(schemas.filter((name) => name.startsWith('db_'))).toEqual([]);
+    });
+
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
       const health = await sqlServerTest.connector.getHealthCheck!();
 
