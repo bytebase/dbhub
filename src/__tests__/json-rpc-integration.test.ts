@@ -245,7 +245,7 @@ describe('statement attribution over JSON RPC', () => {
   beforeAll(async () => {
     await new Promise<void>((resolve) => clickhouse.listen(0, '127.0.0.1', resolve));
     const { port } = clickhouse.address() as AddressInfo;
-    server = await spawnHttpServer(undefined, `clickhouse://reader:secret@127.0.0.1:${port}/analytics`);
+    server = await spawnHttpServer({ dsn: `clickhouse://reader:secret@127.0.0.1:${port}/analytics` });
   }, 45000);
 
   afterAll(async () => {

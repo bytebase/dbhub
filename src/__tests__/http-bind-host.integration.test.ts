@@ -6,7 +6,7 @@ describe('HTTP bind host integration', () => {
   let server: SpawnedHttpServer;
 
   beforeAll(async () => {
-    server = await spawnHttpServer(testHost);
+    server = await spawnHttpServer({ bindHost: testHost });
   }, 45000);
 
   afterAll(async () => {
