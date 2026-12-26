@@ -46,13 +46,14 @@ export async function getTables(query: MySQLFamilyQuery, schema?: string): Promi
 
     const queryParams = schema ? [schema] : [];
 
-    // Get all tables from the specified schema or current database (excludes views)
+    // Get all tables from the specified schema or current database (excludes views).
+    // MariaDB reports a table created WITH SYSTEM VERSIONING as 'SYSTEM VERSIONED'.
     const rows = await query(
       `
       SELECT TABLE_NAME
       FROM INFORMATION_SCHEMA.TABLES
       ${schemaClause}
-      AND TABLE_TYPE = 'BASE TABLE'
+      AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
       ORDER BY TABLE_NAME
     `,
       queryParams

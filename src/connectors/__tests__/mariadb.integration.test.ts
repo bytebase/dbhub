@@ -48,6 +48,23 @@ describe('MariaDB Connector Integration Tests', () => {
     },
   });
 
+  describe('system-versioned tables', () => {
+    it('lists a table created WITH SYSTEM VERSIONING', async () => {
+      // INFORMATION_SCHEMA.TABLES reports its TABLE_TYPE as 'SYSTEM VERSIONED'.
+      const table = 'dbhub_versioned_probe';
+      try {
+        await mariadbTest.connector.executeSQL(
+          `CREATE TABLE ${table} (id INT PRIMARY KEY, price DECIMAL(10, 2)) WITH SYSTEM VERSIONING`,
+          {}
+        );
+
+        expect(await mariadbTest.connector.getTables()).toContain(table);
+      } finally {
+        await mariadbTest.connector.executeSQL(`DROP TABLE IF EXISTS ${table}`, {});
+      }
+    });
+  });
+
   describe('query_timeout: server-side limit', () => {
     it('should let the server stop a statement and keep the connection usable', async () => {
       await mariadbTest.withConnector({ queryTimeoutSeconds: 1 }, async (connector) => {
