@@ -17,6 +17,21 @@ export function bracketIPv6(host: string): string {
 }
 
 /**
+ * Decode the percent-encoding of a DSN part, and keep a `%` that starts no
+ * escape as it is. A password such as `50%off` is accepted the way one with a
+ * raw `#` or `@` is, where decodeURIComponent alone would throw.
+ */
+function decodePart(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+    try {
+      return decodeURIComponent(escapes);
+    } catch {
+      return escapes; // Not UTF-8
+    }
+  });
+}
+
+/**
  * SafeURL class implements a parser for handling DSN strings
  * with special characters that might break the standard URL constructor
  */
@@ -79,7 +94,7 @@ export class SafeURL {
           const key: string = pair.substring(0, eq);
           const value: string = pair.substring(eq + 1);
           if (key && value) {
-            this.searchParams.set(key, decodeURIComponent(value));
+            this.searchParams.set(key, decodePart(value));
           }
         });
       }
@@ -109,12 +124,12 @@ export class SafeURL {
           this.password = auth.substring(colonIndex + 1);
           
           // Decode username and password
-          this.username = decodeURIComponent(this.username);
-          this.password = decodeURIComponent(this.password);
+          this.username = decodePart(this.username);
+          this.password = decodePart(this.password);
         } else {
           // A user with no password (IAM or trust auth) is percent-encoded the
           // same way, e.g. user%40domain for user@domain.
-          this.username = decodeURIComponent(auth);
+          this.username = decodePart(auth);
         }
       }
 
@@ -161,13 +176,7 @@ export class SafeURL {
    * `pathname` itself stays as written, for code that rebuilds the DSN.
    */
   get database(): string {
-    const name = this.pathname.substring(1);
-    try {
-      return decodeURIComponent(name);
-    } catch {
-      // A bare `%` that starts no escape is part of the name
-      return name;
-    }
+    return decodePart(this.pathname.substring(1));
   }
 
   /**
