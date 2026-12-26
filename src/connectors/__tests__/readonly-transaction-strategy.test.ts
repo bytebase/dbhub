@@ -124,8 +124,19 @@ const asMariadb = (rows: any[]) => rows;
 
 async function connectMysql(pool: any, config?: { queryTimeoutSeconds?: number }) {
   mysqlCreatePool.mockReturnValue(pool);
+  // connect() asks the server about itself on a connection it takes from the
+  // pool. Give it one of its own, answering as the pool's connect-time probe
+  // does, so the pool's connection and getConnection record only what the
+  // calls under test do.
+  const getConnection = pool.getConnection;
+  pool.getConnection = vi.fn(async () => ({
+    query: (sql: string) => pool.query(sql),
+    release: vi.fn(),
+    destroy: vi.fn(),
+  }));
   const connector = new MySQLConnector();
   await connector.connect("mysql://user:pass@localhost:3306/db", undefined, config);
+  pool.getConnection = getConnection;
   return connector;
 }
 

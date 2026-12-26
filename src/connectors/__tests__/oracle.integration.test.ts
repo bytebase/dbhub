@@ -37,6 +37,8 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       supportsComments: true,
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
+      // TNS is binary: cut after the client's connect packet.
+      connectStall: { type: 'oracle', stallAt: 1 },
       valueFormat: {
         expressions: {
           // No date-only type: DATE carries a time of day, and is covered with

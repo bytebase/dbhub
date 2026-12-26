@@ -30,6 +30,7 @@ import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-par
 import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { ClientQueryTimeoutError, clientQueryTimeoutMs } from "../../utils/query-timeout.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { toClickHouseSettings } from "../../utils/session-settings.js";
 
 /** `disable` is plain HTTP; `require` is HTTPS without certificate checks; `verify-full` checks chain and host name. */
@@ -480,7 +481,12 @@ export class ClickHouseConnector implements Connector {
 
       // Smoke test, sent without any setting: whether this user may change
       // settings is one of the things it finds out.
-      const probe = await this.probe(config?.connectionTimeoutSeconds);
+      // Always limited: the client's request timeout is off (queries have
+      // their own limits), so without one a server that never answered held
+      // the connect for good.
+      const probe = await this.probe(
+        config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS
+      );
       this.defaultDatabase = probe.database || parsed.database;
       this.userReadonly = probe.readonly;
 

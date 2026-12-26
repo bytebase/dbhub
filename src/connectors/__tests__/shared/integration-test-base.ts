@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { Connector, ConnectorConfig } from '../../interface.js';
 import { bigIntReplacer } from '../../../utils/response-formatter.js';
+import { describeConnectStall, type ConnectStallConfig } from './connect-stall.js';
 
 export interface DatabaseTestConfig {
   expectedSchemas: string[];
@@ -22,6 +23,11 @@ export interface DatabaseTestConfig {
   readonlyWriteError?: RegExp;
   /** What createValueFormatTests reads back on this engine. */
   valueFormat: ValueFormatConfig;
+  /**
+   * What createConnectStallTests needs to stall this engine's connect. `null`
+   * for an embedded engine, which has no server to go quiet.
+   */
+  connectStall: ConnectStallConfig | null;
 }
 
 /** The kinds of value the value-format contract covers. */
@@ -239,6 +245,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createTableTests();
     this.createSQLExecutionTests();
     this.createValueFormatTests();
+    this.createConnectStallTests();
     if (this.config.supportsStoredProcedures) {
       this.createStoredProcedureTests();
     }
@@ -246,6 +253,19 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createErrorHandlingTests();
     this.createMaxRowsTests();
     this.createReadonlyBackstopTests();
+  }
+
+  /** The connect-stall contract (see connect-stall.ts), against this suite's server. */
+  createConnectStallTests(): void {
+    const { connectStall } = this.config;
+    if (connectStall === null) {
+      return;
+    }
+    describeConnectStall({
+      config: connectStall,
+      dsn: () => this.connectionString,
+      createConnector: () => this.createConnector(),
+    });
   }
 
   createConnectionTests(): void {

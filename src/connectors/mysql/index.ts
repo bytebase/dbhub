@@ -27,6 +27,7 @@ import {
   CANCEL_QUERY_TIMEOUT_MS,
   clientQueryTimeoutMs,
   isClientSideTimeout,
+  withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
@@ -302,6 +303,64 @@ export async function getConnectionWithin(
   }
 }
 
+/** mysql2's `connectTimeout` when a source sets no `connection_timeout`. */
+const MYSQL_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * What connect() asks the server about itself: `VERSION()`, and
+ * `@@version_comment`, which identifies MySQL-protocol servers whose
+ * `VERSION()` looks stock (Apache Doris). The comment is best effort: a
+ * server without the variable yields undefined, which keeps the default
+ * read-only backstop.
+ *
+ * Each statement has `timeoutMs` to be answered: what the server was given
+ * to accept the login. mysql2 has no timer once a connection is open, so a
+ * server that accepted the login and then stopped answering held connect()
+ * for good, and with it every call waiting on the same connect.
+ *
+ * Both run on one connection taken from the pool, not through pool.query(),
+ * so a connection that timed out can be discarded here. Left in the pool it
+ * would be handed to the next caller with its statement still unanswered.
+ */
+async function readServerIdentity(
+  pool: mysql.Pool,
+  timeoutMs: number
+): Promise<{ version: unknown; versionComment: unknown }> {
+  const connection = await pool.getConnection();
+  try {
+    const [rows] = (await withClientQueryDeadline(
+      connection.query("SELECT VERSION() AS version"),
+      timeoutMs
+    )) as [any[], any];
+    let versionComment: unknown;
+    try {
+      const [commentRows] = (await withClientQueryDeadline(
+        connection.query(VERSION_COMMENT_QUERY),
+        timeoutMs
+      )) as [any[], any];
+      versionComment = commentRows[0]?.version_comment;
+    } catch (error) {
+      if (isClientSideTimeout(error)) {
+        throw error;
+      }
+    }
+    connection.release();
+    return { version: rows[0]?.version, versionComment };
+  } catch (error) {
+    if (!isClientSideTimeout(error)) {
+      connection.release();
+      throw error;
+    }
+    connection.destroy();
+    // ETIMEDOUT: the source is there and is not answering, which a caller
+    // reports as it does a connect that timed out.
+    throw Object.assign(
+      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
+      { code: "ETIMEDOUT" }
+    );
+  }
+}
+
 /**
  * MySQL Connector Implementation
  */
@@ -392,11 +451,11 @@ export class MySQLConnector extends MySQLFamilyConnector {
       }
 
       // Test the connection and detect the server flavor in the same round trip.
-      const [rows] = (await this.pool.query("SELECT VERSION() AS version")) as [any[], any];
-      this.readOnlyBackstop = detectReadOnlyBackstop(
-        rows[0]?.version,
-        await this.probeVersionComment()
+      const server = await readServerIdentity(
+        this.pool,
+        connectionOptions.connectTimeout ?? MYSQL_DEFAULT_CONNECT_TIMEOUT_MS
       );
+      this.readOnlyBackstop = detectReadOnlyBackstop(server.version, server.versionComment);
       if (this.readOnlyBackstop.kind === "none") {
         console.error(noBackstopWarning(this.sourceId));
       }
@@ -409,20 +468,6 @@ export class MySQLConnector extends MySQLFamilyConnector {
         await closeQuietly(() => pool.end());
       }
       throw err;
-    }
-  }
-
-  /**
-   * Reads `@@version_comment`, which identifies MySQL-protocol servers whose
-   * `VERSION()` looks stock (Apache Doris). Best effort: a server without the
-   * variable yields undefined, which keeps the default read-only backstop.
-   */
-  private async probeVersionComment(): Promise<unknown> {
-    try {
-      const [rows] = (await this.pool!.query(VERSION_COMMENT_QUERY)) as [any[], any];
-      return rows[0]?.version_comment;
-    } catch {
-      return undefined;
     }
   }
 

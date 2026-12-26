@@ -42,6 +42,7 @@ class SQLiteIntegrationTest extends IntegrationTestBase<SQLiteTestContainer> {
       supportsStoredProcedures: false, // SQLite doesn't support stored procedures
       beginTransaction: "BEGIN TRANSACTION",
       readonlyWriteError: /readonly/i,
+      connectStall: null,
       valueFormat: {
         // No date or time types: such values are stored as text or numbers.
         expressions: {

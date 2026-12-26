@@ -12,6 +12,7 @@ import { getExecuteCommandMetadata, getToolsForSource } from "../../utils/tool-m
 import { requestStore } from "../../requests/index.js";
 import { REDIS_READ_COMMANDS } from "../../utils/redis-command-policy.js";
 import { classifyConnectionError } from "../../utils/error-classifier.js";
+import { describeConnectStall } from "./shared/connect-stall.js";
 
 const REDIS_IMAGE = "redis:8";
 
@@ -351,6 +352,13 @@ describe("Redis connector", () => {
       await refused.disconnect();
       await expect(new RedisConnector().connect(dsnFor(1, "noselect:s3cret"))).rejects.toThrow(/NOPERM/);
     });
+  });
+
+  // Cut after the client's own handshake: the connector's HELLO is not answered.
+  describeConnectStall({
+    config: { type: "redis", stallAt: 1 },
+    dsn: () => dsnFor(0),
+    createConnector: () => new RedisConnector(),
   });
 
   describe("connecting", () => {

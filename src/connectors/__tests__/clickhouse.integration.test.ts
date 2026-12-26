@@ -45,6 +45,8 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
       supportsComments: true,
       // readonly = 1 makes the server itself reject the write.
       readonlyWriteError: /readonly mode/,
+      // One HTTP request: a server that never answers is the only stall.
+      connectStall: { type: 'clickhouse' },
       valueFormat: {
         expressions: {
           date: "toDate('2024-03-01')",

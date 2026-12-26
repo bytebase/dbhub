@@ -29,6 +29,8 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       expectedStoredProcedures: ['GetUserCount', 'CalculateTotalAge'],
       supportsComments: true,
       beginTransaction: 'BEGIN TRANSACTION',
+      // TDS is binary, and encrypted once the login starts: cut after the first packet.
+      connectStall: { type: 'sqlserver', stallAt: 1 },
       valueFormat: {
         expressions: {
           date: "CAST('2024-03-01' AS DATE)",

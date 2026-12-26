@@ -978,6 +978,241 @@ describe("ConnectorManager queue wait limit", () => {
   });
 });
 
+// A driver times the part of connecting it knows about, and most stop once the
+// login is done. A tool call waits for its source's connect, so one that never
+// ended held every call on that source.
+describe("ConnectorManager connect time limit", () => {
+  const lazy = (overrides: Partial<SourceConfig> = {}): SourceConfig => ({
+    id: "a",
+    type: "postgres",
+    dsn: "postgres://u:p@h/a",
+    lazy: true,
+    ...overrides,
+  });
+  const never = (): Promise<void> => new Promise<void>(() => {});
+  let errorSpy: MockInstance;
+
+  /** A manager serving one lazy source whose connects do what `connect` says, in order. */
+  async function managerWith(source: SourceConfig, connects: Array<() => Promise<void>>, id = "postgres") {
+    const instances = stubConnectorRegistry(id);
+    const prototype = ConnectorRegistry.getConnectorForDSN("x") as any;
+    const originalClone = prototype.clone;
+    prototype.clone = () => {
+      const instance = originalClone();
+      const connect = connects[instances.length - 1];
+      if (connect) {
+        instance.connect.mockImplementation(connect);
+      }
+      return instance;
+    };
+    const manager = new ConnectorManager();
+    await start(manager, [source]);
+    return { manager, instances };
+  }
+
+  const settled = (promise: Promise<void>): Promise<unknown> => promise.then(() => "connected", (error) => error);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("gives up 2 s after connection_timeout, and closes the connector", async () => {
+    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [never]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    // ETIMEDOUT: a tool call reports it as a source that cannot be reached.
+    expect(await outcome).toMatchObject({
+      code: "ETIMEDOUT",
+      message: "Did not finish connecting within 5 s (connection_timeout)",
+    });
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(() => manager.getConnector("a")).toThrow();
+    const lines = errorSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("failed to connect"));
+    expect(lines).toEqual(["Source 'a' failed to connect: Did not finish connecting within 5 s (connection_timeout)"]);
+  });
+
+  it("gives a source without connection_timeout 30 s", async () => {
+    const { manager } = await managerWith(lazy(), [never]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(31_999);
+    let done = false;
+    void outcome.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toMatchObject({
+      code: "ETIMEDOUT",
+      message: "Did not finish connecting within 30 s (the default; set connection_timeout to change it)",
+    });
+  });
+
+  // The driver's timer fires at connection_timeout and names what it waited for.
+  it("lets the driver's own timeout answer first", async () => {
+    const driverError = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:5432"), { code: "ETIMEDOUT" });
+    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
+      () => new Promise<void>((_, reject) => setTimeout(() => reject(driverError), 5_000)),
+    ]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await outcome).toBe(driverError);
+    // It failed by itself: the connector cleaned up after its own connect.
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes the connector again when the connect finishes after it was given up on", async () => {
+    let finish: () => void = () => {};
+    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    ]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // What it opened in the end is closed, and the source does not get it.
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(2);
+    expect(() => manager.getConnector("a")).toThrow();
+  });
+
+  it("handles the failure of a connect it gave up on, and a close that fails", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let fail: (error: Error) => void = () => {};
+      const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
+        () => new Promise<void>((_, reject) => (fail = reject)),
+      ]);
+      const outcome = settled(manager.ensureConnected("a"));
+      await vi.advanceTimersByTimeAsync(0);
+      instances[0].disconnect.mockRejectedValue(new Error("not connected"));
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+
+      fail(new Error("socket hang up"));
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("does not wait for a close that never ends", async () => {
+    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [never, async () => {}]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(0);
+    instances[0].disconnect.mockReturnValue(never());
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+
+    // The next call connects afresh, on a new connector.
+    await manager.ensureConnected("a");
+    expect(instances).toHaveLength(2);
+    expect(manager.getConnector("a")).toBe(instances[1]);
+  });
+
+  it("closes the SSH tunnel of a connect it gave up on", async () => {
+    const { establishSpy, closeSpy } = stubSSHTunnel();
+    const { manager } = await managerWith(sshSource({ id: "a", ...BASTION, lazy: true, connection_timeout: 5 }), [never]);
+
+    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+    expect(establishSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(tunnelsOf(manager)).toHaveLength(0);
+  });
+
+  it("leaves no timer behind when the connect succeeds", async () => {
+    const { manager, instances } = await managerWith(lazy(), [async () => {}]);
+
+    await manager.ensureConnected("a");
+
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // An init script runs inside connect() and takes as long as its statements take.
+  it("does not limit a source with an init_script", async () => {
+    let finish: () => void = () => {};
+    const { manager, instances } = await managerWith(
+      lazy({ connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" }),
+      [() => new Promise<void>((resolve) => (finish = resolve))]
+    );
+
+    const connecting = manager.ensureConnected("a");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    finish();
+    await connecting;
+
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+  });
+
+  // No server to go quiet, and a database file can take long to open.
+  it.each([
+    ["sqlite", "sqlite:///tmp/a.db"],
+    ["duckdb", "duckdb:///tmp/a.duckdb"],
+  ])("does not limit an embedded engine (%s)", async (type, dsn) => {
+    let finish: () => void = () => {};
+    const { manager, instances } = await managerWith(
+      lazy({ type: type as SourceConfig["type"], dsn }),
+      [() => new Promise<void>((resolve) => (finish = resolve))],
+      type
+    );
+
+    const connecting = manager.ensureConnected("a");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    finish();
+    await connecting;
+
+    expect(manager.getConnector("a")).toBe(instances[0]);
+  });
+
+  it("stops startup when an eager source runs out of time", async () => {
+    const instances = stubConnectorRegistry("postgres");
+    const prototype = ConnectorRegistry.getConnectorForDSN("x") as any;
+    const originalClone = prototype.clone;
+    prototype.clone = () => {
+      const instance = originalClone();
+      instance.connect.mockImplementation(never);
+      return instance;
+    };
+    const manager = new ConnectorManager();
+
+    const outcome = settled(start(manager, [lazy({ lazy: false, connection_timeout: 5 })]));
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
+    expect(instances[0].disconnect).toHaveBeenCalled();
+  });
+});
+
 describe("ConnectorManager IAM refresh racing with a reload", () => {
   /**
    * Connector stubs; the second one's connect() blocks until the test releases it.
