@@ -1,13 +1,15 @@
 # Per-principal tool access: implementation plan
 
-**Plan, 2026-12-25. Nothing is written yet.** It carries out the
+**Plan, 2026-12-25. Revised 2026-12-26 against the config reload that
+shipped. Nothing is written yet.** It carries out the
 [per-principal tool access design](2026-12-22-per-principal-tool-access-design.md).
 Where the two disagree, the design is right and this file is the one to fix.
 
-**Config reload comes first.** This plan assumes
-[validate, then swap](2026-12-25-config-reload-design.md) has shipped. It
-uses that design's single swap and its two checks per call, and adds no
-reload machinery of its own.
+**Config reload came first.** [Its design](2026-12-25-config-reload-design.md)
+shipped in 2.7.1 as prepare, then publish (#640, #655). This plan uses its
+one configuration object, its single publish and its per-call check, and
+adds no reload machinery of its own. What changed here because of how it
+shipped is listed under [Decisions](#decisions).
 
 Four pull requests, in the commit order below. Each commit leaves
 `pnpm run typecheck` and `pnpm test` passing.
@@ -29,7 +31,7 @@ authentication end to end:
 - `createServer` in [server.ts](../../src/server.ts) takes no argument. The
   SDK calls the factory with a context that carries `authInfo`.
 - `registerTools` in [tools/index.ts](../../src/tools/index.ts) registers
-  every tool of the registry.
+  every definition of the live configuration.
 - [auth-token.test.ts](../../src/utils/__tests__/auth-token.test.ts) is the
   only test of bearer tokens, and it is a unit test.
 
@@ -40,8 +42,10 @@ authentication end to end:
   options object: `bindHost`, `dsn`, `config` (TOML text, written into the
   isolated directory and passed as `--config`), `env` and `args`. Update its
   three call sites.
-- It also returns the config file's path, so a test can rewrite the file
-  and wait for the reload line in `logs`.
+- It also lets a test rewrite the config file and wait for the reload line
+  in `logs`, the way
+  [spawn-stdio-server.ts](../../src/__tests__/spawn-stdio-server.ts) does
+  for stdio.
 - New `src/__tests__/http-auth.integration.test.ts` pins today's behavior:
   - No token configured: `/mcp`, `/api/sources` and `/` answer.
   - `DBHUB_AUTH_TOKEN` with two tokens: `401` and `WWW-Authenticate` for a
@@ -53,17 +57,23 @@ adds the third.
 
 ### 2. Registration takes a filter
 
-- `registerTools(server, allows)` registers the reload design's published
-  definitions and skips each `(sourceId, toolName)` that `allows` refuses.
-  The default allows everything. It keeps throwing when no source is
-  configured.
-- `createServer(ctx: McpRequestContext)` accepts the SDK's context and
-  passes the default.
+- `registerTools(server, allows)` registers the live configuration's
+  definitions, as today, and skips each one that `allows` refuses. It asks
+  with `definition.sourceId` and `definition.tool.name`: the source ID and
+  the configured tool name, which is the pair a grant names, not the name
+  the tool is exposed under. The default allows everything. It still
+  returns the SDK's handles.
+- `createServer(ctx: McpRequestContext)` accepts the SDK's context, passes
+  the default and still returns the server with its handles.
+  `createMcpHandler` and `serveStdio` both call the factory with that
+  context.
 
-Handlers need no change here. The reload design already binds each one to
-its definition and has it check the live configuration before connecting
-and again when it takes its connection. It also re-registers stdio tools
-after a swap, through this same function.
+Handlers need no change here. Each is already bound to its source and tool
+objects (`ToolBinding`) and checks that both are still live, in
+`assertUnchanged` in
+[`runToolRequest`](../../src/utils/tool-handler-helpers.ts). The stdio
+publish hook re-registers through this same function, with the default:
+stdio has no principal.
 
 **Done when:** no existing assertion is edited (imports and signatures
 aside), and `tools/list` over HTTP and stdio is byte-identical before and
@@ -144,9 +154,10 @@ buildAccessState(access, registry, sources, operatorTokens): AccessState
 - **Summary.** Counts of principals, groups and rules before expansion, and
   the IDs of principals with no grant.
 
-`AccessState` is immutable. It is a field of the reload design's `Config`
-object, beside `sources` and `tools`, so it has no holder or setter of its
-own. With no `[[principals]]` the field is absent.
+`AccessState` is immutable. It is the `access` field of
+[`Config`](../../src/config/live.ts), beside `sources` and `tools`, so it
+has no holder or setter of its own. The field is absent until a
+configuration has a principal. Step 7 says when it stays.
 
 Tests: `src/access/__tests__/grants.test.ts`. All three design examples, the
 MongoDB one appended to the team configuration. Multiple group paths to one
@@ -157,20 +168,21 @@ source. An operator-token collision.
 ### 5. Authentication
 
 In [auth-token.ts](../../src/utils/auth-token.ts), `validateAuthToken`
-becomes `resolveCaller(header, operatorTokens, accessState, authEnabled)`.
-It returns `open`, `operator`, `principal` with its ID, or the existing
-`401`.
+becomes `resolveCaller(header, operatorTokens, access)`. It returns
+`open`, `operator`, `principal` with its ID, or the existing `401`.
 
 - Hash the presented token and compare the digest with every operator and
   principal digest, with `timingSafeEqual` and no early exit. Equal-length
   digests also remove today's length check.
-- `authEnabled` is a latch. It starts true when an operator token or a
-  principal exists, a reload that adds the first principal sets it, and
-  nothing clears it. With the latch set and no credential left, every
-  protected route answers `401`.
+- Authentication is on when an operator token exists or `access` is
+  present. With it on and no credential left, every protected route
+  answers `401`. Nothing here is a latch: step 7 keeps `access` present
+  once a configuration has had it.
 
 In the middleware in [server.ts](../../src/server.ts):
 
+- `access` is `getLiveConfig().access`, read on every request, so a
+  rotated or removed token takes effect with the publish.
 - A principal on any path but `/mcp` gets `403`. `/healthz` stays ahead of
   the middleware.
 - A principal sets `req.auth = { token: "", clientId: id, scopes: [] }`.
@@ -183,7 +195,8 @@ First thing to settle when starting this step: that an `authInfo` with an
 empty `token` reaches the factory and the handlers unchanged. The SDK
 documents the field as pass-through.
 
-Tests: extend `auth-token.test.ts` for the four outcomes and the latch. In
+Tests: extend `auth-token.test.ts` for the four outcomes, and for `access`
+present with nobody in it. In
 `http-auth.integration.test.ts`, the third row of the HTTP table: a
 principal token on `/mcp`, `/api/sources`, `/api/requests` and `/`.
 
@@ -192,7 +205,9 @@ principal token on `/mcp`, `/api/sources`, `/api/requests` and `/`.
 In `createServer(ctx)`:
 
 - `ctx.authInfo?.clientId` selects the principal, and `allows` is built
-  from its grants. Every other caller, stdio included, gets the default.
+  from its grants in the configuration that is live at that moment. An ID
+  the live configuration no longer has gets nothing. Every other caller,
+  stdio included, gets the default.
 - Omit `cacheHints` for a principal. Keep them for everyone else.
 - A hidden tool is simply not registered, so calling it is answered by the
   SDK exactly as a made-up name is.
@@ -205,7 +220,10 @@ or declare the capability in `ServerOptions`. Take whichever gives
 
 Startup and reload:
 
-- Log the summary: `Access control: 3 principals, 1 group, 3 grants`.
+- Log the summary: `Access control: 3 principals, 1 group, 3 grants`. On a
+  reload, [`reloadConfig`](../../src/config/reload.ts) logs it after
+  `publishConfig` returns. An access-only edit otherwise prints only
+  `Configuration reloaded: 0 sources added, 0 changed, 0 removed.`
 - Warn by ID for each principal with no grant.
 - On stdio, when access sections are present, log that HTTP grants do not
   restrict stdio.
@@ -227,38 +245,66 @@ Tests, in `http-auth.integration.test.ts`, each in both protocol eras:
 
 ### 7. Reload
 
-Two additions to the reload design, and nothing else:
+Reload is already prepare, then publish. `publishConfig` does not change.
+These are the additions:
 
+- **Inputs.** `prepareConfig` is given a hand-picked `{ sources, tools }`
+  by both of its callers, `main` in [server.ts](../../src/server.ts) and
+  [`reloadConfig`](../../src/config/reload.ts). Both pass `access` too.
+  They also pass the operator tokens, which step 4 needs for the collision
+  check and which are not in the file. `main` resolves them before it
+  prepares, where today it resolves them after connecting, and gives them
+  to the reload callback.
 - **Prepare.** `prepareConfig` runs `buildAccessState` against the
-  registry it has just built and puts the result on the `Config`. A
-  failure rejects the file at startup or reload like any other. Publishing
-  the `Config` publishes the access rules with it.
-- **Check.** Both of the reload design's checks take the caller's
-  principal and refuse a tool it is not granted. The one before connecting
-  keeps an ungranted call from opening a connection. The one after holds
-  when a grant is revoked while the call waits. That caller held the grant
-  a moment earlier, so the refusal need not match the answer for an
-  unknown tool.
-
-The `authEnabled` latch from step 5 is set on publish when the file gains
-its first principal.
+  registry it has just built and sets `access` on the `Config`. A failure
+  rejects the file at startup or reload like any other. Publishing the
+  `Config` publishes the access rules with it.
+- **Once present, always present.** When the live configuration has
+  `access` and the file has no principal, `prepareConfig` still sets
+  `access`, with nobody in it. This is the design's rule that
+  authentication stays on until restart. It needs no flag and no step in
+  publishing, because preparation is already handed the live
+  configuration.
+- **The principal in a handler.** Definitions are built once per
+  configuration and shared by every request, so a handler cannot be told
+  its caller when it is registered. `getPrincipalId(extra)` in
+  [client-identifier.ts](../../src/utils/client-identifier.ts) returns
+  `extra.http?.authInfo?.clientId`, or `undefined`. Unit tests beside the
+  existing ones.
+- **Check.** `assertUnchanged` in `runToolRequest` also refuses when the
+  caller is a principal and the live `access` does not grant it
+  `tool.name` on `source.config.id`. It already runs before the body, when
+  a connect fails and in the step that returns the connector, so a call
+  to an ungranted tool opens no connection and a revocation reaches every
+  call that has not taken its connection. The refusal is the same
+  `CONFIG_CHANGED` error, word for word. A tool the caller lost reads
+  exactly like a tool a reload removed, and the retry finds an unknown
+  tool.
 
 Tests:
 
-- `config-watcher.test.ts`: an access-only edit leaves every connector
-  object identical. An invalid access section keeps the previous state. A
-  source that changes engine under the same ID is rejected whole when a
-  grant still names the old tool.
+- [reload.test.ts](../../src/config/__tests__/reload.test.ts), in process,
+  with the connector whose connect that file already holds open and an
+  `extra` that carries a principal:
+  - An access-only edit keeps every `Source` and tool object, and a call
+    waiting to connect across it runs.
+  - An invalid access section changes nothing.
+  - A source that changes engine under the same ID is rejected whole when
+    a grant still names the old tool.
+  - A file with every principal removed still has `access`.
+  - A reload racing a call: one that has its connection finishes, and one
+    still waiting to connect gets `CONFIG_CHANGED` when its grant is
+    gone.
+  - A principal whose grant is gone gets `CONFIG_CHANGED`, not the
+    driver's error, when the connect it was waiting on fails.
+  - An old grant cannot run replacement SQL: redefine a custom tool and
+    revoke its grant in one edit, with a call waiting.
 - `http-auth.integration.test.ts`, rewriting the config file:
   - Rotation: the old token gets `401`, the new one works, grants are kept.
-  - Last-credential removal with no operator token: `401` for everyone.
-  - Revocation: the next request is refused.
-  - A reload racing a call: a call past its second check finishes, and
-    one that has not reached it is refused when its grant is gone. Use a
-    connector whose connect the test holds open. SQLite runs on the event
-    loop's thread, so a slow query cannot race a reload.
-  - An old grant cannot run replacement SQL: redefine a custom tool and
-    revoke its grant in one edit, with a call in flight.
+  - Last-credential removal with no operator token: `401` for everyone,
+    and still after a second edit that changes nothing else.
+  - Revocation: the next request does not list the tool, and calling it
+    answers as an unknown tool.
 
 ### 8. Docs
 
@@ -268,17 +314,18 @@ Tests:
   rollback, and both tables from "What a grant reaches".
 - [toml.mdx](../../docs/docs/config/toml.mdx): the three sections under
   Configuration Structure, with a link to the new page.
-- `docs/docs/config/hot-reload.mdx`, the page the reload design adds:
-  access sections are validated and swapped with the rest of the file, and
-  a revocation applies from the next call. `access-control.mdx` links to
+- [hot-reload.mdx](../../docs/docs/config/hot-reload.mdx): access sections
+  go live with the rest of the file or not at all, a revocation applies
+  from the next call, a call revoked while it waits gets `CONFIG_CHANGED`,
+  and authentication stays on until restart. `access-control.mdx` links to
   it.
 - [command-line.mdx](../../docs/docs/config/command-line.mdx): the
   `--auth-token` entry says its tokens are operator tokens with full access.
 - `dbhub.toml.example`: a commented block with one principal, one group and
   one rule.
 - `CLAUDE.md`: `src/access/` in the tree, the three sections under TOML
-  configuration, and the grant check in both per-call checks under Tool
-  Handlers.
+  configuration, `access` on `Config` under Live configuration, and the
+  grant check beside the `CONFIG_CHANGED` check under Tool Handlers.
 - The design's header changes from "Unscheduled" to the release that ships
   it.
 
@@ -286,10 +333,8 @@ Tests:
 
 ### 9. The principal in a handler
 
-`getPrincipalId(ctx)` in
-[client-identifier.ts](../../src/utils/client-identifier.ts) returns
-`ctx.http?.authInfo?.clientId`, or `undefined`. Unit tests beside the
-existing ones.
+Nothing to add. `getPrincipalId` arrived in step 7, which needs it for the
+grant check. The three steps below read it.
 
 ### 10. Statement tag
 
@@ -396,6 +441,16 @@ Three earlier decisions went with the second one: the drain limit, who
 gets `503` and what `tools/list` answers during a replacement. The reload
 design refuses no request and waits for none, so the questions no longer
 arise.
+
+Decided on 2026-12-26, from the reload as it shipped.
+
+| What shipped | What changes here | Step |
+| --- | --- | --- |
+| Handlers are built once per configuration and shared by every request. | A handler reads its principal from the request. `getPrincipalId` moves from PR 3 into PR 2. | 7, 9 |
+| One check, `assertUnchanged`, run three times and answering `CONFIG_CHANGED`. | The grant check joins it. A revoked call gets the removed-tool answer, where this plan had said the two need not match. | 7 |
+| `prepareConfig` is handed the live configuration, and publishing only assigns. | The authentication latch becomes "`access`, once present, stays present", decided in preparation. Nothing is set on publish. | 5, 7 |
+| Both callers give `prepareConfig` only `{ sources, tools }`. | They also pass the access sections and the operator tokens. | 7 |
+| Reload is tested in `reload.test.ts`, with a connect the test can hold. | The race tests move there from the HTTP suite, which cannot hold a connect in a spawned server. | 7 |
 
 ## Not in this plan
 
