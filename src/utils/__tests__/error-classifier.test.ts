@@ -212,6 +212,67 @@ describe("classifyConnectionError", () => {
       expect(classifyConnectionError(ended, "postgres", "pg")?.code).toBe("SOURCE_UNREACHABLE");
       expect(classifyConnectionError(ended, "mysql", "shop")).toBeNull();
     });
+
+    // RAISE EXCEPTION 'Connection terminated unexpectedly' on a healthy
+    // connection: the server's error has a SQLSTATE, pg's own has no code.
+    it("postgres: a server error with the same words is read by its code", () => {
+      const raised = (code: string): Error =>
+        Object.assign(new Error("Connection terminated unexpectedly"), { name: "error", code, severity: "ERROR" });
+
+      expect(classifyConnectionError(raised("P0001"), "postgres", "pg")).toBeNull();
+      expect(classifyConnectionError(raised("28000"), "postgres", "pg")?.code).toBe("AUTH_FAILED");
+    });
+  });
+
+  // The same failure, before and after the call had a connection. Lost while
+  // a statement was running, the reply can be what was lost: the write is in
+  // the database, and "then retry" would do it twice.
+  describe("the advice for an unreachable source", () => {
+    const lost = new Error("Connection terminated unexpectedly");
+
+    it("is to retry when the call never got a connection", () => {
+      for (const result of [
+        classifyConnectionError(lost, "postgres", "pg"),
+        classifyConnectionError(lost, "postgres", "pg", "connecting"),
+      ]) {
+        expect(result?.code).toBe("SOURCE_UNREACHABLE");
+        expect(result?.message).toMatch(/is unreachable\..*then retry\.$/);
+      }
+    });
+
+    it("is to check the outcome first when the call was running", () => {
+      const result = classifyConnectionError(lost, "postgres", "pg", "running");
+
+      expect(result?.code).toBe("SOURCE_UNREACHABLE");
+      expect(result?.message).toContain("'pg'");
+      expect(result?.message).toContain("may have completed");
+      expect(result?.message).toContain("check whether a write took effect before running it again");
+      expect(result?.message).not.toMatch(/then retry/);
+    });
+
+    it("applies to every way a source is found unreachable", () => {
+      const cases: Array<[unknown, Parameters<typeof classifyConnectionError>[1]]> = [
+        [{ code: "ECONNRESET" }, "postgres"],
+        [{ code: "PROTOCOL_CONNECTION_LOST" }, "mysql"],
+        [{ name: "MongoNetworkError" }, "mongodb"],
+        [{ name: "ConnectionError", code: "ETIMEOUT" }, "sqlserver"],
+        [new Error("pool timeout", { cause: { code: "ER_SOCKET_UNEXPECTED_CLOSE" } }), "mariadb"],
+      ];
+
+      for (const [error, type] of cases) {
+        const message = classifyConnectionError(error, type, "db", "running")?.message;
+        expect(message).toContain("may have completed");
+        expect(message).not.toMatch(/then retry/);
+      }
+    });
+
+    // A rejected login or command did not run, whenever it is rejected.
+    it("stays 'then retry' for a failed login", () => {
+      const result = classifyConnectionError({ code: "28P01" }, "postgres", "pg", "running");
+
+      expect(result?.code).toBe("AUTH_FAILED");
+      expect(result?.message).toMatch(/then retry\.$/);
+    });
   });
 
   it("returns null for an error that throws when it is read", () => {

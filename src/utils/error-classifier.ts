@@ -15,6 +15,14 @@ export type ConnectionErrorCode = "SOURCE_UNREACHABLE" | "AUTH_FAILED" | "TUNNEL
  */
 export const TUNNEL_ERROR_MARKER = "__dbhubSSHTunnelError";
 
+/**
+ * Where a call was when it failed. "connecting": the source had not handed it
+ * a connection, so nothing was sent. "running": it had one, and a connection
+ * lost from then on can be lost after the database did the work, with only
+ * the reply missing.
+ */
+export type FailureStage = "connecting" | "running";
+
 // Node socket-level codes that mean "could not reach / lost the source".
 // Timeout (ETIMEDOUT) is folded in here: refused vs timed-out differ at the
 // TCP level but call for the same remediation.
@@ -53,6 +61,9 @@ const NETWORK_CODES_BY_ERROR_NAME: Partial<Record<ConnectorType, Readonly<Record
 
 // Drivers that report a lost connection with a message and nothing else. pg
 // rejects with a bare Error when the socket closes before or during a query.
+// Matched only on an error without a code: a server error can carry any text
+// (RAISE EXCEPTION 'Connection terminated unexpectedly'), and it has a
+// SQLSTATE.
 const NETWORK_MESSAGES_BY_TYPE: Partial<Record<ConnectorType, ReadonlySet<string>>> = {
   postgres: new Set(["Connection terminated unexpectedly"]),
 };
@@ -92,7 +103,15 @@ const AUTH_REPLY_PREFIXES_BY_TYPE: Partial<Record<ConnectorType, ReadonlyArray<s
   redis: ["WRONGPASS", "NOAUTH", "NOPERM"],
 };
 
-function unreachableMessage(sourceId: string): string {
+function unreachableMessage(sourceId: string, stage: FailureStage): string {
+  if (stage === "running") {
+    // No "then retry": a write whose reply was lost is already in the
+    // database, and running it again would do it twice.
+    return `Source '${sourceId}' became unreachable while this call was running, so its outcome is unknown: ` +
+      `a statement that was sent may have completed. ` +
+      `Verify the database is running and reachable (host, port, network), ` +
+      `and check whether a write took effect before running it again.`;
+  }
   return `Source '${sourceId}' is unreachable. ` +
     `Verify the database is running and reachable (host, port, network), then retry.`;
 }
@@ -135,15 +154,17 @@ function wrappedErrors(err: Record<string, unknown>): unknown[] {
  * What the error says for itself comes first; when that is not recognized,
  * the errors it wraps are tried, so a driver's wrapper does not hide a
  * refused connection or a denied login.
+ * `stage` picks the advice, not the code: see FailureStage.
  * Pure; never throws.
  */
 export function classifyConnectionError(
   error: unknown,
   connectorType: ConnectorType,
-  sourceId: string
+  sourceId: string,
+  stage: FailureStage = "connecting"
 ): { code: ConnectionErrorCode; message: string } | null {
   try {
-    return classifyThroughWrappers(error, connectorType, sourceId, MAX_WRAPPER_DEPTH, new Set());
+    return classifyThroughWrappers(error, connectorType, sourceId, stage, MAX_WRAPPER_DEPTH, new Set());
   } catch {
     // An error object that throws when read: not recognized.
     return null;
@@ -154,6 +175,7 @@ function classifyThroughWrappers(
   error: unknown,
   connectorType: ConnectorType,
   sourceId: string,
+  stage: FailureStage,
   depth: number,
   seen: Set<unknown>
 ): { code: ConnectionErrorCode; message: string } | null {
@@ -161,12 +183,12 @@ function classifyThroughWrappers(
     return null;
   }
   seen.add(error);
-  const own = classifyOne(error as Record<string, unknown>, connectorType, sourceId);
+  const own = classifyOne(error as Record<string, unknown>, connectorType, sourceId, stage);
   if (own || depth === 0) {
     return own;
   }
   for (const wrapped of wrappedErrors(error as Record<string, unknown>)) {
-    const classified = classifyThroughWrappers(wrapped, connectorType, sourceId, depth - 1, seen);
+    const classified = classifyThroughWrappers(wrapped, connectorType, sourceId, stage, depth - 1, seen);
     if (classified) {
       return classified;
     }
@@ -178,7 +200,8 @@ function classifyThroughWrappers(
 function classifyOne(
   err: Record<string, unknown>,
   connectorType: ConnectorType,
-  sourceId: string
+  sourceId: string,
+  stage: FailureStage
 ): { code: ConnectionErrorCode; message: string } | null {
   // Tunnel marker wins over the underlying network code.
   if (err[TUNNEL_ERROR_MARKER] === true) {
@@ -190,20 +213,24 @@ function classifyOne(
     typeof code === "string" &&
     (NETWORK_CODES.has(code) || NETWORK_CODES_BY_TYPE[connectorType]?.has(code))
   ) {
-    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
+    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId, stage) };
   }
   if (typeof err.name === "string" && NETWORK_ERROR_NAMES_BY_TYPE[connectorType]?.has(err.name)) {
-    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
+    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId, stage) };
   }
   if (
     typeof err.name === "string" &&
     typeof code === "string" &&
     NETWORK_CODES_BY_ERROR_NAME[connectorType]?.[err.name]?.has(code)
   ) {
-    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
+    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId, stage) };
   }
-  if (typeof err.message === "string" && NETWORK_MESSAGES_BY_TYPE[connectorType]?.has(err.message)) {
-    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId) };
+  if (
+    code === undefined &&
+    typeof err.message === "string" &&
+    NETWORK_MESSAGES_BY_TYPE[connectorType]?.has(err.message)
+  ) {
+    return { code: "SOURCE_UNREACHABLE", message: unreachableMessage(sourceId, stage) };
   }
 
   const authCodes = AUTH_CODES[connectorType];

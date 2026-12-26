@@ -15,7 +15,7 @@ import type { ToolConfig } from "../types/config.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName } from "./client-identifier.js";
-import { classifyConnectionError } from "./error-classifier.js";
+import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
 import { buildSqlComment, removeSqlComment } from "./sql-comment.js";
@@ -115,11 +115,12 @@ export function trackToolRequest(
  */
 function tryClassifyConnectionError(
   error: unknown,
-  source: Source
+  source: Source,
+  stage: FailureStage
 ): ReturnType<typeof createToolErrorResponse> | null {
   const { id, type } = source.config;
   if (!type) return null;
-  const classified = classifyConnectionError(error, type, id);
+  const classified = classifyConnectionError(error, type, id, stage);
   if (!classified) return null;
   return createToolErrorResponse(classified.message, classified.code, {
     source_id: id,
@@ -266,6 +267,9 @@ export async function runToolRequest<T>(
   };
   let success = true;
   let errorMessage: string | undefined;
+  // "running" from the moment the body holds a connector: a connection lost
+  // after that can be lost after the database did what it was sent.
+  let stage: FailureStage = "connecting";
 
   const assertUnchanged = (): void => {
     if (!isLiveTool(source, tool)) {
@@ -295,6 +299,7 @@ export async function runToolRequest<T>(
         if (!connector) {
           throw new Error(`Source '${sourceId}' is not connected`);
         }
+        stage = "running";
         return connector;
       },
       sourceId,
@@ -317,7 +322,7 @@ export async function runToolRequest<T>(
 
     // A connection/access failure is not a problem with the request itself —
     // classify and return it cleanly, ahead of any tool-specific shaping.
-    const classified = tryClassifyConnectionError(error, source);
+    const classified = tryClassifyConnectionError(error, source, stage);
     if (classified) return classified;
 
     const described = request.describeError?.(error) ?? {

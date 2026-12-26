@@ -161,16 +161,18 @@ class MariadbDSNParser implements DSNParser {
 }
 
 /**
- * Open one connection with the pool's settings, check that it answers, and
- * close it. Rejects with the driver's own error, after one attempt.
+ * Open one connection with the pool's settings and close it. Rejects with the
+ * driver's own error, after one attempt.
+ *
+ * Nothing is run on it. createConnection() resolves once the server has
+ * accepted the login and the session is set up, all inside `connectTimeout`;
+ * the driver drops that timer when it resolves, so a query here would wait
+ * with no limit on a server that stopped answering. end() sends the quit and
+ * does not wait for a reply.
  */
 async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Promise<void> {
   const connection = await mariadb.createConnection(connectionConfig);
-  try {
-    await connection.query("SELECT 1");
-  } finally {
-    await closeQuietly(() => connection.end());
-  }
+  await closeQuietly(() => connection.end());
 }
 
 /**

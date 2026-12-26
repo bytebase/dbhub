@@ -4,6 +4,7 @@ import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
 import type { ExecuteSqlToolConfig, SourceConfig } from '../../types/config.js';
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { ConnectorManager } from '../../connectors/manager.js';
 
 // Mock dependencies
 vi.mock('../../connectors/manager.js');
@@ -130,6 +131,40 @@ describe('execute-sql tool', () => {
       expect(result.isError).toBe(true);
       expect(parsed.code).toBe('SOURCE_UNREACHABLE');
       expect(parsed.details.source_id).toBe('prod');
+    });
+
+    // An INSERT can reach the database and commit while its reply is lost on
+    // the way back. Told to retry, a client would insert the row twice.
+    it('does not advise a retry when the connection is lost under a statement', async () => {
+      // What pg rejects with when the socket closes before the reply.
+      const lost = new Error('Connection terminated unexpectedly');
+      const connector = createMockConnector('postgres', 'prod', { executeSQL: vi.fn().mockRejectedValue(lost) });
+
+      const { parsed } = await execute(
+        "INSERT INTO orders VALUES (1)",
+        handlerFor(connector, { source: { id: 'prod', type: 'postgres' } })
+      );
+
+      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
+      expect(parsed.error).toContain("'prod'");
+      expect(parsed.error).toContain('may have completed');
+      expect(parsed.error).toContain('check whether a write took effect');
+      expect(parsed.error).not.toMatch(/then retry/);
+    });
+
+    it('advises a retry when the source could not be connected to, so nothing was sent', async () => {
+      const econn: any = new Error('connect ECONNREFUSED 127.0.0.1:5432');
+      econn.code = 'ECONNREFUSED';
+      vi.mocked(ConnectorManager.connect).mockRejectedValueOnce(econn);
+
+      const { parsed } = await execute(
+        "INSERT INTO orders VALUES (1)",
+        handlerFor(mockConnector, { source: { id: 'prod', type: 'postgres' } })
+      );
+
+      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
+      expect(parsed.error).toMatch(/is unreachable\..*then retry\.$/);
+      expect(mockConnector.executeSQL).not.toHaveBeenCalled();
     });
 
     it('falls through to EXECUTION_ERROR when the source has no type to classify the error by', async () => {

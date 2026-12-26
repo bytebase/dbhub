@@ -115,14 +115,20 @@ describe("connect() failure cleanup", () => {
       expect(mariadbCreatePool).not.toHaveBeenCalled();
     });
 
-    it("is closed when its query fails, and no pool is created", async () => {
-      const connection = fakeMariadbConnection(vi.fn().mockRejectedValue(PROBE_FAILURE));
+    // The driver drops its connect timeout once the connection is open, so a
+    // query on it would wait with no limit on a server that stopped
+    // answering, and so would every call waiting on this connect.
+    it("runs nothing: being open is the answer", async () => {
+      const connection = fakeMariadbConnection();
       mariadbCreateConnection.mockResolvedValue(connection);
+      mariadbCreatePool.mockReturnValue({ query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() });
 
-      await expect(new MariaDBConnector().connect(DSN)).rejects.toThrow("ECONNREFUSED");
+      const connector = new MariaDBConnector();
+      await connector.connect(DSN);
 
+      expect(connection.query).not.toHaveBeenCalled();
       expect(connection.end).toHaveBeenCalledTimes(1);
-      expect(mariadbCreatePool).not.toHaveBeenCalled();
+      await connector.disconnect();
     });
 
     it("is closed before the pool is created, with the settings the pool gets", async () => {
