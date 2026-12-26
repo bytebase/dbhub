@@ -210,6 +210,21 @@ describe("effective grants", () => {
       expect(() => stateOf(toml)).toThrow(new Error(message));
     });
 
+    // The loader checks members and sources. Tool names are checked here, so this is where one is quoted.
+    it.each<[string, string, string[]]>([
+      ["a principal's token", "alice-token", []],
+      ["an operator token", "operator-secret-42", ["operator-secret-42"]],
+    ])("does not print %s written where a tool name belongs", (_name, secret, operatorTokens) => {
+      const toml = POSTGRES + principal("alice") + rule("production", ["search_objects", secret], ["alice"]);
+
+      expect(() => stateOf(toml, operatorTokens)).toThrow(
+        new Error(
+          "[[iam]] entry 1 (source 'production'): source 'production' has no tool 2 (not shown: it contains a bearer token). " +
+            "Its tools are execute_sql, search_objects. A rule cannot enable a tool: add a [[tools]] entry for it."
+        )
+      );
+    });
+
     it("rejects a principal whose token is also an operator token, without printing it", () => {
       const toml = POSTGRES + principal("alice") + principal("bob", "shared-with-operators");
 

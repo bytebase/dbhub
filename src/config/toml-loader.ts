@@ -43,7 +43,7 @@ import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js"
  * Returns the parsed sources array, tools array, the access sections when the
  * file has principals, and the source of the config file
  */
-export function loadTomlConfig(): {
+export function loadTomlConfig(operatorTokens: string[] = []): {
   sources: SourceConfig[];
   tools?: TomlConfig['tools'];
   access?: AccessConfig;
@@ -103,7 +103,7 @@ export function loadTomlConfig(): {
     // Process first to populate fields from DSN (like type), then validate
     const sources = processSourceConfigs(parsedToml.sources, configPath);
     validateTomlConfig({ ...parsedToml, sources }, configPath);
-    const access = validateAccessConfig(parsedToml, sources);
+    const access = validateAccessConfig(parsedToml, sources, operatorTokens);
 
     // Not set for `:memory:`: the marker changes the source config, and a
     // config reload reconnects a changed source, discarding in-memory data.

@@ -1,4 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
+import type { NextFunction, Request, RequestHandler, Response } from "express";
+import type { AuthInfo } from "@modelcontextprotocol/server";
 import { digestToken, type AccessState } from "../access/grants.js";
 
 /**
@@ -81,6 +83,58 @@ export function resolveCaller(
   }
   return { kind: "refused", status: 401, message: "Invalid bearer token" };
 }
+
+/** An HTTP request the auth middleware has found to be from a named principal. */
+type PrincipalRequest = Request & { auth?: AuthInfo };
+
+/**
+ * The Express middleware in front of every protected route. It answers `401`
+ * to a request `resolveCaller` refuses, and otherwise passes the request on
+ * with the caller's identity and without its credential:
+ *
+ * - `req.auth` is set for a named principal, and for nobody else. The SDK
+ *   hands it to the server factory as `ctx.authInfo` and to tool handlers as
+ *   `ctx.http.authInfo`. Its type requires a token, which is left empty.
+ * - The `Authorization` header is removed. The SDK copies the request's
+ *   headers to tool handlers (`ctx.http.req.headers`) whatever `req.auth`
+ *   says, so the bearer token would otherwise reach every handler. Nothing
+ *   past this point needs it: the identity is all that is passed on.
+ *
+ * `liveAccess` is read on every request, so a token that a reload rotated or
+ * removed stops working with that reload.
+ */
+export function bearerAuth(
+  operatorDigests: readonly Buffer[],
+  liveAccess: () => AccessState | undefined
+): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const caller = resolveCaller(req.headers.authorization, operatorDigests, liveAccess());
+    if (caller.kind === "refused") {
+      res.header("WWW-Authenticate", "Bearer");
+      res.status(caller.status).json({ error: "Unauthorized", message: caller.message });
+      return;
+    }
+    delete req.headers.authorization;
+    if (caller.kind === "principal") {
+      const auth: AuthInfo = { token: "", clientId: caller.id, scopes: [] };
+      (req as PrincipalRequest).auth = auth;
+    }
+    next();
+  };
+}
+
+/**
+ * Answers `403` to a named principal. Mounted after the MCP endpoint and
+ * ahead of everything else: the Workbench and its API show every source's
+ * settings and every caller's requests.
+ */
+export const operatorsOnly: RequestHandler = (req, res, next) => {
+  if ((req as PrincipalRequest).auth) {
+    res.status(403).json({ error: "Forbidden", message: "This token is for the MCP endpoint (/mcp) only." });
+    return;
+  }
+  next();
+};
 
 /**
  * The startup line that says whether HTTP asks for a bearer token, and whose.

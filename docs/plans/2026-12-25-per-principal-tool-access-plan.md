@@ -118,11 +118,19 @@ passes `access` through.
   A mistyped `password` line stops being printed too.
 
   As built, the frame is rebuilt from the file and the rule is stricter. A
-  line keeps its key and `=` only when it starts with a key of at most 30
-  characters, and a table header is kept whole. Every other line is masked
-  whole: a line of a multi-line string, a YAML-style `token: x`, a comment,
-  and a value sitting on a line of its own, which would otherwise read as a
-  long key.
+  line keeps its key and `=` only when the key is a setting DBHub has
+  (`SETTING_NAMES`, typed from the config interfaces), and a table header is
+  kept whole. Every other line is masked whole: a line of a multi-line
+  string, a YAML-style `token: x`, a comment, a `[sources.session]` setting,
+  and a value sitting on a line of its own. A length limit on the key was
+  not enough for the last one: a short base64 token ends in `=` and read as
+  a key.
+
+  Validation errors are covered as well. A value they quote from the access
+  sections goes through `TokenGuard`, which gives the value's place in its
+  list when it holds a token: `members = ["${ALICE_TOKEN}"]`, written where
+  `"alice"` was meant, resolves to a working token. An ID that is a token is
+  rejected outright, since IDs are logged.
 
 Whether a tool exists on a source is not checked here. The loader runs
 before the registry, and the registry is what knows a source's default

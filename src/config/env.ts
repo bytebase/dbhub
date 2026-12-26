@@ -814,7 +814,8 @@ export async function resolveSourceConfigs(): Promise<{
 
   // 1. Try loading from TOML configuration file (skip if --demo flag is set)
   if (!isDemoMode()) {
-    const tomlConfig = loadTomlConfig();
+    // The operator's tokens go with it only so that no error about the file prints one.
+    const tomlConfig = loadTomlConfig(resolveAuthTokens().tokens);
     if (tomlConfig) {
       // Validate that --id flag is not used with TOML config
       const idData = resolveId();

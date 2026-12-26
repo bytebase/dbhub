@@ -1,4 +1,13 @@
-import type { AccessConfig, SourceConfig } from "../types/config.js";
+import type {
+  AccessConfig,
+  GroupConfig,
+  IamRuleConfig,
+  ParameterConfig,
+  PrincipalConfig,
+  SourceConfig,
+  ToolConfig,
+} from "../types/config.js";
+import { NOT_SHOWN, TokenGuard } from "../access/token-guard.js";
 
 /**
  * The access sections of the configuration file: `[[principals]]`,
@@ -6,7 +15,9 @@ import type { AccessConfig, SourceConfig } from "../types/config.js";
  * loader. Whether a granted tool exists on its source is checked later, with
  * the tool registry (src/access/grants.ts).
  *
- * No message here holds a token.
+ * No message here holds a token. Every value a message quotes from the file
+ * goes through a TokenGuard, because a token can be written where a name
+ * belongs.
  */
 
 /** Letters, digits, underscores and hyphens. 64 is where the statement tag cuts a value. */
@@ -24,10 +35,12 @@ type Table = Record<string, unknown>;
 const isTable = (value: unknown): value is Table =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** `[[iam]] entry 2 (source 'production')`: the section, the entry's place in it, and what it names. */
-function entryLabel(section: string, index: number, name?: unknown, nameKind = ""): string {
-  const named = typeof name === "string" && name !== "" ? ` (${nameKind}'${name}')` : "";
-  return `[[${section}]] entry ${index + 1}${named}`;
+/**
+ * `[[iam]] entry 2 (source 'production')`: the section, the entry's place in
+ * it, and what it names. `name` is what the guard let through, if anything.
+ */
+function entryLabel(section: string, index: number, name?: string, nameKind = ""): string {
+  return `[[${section}]] entry ${index + 1}${name === undefined ? "" : ` (${nameKind}${name})`}`;
 }
 
 /** The entries of a section, each checked to be a table. An absent section has none. */
@@ -60,10 +73,14 @@ function rejectUnknownFields(entry: Table, allowed: string[], label: string): vo
   }
 }
 
-function requireId(entry: Table, label: string): string {
+function requireId(entry: Table, label: string, guard: TokenGuard): string {
   const { id } = entry;
   if (typeof id !== "string" || !ID_PATTERN.test(id)) {
     throw new Error(`${label}: 'id' is ${id === undefined ? "missing" : "not a valid ID"}. ${ID_RULE}`);
+  }
+  // An ID is printed: in the startup summary, in errors, in whatever records who called.
+  if (guard.isToken(id)) {
+    throw new Error(`${label}: 'id' is a bearer token. An ID is written to logs and error messages. Choose a name.`);
   }
   return id;
 }
@@ -88,15 +105,19 @@ function requireStringList(entry: Table, field: string, label: string): string[]
  * section, the entry and the offending ID.
  *
  * `raw` is the file after `${VAR}` interpolation. `sources` are the file's
- * sources, which a rule must name one of.
+ * sources, which a rule must name one of. `operatorTokens` are the server's
+ * own, which no message may print either.
  */
 export function validateAccessConfig(
   raw: { principals?: unknown; groups?: unknown; iam?: unknown },
-  sources: SourceConfig[]
+  sources: SourceConfig[],
+  operatorTokens: string[] = []
 ): AccessConfig | undefined {
   const principals = readSection(raw.principals, "principals");
   const groups = readSection(raw.groups, "groups");
   const iam = readSection(raw.iam, "iam");
+  // Before anything is quoted: every token of the file, valid or not.
+  const guard = new TokenGuard([...principals.map((entry) => entry.token), ...operatorTokens]);
 
   if (principals.length === 0) {
     for (const [section, entries] of [["groups", groups], ["iam", iam]] as const) {
@@ -113,9 +134,9 @@ export function validateAccessConfig(
   const principalIds = new Set<string>();
   const tokens = new Set<string>();
   principals.forEach((entry, index) => {
-    const label = entryLabel("principals", index, entry.id);
+    const label = entryLabel("principals", index, guard.quote(entry.id));
     rejectUnknownFields(entry, PRINCIPAL_FIELDS, label);
-    const id = requireId(entry, label);
+    const id = requireId(entry, label, guard);
     if (principalIds.has(id)) {
       throw new Error(`${label}: duplicate principal ID. Each principal needs its own.`);
     }
@@ -140,53 +161,57 @@ export function validateAccessConfig(
 
   const groupIds = new Set<string>();
   groups.forEach((entry, index) => {
-    const label = entryLabel("groups", index, entry.id);
+    const label = entryLabel("groups", index, guard.quote(entry.id));
     rejectUnknownFields(entry, GROUP_FIELDS, label);
-    const id = requireId(entry, label);
+    const id = requireId(entry, label, guard);
     if (groupIds.has(id)) {
       throw new Error(`${label}: duplicate group ID. Each group needs its own.`);
     }
     groupIds.add(id);
 
-    for (const member of requireStringList(entry, "members", label)) {
+    requireStringList(entry, "members", label).forEach((member, position) => {
+      const named = guard.entry("member", member, position);
       if (member.startsWith(GROUP_PREFIX)) {
-        throw new Error(`${label}: member '${member}' is a group. Groups cannot be nested: list its principals.`);
+        throw new Error(`${label}: ${named} is a group. Groups cannot be nested: list its principals.`);
       }
       if (!principalIds.has(member)) {
-        throw new Error(`${label}: member '${member}' is not a principal. A group lists principal IDs.`);
+        throw new Error(`${label}: ${named} is not a principal. A group lists principal IDs.`);
       }
-    }
+    });
   });
 
   const sourceIds = new Set(sources.map((source) => source.id));
   iam.forEach((entry, index) => {
-    const label = entryLabel("iam", index, entry.source, "source ");
+    const label = entryLabel("iam", index, guard.quote(entry.source), "source ");
     rejectUnknownFields(entry, IAM_FIELDS, label);
     const { source } = entry;
     if (typeof source !== "string" || source === "") {
       throw new Error(`${label}: 'source' must name one source.`);
     }
     if (!sourceIds.has(source)) {
-      throw new Error(`${label}: unknown source '${source}'. The sources are ${[...sourceIds].join(", ")}.`);
+      throw new Error(
+        `${label}: unknown source ${guard.quote(source) ?? NOT_SHOWN}. The sources are ${[...sourceIds].join(", ")}.`
+      );
     }
     requireStringList(entry, "tools", label);
 
-    for (const member of requireStringList(entry, "members", label)) {
+    requireStringList(entry, "members", label).forEach((member, position) => {
+      const named = guard.entry("member", member, position);
       if (member.startsWith(GROUP_PREFIX)) {
         const group = member.slice(GROUP_PREFIX.length);
         if (!groupIds.has(group)) {
-          throw new Error(`${label}: member '${member}' names a group that is not defined.`);
+          throw new Error(`${label}: ${named} names a group that is not defined.`);
         }
       } else if (member.includes(":")) {
         throw new Error(
-          `${label}: member '${member}' has an unknown prefix. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
+          `${label}: ${named} has an unknown prefix. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
         );
       } else if (!principalIds.has(member)) {
         throw new Error(
-          `${label}: member '${member}' is not a principal. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
+          `${label}: ${named} is not a principal. Use a principal ID, or ${GROUP_PREFIX}<id> for a group.`
         );
       }
-    }
+    });
   });
 
   return {
@@ -196,16 +221,91 @@ export function validateAccessConfig(
   };
 }
 
-/** The principal an unset-variable error names: its ID, or its place in the file. */
+/**
+ * The principal an unset-variable error names: its ID as the file has it
+ * before interpolation, or its place in the file. A literal token written as
+ * the ID is not printed.
+ */
 export function principalName(principal: unknown, index: number): string {
-  const id = isTable(principal) ? principal.id : undefined;
-  return typeof id === "string" && id !== "" ? `'${id}'` : `#${index + 1}`;
+  const { id, token } = isTable(principal) ? principal : ({} as Table);
+  return new TokenGuard([token]).quote(id) ?? `#${index + 1}`;
 }
 
+type KeysOf<T> = T extends unknown ? keyof T : never;
+type SettingName = KeysOf<SourceConfig | ToolConfig | ParameterConfig | PrincipalConfig | GroupConfig | IamRuleConfig>;
+
+/**
+ * Every setting the file can have, by the name written before its `=`. A
+ * setting added to one of these types has to be added here, or typecheck
+ * fails: an unlisted name is treated as a value below.
+ */
+const SETTING_NAMES: Record<SettingName, true> = {
+  // [[sources]]
+  id: true,
+  description: true,
+  dsn: true,
+  type: true,
+  host: true,
+  port: true,
+  database: true,
+  user: true,
+  password: true,
+  aws_iam_auth: true,
+  aws_region: true,
+  aws_profile: true,
+  instanceName: true,
+  sslmode: true,
+  sslrootcert: true,
+  sslcert: true,
+  sslkey: true,
+  wallet_location: true,
+  wallet_password: true,
+  ssl_server_cert_dn: true,
+  authentication: true,
+  domain: true,
+  applicationIntent: true,
+  connection_timeout: true,
+  query_timeout: true,
+  pool_max_connections: true,
+  init_script: true,
+  lazy: true,
+  search_path: true,
+  timezone: true,
+  charset: true,
+  collation: true,
+  session: true,
+  tools_read_only: true,
+  ssh_host: true,
+  ssh_port: true,
+  ssh_user: true,
+  ssh_password: true,
+  ssh_key: true,
+  ssh_passphrase: true,
+  ssh_key_discovered: true,
+  ssh_agent: true,
+  ssh_proxy_jump: true,
+  ssh_keepalive_interval: true,
+  ssh_keepalive_count_max: true,
+  ssh_host_key_fingerprint: true,
+  // [[tools]] and [[tools.parameters]]
+  name: true,
+  source: true,
+  statement: true,
+  parameters: true,
+  readonly: true,
+  max_rows: true,
+  required: true,
+  default: true,
+  allowed_values: true,
+  // [[principals]], [[groups]] and [[iam]]
+  token: true,
+  members: true,
+  tools: true,
+};
+
+const KNOWN_SETTINGS = new Set(Object.keys(SETTING_NAMES));
 const TABLE_HEADER = /^\s*\[\[?[^\]"'=]*\]\]?\s*$/;
-// No setting's name is longer than 30 characters. A longer run before `=` is
-// more likely a value on a line of its own, such as a base64 token.
-const KEY_AND_EQUALS = /^(\s*[A-Za-z0-9_.-]{1,30}\s*=)/;
+const KEY_AND_EQUALS = /^(\s*([A-Za-z0-9_]+)\s*=)/;
 const MASK = "***";
 
 /** One line of the file with whatever could be a value taken out. */
@@ -214,9 +314,12 @@ function maskLine(line: string): string {
     return line;
   }
   const key = KEY_AND_EQUALS.exec(line);
-  // Anything else may be the inside of a value: a line of a multi-line
-  // string, or `token: "..."` written as YAML.
-  return key ? `${key[1]} ${MASK}` : MASK;
+  // The start of a line is kept only when it is a setting DBHub knows. A
+  // value can look like `key =` too: a base64 token on a line of its own ends
+  // in `=`. Anything else may be the inside of a value as well: a line of a
+  // multi-line string, `token: "..."` written as YAML, a [sources.session]
+  // setting, whose names are the database's.
+  return key && KNOWN_SETTINGS.has(key[2]) ? `${key[1]} ${MASK}` : MASK;
 }
 
 /**

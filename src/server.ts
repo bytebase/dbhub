@@ -1,4 +1,4 @@
-import { McpServer, createMcpHandler, type AuthInfo, type McpRequestContext } from "@modelcontextprotocol/server";
+import { McpServer, createMcpHandler, type McpRequestContext } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import express from "express";
@@ -21,7 +21,7 @@ import { generateStartupTable, buildSourceDisplayInfo } from "./utils/startup-ta
 import { getToolsForSource } from "./utils/tool-metadata.js";
 import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
-import { authStartupLine, resolveCaller } from "./utils/auth-token.js";
+import { authStartupLine, bearerAuth, operatorsOnly } from "./utils/auth-token.js";
 import { configureHttpKeepAlive } from "./utils/http-keep-alive.js";
 import { setApplicationVersion } from "./utils/app-identity.js";
 import { fatalErrorText } from "./utils/error-text.js";
@@ -71,9 +71,6 @@ const logMcpError = (scope: string) => (error: Error) => {
   if (error.message.startsWith(SUBSCRIPTION_REFUSED_PREFIX)) return;
   console.error(`MCP ${scope} error:`, error);
 };
-
-/** An HTTP request the auth middleware has found to be from a named principal. */
-type PrincipalRequest = express.Request & { auth?: AuthInfo };
 
 /**
  * Generate ASCII art banner with version information
@@ -337,26 +334,12 @@ See documentation for more details on configuring database connections.
 
       // Bearer token auth (issue #66): rejects requests missing a valid
       // `Authorization: Bearer <token>` header when --auth-token/DBHUB_AUTH_TOKEN
-      // is configured or the configuration names principals; a no-op otherwise.
-      // The access rules are read from the live configuration on every
-      // request, so a token that a reload rotated or removed stops working
-      // with that reload.
-      const operatorDigests = authTokens.map(digestToken);
-      app.use((req, res, next) => {
-        const caller = resolveCaller(req.headers.authorization, operatorDigests, getLiveConfig().access);
-        if (caller.kind === "refused") {
-          res.header('WWW-Authenticate', 'Bearer');
-          return res.status(caller.status).json({ error: 'Unauthorized', message: caller.message });
-        }
-        if (caller.kind === "principal") {
-          // The SDK hands this to the server factory as `ctx.authInfo` and to
-          // tool handlers as `ctx.http.authInfo`. The type requires a token;
-          // an empty one keeps the secret from going past this middleware.
-          const auth: AuthInfo = { token: "", clientId: caller.id, scopes: [] };
-          (req as PrincipalRequest).auth = auth;
-        }
-        next();
-      });
+      // is configured or the configuration names principals. The access rules
+      // are read from the live configuration on every request, so a token that
+      // a reload rotated or removed stops working with that reload. Past this
+      // line a request carries who it is from (`req.auth`, for a principal)
+      // and no Authorization header: see bearerAuth.
+      app.use(bearerAuth(authTokens.map(digestToken), () => getLiveConfig().access));
 
       // Main MCP endpoint. createMcpHandler serves both protocol eras from
       // the same factory: 2026-07-28 requests natively (stateless by design —
@@ -380,15 +363,7 @@ See documentation for more details on configuring database connections.
       // Everything from here on is the Workbench and its API, which show every
       // source's settings and every caller's requests. A named principal has
       // the MCP endpoint above and nothing else.
-      app.use((req, res, next) => {
-        if ((req as PrincipalRequest).auth) {
-          return res.status(403).json({
-            error: 'Forbidden',
-            message: 'This token is for the MCP endpoint (/mcp) only.',
-          });
-        }
-        next();
-      });
+      app.use(operatorsOnly);
 
       // Serve static frontend files
       const frontendPath = path.join(__dirname, "public");

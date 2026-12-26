@@ -416,8 +416,11 @@ group expansion. Warn by ID when a principal has no grants.
   collisions with operator tokens. Redact secrets in parser errors,
   diagnostics and API responses. A TOML syntax error quotes three lines of
   the file, so it is rebuilt with values masked: a line keeps its key and
-  `=`, a table header is kept whole, and any other line (a continued
-  string, a YAML-style `token: x`, a value on its own line) is masked whole.
+  `=` when the key is a setting DBHub has, a table header is kept whole,
+  and any other line (a continued string, a YAML-style `token: x`, a value
+  on its own line) is masked whole. A validation error that would quote a
+  token written where a name belongs (`members = ["${ALICE_TOKEN}"]`) gives
+  the value's place in its list instead.
 - Reject a token that references an unset environment variable. The loader
   checks for unset variables only under `[[sources]]` today and leaves an
   unresolved placeholder in place. Without this check an unset `ALICE_TOKEN`

@@ -424,84 +424,108 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
   const MAIN = '[[sources]]\nid = "main"\ndsn = "sqlite:///:memory:"\n\n';
   const BOTH_TOOLS = grant('main', ['execute_sql', 'search_objects'], ['alice']);
   const BOB = principal('bob', 'bob-token') + grant('main', ['search_objects'], ['bob']);
+  /** What every case starts from: Alice with both tools, Bob with one. */
+  const START = MAIN + principal('alice', 'alice-token') + BOTH_TOOLS + BOB;
   let server: SpawnedHttpServer;
 
   beforeAll(async () => {
-    server = await spawnHttpServer({
-      config: MAIN + principal('alice', 'alice-token') + BOTH_TOOLS + BOB,
-      env: { DBHUB_AUTH_TOKEN: '' },
-    });
+    server = await spawnHttpServer({ config: START, env: { DBHUB_AUTH_TOKEN: '' } });
   }, 45000);
 
   afterAll(async () => {
     await server?.stop();
   });
 
+  /**
+   * Put the starting configuration back, whatever the case before left, so
+   * that each case passes when it is run alone or in another order. It works
+   * from every state these cases leave, the one with no principal included.
+   */
+  async function reset(): Promise<void> {
+    expect(await server.reload(START)).toBe('reloaded');
+    expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
+    expect(await toolNames(server, '2026-07-28', 'bob-token')).toEqual(['search_objects']);
+  }
+
+  /** What the server logs from here on, so a case reads only what its own reload wrote. */
+  const logsFromNow = (): (() => string) => {
+    const from = server.logs.join('').length;
+    return () => server.logs.join('').slice(from);
+  };
+
   it('asks for a token though no operator token is set', async () => {
+    await reset();
+
     expect(server.logs.join('')).toContain('Auth: bearer token required (no operator token, 2 principals)\n');
     expect((await mcp(server, '2025-11-25', undefined, 'tools/list')).status).toBe(401);
     expect(await toolNames(server, '2025-11-25', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
   });
 
   it.each(ERAS)('rotates a token with a reload, keeping its grants (%s)', async (era) => {
-    const [before, after] = era === '2025-11-25' ? ['alice-token', 'alice-token-2'] : ['alice-token-2', 'alice-token-3'];
-    expect(await toolNames(server, era, before)).toEqual(['execute_sql', 'search_objects']);
+    await reset();
 
-    expect(await server.reload(MAIN + principal('alice', after) + BOTH_TOOLS + BOB)).toBe('reloaded');
+    expect(await server.reload(MAIN + principal('alice', 'alice-token-2') + BOTH_TOOLS + BOB)).toBe('reloaded');
 
-    const old = await mcp(server, era, before, 'tools/list');
+    const old = await mcp(server, era, 'alice-token', 'tools/list');
     expect(old.status).toBe(401);
     expect(old.message).toEqual(INVALID_TOKEN);
-    expect(await toolNames(server, era, after)).toEqual(['execute_sql', 'search_objects']);
-    const ran = await callTool(server, era, after, 'execute_sql', { sql: 'SELECT 41 + 1 AS answer' });
+    expect(await toolNames(server, era, 'alice-token-2')).toEqual(['execute_sql', 'search_objects']);
+    const ran = await callTool(server, era, 'alice-token-2', 'execute_sql', { sql: 'SELECT 41 + 1 AS answer' });
     expect(ran.text).toContain('42');
     // Nobody else's token moved.
     expect(await toolNames(server, era, 'bob-token')).toEqual(['search_objects']);
   });
 
   it('keeps the tokens it had when a reload is rejected', async () => {
-    const rejected = MAIN + principal('alice', 'alice-token-4') + grant('main', ['no_such_tool'], ['alice']) + BOB;
+    await reset();
+    const logged = logsFromNow();
+    const rejected = MAIN + principal('alice', 'alice-token-2') + grant('main', ['no_such_tool'], ['alice']) + BOB;
 
     expect(await server.reload(rejected)).toBe('rejected');
 
-    expect(server.logs.join('')).toContain("[[iam]] entry 1 (source 'main'): source 'main' has no tool 'no_such_tool'.");
-    expect((await mcp(server, '2026-07-28', 'alice-token-4', 'tools/list')).status).toBe(401);
-    expect(await toolNames(server, '2026-07-28', 'alice-token-3')).toEqual(['execute_sql', 'search_objects']);
+    expect(logged()).toContain("[[iam]] entry 1 (source 'main'): source 'main' has no tool 'no_such_tool'.");
+    expect((await mcp(server, '2026-07-28', 'alice-token-2', 'tools/list')).status).toBe(401);
+    expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
   });
 
   it.each(ERAS)('stops listing a revoked tool, and answers a call to it as an unknown tool (%s)', async (era) => {
-    const alice = principal('alice', 'alice-token-3');
-    expect(await server.reload(MAIN + alice + BOTH_TOOLS + BOB)).toBe('reloaded');
-    expect(await toolNames(server, era, 'alice-token-3')).toEqual(['execute_sql', 'search_objects']);
+    await reset();
+    const logged = logsFromNow();
+    const alice = principal('alice', 'alice-token');
 
     expect(await server.reload(MAIN + alice + grant('main', ['search_objects'], ['alice']) + BOB)).toBe('reloaded');
 
-    expect(await toolNames(server, era, 'alice-token-3')).toEqual(['search_objects']);
-    const revoked = await callTool(server, era, 'alice-token-3', 'execute_sql', { sql: 'SELECT 1' });
-    const madeUp = await callTool(server, era, 'alice-token-3', 'no_such_tool', { sql: 'SELECT 1' });
+    expect(await toolNames(server, era, 'alice-token')).toEqual(['search_objects']);
+    const revoked = await callTool(server, era, 'alice-token', 'execute_sql', { sql: 'SELECT 1' });
+    const madeUp = await callTool(server, era, 'alice-token', 'no_such_tool', { sql: 'SELECT 1' });
     expect(revoked.message.error).toEqual({ code: -32602, message: 'Tool execute_sql not found' });
     expect(revoked.text).toBe(madeUp.text.replace('no_such_tool', 'execute_sql'));
     // The edit reconnected nothing, and says what it did change.
-    expect(server.logs.join('')).toContain('Access control: 2 principals, 0 groups, 2 grants\n');
+    expect(logged()).toContain('Access control: 2 principals, 0 groups, 2 grants\n');
   });
 
   it('serves a removed principal nothing, and the others as before', async () => {
-    expect(await server.reload(MAIN + principal('alice', 'alice-token-3') + BOTH_TOOLS)).toBe('reloaded');
+    await reset();
+
+    expect(await server.reload(MAIN + principal('alice', 'alice-token') + BOTH_TOOLS)).toBe('reloaded');
 
     const removed = await mcp(server, '2026-07-28', 'bob-token', 'tools/list');
     expect(removed.status).toBe(401);
     expect(removed.message).toEqual(INVALID_TOKEN);
-    expect(await toolNames(server, '2026-07-28', 'alice-token-3')).toEqual(['execute_sql', 'search_objects']);
+    expect(await toolNames(server, '2026-07-28', 'alice-token')).toEqual(['execute_sql', 'search_objects']);
   });
 
-  // Last, because nothing undoes it short of a restart with credentials: a
-  // file saved without its principals must not open the server to everyone.
+  // A file saved without its principals must not open the server to everyone.
+  // Authentication then stays on for the life of the process, which the cases
+  // around this one do not mind: reset() writes the principals back.
   it('refuses every request once the file has no principal left, and after the next edit too', async () => {
+    await reset();
+    const logged = logsFromNow();
     const everyRoute = async (): Promise<number[]> => {
       const statuses: number[] = [];
       const presented: Array<Record<string, string>> = [
         {},
-        { Authorization: 'Bearer alice-token-3' },
+        { Authorization: 'Bearer alice-token' },
         { Authorization: 'Bearer ' },
       ];
       for (const headers of presented) {
@@ -516,7 +540,7 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
     expect(await server.reload(MAIN)).toBe('reloaded');
 
     expect(await everyRoute()).toEqual(Array(12).fill(401));
-    expect(server.logs.join('')).toContain(
+    expect(logged()).toContain(
       'Access control: the configuration has no principal left. HTTP authentication stays on until DBHub is restarted.\n'
     );
 
@@ -526,8 +550,8 @@ describe('HTTP with principals, across reloads of the configuration file', () =>
     expect((await fetch(`${server.baseUrl}/healthz`)).status).toBe(200);
 
     // Writing a principal back is all it takes to be served again.
-    expect(await server.reload(MAIN + principal('alice', 'alice-token-5') + BOTH_TOOLS)).toBe('reloaded');
-    expect(await toolNames(server, '2025-11-25', 'alice-token-5')).toEqual(['execute_sql', 'search_objects']);
+    expect(await server.reload(MAIN + principal('alice', 'alice-token-2') + BOTH_TOOLS)).toBe('reloaded');
+    expect(await toolNames(server, '2025-11-25', 'alice-token-2')).toEqual(['execute_sql', 'search_objects']);
     expect((await mcp(server, '2025-11-25', undefined, 'tools/list')).status).toBe(401);
   });
 });

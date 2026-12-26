@@ -28,15 +28,15 @@ describe("access sections of the configuration file", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  const load = (toml: string) => {
+  const load = (toml: string, operatorTokens?: string[]) => {
     fs.writeFileSync(configPath, toml);
-    return loadTomlConfig()!;
+    return loadTomlConfig(operatorTokens)!;
   };
 
   /** The message a file is rejected with, without the part that names the file. */
-  const rejection = (toml: string): string => {
+  const rejection = (toml: string, operatorTokens?: string[]): string => {
     try {
-      load(toml);
+      load(toml, operatorTokens);
     } catch (error) {
       const message = (error as Error).message;
       expect(message.startsWith(`Failed to load TOML configuration from ${configPath}: `)).toBe(true);
@@ -303,10 +303,100 @@ describe("access sections of the configuration file", () => {
         SOURCE + principal("alice", secret) + rule('["bob"]'),
         SOURCE + principal("not valid", secret),
         SOURCE + principal("alice", `${secret} with-space`),
+        // The token as the entry's own name, in an entry that is wrong some other way.
+        SOURCE + principal(secret, secret, 'role = "admin"'),
+        SOURCE + principal("alice", secret) + group(secret, "[]"),
+        SOURCE + principal("alice", secret) + group("engineering", '["alice"]') + group(secret, '["alice"]'),
       ];
       for (const toml of files) {
         expect(rejection(toml)).not.toContain(secret);
       }
+    });
+  });
+
+  // `members = ["${ALICE_TOKEN}"]`, where "alice" was meant, is a reference
+  // whose value is a working token. A rejected reload leaves it working, so
+  // the message gives the reference's place in the file and not its value.
+  describe("a token written where a name belongs", () => {
+    const SECRET = "s3cr3t-value-0123456789";
+    const NOT_SHOWN = "(not shown: it contains a bearer token)";
+    const ALICE = principal("alice", "${ALICE_TOKEN}");
+    const ID_IS_A_TOKEN = "'id' is a bearer token. An ID is written to logs and error messages. Choose a name.";
+
+    beforeEach(() => {
+      vi.stubEnv("ALICE_TOKEN", SECRET);
+    });
+
+    it.each<[string, string, string]>([
+      [
+        "a rule's member, through the token's own variable",
+        ALICE + rule('["${ALICE_TOKEN}"]'),
+        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`,
+      ],
+      [
+        "a rule's member, written out, after one that is fine",
+        ALICE + rule(`["alice", "${SECRET}"]`),
+        `[[iam]] entry 1 (source 'production'): member 2 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`,
+      ],
+      [
+        "a rule's member, as a group",
+        ALICE + rule('["group:${ALICE_TOKEN}"]'),
+        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} names a group that is not defined.`,
+      ],
+      [
+        "a rule's member, under a prefix DBHub does not have",
+        ALICE + rule('["token:${ALICE_TOKEN}"]'),
+        `[[iam]] entry 1 (source 'production'): member 1 ${NOT_SHOWN} has an unknown prefix. Use a principal ID, or group:<id> for a group.`,
+      ],
+      [
+        "a rule's source",
+        ALICE + '[[iam]]\nsource = "${ALICE_TOKEN}"\ntools = ["search_objects"]\nmembers = ["alice"]\n',
+        `[[iam]] entry 1: unknown source ${NOT_SHOWN}. The sources are production.`,
+      ],
+      [
+        "a group's member",
+        ALICE + group("engineering", '["alice", "${ALICE_TOKEN}"]'),
+        `[[groups]] entry 1 ('engineering'): member 2 ${NOT_SHOWN} is not a principal. A group lists principal IDs.`,
+      ],
+      [
+        "a group's member, as a group",
+        ALICE + group("engineering", '["group:${ALICE_TOKEN}"]'),
+        `[[groups]] entry 1 ('engineering'): member 1 ${NOT_SHOWN} is a group. Groups cannot be nested: list its principals.`,
+      ],
+      ["a principal's own ID", principal("${ALICE_TOKEN}", "${ALICE_TOKEN}"), `[[principals]] entry 1: ${ID_IS_A_TOKEN}`],
+      [
+        "the ID of a principal defined before the one whose token it is",
+        principal("${ALICE_TOKEN}", "bob-token") + ALICE,
+        `[[principals]] entry 1: ${ID_IS_A_TOKEN}`,
+      ],
+      ["a group's ID", ALICE + group("${ALICE_TOKEN}", '["alice"]'), `[[groups]] entry 1: ${ID_IS_A_TOKEN}`],
+    ])("does not print it as %s", (_name, access, message) => {
+      const rejected = rejection(SOURCE + access);
+
+      expect(rejected).toBe(message);
+      expect(rejected).not.toContain(SECRET);
+    });
+
+    it("does not print an operator token either", () => {
+      const rejected = rejection(SOURCE + principal("alice") + rule('["alice", "operator-secret-42"]'), [
+        "operator-secret-42",
+      ]);
+
+      expect(rejected).toBe(
+        `[[iam]] entry 1 (source 'production'): member 2 ${NOT_SHOWN} is not a principal. Use a principal ID, or group:<id> for a group.`
+      );
+    });
+
+    it("does not print a token written out as an ID when another variable is unset", () => {
+      const rejected = rejection(SOURCE + principal(SECRET, SECRET, 'description = "${NOT_SET_ANYWHERE}"'));
+
+      expect(rejected).toBe("principal #1 references unset environment variable(s): NOT_SET_ANYWHERE");
+    });
+
+    it("still names what holds no token", () => {
+      expect(rejection(SOURCE + ALICE + rule('["bob"]'))).toBe(
+        "[[iam]] entry 1 (source 'production'): member 'bob' is not a principal. Use a principal ID, or group:<id> for a group."
+      );
     });
   });
 
@@ -346,6 +436,23 @@ describe("access sections of the configuration file", () => {
         `[[principals]]\ntoken =\nc2Vrcml0LXZhbHVlLXNla3JpdC12YWx1ZS0wMTIzNDU2Nzg5=\n`,
         ["2> token = ***", "3: ***"],
       ],
+      [
+        // Base64 padding makes a short value read as `name =`.
+        "a short padded value on a line of its own",
+        `[[principals]]\ntoken =\nYWJjZGVmZ2hpamtsbW5vcHE=\n`,
+        ["2> token = ***", "3: ***"],
+      ],
+      [
+        "a value on a line of its own that starts with a setting's name",
+        `[[principals]]\ntoken =\npasswordYWJjZGVm=\n`,
+        ["2> token = ***", "3: ***"],
+      ],
+      [
+        // Its names are the database's settings, not DBHub's.
+        "a line under [sources.session]",
+        `[[sources]]\nid = "production"\n[sources.session]\nsekrit_setting = sekrit-value\n`,
+        ["3: [sources.session]", "4> ***"],
+      ],
       ["a commented-out value", `# token = "sekrit-value"\n[[sources]\n`, ["1: ***", "2> [[sources]"]],
     ])("masks %s", (_name, toml, lines) => {
       const message = rejection(toml);
@@ -353,7 +460,7 @@ describe("access sections of the configuration file", () => {
       for (const line of lines) {
         expect(message.split("\n")).toContain(line);
       }
-      expect(message).not.toMatch(/sekrit|c2Vrcml0/);
+      expect(message).not.toMatch(/sekrit|c2Vrcml0|YWJj/);
     });
 
     it("keeps the header of the table the mistake is in", () => {
