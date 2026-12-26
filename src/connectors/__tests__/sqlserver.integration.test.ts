@@ -499,6 +499,26 @@ describe('SQL Server Connector Integration Tests', () => {
       }
     });
 
+    it("should leave a scalar function's return value out of its parameters", async () => {
+      await execute(`
+        CREATE FUNCTION add_tax(@price DECIMAL(10, 2), @rate DECIMAL(4, 2))
+        RETURNS DECIMAL(10, 2)
+        AS
+        BEGIN
+          RETURN @price * (1 + @rate)
+        END
+      `);
+      try {
+        expect(await sqlServerTest.connector.getStoredProcedureDetail('add_tax', 'dbo')).toMatchObject({
+          procedure_type: 'function',
+          parameter_list: '@price IN decimal, @rate IN decimal',
+          return_type: 'decimal',
+        });
+      } finally {
+        await execute('DROP FUNCTION add_tax');
+      }
+    });
+
     it('should return the rows of a write with an OUTPUT clause as its only result set', async () => {
       const result = await execute(`
         INSERT INTO users (name, email, age) 
