@@ -7,7 +7,7 @@ import {
   splitSQLStatementVariants,
   blankCommentsAndStrings,
   dropCommentOnlyStatements,
-  splitForResultCount,
+  readBatchEveryWay,
 } from "../sql-parser.js";
 
 describe("stripCommentsAndStrings", () => {
@@ -375,32 +375,25 @@ describe("dropCommentOnlyStatements", () => {
   });
 });
 
-describe("splitForResultCount", () => {
-  const escaped = String.raw`SELECT 'O\'Brien'; -- lookup`;
-  const moved = String.raw`SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+describe("readBatchEveryWay", () => {
+  it("splits and strips a batch as each reading of the dialect sees it", () => {
+    // By default a string from 'C: to don', then a comment as a statement of
+    // its own. With NO_BACKSLASH_ESCAPES the string ends at the backslash.
+    const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
 
-  it.each(["mysql", "mariadb"] as const)("picks the reading with that many statements on %s", (dialect) => {
-    // Backslash escapes: a statement and a comment. Without them: one statement.
-    expect(splitForResultCount(escaped, 2, dialect)).toEqual([String.raw`SELECT 'O\'Brien'`, "-- lookup"]);
-    expect(splitForResultCount(escaped, 1, dialect)).toEqual([escaped]);
+    const readings = readBatchEveryWay(sql, "mysql");
+    const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+
+    expect(readings[0].statements).toEqual([String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't`, "-- note"]);
+    expect(readings[0].stripped.map(squeeze)).toEqual(["SELECT t", ""]);
+    expect(readings[1].statements).toEqual([String.raw`SELECT 'C:\' AS path`, "SELECT 2 AS n -- don't; -- note"]);
+    expect(readings[1].stripped.map(squeeze)).toEqual(["SELECT AS path", "SELECT 2 AS n"]);
   });
 
-  it.each(["mysql", "mariadb"] as const)("gives none when two readings have that many on %s", (dialect) => {
-    const [byDefault, noBackslashEscapes] = splitSQLStatementVariants(moved, dialect);
-    expect(byDefault).toHaveLength(3);
-    expect(noBackslashEscapes).toHaveLength(3);
-    expect(byDefault).not.toEqual(noBackslashEscapes);
-
-    expect(splitForResultCount(moved, 3, dialect)).toBeUndefined();
-  });
-
-  it("gives none when no reading has that many", () => {
-    expect(splitForResultCount(escaped, 3, "mysql")).toBeUndefined();
-    expect(splitForResultCount("SELECT 1; SELECT 2", 1, "mysql")).toBeUndefined();
-  });
-
-  it("gives the one split of text every reading splits alike", () => {
-    expect(splitForResultCount("SELECT 1; SELECT 2", 2, "mysql")).toEqual(["SELECT 1", "SELECT 2"]);
+  it("gives a dialect with one reading its one split", () => {
+    expect(readBatchEveryWay("SELECT 1; -- done", "sqlite")).toEqual([
+      { statements: ["SELECT 1", "-- done"], stripped: ["SELECT 1", " "] },
+    ]);
   });
 });
 

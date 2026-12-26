@@ -686,20 +686,27 @@ export function hasConsistentSplit(sql: string, statements: string[], dialect: S
   });
 }
 
+/** One way a server of the dialect might read a batch. */
+export interface BatchReading {
+  /** The statements, split as this reading splits them */
+  statements: string[];
+  /** Each statement with its comments and strings stripped, as this reading sees them */
+  stripped: string[];
+}
+
 /**
- * The statements of a batch that was sent as written and answered with
- * `count` results, when the text alone does not say where it splits (see
- * hasConsistentSplit). A reading with another number of statements is not the
- * server's. If the readings that are left agree on every boundary, that is the
- * split. If two of them differ, the results cannot be told apart by their
- * number, and there is none.
+ * A batch under every reading a server of the dialect might apply (see
+ * getAppendScanners), the default reading first. For a batch that
+ * hasConsistentSplit says cannot be split from its text alone.
  */
-export function splitForResultCount(sql: string, count: number, dialect: SqlConnectorType): string[] | undefined {
-  const [first, ...rest] = getAppendScanners(dialect)
-    .map((scanToken) => splitWith(sql, scanToken, dialect))
-    .filter((statements) => statements.length === count);
-  const agreed = rest.every((other) => other.every((statement, i) => statement === first[i]));
-  return agreed ? first : undefined;
+export function readBatchEveryWay(sql: string, dialect: SqlConnectorType): BatchReading[] {
+  return getAppendScanners(dialect).map((scanToken) => {
+    const statements = splitWith(sql, scanToken, dialect);
+    return {
+      statements,
+      stripped: statements.map((statement) => stripWith(scanText(statement, dialect), scanToken)),
+    };
+  });
 }
 
 /**

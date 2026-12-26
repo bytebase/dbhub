@@ -421,23 +421,61 @@ export abstract class MySQLFamilyIntegrationTest<
         });
       });
 
-      it('names the result sets of a batch sent as written only when one split fits them', async () => {
+      // Each batch here splits one way by default and another with
+      // NO_BACKSLASH_ESCAPES, so it is sent as written and its result sets are
+      // named afterwards, where the text and their number settle the statements.
+      it('names the result sets of a batch sent as written when one split fits them', async () => {
         await this.withConnector(undefined, async (connector) => {
           // Two results: only the default reading makes two statements of this.
           const named = await connector.executeSQL(`SELECT 'O\\'Brien' AS name; -- lookup`, {});
+
           expect(named.resultSets.map((set) => set.sql)).toEqual([`SELECT 'O\\'Brien' AS name`, '-- lookup']);
           expect(named.resultSets[0].rows).toEqual([{ name: "O'Brien" }]);
+        });
+      });
 
-          // Three statements by default and three in the mode the batch sets,
-          // split at different semicolons: n comes from the second SELECT, which
-          // the default reading takes for part of a string.
-          const moved = await connector.executeSQL(
-            `SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\\' AS path; SELECT 2 AS n -- don't; -- note`,
+      it('leaves them unnamed when two splits fit', async () => {
+        await this.withConnector(undefined, async (connector) => {
+          // Two statements either way, at different semicolons. The server, in
+          // its default mode, reads 'C: to don' as one string.
+          const result = await connector.executeSQL(`SELECT 'C:\\' AS path; SELECT 2 AS n -- don't; -- note`, {});
+
+          expect(result.resultSets).toHaveLength(2);
+          expect(result.resultSets[0].rows).toHaveLength(1);
+          expect(result.resultSets.map((set) => set.sql)).toEqual([undefined, undefined]);
+        });
+      });
+
+      it('leaves them unnamed for a CALL, which returns more than one result', async () => {
+        await this.withConnector(undefined, async (connector) => {
+          await connector.executeSQL('DROP PROCEDURE IF EXISTS echo_text', {});
+          await connector.executeSQL('CREATE PROCEDURE echo_text(IN msg TEXT) SELECT msg', {});
+          try {
+            // The row and the procedure's OK: two results, which fit only the
+            // reading that splits inside the string.
+            const result = await connector.executeSQL(`CALL echo_text('it\\'s; ok')`, {});
+
+            expect(result.resultSets[0].rows).toEqual([{ msg: "it's; ok" }]);
+            expect(result.resultSets.length).toBeGreaterThan(1);
+            expect(result.resultSets.every((set) => set.sql === undefined)).toBe(true);
+          } finally {
+            await connector.executeSQL('DROP PROCEDURE IF EXISTS echo_text', {});
+          }
+        });
+      });
+
+      it('leaves them unnamed when the batch changes sql_mode', async () => {
+        await this.withConnector(undefined, async (connector) => {
+          // Four statements only by default, but the last two are read in the
+          // mode the second sets: n comes from the SELECT, not from "-- note".
+          const result = await connector.executeSQL(
+            `SELECT 'O\\'Brien' AS name; SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\\' AS path; SELECT 2 AS n -- don't; -- note`,
             {}
           );
-          expect(moved.resultSets).toHaveLength(3);
-          expect(moved.resultSets[2].rows).toEqual([{ n: 2 }]);
-          expect(moved.resultSets.map((set) => set.sql)).toEqual([undefined, undefined, undefined]);
+
+          expect(result.resultSets).toHaveLength(4);
+          expect(result.resultSets[3].rows).toEqual([{ n: 2 }]);
+          expect(result.resultSets.map((set) => set.sql)).toEqual([undefined, undefined, undefined, undefined]);
         });
       });
 

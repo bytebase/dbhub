@@ -13,11 +13,12 @@ import type {
 import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
+import { statementsOfResults } from "./mysql-family-result-statements.js";
 import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { appendSqlComment, prepareSqlBatch } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
-import { dropCommentOnlyStatements, splitForResultCount } from "../utils/sql-parser.js";
+import { dropCommentOnlyStatements } from "../utils/sql-parser.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -159,9 +160,8 @@ export abstract class MySQLFamilyConnector implements Connector {
    * Rebuilding it could expose commented SQL, so it is sent as written: no
    * LIMIT and no tag are added, and the rows are capped here.
    *
-   * Which statement a result set belongs to is known only afterwards, from how
-   * many the server returned (it answers a trailing comment too), and only if
-   * the text splits one way into that many. Otherwise the sets carry no `sql`:
+   * Which statement a result set belongs to is known only afterwards, and not
+   * always (see statementsOfResults). Where it is not, the sets carry no `sql`:
    * no name is better than the wrong one.
    */
   private async executeAsWritten(
@@ -171,7 +171,7 @@ export abstract class MySQLFamilyConnector implements Connector {
   ): Promise<SQLResult> {
     const [results, fields] = await runQuery(sql);
     const resultSets = parseQueryResultSets(results, undefined, fields);
-    const statements = splitForResultCount(sql, resultSets.length, this.id);
+    const statements = statementsOfResults(sql, resultSets.length, this.id);
     resultSets.forEach((set, i) => {
       set.sql = statements?.[i];
       SQLRowLimiter.flagTruncation(set, options.maxRows, true);

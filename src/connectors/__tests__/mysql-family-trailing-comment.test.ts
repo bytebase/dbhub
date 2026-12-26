@@ -127,26 +127,60 @@ describe.each(connectors)(
       ]);
     });
 
-    // Three statements under either reading, at different semicolons: by default
+    // Two statements under either reading, at different semicolons: by default
     // the string runs from 'C: to don', and "-- note" is a statement of its own.
-    // The server, in the mode the batch sets, ends the string at the backslash
-    // and returns n from the second SELECT.
     it("leaves the result sets unnamed when two readings fit their number", async () => {
-      const sql = String.raw`SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+      const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
       serverAnswer = (okPacket, column) => [
-        [okPacket, [[1]], [[2]]],
-        [undefined, [column], [column]],
+        [[[1]], okPacket],
+        [[column], undefined],
       ];
 
       const { resultSets } = await run(sql, { maxRows: 5 });
 
       expect(sent).toEqual([sql]);
       expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [], rowCount: 0 },
+      ]);
+    });
+
+    // The procedure's row and its OK: two results for one statement. Only the
+    // reading that splits inside the string has two statements.
+    it("leaves the result sets of a CALL unnamed", async () => {
+      const sql = String.raw`CALL echo_text('it\'s; ok')`;
+      serverAnswer = (okPacket, column) => [
+        [[[1]], okPacket],
+        [[column], undefined],
+      ];
+
+      const { resultSets } = await run(sql);
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
+        { rows: [], rowCount: 0 },
+      ]);
+    });
+
+    // Four statements only by default, but the server reads the last two in the
+    // mode the second sets, and n comes from the SELECT, not from "-- note".
+    it("leaves the result sets unnamed when the batch changes sql_mode", async () => {
+      const sql = String.raw`SELECT 'O\'Brien' AS name; SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
+      serverAnswer = (okPacket, column) => [
+        [[[1]], okPacket, [[1]], [[2]]],
+        [[column], undefined, [column], [column]],
+      ];
+
+      const { resultSets } = await run(sql);
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets).toEqual([
+        { rows: [{ n: 1 }], rowCount: 1 },
         { rows: [], rowCount: 0 },
         { rows: [{ n: 1 }], rowCount: 1 },
         { rows: [{ n: 2 }], rowCount: 1 },
       ]);
-      expect(resultSets.map((set) => set.sql)).toEqual([undefined, undefined, undefined]);
     });
   }
 );
