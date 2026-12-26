@@ -408,7 +408,6 @@ export class MySQLConnector extends MySQLFamilyConnector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      console.error("Failed to connect to MySQL database:", err);
       throw err;
     }
   }

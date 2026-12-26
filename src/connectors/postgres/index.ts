@@ -336,7 +336,6 @@ export class PostgresConnector implements Connector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      console.error("Failed to connect to PostgreSQL database:", err);
       throw err;
     }
   }

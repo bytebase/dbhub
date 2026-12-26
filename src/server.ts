@@ -23,6 +23,7 @@ import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from 
 import { validateAuthToken } from "./utils/auth-token.js";
 import { configureHttpKeepAlive } from "./utils/http-keep-alive.js";
 import { setApplicationVersion } from "./utils/app-identity.js";
+import { fatalErrorText } from "./utils/error-text.js";
 import { setStdioClientInfoProvider } from "./utils/client-identifier.js";
 
 // Create __dirname equivalent for ES modules
@@ -143,7 +144,15 @@ See documentation for more details on configuring database connections.
     // anything, so one that cannot register its tools fails here. Then make it
     // the live configuration and connect - works uniformly for all modes
     // (demo, single DSN, multi-source TOML).
-    await connectorManager.start(prepareConfig({ sources, tools: sourceConfigsData.tools }));
+    const config = prepareConfig({ sources, tools: sourceConfigsData.tools });
+    try {
+      await connectorManager.start(config);
+    } catch {
+      // The manager has logged which source could not connect, what its
+      // database said, and that startup stops. Printing the error again here
+      // would repeat it, with the driver's stack.
+      process.exit(1);
+    }
 
     // Start watching TOML config file for hot reload, only when it is what this
     // server started from: `--demo` wins over `--config`, and watching the file
@@ -438,7 +447,7 @@ See documentation for more details on configuring database connections.
       process.stdin.on("end", shutdown);
     }
   } catch (err) {
-    console.error("Fatal error:", err);
+    console.error(`Fatal error: ${fatalErrorText(err)}`);
     process.exit(1);
   }
 }

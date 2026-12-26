@@ -2,6 +2,7 @@
 
 import { cliInfoOutput } from "./config/cli-info.js";
 import { main, SERVER_VERSION } from "./server.js";
+import { fatalErrorText } from "./utils/error-text.js";
 import { loadConnectors } from "./utils/module-loader.js";
 
 const info = cliInfoOutput(process.argv.slice(2), SERVER_VERSION);
@@ -27,6 +28,6 @@ const connectorModules = [
 loadConnectors(connectorModules)
   .then(() => main())
   .catch((error) => {
-    console.error("Fatal error:", error);
+    console.error(`Fatal error: ${fatalErrorText(error)}`);
     process.exit(1);
   });

@@ -356,10 +356,17 @@ describe("ConnectorManager IAM refresh recovery", () => {
     expect(manager.getConnector("mysql_iam")).toBe(instances[0]);
 
     // Refresh tick fires while the SSO session is expired: minting the token throws.
+    const logSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(2);
+    // Logged as every failed connect is, in one line, and the refresh adds what it cost.
+    const logged = logSpy.mock.calls.filter(([first]) => /failed to connect|token refresh/.test(String(first)));
+    expect(logged).toEqual([
+      ["Source 'mysql_iam' failed to connect: SSO session expired"],
+      ["AWS IAM token refresh: source 'mysql_iam' has no connection now, and reconnects on its next call."],
+    ]);
 
     // The timer must not be re-armed for a source that is no longer connected. (The
     // previous implementation re-armed here and then returned at the guard on every
@@ -839,7 +846,7 @@ describe("ConnectorManager sources across a reload", () => {
 
     reload(manager, [srcA, srcB]);
     await vi.waitFor(() =>
-      expect(errorSpy).toHaveBeenCalledWith("Config reload: source 'b' failed to connect: refused")
+      expect(errorSpy).toHaveBeenCalledWith("Source 'b' failed to connect: refused")
     );
     expect(errorSpy).toHaveBeenCalledWith("Config reload: 'b' will retry on its next call.");
 

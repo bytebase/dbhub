@@ -197,7 +197,17 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // the whole process. The pool retries with backoff on its own, so logging
       // is all that is needed here. The typings omit this event, but the runtime
       // Pool is an EventEmitter.
+      //
+      // The pool emits the same event while the probe below waits for a first
+      // connection. That is not a background retry: the probe fails, this
+      // method closes the pool, and whoever asked for the connection reports
+      // the failure. So the listener is installed from the start, to keep the
+      // event handled, and logs only once the probe has succeeded.
+      let connected = false;
       (this.pool as unknown as NodeJS.EventEmitter).on("error", (err: Error) => {
+        if (!connected) {
+          return;
+        }
         console.error(
           `MariaDB pool (source "${this.sourceId}"): background connection error, pool will retry:`,
           err.message
@@ -208,6 +218,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // servers (TiDB, Apache Doris, ...) are special-cased on the MySQL
       // connector only, and are expected to be reached through `mysql://`.
       await this.pool.query("SELECT 1");
+      connected = true;
     } catch (err) {
       // Tear down the pool if it was created before the failure, otherwise it
       // strands sockets and keeps the event loop alive (see closeQuietly).
@@ -216,7 +227,6 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      console.error("Failed to connect to MariaDB database:", err);
       throw err;
     }
   }

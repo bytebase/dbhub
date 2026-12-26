@@ -74,11 +74,11 @@ A valid file can still name a database DBHub cannot reach, because of a wrong pa
 
 ```
 Configuration reloaded: 0 sources added, 1 changed, 0 removed.
-Config reload: source 'production' failed to connect: password authentication failed for user "report_reader"
+Source 'production' failed to connect: password authentication failed for user "report_reader"
 Config reload: 'production' will retry on its next call.
 ```
 
-- Each call returns an error that names the source: `AUTH_FAILED` for rejected credentials, `SOURCE_UNREACHABLE` for a host that does not answer. The database's own message is in DBHub's log.
+- Each call returns an error that names the source: `AUTH_FAILED` for rejected credentials, `SOURCE_UNREACHABLE` for a host that does not answer. The database's own message is in DBHub's log, on a `failed to connect` line like the one above for each attempt.
 - Calls that arrive together share one attempt.
 - The other sources keep answering.
 - Correcting the file reconnects the source.

@@ -107,6 +107,7 @@ describe("configuration reload", () => {
   const liveSource = (id: string): Source => getLiveConfig().sources.get(id)!;
   const servedToolNames = (): string[] => getLiveConfig().tools.definitions.map((definition) => definition.name);
   const logged = (message: string): boolean => errorSpy.mock.calls.some(([first]) => first === message);
+  const timesLogged = (message: string): number => errorSpy.mock.calls.filter(([first]) => first === message).length;
 
   /** Call a tool of the live configuration and parse its response. */
   const call = async (handler: (args: any, extra: any) => Promise<any>, args: Record<string, unknown>) => {
@@ -311,7 +312,7 @@ describe("configuration reload", () => {
       next.connectError = refused();
       reloadTo(source("app", "wrong") + source("logs", "db"));
       await vi.waitFor(() =>
-        expect(logged("Config reload: source 'app' failed to connect: password authentication failed for user \"u\"")).toBe(true)
+        expect(logged("Source 'app' failed to connect: password authentication failed for user \"u\"")).toBe(true)
       );
       expect(logged("Configuration reloaded: 0 sources added, 1 changed, 0 removed.")).toBe(true);
       expect(logged("Config reload: 'app' will retry on its next call.")).toBe(true);
@@ -328,9 +329,121 @@ describe("configuration reload", () => {
       }
       expect(answeredBy(await query("logs"))).toContain("@db/logs");
       expect(instances[1].disconnect).not.toHaveBeenCalled();
+      // The same line for each attempt: the reload's, then one per call. Only
+      // the reload, which no call was waiting on, says what happens next.
+      expect(timesLogged("Source 'app' failed to connect: password authentication failed for user \"u\"")).toBe(3);
+      expect(timesLogged("Config reload: 'app' will retry on its next call.")).toBe(1);
 
       reloadTo(source("app", "fixed") + source("logs", "db"));
       expect(answeredBy(await query("app"))).toContain("@fixed/app");
+    });
+  });
+
+  // A call answers a failure DBHub recognizes with a classified error, which
+  // leaves out what the driver said. The log is where that is kept, and it is
+  // the manager that writes it: connectors do not log a failed connect.
+  describe("the log line of a failed connect", () => {
+    const lazy = source("app", "db", "lazy = true");
+    const failureLines = (): unknown[][] =>
+      errorSpy.mock.calls.filter(([first]) => String(first).includes("failed to connect"));
+
+    it("keeps what the driver said when the response leaves it out", async () => {
+      await startWith(lazy);
+      next.connectError = Object.assign(new Error('password authentication failed for user "u"'), { code: "28P01" });
+
+      const failed = await query("app");
+
+      expect(failed).toMatchObject({ isError: true, code: "AUTH_FAILED" });
+      expect(failed.error).not.toContain("password authentication failed");
+      // One line, and a string: not the driver's error object with its stack.
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: password authentication failed for user \"u\""]]);
+    });
+
+    it("is written once for calls that share an attempt", async () => {
+      await startWith(lazy);
+      next.holdConnect = true;
+      const calls = [query("app"), query("app"), query("app")];
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      instances[0].finishConnect(new Error("connection refused"));
+
+      expect((await Promise.all(calls)).every((result) => result.isError)).toBe(true);
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: connection refused"]]);
+    });
+
+    it("names the addresses that refused when the error itself has no message", async () => {
+      await startWith(lazy);
+      next.connectError = new AggregateError([
+        new Error("connect ECONNREFUSED ::1:5432"),
+        new Error("connect ECONNREFUSED 127.0.0.1:5432"),
+      ]);
+
+      await query("app");
+
+      expect(failureLines()).toEqual([
+        ["Source 'app' failed to connect: connect ECONNREFUSED ::1:5432; connect ECONNREFUSED 127.0.0.1:5432"],
+      ]);
+    });
+
+    it("carries the cause when the driver's own message leaves the reason out", async () => {
+      await startWith(lazy);
+      next.connectError = new Error("pool timeout: failed to retrieve a connection from pool after 10002ms", {
+        cause: new Error("connect ECONNREFUSED ::1:3306"),
+      });
+
+      await query("app");
+
+      expect(failureLines()).toEqual([
+        [
+          "Source 'app' failed to connect: pool timeout: failed to retrieve a connection from pool after 10002ms " +
+            "(cause: connect ECONNREFUSED ::1:3306)",
+        ],
+      ]);
+    });
+
+    // Reporting the failure must not replace it: a tool call classifies the
+    // error it is given, and a driver's error can carry a number as its code.
+    it("hands the caller the driver's error, whatever that error holds", async () => {
+      await startWith(lazy);
+      const numbered = Object.assign(new Error(""), { code: 18 });
+      next.connectError = numbered;
+
+      await expect(manager.ensureConnected("app")).rejects.toBe(numbered);
+
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: 18"]]);
+    });
+
+    it("is the same at startup, which adds only that it stopped", async () => {
+      const refused = new Error("connection refused");
+      next.connectError = refused;
+
+      await expect(startWith(source("app", "db"))).rejects.toBe(refused);
+
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: connection refused"]]);
+      expect(logged("Startup: source 'app' could not connect, so DBHub will not start.")).toBe(true);
+    });
+
+    it("is the same after a reload, which adds only that the next call tries again", async () => {
+      await startWith(source("app", "old"));
+      next.connectError = new Error("connection refused");
+
+      reloadTo(source("app", "new"));
+      await vi.waitFor(() => expect(logged("Config reload: 'app' will retry on its next call.")).toBe(true));
+
+      expect(failureLines()).toEqual([["Source 'app' failed to connect: connection refused"]]);
+    });
+
+    it("is not written for a source the reload replaced while it connected", async () => {
+      await startWith(source("app", "old", "lazy = true"));
+      next.holdConnect = true;
+      const waiting = query("app");
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+      reloadTo(source("app", "new", "lazy = true"));
+      instances[0].finishConnect(new Error("connection refused"));
+
+      expect(await waiting).toMatchObject({ isError: true });
+      expect(failureLines()).toEqual([]);
     });
   });
 
