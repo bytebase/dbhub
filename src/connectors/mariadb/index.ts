@@ -57,6 +57,49 @@ function mariadbSslOptions(mode: MySQLFamilySslMode): mariadb.ConnectionConfig["
 }
 
 /**
+ * The statement that sets a session's server-side limit to `seconds`. The
+ * value goes into SQL as written, so anything but a positive number is
+ * refused here, whatever the config loader already checked.
+ */
+function maxStatementTimeSql(seconds: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`query_timeout must be a positive number of seconds, got ${String(seconds)}`);
+  }
+  return `SET max_statement_time=${seconds}`;
+}
+
+/** The driver's error numbers for a connection that went away, and their codes. */
+const CONNECTION_LOST_CODES: Readonly<Record<string, string>> = {
+  "45009": "ER_SOCKET_UNEXPECTED_CLOSE",
+  "45012": "ER_CONNECTION_TIMEOUT",
+};
+
+const INIT_SQL_FAILURE = /^(?:\(conn:[^)]*\) )?Error executing initial sql command: (\(conn:-?\d+, no: (\d+),[\s\S]*)$/;
+
+/**
+ * The driver reports a failed `initSql` as ER_INITIAL_SQL_ERROR and keeps
+ * only the text of what went wrong, which starts with that error's number.
+ * When it was the connection going away, put it back as the `cause`: the
+ * failure is then an unreachable server, like the same loss a moment earlier
+ * or later, and not a statement the server refused.
+ */
+export function withSessionSetupCause(error: unknown): unknown {
+  if (
+    !(error instanceof Error) ||
+    (error as { code?: unknown }).code !== "ER_INITIAL_SQL_ERROR" ||
+    error.cause !== undefined
+  ) {
+    return error;
+  }
+  const failure = INIT_SQL_FAILURE.exec(error.message);
+  const code = failure ? CONNECTION_LOST_CODES[failure[2]] : undefined;
+  if (failure && code) {
+    error.cause = Object.assign(new Error(failure[1]), { code });
+  }
+  return error;
+}
+
+/**
  * MariaDB DSN Parser
  * Handles DSN strings like: mariadb://user:password@localhost:3306/dbname?sslmode=require
  * Supported SSL modes (anything else is rejected):
@@ -96,12 +139,15 @@ class MariadbDSNParser implements DSNParser {
         ...(connectionTimeoutSeconds !== undefined && {
           connectTimeout: connectionTimeoutSeconds * 1000
         }),
-        // Server-side limit: the driver applies `queryTimeout` on each new
-        // connection as the session variable max_statement_time. It sends
-        // that statement without waiting for it; see stray-rejections.ts for
-        // what happens when the connection closes first.
+        // Server-side limit: the session variable max_statement_time, set on
+        // each new connection. Through `initSql`, which the driver waits for
+        // before it reports the connection open, so a connection that fails
+        // there fails its connect. The driver's own `queryTimeout` option
+        // sends the same statement and does not wait: when that connection
+        // closes before the answer, the driver rejects a promise nothing
+        // holds, and Node ends the process.
         ...(queryTimeoutSeconds !== undefined && {
-          queryTimeout: queryTimeoutSeconds * 1000
+          initSql: maxStatementTimeSql(queryTimeoutSeconds)
         }),
         // Controls how the driver interprets DATETIME values ("Z", "local", or "±HH:MM").
         ...(config?.timezone !== undefined && {
@@ -294,7 +340,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         this.pool = null;
         await closeQuietly(() => pool.end());
       }
-      throw err;
+      throw withSessionSetupCause(err);
     }
   }
 

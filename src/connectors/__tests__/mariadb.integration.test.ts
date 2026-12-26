@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import net from 'node:net';
+import { describe, it, expect, vi } from 'vitest';
 import { MariaDbContainer, type StartedMariaDbContainer } from '@testcontainers/mariadb';
 import { MariaDBConnector } from '../mariadb/index.js';
 import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
@@ -95,6 +96,119 @@ describe('MariaDB Connector Integration Tests', () => {
 
       expect(result.error).toMatchObject({ code: 'ECONNREFUSED' });
       expect(result.elapsedMs).toBeLessThan(3000);
+    }, 20_000);
+  });
+
+  // A server that takes the login and then goes quiet, or goes away. Each
+  // case must end in a failed connect and nothing else: the driver has
+  // rejected promises nothing held in these spots, and Node ends the process
+  // on an unhandled rejection, which took every other source down with it.
+  describe('a server that stops answering after the login', () => {
+    /**
+     * A proxy to the test server that forwards everything until the client
+     * sends a packet containing `from`. From then on it forwards nothing to
+     * the server, and with `closeAfterMs` closes the connection.
+     */
+    const stallingProxy = async (from: string, closeAfterMs?: number) => {
+      const target = new URL(mariadbTest.connectionString);
+      const sockets = new Set<net.Socket>();
+      const server = net.createServer((client) => {
+        const upstream = net.connect(Number(target.port), target.hostname);
+        let holding = false;
+        for (const socket of [client, upstream]) {
+          sockets.add(socket);
+          socket.on('error', () => {});
+        }
+        client.on('data', (chunk) => {
+          if (!holding && chunk.includes(from)) {
+            holding = true;
+            if (closeAfterMs !== undefined) {
+              setTimeout(() => {
+                client.destroy();
+                upstream.destroy();
+              }, closeAfterMs);
+            }
+          }
+          if (!holding) {
+            upstream.write(chunk);
+          }
+        });
+        upstream.on('data', (chunk) => client.write(chunk));
+        client.on('close', () => upstream.destroy());
+        upstream.on('close', () => client.destroy());
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = new URL(mariadbTest.connectionString);
+      url.hostname = '127.0.0.1';
+      url.port = String((server.address() as net.AddressInfo).port);
+      return {
+        dsn: url.toString(),
+        close: () => {
+          sockets.forEach((socket) => socket.destroy());
+          server.close();
+        },
+      };
+    };
+
+    /** Connect through `proxy`, and collect what was rejected with nothing holding it. */
+    const connectThrough = async (
+      proxy: Awaited<ReturnType<typeof stallingProxy>>,
+      config: { connectionTimeoutSeconds: number; queryTimeoutSeconds: number }
+    ) => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        const result = await settle(new MariaDBConnector().connect(proxy.dsn, undefined, config));
+        // Long enough for a rejection the driver left behind to be reported.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { result, unhandled };
+      } finally {
+        process.off('unhandledRejection', unhandled);
+        proxy.close();
+      }
+    };
+
+    it('fails the connect when the connection closes before the session limit is set', async () => {
+      const proxy = await stallingProxy('max_statement_time', 200);
+
+      const { result, unhandled } = await connectThrough(proxy, {
+        connectionTimeoutSeconds: 5,
+        queryTimeoutSeconds: 30,
+      });
+
+      // The driver's wrapper, with the lost connection put back under it.
+      expect(result.error).toMatchObject({
+        code: 'ER_INITIAL_SQL_ERROR',
+        cause: { code: 'ER_SOCKET_UNEXPECTED_CLOSE' },
+      });
+      expect(unhandled).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it('fails the connect at connection_timeout when the session limit is never answered', async () => {
+      const proxy = await stallingProxy('max_statement_time');
+
+      const { result, unhandled } = await connectThrough(proxy, {
+        connectionTimeoutSeconds: 1,
+        queryTimeoutSeconds: 30,
+      });
+
+      expect(result.error).toMatchObject({ code: 'ER_CONNECTION_TIMEOUT' });
+      expect(result.elapsedMs).toBeLessThan(3000);
+      expect(unhandled).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it('fails the connect at connection_timeout when the first query is never answered', async () => {
+      const proxy = await stallingProxy('SELECT 1');
+
+      const { result, unhandled } = await connectThrough(proxy, {
+        connectionTimeoutSeconds: 1,
+        queryTimeoutSeconds: 30,
+      });
+
+      expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+      expect(result.error.message).toContain('did not answer the first query within 1000ms');
+      expect(result.elapsedMs).toBeLessThan(3000);
+      expect(unhandled).not.toHaveBeenCalled();
     }, 20_000);
   });
 });
