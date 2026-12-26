@@ -198,6 +198,18 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(await this.connector.getDefaultSchema!()).toBe('testdb');
       });
 
+      it('should report no comment for a view', async () => {
+        await this.connector.executeSQL(
+          'CREATE OR REPLACE VIEW adult_users AS SELECT name FROM users WHERE age >= 18',
+          {}
+        );
+        try {
+          expect(await this.connector.getTableComment!('adult_users', 'testdb')).toBeNull();
+        } finally {
+          await this.connector.executeSQL('DROP VIEW adult_users', {});
+        }
+      });
+
       it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
         const health = await this.connector.getHealthCheck!();
 
