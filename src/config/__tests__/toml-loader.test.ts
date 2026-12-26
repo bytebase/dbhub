@@ -107,6 +107,13 @@ dsn = "postgres://user:pass@localhost:5432/testdb"
       expect(result?.source).toBe('dbhub.toml');
     });
 
+    it('should load a config file that starts with a UTF-8 BOM', () => {
+      const result = loadToml('\uFEFF[[sources]]\nid = "test_db"\ndsn = "sqlite:///:memory:"\n');
+
+      expect(result?.sources).toHaveLength(1);
+      expect(result?.sources[0].id).toBe('test_db');
+    });
+
     it('should parse DSN and populate connection fields for sqlite', () => {
       const result = loadToml(`
 [[sources]]
