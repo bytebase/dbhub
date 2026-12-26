@@ -297,7 +297,7 @@ workbench; the custom logo lettering is artwork, not a UI typeface.
    [`scripts/sync-branding.mjs`](scripts/sync-branding.mjs) and the table above.
 2. Run `pnpm run sync:branding` to update all published copies.
 3. If the full logo's dimensions change, update the `width` and `height` in
-   [`frontend/src/components/Sidebar/Logo.tsx`](frontend/src/components/Sidebar/Logo.tsx).
+   [`frontend/src/components/Logo.tsx`](frontend/src/components/Logo.tsx).
 4. If the palette changes, update the semantic theme and `docs/docs.json`, then
    update this guide.
 5. Run `pnpm run build:frontend` and inspect light and dark logo variants,
