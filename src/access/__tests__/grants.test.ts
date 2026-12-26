@@ -229,7 +229,7 @@ describe("effective grants", () => {
     it.each<[string, string, string[], string]>([
       ["its own token", principal("alice-token", "alice-token"), [], "principals"],
       ["its own token after a prefix", principal("bot-alice-token", "alice-token"), [], "principals"],
-      ["the token of a principal defined after it", principal("bot-bob-token-1", "t") + principal("bob"), [], "principals"],
+      ["the token of a principal defined after it", principal("bot-bob-token-1", "alice-secret") + principal("bob"), [], "principals"],
       ["an operator token", principal("bot-operator-secret-42"), ["operator-secret-42"], "principals"],
       ["a principal's token, in a group's ID", principal("alice") + group("team-alice-token", ["alice"]), [], "groups"],
     ])("rejects an ID that contains %s", (_name, access, operatorTokens, section) => {
