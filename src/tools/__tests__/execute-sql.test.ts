@@ -210,13 +210,9 @@ describe('execute-sql tool', () => {
       'should allow a %s SELECT written without a space after the keyword',
       async (type) => {
         const connector = createMockConnector(type, `${type}_source`);
-        mockGetCurrentConnector.mockReturnValue(connector);
         vi.mocked(connector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
 
-        const { parsed } = await execute(
-          'SELECT(SELECT COUNT(*) FROM orders) AS n',
-          createExecuteSqlToolHandler(`${type}_source`)
-        );
+        const { parsed } = await execute('SELECT(SELECT COUNT(*) FROM orders) AS n', handlerFor(connector));
 
         expect(parsed.success).toBe(true);
         expect(connector.executeSQL).toHaveBeenCalled();
