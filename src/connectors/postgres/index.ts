@@ -354,6 +354,9 @@ export class PostgresConnector implements Connector {
         SELECT schema_name
         FROM information_schema.schemata
         WHERE schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          -- Every backend that has used a temporary table leaves a pg_temp_N /
+          -- pg_toast_temp_N pair behind; they are never dropped.
+          AND schema_name !~ '^pg_(toast_)?temp_[0-9]+$'
         ORDER BY schema_name
       `);
 

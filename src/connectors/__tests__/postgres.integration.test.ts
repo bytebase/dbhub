@@ -288,6 +288,21 @@ describe('PostgreSQL Connector Integration Tests', () => {
   });
 
   describe('PostgreSQL-specific Features', () => {
+    it('should leave the temporary schemas of other sessions out of getSchemas', async () => {
+      // The session's pg_temp_N / pg_toast_temp_N stay in pg_namespace after it ends
+      const other = new PostgresConnector();
+      await other.connect(postgresTest.connectionString);
+      try {
+        await other.executeSQL('CREATE TEMP TABLE scratch (id integer)', {});
+      } finally {
+        await other.disconnect();
+      }
+
+      const schemas = await postgresTest.connector.getSchemas();
+      expect(schemas).toEqual(expect.arrayContaining(['public', 'test_schema']));
+      expect(schemas.filter((name) => name.startsWith('pg_'))).toEqual([]);
+    });
+
     it('should execute multiple statements with transaction support', async () => {
       const result = await postgresTest.connector.executeSQL(`
         INSERT INTO users (name, email, age) VALUES ('Multi User 1', 'multi1@example.com', 30);
