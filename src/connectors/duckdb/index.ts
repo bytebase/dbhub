@@ -653,7 +653,10 @@ export class DuckDBConnector implements Connector {
     return this.serialize(async () => {
       const rows = await this.query(
         `SELECT comment FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2`,
+         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         UNION ALL
+         SELECT comment FROM duckdb_views()
+         WHERE database_name = current_database() AND schema_name = $1 AND view_name = $2`,
         [await this.resolveSchema(schema), tableName]
       );
       return (rows[0]?.comment as string | null) || null;

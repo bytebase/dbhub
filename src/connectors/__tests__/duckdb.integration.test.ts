@@ -262,6 +262,20 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(await c.getTables("s2")).toEqual(["inner_t"]);
     });
 
+    it("returns the comment of a view", async () => {
+      const connector = await open("duckdb:///:memory:");
+      await connector.executeSQL(
+        `CREATE SCHEMA app;
+         CREATE VIEW app.adults AS SELECT 1 AS id;
+         COMMENT ON VIEW app.adults IS 'Users aged 18 or older';
+         CREATE VIEW app.minors AS SELECT 2 AS id;`,
+        {}
+      );
+      expect(await connector.getTableComment("adults", "app")).toBe("Users aged 18 or older");
+      expect(await connector.getTableComment("minors", "app")).toBeNull();
+      expect(await connector.getTableComment("adults", "main")).toBeNull();
+    });
+
     it("searches every schema of the database when none is given", async () => {
       const manager = new ConnectorManager();
       await startConfig(manager, {
