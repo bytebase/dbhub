@@ -1,7 +1,7 @@
 import type { ExplainStmt, Node, ParseResult, SqlError } from "libpg-query";
 import type { StatementClass } from "./sql-access-policy.js";
 import { readOnlyRules } from "./read-only-rules.js";
-import { splitSQLStatements } from "./sql-parser.js";
+import { dropCommentOnlyStatements, splitSQLStatements } from "./sql-parser.js";
 
 // Loaded at import so that classification can stay synchronous. A failure is
 // kept rather than thrown here: it must not become an SQL verdict, and it must
@@ -295,9 +295,10 @@ export function validatePostgresExplain(sql: string): string | null {
     return `explain_sql requires valid PostgreSQL EXPLAIN syntax: ${outcome.error.message}`;
   }
   const { parsed } = outcome;
-  // The connector runs each piece splitSQLStatements produces, so it must see
-  // the one statement the parser does.
-  if (parsed.stmts?.length !== 1 || splitSQLStatements(explain, "postgres").length !== 1) {
+  // The connector runs each piece splitSQLStatements produces that holds SQL,
+  // so it must see the one statement the parser does.
+  const pieces = dropCommentOnlyStatements(splitSQLStatements(explain, "postgres"), "postgres");
+  if (parsed.stmts?.length !== 1 || pieces.length !== 1) {
     return "explain_sql only supports a single SQL statement";
   }
   const node = parsed.stmts[0].stmt;

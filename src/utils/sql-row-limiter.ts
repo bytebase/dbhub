@@ -126,9 +126,24 @@ export class SQLRowLimiter {
 
     // Start the suffix on a new line so a trailing -- comment cannot swallow it.
     const { sql: body, semicolon } = trimSemicolon(sql);
-    return limit === null && !(dialect === "sqlite" && this.endsInValues(sql))
-      ? `${body}\nLIMIT ${maxRows}${semicolon}`
+    const appended = `${body}\nLIMIT ${maxRows}${semicolon}`;
+    return limit === null &&
+      !(dialect === "sqlite" && this.endsInValues(sql)) &&
+      !(dialect === "postgres" && this.postgresRejectsAppendedLimit(sql, appended))
+      ? appended
       : `SELECT * FROM (${body}\n) AS subq LIMIT ${maxRows}${semicolon}`;
+  }
+
+  /**
+   * PostgreSQL reads a LIMIT after a parenthesized query as that query's own,
+   * and rejects it when the query already has one ("multiple LIMIT clauses not
+   * allowed"): `(SELECT ... LIMIT 5) ORDER BY 1`, `WITH x AS (...) (SELECT ...
+   * LIMIT 5)`. True when the parser reads the statement but not the statement
+   * with the LIMIT appended. Text it cannot read either way keeps the append.
+   */
+  private static postgresRejectsAppendedLimit(sql: string, appended: string): boolean {
+    // Only an existing LIMIT or FETCH can clash, so most statements skip the parse.
+    return /limit|fetch/i.test(sql) && isPostgresSelect(appended) === null && isPostgresSelect(sql) === true;
   }
 
   /**
@@ -231,7 +246,13 @@ export class SQLRowLimiter {
 
   /** Whether the statement's last SELECT or VALUES is a VALUES clause, which SQLite allows no LIMIT after. */
   private static endsInValues(sql: string): boolean {
-    const last = this.findTopLevelMatch(sql, /\(|\)|\b(?:select|values)\b/gi, "last", "sqlite");
+    // `$`, `:` and `@` are part of a name or a parameter (x$values, :values), where JS \b sees a boundary.
+    const last = this.findTopLevelMatch(
+      sql,
+      /\(|\)|(?<![\w$:@\u0080-\uFFFF])(?:select|values)(?![\w$\u0080-\uFFFF])/gi,
+      "last",
+      "sqlite"
+    );
     return last?.[0].toLowerCase() === "values";
   }
 

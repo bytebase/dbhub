@@ -26,7 +26,7 @@ export const searchDatabaseObjectsSchema = {
     .string()
     .optional()
     .default("%")
-    .describe("LIKE pattern (% = any chars, _ = one char)"),
+    .describe("LIKE pattern (% = any chars, _ = one char, \\ escapes them)"),
   schema: z
     .string()
     .optional()

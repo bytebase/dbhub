@@ -48,13 +48,15 @@ function expandHostNameTokens(hostName: string, hostAlias: string): string {
 /**
  * Expand the tokens OpenSSH accepts in `IdentityFile` (TOKENS in ssh_config(5)),
  * so that entries like `%d/.ssh/id_%h` or `~/.ssh/%r@%h` point at the same file
- * as they do for `ssh`. `%C` is not expanded, and neither is `%r` when the stanza
- * has no `User` (a ProxyJump hop takes it from the target); an entry left with a
- * token in it won't name an existing file, so it is passed over.
+ * as they do for `ssh`. `%p`, `%r` and `%j` are the stanza's own `Port`, `User`
+ * and `ProxyJump`, not a value given elsewhere (a TOML `ssh_port`, say). `%C`
+ * (a hash of the connection) is not expanded, and neither is `%r` when the
+ * stanza has no `User` (a ProxyJump hop takes it from the target); an entry
+ * left with a token in it won't name an existing file, so it is passed over.
  */
 function expandIdentityFileTokens(
   identityFile: string,
-  target: { host: string; alias: string; port?: number; user?: string; hostKeyAlias?: string }
+  target: { host: string; alias: string; port?: number; user?: string; hostKeyAlias?: string; proxyJump?: string }
 ): string {
   return identityFile.replace(/%(.)/g, (match, token: string) => {
     switch (token) {
@@ -69,6 +71,7 @@ function expandIdentityFileTokens(
       case 'k': return target.hostKeyAlias ?? target.alias;
       case 'p': return String(target.port ?? 22);
       case 'r': return target.user ?? match;
+      case 'j': return target.proxyJump ?? '';
       default: return match;
     }
   });
@@ -212,6 +215,7 @@ export function parseSSHConfig(
         port: sshConfig.port,
         user: sshConfig.username,
         hostKeyAlias: hostConfig.HostKeyAlias ? firstValue(hostConfig.HostKeyAlias) : undefined,
+        proxyJump: hostConfig.ProxyJump ? firstValue(hostConfig.ProxyJump) : undefined,
       };
       const identityFiles = [hostConfig.IdentityFile]
         .flat()

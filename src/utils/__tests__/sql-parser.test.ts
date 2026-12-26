@@ -6,6 +6,7 @@ import {
   splitSQLStatements,
   splitSQLStatementVariants,
   blankCommentsAndStrings,
+  dropCommentOnlyStatements,
 } from "../sql-parser.js";
 
 describe("stripCommentsAndStrings", () => {
@@ -357,6 +358,19 @@ describe("splitSQLStatements", () => {
     ])("%s (%s)", (_label, dialect, sql, statementCount) => {
       expect(splitSQLStatements(sql, dialect)).toHaveLength(statementCount);
     });
+  });
+});
+
+describe("dropCommentOnlyStatements", () => {
+  it.each<[string, SqlConnectorType, string, string[]]>([
+    ["a comment after the last semicolon", "postgres", "SELECT 1; -- done", ["SELECT 1"]],
+    ["a block comment between statements", "sqlite", "SELECT 1; /* then */; SELECT 2", ["SELECT 1", "SELECT 2"]],
+    ["a # comment", "mysql", "SELECT 1; # done", ["SELECT 1"]],
+    ["a comment in front of a statement, kept with it", "postgres", "-- first\nSELECT 1", ["-- first\nSELECT 1"]],
+    ["a MySQL executable comment, which is SQL", "mysql", "SELECT 1; /*!50000 SELECT 2 */", ["SELECT 1", "/*!50000 SELECT 2 */"]],
+    ["input that is only a comment, left for the engine", "postgres", "-- nothing here", ["-- nothing here"]],
+  ])("handles %s", (_label, dialect, sql, expected) => {
+    expect(dropCommentOnlyStatements(splitSQLStatements(sql, dialect), dialect)).toEqual(expected);
   });
 });
 

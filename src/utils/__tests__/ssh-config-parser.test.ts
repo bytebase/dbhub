@@ -244,6 +244,30 @@ Host db
       expect(result?.privateKey).toBe(realpathSync(keyPath));
     });
 
+    it('should expand %j to the ProxyJump of the stanza, and to nothing without one', () => {
+      const viaBastion = join(tempDir, 'key-bastion.example.com');
+      const direct = join(tempDir, 'key-');
+      writeFileSync(viaBastion, 'fake-key');
+      writeFileSync(direct, 'fake-key');
+
+      const jumped = parse('db', `
+Host db
+  HostName db.example.com
+  User deploy
+  ProxyJump bastion.example.com
+  IdentityFile ${tempDir}/key-%j
+`);
+      const plain = parse('db', `
+Host db
+  HostName db.example.com
+  User deploy
+  IdentityFile ${tempDir}/key-%j
+`);
+
+      expect(jumped?.privateKey).toBe(realpathSync(viaBastion));
+      expect(plain?.privateKey).toBe(realpathSync(direct));
+    });
+
     it('should expand %k, %l, %L and %i in identity file', () => {
       const localHost = hostname();
       const keyPath = join(tempDir, `db-key_${localHost}_${localHost.split('.')[0]}_${userInfo().uid}`);

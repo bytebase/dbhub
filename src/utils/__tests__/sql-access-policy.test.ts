@@ -163,14 +163,23 @@ describe("classifyStatement with no space after the leading keyword", () => {
     expect(classifyStatement("SELECT*FROM orders", engine)).toBe("read");
   });
 
+  it.each(engines)("reads SELECT-1 and SELECT+1 as SELECT on %s", (engine) => {
+    expect(classifyStatement("SELECT-1 AS n", engine)).toBe("read");
+    expect(classifyStatement("SELECT+price FROM orders", engine)).toBe("read");
+  });
+
   it.each(engines)("still refuses a write behind such a SELECT on %s", (engine) => {
     expect(classifySQL("SELECT(1); DELETE FROM orders", engine)).not.toBe("read");
+    expect(classifySQL("SELECT-1; DELETE FROM orders", engine)).not.toBe("read");
+    expect(classifyStatement("SELECT-1 INTO copy FROM orders", engine)).not.toBe("read");
   });
 
   it("does not take a longer word that starts with a keyword for that keyword", () => {
     // A batch that starts with a bare name runs that procedure on SQL Server
     expect(classifyStatement("select1", "sqlserver")).not.toBe("read");
     expect(classifyStatement("selected(1)", "sqlserver")).not.toBe("read");
+    // `@` continues a name there, so this is not SELECT @x
+    expect(classifyStatement("select@x", "sqlserver")).not.toBe("read");
   });
 });
 

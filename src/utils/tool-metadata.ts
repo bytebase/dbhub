@@ -429,7 +429,7 @@ const SEARCH_OBJECTS_API_PARAMETERS: ToolParameter[] = [
     name: "pattern",
     type: "string",
     required: false,
-    description: "LIKE pattern (% = any chars, _ = one char)",
+    description: "LIKE pattern (% = any chars, _ = one char, \\ escapes them)",
   },
   {
     name: "schema",

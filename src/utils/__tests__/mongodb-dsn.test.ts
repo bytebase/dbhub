@@ -121,6 +121,7 @@ describe("MongoDB connection strings", () => {
       "mongodb://re%20ader:p%40ss%2Fword@db:27018/shop"
     );
     expect(buildMongodbDSN({ host: "::1", database: "shop" })).toBe("mongodb://[::1]:27017/shop");
+    expect(buildMongodbDSN({ host: "[::1]", database: "shop" })).toBe("mongodb://[::1]:27017/shop");
     const built = buildMongodbDSN({ host: "db", database: "shop", user: "u", password: "p@ss/word" });
     expect(parseMongodbDsn(built)).toMatchObject({ user: "u", password: "p@ss/word", database: "shop" });
   });

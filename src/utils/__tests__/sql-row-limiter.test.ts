@@ -737,6 +737,36 @@ describe("SQLRowLimiter", () => {
       expect(isPostgresSelect(capped)).toBe(true);
     });
 
+    // The parentheses hold a LIMIT but are not the whole statement, so there is
+    // no count to tighten, and PostgreSQL rejects a second LIMIT after them.
+    it.each([
+      "(SELECT * FROM t LIMIT 5) ORDER BY 1",
+      "(SELECT * FROM t LIMIT 5) OFFSET 2",
+      "(SELECT * FROM t FETCH FIRST 5 ROWS ONLY) ORDER BY 1",
+      "WITH x AS (SELECT 1) (SELECT * FROM x LIMIT 5)",
+    ])("wraps a PostgreSQL query that cannot take another LIMIT: %s", (sql) => {
+      expect(isPostgresSelect(`${sql}\nLIMIT 100`)).toBeNull();
+
+      const capped = SQLRowLimiter.applyMaxRows(sql, 100, "postgres");
+
+      expect(capped).toBe(`SELECT * FROM (${sql}\n) AS subq LIMIT 100`);
+      expect(isPostgresSelect(capped)).toBe(true);
+      expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "postgres")).toEqual({
+        sql: `SELECT * FROM (${sql}\n) AS subq LIMIT 101`,
+        probeApplied: true,
+      });
+    });
+
+    // A LIMIT in a string, a name or a subquery does not get in the way of the appended one.
+    it.each([
+      "SELECT * FROM t WHERE note = 'limit'",
+      "SELECT fetch_limit FROM t ORDER BY 1",
+      "SELECT * FROM (SELECT * FROM t LIMIT 5) s",
+      "(SELECT * FROM t) ORDER BY 1",
+    ])("still appends to a PostgreSQL query that can take a LIMIT: %s", (sql) => {
+      expect(SQLRowLimiter.applyMaxRows(sql, 100, "postgres")).toBe(`${sql}\nLIMIT 100`);
+    });
+
     // SQLite has no LIMIT after a VALUES clause.
     it.each([
       ["SELECT id FROM t UNION VALUES (99)", true],
@@ -745,6 +775,8 @@ describe("SQLRowLimiter", () => {
       ["SELECT 1 UNION VALUES (2) UNION SELECT 3", false],
       ["WITH x(n) AS (VALUES (1), (2)) SELECT n FROM x", false],
       ["SELECT 'values' AS \"values\"", false],
+      ["SELECT x$values FROM t", false], // `$` is part of the name
+      ["SELECT :values, @values, $values", false], // parameters
     ])("wraps a SQLite query that ends in VALUES: %s -> %s", (sql, wraps) => {
       const appended = sql.startsWith("VALUES") ? sql : `${sql}\nLIMIT 100`;
       expect(SQLRowLimiter.applyMaxRows(sql, 100, "sqlite")).toBe(

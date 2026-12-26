@@ -657,6 +657,17 @@ export function splitSQLStatements(sql: string, dialect?: SqlConnectorType): str
 }
 
 /**
+ * The pieces of a split that hold SQL. A comment after the last `;` splits off
+ * as a piece of its own; counted as a statement, it turns one statement into a
+ * batch and gets a result set of its own. When no piece holds SQL (the input
+ * is only a comment), they are all returned, so the engine answers for it.
+ */
+export function dropCommentOnlyStatements(statements: string[], dialect: SqlConnectorType): string[] {
+  const withSql = statements.filter((statement) => stripCommentsAndStrings(statement, dialect).trim().length > 0);
+  return withSql.length > 0 ? withSql : statements;
+}
+
+/**
  * splitSQLStatements under every reading of the dialect (see alternateScanners),
  * the default reading first. For read-only checks only: execution uses
  * splitSQLStatements.

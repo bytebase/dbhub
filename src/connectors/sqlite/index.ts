@@ -27,7 +27,7 @@ import {
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
-import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { objectRows } from "../../utils/result-columns.js";
 import {
@@ -601,14 +601,9 @@ export class SQLiteConnector implements Connector {
     let batchTransaction: BatchTransaction = { own: false, closed: !wasInTransaction };
 
     try {
-      const allStatements = splitSQLStatements(sql, "sqlite");
-      // A comment after the last `;` splits off as a fragment with no SQL in it,
-      // which node:sqlite cannot run ("statement has been finalized"). Drop those,
-      // unless that would leave nothing to run.
-      const withSql = allStatements.filter(
-        (s) => stripCommentsAndStrings(s, "sqlite").trim().length > 0
-      );
-      const statements = withSql.length > 0 ? withSql : allStatements;
+      // node:sqlite cannot run a piece that is only a comment ("statement has
+      // been finalized").
+      const statements = dropCommentOnlyStatements(splitSQLStatements(sql, "sqlite"), "sqlite");
       const isSingleStatement = statements.length === 1;
 
       // Parameters are not supported for multi-statement queries

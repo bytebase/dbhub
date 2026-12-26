@@ -79,6 +79,11 @@ ${extra}
       expect(buildRedisDSN({ host: "localhost", password: "pw" })).toBe("redis://:pw@localhost:6379");
     });
 
+    it("brackets an IPv6 host, once", () => {
+      expect(buildRedisDSN({ host: "2001:db8::1", port: 6380, database: "2" })).toBe("redis://[2001:db8::1]:6380/2");
+      expect(buildRedisDSN({ host: "[::1]" })).toBe("redis://[::1]:6379");
+    });
+
     it.each([
       ["sslmode in the DSN", `[[sources]]\nid = "cache"\ndsn = "redis://localhost:6379/0?sslmode=require"\n`, /rediss:\/\//],
       ["sslmode as a field", `${SOURCE}sslmode = "require"\n`, /rediss:\/\//],

@@ -107,5 +107,20 @@ describe.each(connectors)(
 
       expect(resultSets.map((set) => set.sql)).toEqual(["SELECT 1", "SELECT 2"]);
     });
+
+    // Under NO_BACKSLASH_ESCAPES the string ends at the backslash, so where this
+    // splits depends on sql_mode and it is sent as written. The server then
+    // answers the comment too, and each result set must still name its statement.
+    it("keeps the comment's result set when the batch is sent as written", async () => {
+      const sql = String.raw`SELECT * FROM users WHERE name = 'O\'Brien'; -- lookup`;
+
+      const { resultSets } = await run(sql, { sqlComment: "a='b'" });
+
+      expect(sent).toEqual([sql]);
+      expect(resultSets.map((set) => set.sql)).toEqual([
+        String.raw`SELECT * FROM users WHERE name = 'O\'Brien'`,
+        "-- lookup",
+      ]);
+    });
   }
 );
