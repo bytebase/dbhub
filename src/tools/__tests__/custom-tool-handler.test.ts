@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
-import { createMockConnector, parseToolResponse } from "./helpers.js";
+import { bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
 } from "../custom-tool-handler.js";
 import type { Connector } from "../../connectors/interface.js";
-import { ConnectorManager } from "../../connectors/manager.js";
 import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
 import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
@@ -98,12 +97,11 @@ describe("Custom Tool Handler", () => {
       max_rows: 10,
     };
 
-    const run = (executeSQL: Connector["executeSQL"]) => {
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(
-        createMockConnector("postgres", tool.source, { executeSQL })
+    const run = (executeSQL: Connector["executeSQL"]) =>
+      createCustomToolHandler(bindTool(createMockConnector("postgres", tool.source, { executeSQL }), tool))(
+        { id: 7 },
+        {}
       );
-      return createCustomToolHandler(tool)({ id: 7 }, {});
-    };
 
     it("passes the tool's name, statement tag and limits to the connector", async () => {
       const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
@@ -138,7 +136,6 @@ describe("Custom Tool Handler", () => {
 
     it("reports connection failures without SQL context", async () => {
       const error = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
-      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValueOnce({ id: tool.source, type: "postgres" });
       const response = await run(vi.fn().mockRejectedValue(error));
       const payload = parseToolResponse(response);
 
@@ -154,7 +151,6 @@ describe("Custom Tool Handler", () => {
 
     beforeAll(async () => {
       await connector.connect("sqlite:///:memory:");
-      vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
     });
 
     afterAll(async () => {
@@ -162,9 +158,10 @@ describe("Custom Tool Handler", () => {
     });
 
     const tool = { name: "typed_tool", source: "app", description: "Typed parameters" };
+    const handlerFor = (config: CustomToolConfig) => createCustomToolHandler(bindTool(connector, config));
 
     it("binds integers and booleans as INTEGER and whole floats as REAL", async () => {
-      const handler = createCustomToolHandler({
+      const handler = handlerFor({
         ...tool,
         statement: "SELECT CAST(? AS TEXT) AS zip, 34 / ? AS bucket, 34 / ? AS ratio, ? AS yes, ? AS no",
         parameters: [
@@ -182,7 +179,7 @@ describe("Custom Tool Handler", () => {
     });
 
     it("reports the original parameter values when a statement fails", async () => {
-      const handler = createCustomToolHandler({
+      const handler = handlerFor({
         ...tool,
         statement: "SELECT * FROM missing WHERE id = ? AND active = ?",
         parameters: [param("id", "integer"), param("active", "boolean")],

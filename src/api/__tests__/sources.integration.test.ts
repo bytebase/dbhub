@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { FIXTURES, loadFixtureConfig } from '../../__fixtures__/helpers.js';
+import { FIXTURES, loadFixtureConfig, startConfig } from '../../__fixtures__/helpers.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 import { listSources, getSource } from '../sources.js';
 import type { components } from '../openapi.js';
-import { initializeToolRegistry } from '../../tools/registry.js';
 import { startApiServer } from './test-server.js';
 
 // Import SQLite connector to ensure it's registered
@@ -81,8 +80,7 @@ describe('Data Sources API Integration Tests', () => {
     const { sources: sqliteSources, tools } = loadFixtureConfig(FIXTURES.READONLY_MAXROWS);
     const sources = [...sqliteSources, ...loadFixtureConfig(FIXTURES.TUNNELED_CREDENTIALS).sources];
     manager = new ConnectorManager();
-    await manager.connectWithSources(sources);
-    initializeToolRegistry({ sources, tools: tools || [] });
+    await startConfig(manager, { sources, tools });
 
     server = await startApiServer({ '/api/sources': listSources, '/api/sources/:sourceId': getSource });
   }, 30000);

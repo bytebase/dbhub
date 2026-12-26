@@ -7,11 +7,12 @@ import { createHealthCheckToolHandler, healthCheckInputSchema } from "./health-c
 import { createExecuteCommandToolHandler } from "./execute-command.js";
 import { commandEngineFor } from "./command-engines.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
-import { getBuiltinToolMetadata, liveToolContext, type ToolContext } from "../utils/tool-metadata.js";
-import type { ToolResponse } from "../utils/tool-handler-helpers.js";
+import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
+import { getLiveConfig, type Config, type Source } from "../config/live.js";
+import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool-handler.js";
-import type { CustomToolConfig, SourceConfig, ToolConfig } from "../types/config.js";
+import type { CustomToolConfig, ToolConfig } from "../types/config.js";
 import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
   BUILTIN_TOOL_EXECUTE_SQL,
@@ -24,7 +25,7 @@ import {
 
 /**
  * The executable half of each built-in tool: the input schema it is registered
- * with and the factory for its per-source handler. The descriptive half (name,
+ * with and the factory for its handler. The descriptive half (name,
  * description, annotations) comes from getBuiltinToolMetadata, which the API
  * tool list shares. Adding a built-in means one entry here and one there;
  * builtin-tool-table.integration.test.ts fails if either is missing.
@@ -34,7 +35,7 @@ export const BUILTIN_TOOL_HANDLERS: Record<
   {
     /** One schema, or one per source type where the tool's input differs by engine. */
     inputSchema: z.ZodObject<any> | ((sourceType: string | undefined) => z.ZodObject<any>);
-    createHandler: (sourceId: string) => (args: any, extra: any) => Promise<ToolResponse>;
+    createHandler: (binding: ToolBinding<any>) => (args: any, extra: any) => Promise<ToolResponse>;
   }
 > = {
   [BUILTIN_TOOL_EXECUTE_SQL]: {
@@ -62,9 +63,10 @@ export const BUILTIN_TOOL_HANDLERS: Record<
 };
 
 /**
- * Everything one tool is registered with, built from a set of sources and
- * their tools without touching a server. Built once per configuration, so a
- * file can be checked by registering its definitions before it goes live.
+ * Everything one tool is registered with, built from a configuration without
+ * touching a server. Built once per configuration, so a file can be checked
+ * by registering its definitions before it goes live. The handler is bound to
+ * that configuration's source and tool objects.
  */
 export interface ToolDefinition {
   /** The name the tool is exposed under. */
@@ -87,18 +89,18 @@ export type RegisteredToolHandle = ReturnType<McpServer["registerTool"]>;
  * Build the definition of every enabled tool (built-in and custom) of every
  * source, in source order.
  */
-export function buildToolDefinitions(ctx: ToolContext): ToolDefinition[] {
-  if (ctx.sources.length === 0) {
+export function buildToolDefinitions(config: Config): ToolDefinition[] {
+  if (config.sources.size === 0) {
     throw new Error("No database sources configured");
   }
 
   const definitions: ToolDefinition[] = [];
-  for (const source of ctx.sources) {
-    for (const toolConfig of ctx.registry.getEnabledToolConfigs(source.id)) {
+  for (const source of config.sources.values()) {
+    for (const toolConfig of config.tools.getEnabledToolConfigs(source.config.id)) {
       definitions.push(
         isCustomToolConfig(toolConfig)
           ? buildCustomToolDefinition(source, toolConfig)
-          : buildBuiltinToolDefinition(source, toolConfig, ctx)
+          : buildBuiltinToolDefinition(source, toolConfig, config)
       );
     }
   }
@@ -111,38 +113,40 @@ export function registerToolDefinitions(server: McpServer, definitions: ToolDefi
 }
 
 /**
- * Register every tool of the live configuration.
+ * Register every tool of the live configuration, with the definitions built
+ * when it was prepared.
  */
 export function registerTools(server: McpServer): RegisteredToolHandle[] {
-  return registerToolDefinitions(server, buildToolDefinitions(liveToolContext()));
+  return registerToolDefinitions(server, getLiveConfig().tools.definitions);
 }
 
 function buildBuiltinToolDefinition(
-  source: SourceConfig,
+  source: Source,
   toolConfig: Exclude<ToolConfig, CustomToolConfig>,
-  ctx: ToolContext
+  config: Config
 ): ToolDefinition {
-  const metadata = getBuiltinToolMetadata(toolConfig.name, source.id, ctx);
+  const { id, type } = source.config;
+  const metadata = getBuiltinToolMetadata(toolConfig.name, id, config);
   const { inputSchema, createHandler } = BUILTIN_TOOL_HANDLERS[toolConfig.name];
 
   return {
     name: metadata.name,
-    sourceId: source.id,
+    sourceId: id,
     tool: toolConfig,
     config: {
       description: metadata.description,
-      inputSchema: typeof inputSchema === "function" ? inputSchema(source.type) : inputSchema,
+      inputSchema: typeof inputSchema === "function" ? inputSchema(type) : inputSchema,
       annotations: metadata.annotations,
     },
-    handler: createHandler(source.id),
+    handler: createHandler({ name: metadata.name, source, tool: toolConfig }),
   };
 }
 
-function buildCustomToolDefinition(source: SourceConfig, toolConfig: CustomToolConfig): ToolDefinition {
-  const dbType = source.type;
+function buildCustomToolDefinition(source: Source, toolConfig: CustomToolConfig): ToolDefinition {
+  const { id, type: dbType } = source.config;
   // The registry rejects a custom tool on a document source at load.
   if (!isSqlConnectorType(dbType)) {
-    throw new Error(`Custom tool '${toolConfig.name}' needs a SQL source; '${source.id}' is ${dbType}.`);
+    throw new Error(`Custom tool '${toolConfig.name}' needs a SQL source; '${id}' is ${dbType}.`);
   }
 
   // Annotations reflect what the statement actually does, not the tool's
@@ -151,7 +155,7 @@ function buildCustomToolDefinition(source: SourceConfig, toolConfig: CustomToolC
 
   return {
     name: toolConfig.name,
-    sourceId: source.id,
+    sourceId: id,
     tool: toolConfig,
     config: {
       description: toolConfig.description,
@@ -164,6 +168,6 @@ function buildCustomToolDefinition(source: SourceConfig, toolConfig: CustomToolC
         openWorldHint: false,
       },
     },
-    handler: createCustomToolHandler(toolConfig),
+    handler: createCustomToolHandler({ name: toolConfig.name, source, tool: toolConfig }),
   };
 }

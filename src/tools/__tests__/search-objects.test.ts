@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createSearchDatabaseObjectsToolHandler } from '../search-objects.js';
-import { ConnectorManager } from '../../connectors/manager.js';
 import type { Connector, TableColumn, TableIndex } from '../../connectors/interface.js';
-import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 // Mock dependencies
 vi.mock('../../connectors/manager.js');
@@ -41,7 +40,10 @@ const countResult = (count: number) => ({ resultSets: [{ rows: [{ count }], rowC
 describe('search_database_objects tool', () => {
   let mockConnector: Connector;
   let handler: ReturnType<typeof createSearchDatabaseObjectsToolHandler>;
-  const mockGetCurrentConnector = vi.mocked(ConnectorManager.getCurrentConnector);
+
+  // A handler bound to `connector` as the connection of its source
+  const handlerFor = (connector: Connector, source = 'default', name?: string) =>
+    createSearchDatabaseObjectsToolHandler(bindTool(connector, { name: 'search_objects', source }, { name }));
 
   // Run the default-source handler and parse its response
   const search = async (args: Record<string, unknown>) => {
@@ -50,15 +52,11 @@ describe('search_database_objects tool', () => {
   };
 
   beforeEach(() => {
-    // Single-source by default, so resolveTrackedToolName resolves to the
-    // bare tool name; multi-source naming is covered separately below.
-    vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(['default']);
     mockConnector = createMockConnector('sqlite');
     // One schema holding two tables, unless a test arranges otherwise
     vi.mocked(mockConnector.getSchemas).mockResolvedValue(['public']);
     vi.mocked(mockConnector.getTables).mockResolvedValue(['users', 'orders']);
-    mockGetCurrentConnector.mockReturnValue(mockConnector);
-    handler = createSearchDatabaseObjectsToolHandler();
+    handler = handlerFor(mockConnector);
   });
 
   afterEach(() => {
@@ -484,11 +482,7 @@ describe('search_database_objects tool', () => {
         getSchemas: vi.fn().mockRejectedValue(elogin),
         getTables: vi.fn().mockRejectedValue(elogin),
       };
-      mockGetCurrentConnector.mockReturnValue(failing as any);
-      vi.mocked(ConnectorManager.ensureConnected).mockResolvedValue(undefined as any);
-      vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'mssql', type: 'sqlserver' } as any);
-
-      const result: any = await createSearchDatabaseObjectsToolHandler('mssql')(
+      const result: any = await handlerFor(failing as any, 'mssql')(
         { object_type: 'table', detail_level: 'names', limit: 100 },
         {}
       );
@@ -538,7 +532,7 @@ describe('search_database_objects tool', () => {
     beforeEach(() => {
       getDefaultSchema = vi.fn();
       mockConnector = createMockConnector('mysql', 'default', { getDefaultSchema });
-      mockGetCurrentConnector.mockReturnValue(mockConnector);
+      handler = handlerFor(mockConnector);
       vi.mocked(mockConnector.getSchemas).mockResolvedValue([
         'configured_db',
         'other_db',
@@ -606,7 +600,7 @@ describe('search_database_objects tool', () => {
     });
   });
 
-  describeRequestTracking('search_objects', (sourceId) =>
-    createSearchDatabaseObjectsToolHandler(sourceId)({ object_type: 'schema', pattern: '%', detail_level: 'names' }, null)
+  describeRequestTracking('search_objects', (name) =>
+    handlerFor(mockConnector, 'default', name)({ object_type: 'schema', pattern: '%', detail_level: 'names' }, null)
   );
 });

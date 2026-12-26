@@ -6,6 +6,7 @@ import { setApplicationVersion } from '../../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../../interface.js';
 import { requestStore } from '../../../requests/index.js';
 import { runToolRequest } from '../../../utils/tool-handler-helpers.js';
+import { bindTool } from '../../../tools/__tests__/helpers.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
@@ -364,7 +365,7 @@ export abstract class MySQLFamilyIntegrationTest<
         const addSpy = vi.spyOn(requestStore, 'add').mockClear();
         try {
           const response = await runToolRequest(
-            { sourceId: undefined, toolName: 'execute_sql', sql, extra: undefined },
+            { binding: bindTool(this.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
             (_connect, _sourceId, attribution) => this.connector.executeSQL(sql, { ...attribution })
           );
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   ParameterConfig,
   SourceConfig,
@@ -9,9 +10,16 @@ import { ALL_BUILTIN_TOOL_NAMES, defaultBuiltinTools, isBuiltinToolName, type Bu
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
+import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
+  /**
+   * What each tool is registered with, in source order. Handed over by
+   * prepareConfig once it has built them: building them here would import the
+   * tool handlers, and the handlers import this module.
+   */
+  definitions: ToolDefinition[] = [];
   /**
    * Whether the configuration has one source, which is what decides if
    * built-in tool names carry a source suffix. Read from here and not from
@@ -19,8 +27,16 @@ export class ToolRegistry {
    */
   readonly isSingleSource: boolean;
 
-  constructor(config: TomlConfig) {
+  /**
+   * @param previous The registry being replaced. A tool whose settings are
+   * equal to one it holds keeps that object, so a call bound to the tool can
+   * tell by identity that a reload left it alone.
+   */
+  constructor(config: TomlConfig, previous?: ToolRegistry) {
     this.isSingleSource = config.sources.length === 1;
+    const keep = <T extends ToolConfig>(tool: T): T =>
+      (previous?.getEnabledToolConfigs(tool.source).find((held) => isDeepStrictEqual(held, tool)) as T | undefined) ??
+      tool;
     // Reload validates the incoming configuration before any new source connects.
     const sourceTypes = new Map(config.sources.map(({ id, type }) => [id, type]));
     const customToolNames = new Set<string>();
@@ -34,13 +50,13 @@ export class ToolRegistry {
       }
 
       const tools = this.toolsBySource.get(tool.source) ?? [];
-      tools.push(tool);
+      tools.push(keep(tool));
       this.toolsBySource.set(tool.source, tools);
     }
 
     for (const [source, type] of sourceTypes) {
       if (!this.toolsBySource.has(source)) {
-        const defaults = defaultBuiltinTools(type).map((name) => ({ name, source }) as ToolConfig);
+        const defaults = defaultBuiltinTools(type).map((name) => keep({ name, source } as ToolConfig));
         this.toolsBySource.set(source, defaults);
       }
     }
@@ -170,26 +186,4 @@ export class ToolRegistry {
     const tools = this.getEnabledToolConfigs(sourceId);
     return tools.find((t) => t.name === toolName) as Extract<ToolConfig, { name: N }> | undefined;
   }
-}
-
-let globalRegistry: ToolRegistry | null = null;
-
-/**
- * Initialize the global tool registry
- */
-export function initializeToolRegistry(config: TomlConfig): void {
-  globalRegistry = new ToolRegistry(config);
-}
-
-/**
- * Get the global tool registry instance
- * Throws if registry has not been initialized
- */
-export function getToolRegistry(): ToolRegistry {
-  if (!globalRegistry) {
-    throw new Error(
-      "Tool registry not initialized. Call initializeToolRegistry first."
-    );
-  }
-  return globalRegistry;
 }

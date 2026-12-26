@@ -2,10 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { ConnectorManager, type Source } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
 import { SSHTunnel } from "../../utils/ssh-tunnel.js";
-import type { SourceConfig } from "../../types/config.js";
-import { ToolRegistry } from "../../tools/registry.js";
-import { buildToolDefinitions } from "../../tools/index.js";
-import { applySourceDiff } from "../../utils/config-watcher.js";
+import type { SourceConfig, ToolConfig } from "../../types/config.js";
+import { getLiveConfig } from "../../config/live.js";
+import { reloadConfigTo, startConfig } from "../../__fixtures__/helpers.js";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -25,6 +24,16 @@ vi.mock("../../utils/ssh-config-parser.js", () => ({
   looksLikeSSHAlias: mocks.looksLikeSSHAlias,
   getDefaultSSHConfigPath: mocks.getDefaultSSHConfigPath,
 }));
+
+/** Publish `sources` as the first configuration, as startup does: the eager ones are connected. */
+async function start(manager: ConnectorManager, sources: SourceConfig[]): Promise<void> {
+  await startConfig(manager, { sources });
+}
+
+/** Reload to `sources`, as an edit of the configuration file does. */
+function reload(manager: ConnectorManager, sources: SourceConfig[], tools?: ToolConfig[]): void {
+  reloadConfigTo(manager, { sources, tools });
+}
 
 /** A postgres source behind an SSH host; override to vary the SSH fields. */
 function sshSource(overrides: Partial<SourceConfig> = {}): SourceConfig {
@@ -109,7 +118,7 @@ describe("ConnectorManager SSH config resolution", () => {
   ] as const)("targets the default %s port when the DSN omits it", async (type, targetPort) => {
     mocks.looksLikeSSHAlias.mockReturnValue(false);
     const source = sshSource({ ...BASTION, type, dsn: `${type}://user:pass@db.internal/mydb` });
-    await expect(new ConnectorManager().connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
     expect(establishSpy.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort });
   });
 
@@ -129,7 +138,7 @@ describe("ConnectorManager SSH config resolution", () => {
       ssh_key: "/custom/key",
     });
 
-    await expect(manager.connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    await expect(start(manager, [source])).rejects.toThrow("stop after config resolution");
 
     expect(mocks.looksLikeSSHAlias).toHaveBeenCalledWith("mybastion");
     expect(mocks.parseSSHConfig).toHaveBeenCalledWith("mybastion", expect.stringContaining(".ssh/config"));
@@ -149,9 +158,7 @@ describe("ConnectorManager SSH config resolution", () => {
     mocks.looksLikeSSHAlias.mockReturnValue(true);
     mocks.parseSSHConfig.mockReturnValue(null);
 
-    await expect(
-      new ConnectorManager().connectWithSources([sshSource({ ssh_host: "unknown-alias" })])
-    ).rejects.toThrow(
+    await expect(start(new ConnectorManager(), [sshSource({ ssh_host: "unknown-alias" })])).rejects.toThrow(
       "SSH tunnel requires ssh_user (or a matching Host entry in ~/.ssh/config with User)"
     );
   });
@@ -170,7 +177,7 @@ describe("ConnectorManager SSH config resolution", () => {
         // No privateKey, no password
       });
 
-      const attempt = new ConnectorManager().connectWithSources([sshSource()]);
+      const attempt = start(new ConnectorManager(), [sshSource()]);
       if (reachesTunnel) {
         await expect(attempt).rejects.toThrow("stop after config resolution");
         expect(establishSpy).toHaveBeenCalledTimes(1);
@@ -192,14 +199,14 @@ describe("ConnectorManager SSH config resolution", () => {
       privateKeyDiscovered: true,
     });
 
-    await expect(new ConnectorManager().connectWithSources([sshSource()])).rejects.toThrow();
+    await expect(start(new ConnectorManager(), [sshSource()])).rejects.toThrow();
     expect(establishSpy.mock.calls[0][0]).toMatchObject({
       privateKey: "/home/user/.ssh/id_rsa",
       privateKeyDiscovered: true,
     });
 
     await expect(
-      new ConnectorManager().connectWithSources([sshSource({ ssh_key: "/custom/key" })])
+      start(new ConnectorManager(), [sshSource({ ssh_key: "/custom/key" })])
     ).rejects.toThrow();
     expect(establishSpy.mock.calls[1][0]).toMatchObject({ privateKey: "/custom/key" });
     expect(establishSpy.mock.calls[1][0].privateKeyDiscovered).toBeFalsy();
@@ -220,7 +227,7 @@ describe("ConnectorManager SSH config resolution", () => {
     });
 
     // Fails at tunnel establishment, not at config resolution
-    await expect(new ConnectorManager().connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
     expect(mocks.looksLikeSSHAlias).toHaveBeenCalledWith("bastion.example.com");
     expect(mocks.parseSSHConfig).not.toHaveBeenCalled();
     expect(establishSpy).toHaveBeenCalledTimes(1);
@@ -239,7 +246,7 @@ describe("ConnectorManager SSH config resolution", () => {
         "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo=, SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
     });
 
-    await expect(new ConnectorManager().connectWithSources([source])).rejects.toThrow("stop after config resolution");
+    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
     expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toEqual([
       "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo",
       "SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
@@ -249,7 +256,7 @@ describe("ConnectorManager SSH config resolution", () => {
   it("should leave hostKeyFingerprints unset when no fingerprint is configured", async () => {
     mocks.looksLikeSSHAlias.mockReturnValue(false);
 
-    await expect(new ConnectorManager().connectWithSources([sshSource(BASTION)])).rejects.toThrow(
+    await expect(start(new ConnectorManager(), [sshSource(BASTION)])).rejects.toThrow(
       "stop after config resolution"
     );
     expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toBeUndefined();
@@ -303,7 +310,7 @@ describe("ConnectorManager PostgreSQL pool configuration", () => {
     const instances = stubConnectorRegistry("postgres");
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([{
+    await start(manager, [{
       id: "postgres",
       type: "postgres",
       dsn: "postgres://user:pass@localhost:5432/db",
@@ -334,7 +341,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     mocks.generateRdsAuthToken.mockResolvedValueOnce("token-1");
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource()]);
     expect(instances).toHaveLength(1);
     expect(manager.getConnector("mysql_iam")).toBe(instances[0]);
 
@@ -388,7 +395,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource()]);
     // mysql2's pool.end() never settles while one of its connections is stuck.
     instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
 
@@ -422,7 +429,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource()]);
     instances[0].disconnect.mockRejectedValue(new Error("Connection lost: The server closed the connection."));
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
@@ -449,7 +456,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource()]);
     instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
 
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
@@ -482,7 +489,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([{ ...makeIamSource(), ...BASTION }]);
+    await start(manager, [{ ...makeIamSource(), ...BASTION }]);
     instances[0].disconnect.mockRejectedValue(new Error("Connection lost"));
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
@@ -517,7 +524,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     };
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([sshSource({ id: "pg_ssh", ...BASTION, lazy: true })]);
+    await start(manager, [sshSource({ id: "pg_ssh", ...BASTION, lazy: true })]);
 
     await expect(manager.ensureConnected("pg_ssh")).rejects.toThrow("password authentication failed");
     expect(establishSpy).toHaveBeenCalledTimes(1);
@@ -538,11 +545,10 @@ describe("ConnectorManager IAM refresh recovery", () => {
 
     const manager = new ConnectorManager();
 
-    await expect(manager.addSource(sshSource({ id: "pg_ssh", ...BASTION }))).rejects.toThrow("No connector found");
+    await expect(start(manager, [sshSource({ id: "pg_ssh", ...BASTION })])).rejects.toThrow("No connector found");
     expect(establishSpy).toHaveBeenCalledTimes(1);
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(tunnelsOf(manager)).toHaveLength(0);
-    expect(manager.getSourceIds()).toEqual([]);
   });
 
   it("should tunnel a DSN whose password has raw special characters, leaving it as written", async () => {
@@ -553,7 +559,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const manager = new ConnectorManager();
-    await manager.connectWithSources([
+    await start(manager, [
       sshSource({ id: "pg_ssh", dsn: "postgres://user:pa#ss@db.internal/mydb?sslmode=require", ...BASTION }),
     ]);
 
@@ -570,7 +576,7 @@ describe("ConnectorManager IAM refresh recovery", () => {
   it("should list the registered sources when asked for one it does not have", async () => {
     stubConnectorRegistry();
     const manager = new ConnectorManager();
-    await manager.connectWithSources([{ id: "alive", type: "postgres", dsn: "postgres://user:pass@localhost:5432/db", lazy: true }]);
+    await start(manager, [{ id: "alive", type: "postgres", dsn: "postgres://user:pass@localhost:5432/db", lazy: true }]);
 
     expect(() => manager.getConnector("dead")).toThrow(
       /^Source 'dead' not found\. Available sources: alive$/
@@ -615,7 +621,7 @@ describe("PostgreSQL IAM authentication on demand", () => {
   });
 
   it("authenticates new connections, never refreshes an idle source on a timer", async () => {
-    await manager.connectWithSources([source]);
+    await start(manager, [source]);
     expect(mocks.generateRdsAuthToken).not.toHaveBeenCalled();
     await manager.ensureConnected(source.id);
     expect(config.password).toBeTypeOf("function");
@@ -640,7 +646,7 @@ describe("PostgreSQL IAM authentication on demand", () => {
 
   it("retries failed initial authentication only when another request arrives", async () => {
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await manager.connectWithSources([source]);
+    await start(manager, [source]);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
@@ -657,7 +663,7 @@ describe("PostgreSQL IAM authentication on demand", () => {
     } as any);
     const close = vi.spyOn(SSHTunnel.prototype, "close").mockResolvedValue();
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await manager.connectWithSources([{ ...source, sslmode: "verify-full",
+    await start(manager, [{ ...source, sslmode: "verify-full",
       ssh_host: "bastion.example.com", ssh_user: "user", ssh_key: "/fake/key" }]);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
     expect(close).toHaveBeenCalledTimes(1);
@@ -677,7 +683,7 @@ describe("PostgreSQL IAM authentication on demand", () => {
       void options.password!().catch(() => {});
       throw new Error("Connection timeout");
     });
-    await manager.connectWithSources([source]);
+    await start(manager, [source]);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("Connection timeout");
     const retry = manager.ensureConnected(source.id);
     await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
@@ -688,149 +694,24 @@ describe("PostgreSQL IAM authentication on demand", () => {
   });
 });
 
-describe("ConnectorManager per-source add/remove", () => {
+describe("ConnectorManager sources across a reload", () => {
   const srcA: SourceConfig = { id: "a", type: "postgres", dsn: "postgres://u:p@h/a" };
   const srcB: SourceConfig = { id: "b", type: "postgres", dsn: "postgres://u:p@h/b" };
 
   let instances: ReturnType<typeof stubConnectorRegistry>;
   let manager: ConnectorManager;
+  let errorSpy: MockInstance;
 
   beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     instances = stubConnectorRegistry("postgres");
     manager = new ConnectorManager();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await manager.disconnect();
     vi.restoreAllMocks();
   });
-
-  it("adds an eager source without touching the existing one", async () => {
-    await manager.connectWithSources([srcA]);
-
-    await manager.addSource(srcB);
-
-    expect(instances).toHaveLength(2);
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    expect(manager.getConnector("a")).toBe(instances[0]);
-    expect(manager.getConnector("b")).toBe(instances[1]);
-    expect(manager.getSourceIds()).toEqual(["a", "b"]);
-    expect(manager.getAllSourceConfigs()).toEqual([srcA, srcB]);
-  });
-
-  it("registers a lazy source and connects it on first use", async () => {
-    await manager.connectWithSources([srcA]);
-
-    await manager.addSource({ ...srcB, lazy: true });
-    expect(instances).toHaveLength(1);
-    expect(manager.getSourceIds()).toEqual(["a", "b"]);
-
-    await manager.ensureConnected("b");
-    expect(instances).toHaveLength(2);
-    expect(manager.getConnector("b")).toBe(instances[1]);
-  });
-
-  it("rejects a duplicate source id", async () => {
-    await manager.connectWithSources([srcA]);
-
-    await expect(manager.addSource(srcA)).rejects.toThrow("already exists");
-  });
-
-  it("removes one source and leaves the other connected", async () => {
-    await manager.connectWithSources([srcA, srcB]);
-
-    await manager.removeSource("a");
-
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(instances[1].disconnect).not.toHaveBeenCalled();
-    expect(manager.getSourceIds()).toEqual(["b"]);
-    expect(manager.getConnector()).toBe(instances[1]);
-    expect(() => manager.getConnector("a")).toThrow("Source 'a' not found");
-  });
-
-  it("removing an unknown source is a no-op", async () => {
-    await manager.connectWithSources([srcA]);
-
-    await expect(manager.removeSource("nope")).resolves.toBeUndefined();
-    expect(manager.getSourceIds()).toEqual(["a"]);
-  });
-
-  it("reorders sources so the requested first id becomes the default", async () => {
-    await manager.connectWithSources([srcA, srcB]);
-
-    manager.reorderSources(["b", "unknown", "a"]);
-
-    expect(manager.getSourceIds()).toEqual(["b", "a"]);
-    expect(manager.getConnector()).toBe(instances[1]);
-  });
-
-  // Eager sources used to be registered ahead of lazy ones, which made the
-  // default source depend on which sources were lazy.
-  it("keeps the order the sources were given in, lazy or not", async () => {
-    await manager.connectWithSources([{ ...srcA, lazy: true }, srcB]);
-
-    expect(manager.getSourceIds()).toEqual(["a", "b"]);
-    expect(manager.getSourceConfig()?.id).toBe("a");
-  });
-
-  it("does not keep an eager source that failed to connect", async () => {
-    await manager.connectWithSources([srcA]);
-    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce({
-      id: "postgres",
-      clone: () => ({ id: "postgres", connect: vi.fn().mockRejectedValue(new Error("refused")), disconnect: vi.fn() }),
-    } as any);
-
-    await expect(manager.addSource(srcB)).rejects.toThrow("refused");
-
-    expect(manager.getSourceIds()).toEqual(["a"]);
-    await expect(manager.ensureConnected("b")).rejects.toThrow("Source 'b' not found");
-  });
-
-  it("shares one connection attempt between concurrent callers, and retries after a failure", async () => {
-    await manager.connectWithSources([{ ...srcA, lazy: true }]);
-    expect(instances).toHaveLength(0);
-
-    await Promise.all([manager.ensureConnected("a"), manager.ensureConnected("a"), manager.ensureConnected()]);
-    expect(instances).toHaveLength(1);
-
-    // A source that lost its connection reconnects on the next call.
-    await manager.removeSource("a");
-    await manager.addSource({ ...srcA, lazy: true });
-    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce(null);
-    await expect(manager.ensureConnected("a")).rejects.toThrow("No connector found");
-    await manager.ensureConnected("a");
-    expect(manager.getConnector("a")).toBe(instances[1]);
-  });
-
-  it("does not reconnect a source for a call that arrives while it is being removed", async () => {
-    await manager.connectWithSources([srcA, srcB]);
-    let closed!: () => void;
-    instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
-
-    const removal = manager.removeSource("a");
-    await vi.waitFor(() => expect(instances[0].disconnect).toHaveBeenCalled());
-    await expect(manager.ensureConnected("a")).rejects.toThrow("Source 'a' not found. Available sources: b");
-    closed();
-    await removal;
-
-    expect(instances).toHaveLength(2);
-    expect(manager.getSourceIds()).toEqual(["b"]);
-  });
-});
-
-// What a client can list and call while a reload is replacing or removing a
-// source: the manager's sources, read through the registry that is still live.
-describe("ConnectorManager sources seen by tool registration during a reload", () => {
-  const stable: SourceConfig = { id: "stable", type: "postgres", dsn: "postgres://u:p@h/stable" };
-  const app: SourceConfig = { id: "app", type: "postgres", dsn: "postgres://u:p@old/app" };
-  const report = { name: "report", source: "app", description: "Report", statement: "SELECT 1" };
-
-  let instances: ReturnType<typeof stubConnectorRegistry>;
-  let manager: ConnectorManager;
-  let registry: ToolRegistry;
-
-  /** The names a client would be served now, as registerTools builds them. */
-  const servedToolNames = (): string[] =>
-    buildToolDefinitions({ sources: manager.getAllSourceConfigs(), registry }).map((definition) => definition.name);
 
   /** Make the next connector's connect() wait until the returned function is called. */
   function holdNextConnect(): () => void {
@@ -850,89 +731,237 @@ describe("ConnectorManager sources seen by tool registration during a reload", (
     return () => release();
   }
 
-  beforeEach(async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    instances = stubConnectorRegistry("postgres");
-    manager = new ConnectorManager();
-    await manager.connectWithSources([stable, app]);
-    registry = new ToolRegistry({ sources: [stable, app], tools: [{ name: "execute_sql", source: "stable" }, report] });
+  it("adds an eager source without touching the existing one", async () => {
+    await start(manager, [srcA]);
+
+    reload(manager, [srcA, srcB]);
+    // The new source is listed at once and connects in the background.
+    expect(manager.getSourceIds()).toEqual(["a", "b"]);
+    await manager.ensureConnected("b");
+
+    expect(instances).toHaveLength(2);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(manager.getConnector("b")).toBe(instances[1]);
+    expect(manager.getAllSourceConfigs()).toEqual([srcA, srcB]);
+    expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 1 sources added, 0 changed, 0 removed.");
+    expect(errorSpy).toHaveBeenCalledWith("Config reload: source 'b' connected.");
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it("registers a lazy source and connects it on first use", async () => {
+    await start(manager, [srcA]);
+
+    reload(manager, [srcA, { ...srcB, lazy: true }]);
+    expect(instances).toHaveLength(1);
+    expect(manager.getSourceIds()).toEqual(["a", "b"]);
+
+    await manager.ensureConnected("b");
+    expect(instances).toHaveLength(2);
+    expect(manager.getConnector("b")).toBe(instances[1]);
   });
 
-  it("keeps a replacement out of sight until it has connected", async () => {
-    expect(servedToolNames()).toEqual(["execute_sql_stable", "report"]);
-    const release = holdNextConnect();
+  it("removes one source and leaves the other connected", async () => {
+    await start(manager, [srcA, srcB]);
 
-    // The reload changes app's database and, in the same edit, drops `report`.
-    const changed = { ...app, dsn: "postgres://u:p@new/app" };
-    const diff = applySourceDiff(manager, [stable, app], [stable, changed]);
-    await vi.waitFor(() => expect(instances).toHaveLength(3));
+    reload(manager, [srcB]);
 
-    // The old registry is still live. `report` must not be served against the
-    // new database, and a call that reaches for the source must not join the
-    // connection under way and run there.
-    expect(servedToolNames()).toEqual(["execute_sql_stable"]);
-    await expect(manager.ensureConnected("app")).rejects.toThrow("Source 'app' not found");
-    expect(instances).toHaveLength(3);
-
-    release();
-    await diff;
-    expect(manager.getSourceIds()).toEqual(["stable", "app"]);
-    expect(manager.getConnector("app")).toBe(instances[2]);
-    expect(instances[2].connect.mock.calls[0][0]).toContain("@new/");
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(instances[1].disconnect).not.toHaveBeenCalled();
+    expect(manager.getSourceIds()).toEqual(["b"]);
+    expect(manager.getConnector()).toBe(instances[1]);
+    expect(() => manager.getConnector("a")).toThrow("Source 'a' not found");
+    expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 0 changed, 1 removed.");
   });
 
-  it("keeps an unaffected source's tool names while another source is slow to close", async () => {
+  it("replaces a changed source, opening the new connection after the old one has closed", async () => {
+    await start(manager, [srcA, srcB]);
     let closed!: () => void;
-    instances[1].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
+    instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
 
-    const removal = manager.removeSource("app");
-    await vi.waitFor(() => expect(instances[1].disconnect).toHaveBeenCalled());
+    reload(manager, [{ ...srcA, dsn: "postgres://u:p@new/a" }, srcB]);
+    expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 1 changed, 0 removed.");
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
 
-    // One source is connected, but the configuration being served has two:
-    // the name keeps its suffix, where it would otherwise turn into `execute_sql`.
-    expect(manager.getSourceIds()).toEqual(["stable"]);
-    expect(servedToolNames()).toEqual(["execute_sql_stable"]);
+    // The old connection is no longer served, and the new one waits for it to close.
+    expect(() => manager.getConnector("a")).toThrow("Source 'a' not found");
+    await Promise.resolve();
+    expect(instances).toHaveLength(2);
 
     closed();
-    await removal;
+    await manager.ensureConnected("a");
+    expect(instances).toHaveLength(3);
+    expect(instances[2].connect.mock.calls[0][0]).toContain("@new/");
+    expect(manager.getConnector("a")).toBe(instances[2]);
+    expect(manager.getConnector("b")).toBe(instances[1]);
+    expect(instances[1].disconnect).not.toHaveBeenCalled();
+  });
+
+  it("reorders sources without reconnecting them, so the first id becomes the default", async () => {
+    await start(manager, [srcA, srcB]);
+
+    reload(manager, [srcB, srcA]);
+
+    expect(manager.getSourceIds()).toEqual(["b", "a"]);
+    expect(manager.getConnector()).toBe(instances[1]);
+    expect(instances).toHaveLength(2);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(instances[1].disconnect).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 0 changed, 0 removed.");
+  });
+
+  // Eager sources used to be registered ahead of lazy ones, which made the
+  // default source depend on which sources were lazy.
+  it("keeps the order the sources were given in, lazy or not", async () => {
+    await start(manager, [{ ...srcA, lazy: true }, srcB]);
+
+    expect(manager.getSourceIds()).toEqual(["a", "b"]);
+    expect(manager.getSourceConfig()?.id).toBe("a");
+  });
+
+  // A reload is about the file. A database that is down is the source's
+  // problem: the source is served, and its next call tries again.
+  it("keeps an added source that could not connect, and connects it on its next call", async () => {
+    await start(manager, [srcA]);
+    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce({
+      id: "postgres",
+      clone: () => ({ id: "postgres", connect: vi.fn().mockRejectedValue(new Error("refused")), disconnect: vi.fn() }),
+    } as any);
+
+    reload(manager, [srcA, srcB]);
+    await vi.waitFor(() =>
+      expect(errorSpy).toHaveBeenCalledWith("Config reload: source 'b' failed to connect: refused")
+    );
+    expect(errorSpy).toHaveBeenCalledWith("Config reload: 'b' will retry on its next call.");
+
+    expect(manager.getSourceIds()).toEqual(["a", "b"]);
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(() => manager.getConnector("b")).toThrow();
+
+    await manager.ensureConnected("b");
+    expect(manager.getConnector("b")).toBe(instances[1]);
+  });
+
+  it("shares one connection attempt between concurrent callers, and retries after a failure", async () => {
+    await start(manager, [{ ...srcA, lazy: true }]);
+    expect(instances).toHaveLength(0);
+
+    await Promise.all([manager.ensureConnected("a"), manager.ensureConnected("a"), manager.ensureConnected()]);
+    expect(instances).toHaveLength(1);
+
+    // A source that has no connection connects on the next call, and again after a failure.
+    reload(manager, [{ ...srcA, dsn: "postgres://u:p@other/a", lazy: true }]);
+    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce(null);
+    await expect(manager.ensureConnected("a")).rejects.toThrow("No connector found");
+    await manager.ensureConnected("a");
+    expect(manager.getConnector("a")).toBe(instances[1]);
+  });
+
+  it("does not reconnect a removed source for a call that arrives while it is closing", async () => {
+    await start(manager, [srcA, srcB]);
+    let closed!: () => void;
+    instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
+
+    reload(manager, [srcB]);
+    expect(instances[0].disconnect).toHaveBeenCalled();
+    await expect(manager.ensureConnected("a")).rejects.toThrow("Source 'a' not found. Available sources: b");
+    closed();
+
+    expect(instances).toHaveLength(2);
+    expect(manager.getSourceIds()).toEqual(["b"]);
+  });
+
+  it("serves the new tool names at once, while a removed source is still closing", async () => {
+    const tools: ToolConfig[] = [{ name: "execute_sql", source: "a" }];
+    await startConfig(manager, { sources: [srcA, srcB], tools });
+    const servedToolNames = (): string[] => getLiveConfig().tools.definitions.map((definition) => definition.name);
+    expect(servedToolNames()).toEqual(["execute_sql_a", "execute_sql_b", "search_objects_b"]);
+    instances[1].disconnect.mockReturnValue(new Promise<void>(() => {}));
+
+    reload(manager, [srcA], tools);
+
+    // One configuration is served: its single source drops the suffix, whatever
+    // the removed source's connection is still doing.
+    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(servedToolNames()).toEqual(["execute_sql"]);
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
   });
 
   it("refuses a call made in the same step as the removal of an idle lazy source", async () => {
-    await manager.addSource({ id: "idle", type: "postgres", dsn: "postgres://u:p@h/idle", lazy: true });
-    expect(instances).toHaveLength(2);
+    await start(manager, [srcA, { ...srcB, lazy: true }]);
+    expect(instances).toHaveLength(1);
 
-    const removal = manager.removeSource("idle");
-    const call = manager.ensureConnected("idle");
-
-    await expect(call).rejects.toThrow("Source 'idle' not found");
-    await removal;
-    expect(instances).toHaveLength(2);
+    reload(manager, [srcA]);
+    await expect(manager.ensureConnected("b")).rejects.toThrow("Source 'b' not found");
+    expect(instances).toHaveLength(1);
   });
 
   it("closes a connection that was still opening when its source was removed", async () => {
-    await manager.addSource({ id: "slow", type: "postgres", dsn: "postgres://u:p@h/slow", lazy: true });
+    await start(manager, [srcA, { ...srcB, lazy: true }]);
     const release = holdNextConnect();
-    const connecting = manager.ensureConnected("slow");
-    await vi.waitFor(() => expect(instances).toHaveLength(3));
+    const connecting = manager.ensureConnected("b");
+    await vi.waitFor(() => expect(instances).toHaveLength(2));
 
-    const removal = manager.removeSource("slow");
-    await expect(manager.ensureConnected("slow")).rejects.toThrow("Source 'slow' not found");
+    reload(manager, [srcA]);
+    await expect(manager.ensureConnected("b")).rejects.toThrow("Source 'b' not found");
     release();
-    await connecting;
-    await removal;
+    await expect(connecting).rejects.toThrow("Source 'b' was replaced or removed by a configuration reload");
 
-    expect(instances[2].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getSourceIds()).toEqual(["stable", "app"]);
+    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(manager.getSourceIds()).toEqual(["a"]);
     await manager.disconnect();
-    expect(instances[2].disconnect).toHaveBeenCalledTimes(1);
+    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start a queued connect for a source that was replaced again while it waited", async () => {
+    await start(manager, [srcA]);
+    let closed!: () => void;
+    instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
+
+    // Two edits in a row: the first replacement is still waiting for the old
+    // connection to close when the second replaces it.
+    reload(manager, [{ ...srcA, dsn: "postgres://u:p@first/a" }]);
+    reload(manager, [{ ...srcA, dsn: "postgres://u:p@second/a" }]);
+    closed();
+    await manager.ensureConnected("a");
+
+    expect(instances).toHaveLength(2);
+    expect(instances[1].connect.mock.calls[0][0]).toContain("@second/");
+    expect(manager.getConnector("a")).toBe(instances[1]);
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("failed to connect"));
   });
 });
 
-describe("ConnectorManager IAM refresh racing with removeSource", () => {
+describe("ConnectorManager queue wait limit", () => {
+  const srcA: SourceConfig = { id: "a", type: "postgres", dsn: "postgres://u:p@h/a" };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("opens the new connection after 30 s when the old one has not closed", async () => {
+    const instances = stubConnectorRegistry("postgres");
+    const manager = new ConnectorManager();
+    await start(manager, [srcA]);
+    instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
+
+    reload(manager, [{ ...srcA, dsn: "postgres://u:p@new/a" }]);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(instances).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(instances).toHaveLength(2);
+    expect(manager.getConnector("a")).toBe(instances[1]);
+  });
+});
+
+describe("ConnectorManager IAM refresh racing with a reload", () => {
   /**
    * Connector stubs; the second one's connect() blocks until the test releases it.
    * The second one is the refresh's replacement, so this parks the refresh mid-flight.
@@ -960,9 +989,13 @@ describe("ConnectorManager IAM refresh racing with removeSource", () => {
     return instances;
   }
 
+  // Never connected: it is there so that a configuration without the IAM source is not empty.
+  const other: SourceConfig = { id: "other", type: "mysql", dsn: "mysql://u:p@h:3306/other", lazy: true };
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.generateRdsAuthToken.mockResolvedValue("token");
   });
 
@@ -974,7 +1007,7 @@ describe("ConnectorManager IAM refresh racing with removeSource", () => {
   it("does not resurrect a source removed while its IAM refresh was in flight", async () => {
     const instances = stubSlowReconnectRegistry();
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource(), other]);
 
     // Refresh fires and blocks inside the replacement connector's connect(), with the
     // old connector still serving.
@@ -985,41 +1018,41 @@ describe("ConnectorManager IAM refresh racing with removeSource", () => {
     expect(manager.getConnector("mysql_iam")).toBe(instances[0]);
 
     // Config reload drops the source while the refresh is parked.
-    const removal = manager.removeSource("mysql_iam");
+    reload(manager, [other]);
+    expect(manager.getSourceIds()).toEqual(["other"]);
+    expect(() => manager.getConnector("mysql_iam")).toThrow();
+    // The old pool's close is queued behind the refresh.
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
     instances[1].release();
-    await removal;
     await vi.advanceTimersByTimeAsync(0);
 
-    // The refresh finished its swap, and removal then tore the new connector down too.
+    // The refresh closed the pool it had opened, and the old pool was closed after it.
     expect(instances).toHaveLength(2);
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
     expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getSourceIds()).toEqual([]);
-    expect(() => manager.getConnector("mysql_iam")).toThrow();
 
     // And no refresh timer was re-armed for the dead source.
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances).toHaveLength(2);
   });
 
-  it("does not clobber a same-id replacement added while the old refresh was in flight", async () => {
+  it("does not clobber a same-id replacement published while the old refresh was in flight", async () => {
     const instances = stubSlowReconnectRegistry();
     const manager = new ConnectorManager();
-    await manager.connectWithSources([makeIamSource()]);
+    await start(manager, [makeIamSource()]);
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances[1].connect).toHaveBeenCalledTimes(1);
 
     const replacement = makeIamSource("mysql://dbuser:ignored@other.abc123.eu-west-1.rds.amazonaws.com:3306/mydb");
-    const swap = (async () => {
-      await manager.removeSource("mysql_iam");
-      await manager.addSource(replacement);
-    })();
+    reload(manager, [replacement]);
+    // Queued behind the refresh and the close of the old pool.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(instances).toHaveLength(2);
     instances[1].release();
-    await swap;
     await vi.advanceTimersByTimeAsync(0);
 
-    // instances[1] is the refresh's reconnect of the old config, torn down by removeSource;
+    // instances[1] is the refresh's reconnect of the old config, closed by the refresh itself;
     // instances[2] is the replacement and is what the manager serves.
     expect(instances).toHaveLength(3);
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
@@ -1032,16 +1065,5 @@ describe("ConnectorManager IAM refresh racing with removeSource", () => {
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances).toHaveLength(4);
     expect(instances[3].connect.mock.calls[0][0]).toContain("other.abc123");
-  });
-});
-
-describe("ConnectorManager lazy-pending state", () => {
-  it("does not count a source as never-connected while its first connection is under way", () => {
-    const manager = new ConnectorManager() as any;
-    const source: Source = { config: { id: "m", type: "duckdb", dsn: "duckdb:///:memory:" } };
-    manager.sources.set("m", source);
-    expect(manager.isLazyPending("m")).toBe(true);
-    source.connecting = new Promise(() => undefined);
-    expect(manager.isLazyPending("m")).toBe(false);
   });
 });

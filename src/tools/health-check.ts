@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { BUILTIN_TOOL_HEALTH_CHECK } from "./builtin-tools.js";
-import { resolveTrackedToolName, runToolRequest, ToolError } from "../utils/tool-handler-helpers.js";
+import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
 // health_check takes no input - metrics are always for the source the tool
 // instance is bound to. See execute-sql.ts for why the raw shape is exported
@@ -10,16 +9,15 @@ export const healthCheckSchema = {};
 export const healthCheckInputSchema = z.object(healthCheckSchema);
 
 /**
- * Create a health_check tool handler for a specific source
- * @param sourceId - The source ID this handler is bound to (undefined for single-source mode)
- * @returns A handler function bound to the specified source
+ * Create a health_check tool handler
+ * @param binding - The tool and the source this handler is bound to
+ * @returns A handler function bound to that tool and source
  */
-export function createHealthCheckToolHandler(sourceId?: string) {
+export function createHealthCheckToolHandler(binding: ToolBinding) {
   return async (_args: any, extra: any) =>
     runToolRequest(
       {
-        sourceId,
-        toolName: resolveTrackedToolName(sourceId, BUILTIN_TOOL_HEALTH_CHECK),
+        binding,
         sql: "",
         extra,
       },

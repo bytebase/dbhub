@@ -1,30 +1,34 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExecuteCommandToolHandler } from '../execute-command.js';
 import { ConnectorManager } from '../../connectors/manager.js';
-import { getToolRegistry } from '../registry.js';
 import { requestStore } from '../../requests/index.js';
-import type { CommandConnector } from '../../connectors/interface.js';
-import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import type { CommandConnector, Connector } from '../../connectors/interface.js';
+import type { SourceConfig } from '../../types/config.js';
+import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 vi.mock('../../connectors/manager.js');
-vi.mock('../registry.js');
 
 describe('execute-command tool', () => {
   let executeCommand: ReturnType<typeof vi.fn>;
+  let connector: Connector;
 
-  const run = async (command: Record<string, unknown>, sourceId = 'orders') =>
-    parseToolResponse(await createExecuteCommandToolHandler(sourceId)({ command }, null));
+  // Run a command through a handler bound to `connector` on the `orders` source
+  const run = async (
+    command: Record<string, unknown>,
+    { name, source }: { name?: string; source?: Partial<SourceConfig> } = {}
+  ) => {
+    const binding = bindTool(
+      connector,
+      { name: 'execute_command', source: 'orders' },
+      { name, source: { type: 'mongodb', database: 'shop', ...source } }
+    );
+    return parseToolResponse(await createExecuteCommandToolHandler(binding)({ command }, null));
+  };
 
   beforeEach(() => {
     requestStore.clear();
     executeCommand = vi.fn().mockResolvedValue({ rows: [{ n: 1 }], rowCount: 1 });
-    const connector = createMockConnector('mongodb', 'orders', { executeCommand } as Partial<CommandConnector>);
-    vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(['orders']);
-    vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(connector);
-    vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'orders', type: 'mongodb', database: 'shop' });
-    vi.mocked(getToolRegistry).mockReturnValue({
-      getBuiltinToolConfig: vi.fn().mockReturnValue({}),
-    } as any);
+    connector = createMockConnector('mongodb', 'orders', { executeCommand } as Partial<CommandConnector>);
   });
 
   afterEach(() => {
@@ -38,19 +42,16 @@ describe('execute-command tool', () => {
   });
 
   it('refuses the tool on a SQL source', async () => {
-    vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(createMockConnector('postgres', 'orders'));
+    connector = createMockConnector('postgres', 'orders');
     expect(await run({ find: 'orders' })).toMatchObject({ success: false, code: 'UNSUPPORTED' });
   });
 
-  // A stdio server keeps the handler across a config reload that turns the
-  // source into a SQL one.
+  // The loader keeps the tool off SQL sources; the handler does not rely on it.
   it('refuses a source configured as SQL without connecting to it', async () => {
-    vi.mocked(ConnectorManager.getSourceConfig).mockReturnValue({ id: 'orders', type: 'sqlite' });
-
-    const result = await run({});
+    const result = await run({}, { source: { type: 'sqlite' } });
     expect(result).toMatchObject({ success: false, code: 'UNSUPPORTED' });
     expect(result.error).toContain("Source 'orders' is sqlite");
-    expect(ConnectorManager.getCurrentConnector).not.toHaveBeenCalled();
+    expect(ConnectorManager.connect).not.toHaveBeenCalled();
   });
 
   describe('request trace on failure', () => {
@@ -100,5 +101,5 @@ describe('execute-command tool', () => {
     });
   });
 
-  describeRequestTracking('execute_command', (sourceId) => run({ count: 'orders' }, sourceId));
+  describeRequestTracking('execute_command', (name) => run({ count: 'orders' }, { name }));
 });

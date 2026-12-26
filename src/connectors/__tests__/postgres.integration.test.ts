@@ -9,6 +9,8 @@ import { setApplicationVersion } from '../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../interface.js';
 import { requestStore } from '../../requests/index.js';
 import { runToolRequest } from '../../utils/tool-handler-helpers.js';
+import { startConfig } from '../../__fixtures__/helpers.js';
+import { bindTool } from '../../tools/__tests__/helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
   constructor() {
@@ -179,7 +181,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
   it('connects directly through ConnectorManager without an SSH tunnel', async () => {
     const manager = new ConnectorManager();
     try {
-      await manager.connectWithSources([{ id: 'test', type: 'postgres', dsn: postgresTest.connectionString }]);
+      await startConfig(manager, { sources: [{ id: 'test', type: 'postgres', dsn: postgresTest.connectionString }] });
       const result = await manager.getConnector().executeSQL('SELECT 1 AS test', {});
       expect(result.resultSets[0].rows).toEqual([{ test: 1 }]);
     } finally {
@@ -774,7 +776,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
             (error: Error) => error.message
           );
           const response = await runToolRequest(
-            { sourceId: undefined, toolName: 'execute_sql', sql, extra: undefined },
+            { binding: bindTool(postgresTest.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
             (_connect, _sourceId, attribution) => postgresTest.connector.executeSQL(sql, { ...attribution })
           );
 

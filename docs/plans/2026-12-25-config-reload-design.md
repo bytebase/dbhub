@@ -1,7 +1,8 @@
 # Configuration reload: validate, then swap
 
-**Approved in review, 2026-12-25.** Unscheduled. This changes how every
-deployment with a TOML file reloads it, and adds no option.
+**Approved in review, 2026-12-25.** Implemented; ships in the release after
+2.7.0. This changes how every deployment with a TOML file reloads it, and
+adds no option.
 [Per-principal tool access](2026-12-22-per-principal-tool-access-design.md)
 builds on it and ships after it.
 

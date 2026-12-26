@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExplainSqlToolHandler } from '../explain-sql.js';
-import { ConnectorManager } from '../../connectors/manager.js';
 import type { Connector, ConnectorType, SQLResult } from '../../connectors/interface.js';
-import { createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 vi.mock('../../connectors/manager.js');
 
@@ -18,15 +17,19 @@ const explainOptions = {
 describe('explain-sql tool', () => {
   let mockConnector: Connector;
 
-  // Bind the mocked manager to a connector of the given dialect
-  const useConnector = (dialect: ConnectorType, sourceId: string = 'test_source') => {
-    mockConnector = createMockConnector(dialect, sourceId);
+  let handler: ReturnType<typeof createExplainSqlToolHandler>;
+
+  // Bind the handler to a connector of the given dialect, exposed under `name`
+  const useConnector = (dialect: ConnectorType, name?: string) => {
+    mockConnector = createMockConnector(dialect, 'test_source');
     vi.mocked(mockConnector.executeSQL).mockResolvedValue(planResult);
-    vi.mocked(ConnectorManager.getCurrentConnector).mockReturnValue(mockConnector);
+    handler = createExplainSqlToolHandler(
+      bindTool(mockConnector, { name: 'explain_sql', source: 'test_source' }, { name })
+    );
   };
 
   const explain = async (sql: string) => {
-    const result: any = await createExplainSqlToolHandler('test_source')({ sql }, null);
+    const result: any = await handler({ sql }, null);
     return { result, parsed: parseToolResponse(result) };
   };
 
@@ -42,9 +45,6 @@ describe('explain-sql tool', () => {
   };
 
   beforeEach(() => {
-    // Single-source by default, so resolveTrackedToolName resolves to the
-    // bare tool name; multi-source naming is covered separately below.
-    vi.mocked(ConnectorManager.getAvailableSourceIds).mockReturnValue(['test_source']);
     useConnector('postgres');
   });
 
@@ -152,8 +152,8 @@ describe('explain-sql tool', () => {
     });
   });
 
-  describeRequestTracking('explain_sql', async (sourceId) => {
-    useConnector('postgres', sourceId);
-    await createExplainSqlToolHandler(sourceId)({ sql: 'SELECT 1' }, null);
+  describeRequestTracking('explain_sql', async (name) => {
+    useConnector('postgres', name);
+    await handler({ sql: 'SELECT 1' }, null);
   });
 });

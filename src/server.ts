@@ -10,8 +10,10 @@ import { fileURLToPath } from "url";
 import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
 import { prepareConfig } from "./config/prepare.js";
+import { reloadConfig } from "./config/reload.js";
+import { setPublishHook } from "./config/live.js";
 import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
-import { registerTools } from "./tools/index.js";
+import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
 import { listRequests } from "./api/requests.js";
 import { generateStartupTable, buildSourceDisplayInfo } from "./utils/startup-table.js";
@@ -52,8 +54,9 @@ const TOOLS_LIST_CACHE_TTL_MS = 300_000;
 // request delays tool discovery by the proxy timeout and shows up as a
 // steady stream of gateway errors. A limit of 0 makes the SDK refuse the
 // listen in-band (JSON-RPC -32603, HTTP 200) so clients fall back to plain
-// polling immediately. Revisit if list-changed notifications are ever wired
-// up for TOML hot reload. See https://github.com/bytebase/dbhub/issues/474.
+// polling immediately. Stdio is different: one server instance serves the
+// connection, and a TOML hot reload sends the notification on it. See
+// https://github.com/bytebase/dbhub/issues/474.
 const MAX_HTTP_SUBSCRIPTIONS = 0;
 
 // The SDK reports every refused `subscriptions/listen` through `onerror`
@@ -137,34 +140,22 @@ See documentation for more details on configuring database connections.
     }
 
     // Build everything this configuration would serve before connecting to
-    // anything, so one that cannot register its tools fails here.
-    prepareConfig({ sources, tools: sourceConfigsData.tools });
-
-    // Connect to database(s) - works uniformly for all modes (demo, single DSN, multi-source TOML)
-    await connectorManager.connectWithSources(sources);
-
-    // Initialize tool registry (manages both built-in and custom tools)
-    // This must happen AFTER ConnectorManager is initialized so source validation works
-    const { initializeToolRegistry } = await import("./tools/registry.js");
-    initializeToolRegistry({
-      sources: sourceConfigsData.sources,
-      tools: sourceConfigsData.tools,
-    });
-    console.error("Tool registry initialized");
+    // anything, so one that cannot register its tools fails here. Then make it
+    // the live configuration and connect - works uniformly for all modes
+    // (demo, single DSN, multi-source TOML).
+    await connectorManager.start(prepareConfig({ sources, tools: sourceConfigsData.tools }));
 
     // Start watching TOML config file for hot reload (only when using TOML config).
-    // In STDIO mode, tool list is registered once — hot reload updates connections and
-    // tool registry, but STDIO clients won't see added/removed tools without restart.
-    // HTTP transport creates a new server per request, so tool changes apply immediately
-    // (2026-07-28 clients may serve a cached tool list for up to TOOLS_LIST_CACHE_TTL_MS).
-    const stopConfigWatcher = startConfigWatcher({
-      connectorManager,
-      initialTools: sourceConfigsData.tools,
-    });
+    // A reload publishes the whole file or nothing. HTTP transport creates a new
+    // server per request, so it serves the new tools from the next request on
+    // (2026-07-28 clients may serve a cached tool list for up to
+    // TOOLS_LIST_CACHE_TTL_MS). Stdio replaces the tools registered on the
+    // server it keeps: see the publish hook below.
+    const stopConfigWatcher = startConfigWatcher(() => reloadConfig(connectorManager));
 
     // Create MCP server factory function (used per HTTP request and per stdio connection)
-    // Note: This must be created AFTER ConnectorManager is initialized
-    const createServer = () => {
+    // Note: a configuration must be live before this is called
+    const createServer = (): { server: McpServer; tools: RegisteredToolHandle[] } => {
       const server = new McpServer(
         {
           name: SERVER_NAME,
@@ -175,14 +166,15 @@ See documentation for more details on configuring database connections.
           cacheHints: {
             "tools/list": { ttlMs: TOOLS_LIST_CACHE_TTL_MS, cacheScope: "private" },
           },
+          // A reload removes and registers every tool of a stdio server in one
+          // step, and each of those would send a notice. One is enough.
+          debouncedNotificationMethods: ["notifications/tools/list_changed"],
         }
       );
 
-      // Register tools (both built-in and custom)
-      // All tools are validated and managed by the ToolRegistry
-      registerTools(server);
-
-      return server;
+      // Register the live configuration's tools (both built-in and custom),
+      // with the definitions built when it was prepared
+      return { server, tools: registerTools(server) };
     };
 
     // Resolve transport type (for MCP server)
@@ -313,7 +305,7 @@ See documentation for more details on configuring database connections.
       // the same per-request idiom DBHub hand-wired before. It also validates
       // the 2026-07-28 standard headers (Mcp-Method / Mcp-Name) against the
       // body on the modern path.
-      const mcpHandler = createMcpHandler(createServer, {
+      const mcpHandler = createMcpHandler(() => createServer().server, {
         maxSubscriptions: MAX_HTTP_SUBSCRIPTIONS,
         onerror: logMcpError("handler"),
       });
@@ -394,18 +386,32 @@ See documentation for more details on configuring database connections.
       // the era decision per connection: a 2026-07-28 opening is served
       // natively, a 2025-era `initialize` pins a legacy-era instance from the
       // same factory — same behavior as the previous hand-wired transport.
+      // serveStdio may build a probe instance before the one it keeps; the
+      // last one built is the one serving the connection.
+      let serving: { server: McpServer; tools: RegisteredToolHandle[] } | undefined;
       const stdioHandle = serveStdio(
         () => {
-          const server = createServer();
+          const built = createServer();
+          serving = built;
           // Deprecated in the SDK, but the only source of the client name for a
           // 2025-era stdio client (it identifies itself once, in `initialize`).
-          // serveStdio may build a probe instance before the one it keeps; the
-          // last one built is the one serving the connection.
-          setStdioClientInfoProvider(() => server.server.getClientVersion());
-          return server;
+          setStdioClientInfoProvider(() => built.server.server.getClientVersion());
+          return built.server;
         },
         { onerror: logMcpError("stdio") }
       );
+
+      // The server instance outlives a reload, so its tools are replaced when
+      // a configuration is published: afterwards tools/list is current, a
+      // removed tool is unknown, and arguments are validated against the new
+      // schemas. The SDK follows with one notifications/tools/list_changed.
+      setPublishHook(() => {
+        if (!serving) return;
+        for (const tool of serving.tools) {
+          tool.remove();
+        }
+        serving.tools = registerTools(serving.server);
+      });
       console.error("MCP server running on stdio");
 
       let isShuttingDown = false;

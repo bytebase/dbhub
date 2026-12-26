@@ -1,10 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import type { ConnectorManager } from "../../connectors/manager.js";
-import { setupManagerWithFixture, FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
+import { ConnectorManager } from "../../connectors/manager.js";
+import { startConfig, FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
 import { ALL_BUILTIN_TOOL_NAMES } from "../builtin-tools.js";
 import { BUILTIN_TOOL_HANDLERS, registerTools } from "../index.js";
 import { commandEngineFor } from "../command-engines.js";
-import { initializeToolRegistry } from "../registry.js";
 import { getBuiltinToolMetadata, getToolsForSource } from "../../utils/tool-metadata.js";
 
 // Import SQLite connector to ensure it's registered
@@ -21,11 +20,11 @@ describe("built-in tool tables", () => {
   let manager: ConnectorManager;
 
   beforeAll(async () => {
-    manager = await setupManagerWithFixture(FIXTURES.READONLY_MAXROWS);
     const { sources, tools } = loadFixtureConfig(FIXTURES.READONLY_MAXROWS);
     // Enable every built-in on one source, on top of the fixture's own tools
     const enabled = new Set((tools || []).filter((t) => t.source === sourceId).map((t) => t.name));
-    initializeToolRegistry({
+    manager = new ConnectorManager();
+    await startConfig(manager, {
       sources,
       tools: [
         ...(tools || []),
