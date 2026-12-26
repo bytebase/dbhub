@@ -41,6 +41,8 @@ vi.mock("pg", () => ({
 
 vi.mock("mariadb", () => ({
   createPool: () => mariadbPool,
+  // The one connection connect() opens and closes before it creates the pool.
+  createConnection: async () => ({ query: async () => [{ 1: 1 }], end: async () => undefined }),
 }));
 
 const { PostgresConnector } = await import("../postgres/index.js");
@@ -97,10 +99,11 @@ describe("pool 'error' listener", () => {
     await connector.disconnect();
   });
 
-  // On a port nothing listens on, the pool emits 'error' ("Error during pool
-  // initialization") while the first query is still waiting, and the query
-  // then rejects. The connect failed: whoever asked for it reports that once,
-  // and nothing is retrying, because connect() closes the pool.
+  // When the server goes away between connect()'s first connection and the
+  // pool's, the pool emits 'error' ("Error during pool initialization") while
+  // its first query is still waiting, and the query then rejects. The connect
+  // failed: whoever asked for it reports that once, and nothing is retrying,
+  // because connect() closes the pool.
   it("MariaDB does not report a background retry while its first connection is failing", async () => {
     const refused = new Error("connect ECONNREFUSED ::1:3306");
     mariadbPool.query = vi.fn().mockImplementation(async () => {

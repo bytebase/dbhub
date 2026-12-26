@@ -14,6 +14,7 @@ import path from "path";
 
 const mysqlCreatePool = vi.fn();
 const mariadbCreatePool = vi.fn();
+const mariadbCreateConnection = vi.fn();
 const pgPoolCtor = vi.fn();
 
 vi.mock("mysql2/promise", () => ({
@@ -26,6 +27,7 @@ vi.mock("mysql2/promise", () => ({
 
 vi.mock("mariadb", () => ({
   createPool: (...args: any[]) => mariadbCreatePool(...args),
+  createConnection: (...args: any[]) => mariadbCreateConnection(...args),
 }));
 
 vi.mock("pg", () => ({
@@ -53,11 +55,18 @@ const { SQLServerConnector } = await import("../sqlserver/index.js");
 
 const PROBE_FAILURE = new Error("ECONNREFUSED");
 
+const fakeMariadbConnection = (query = vi.fn().mockResolvedValue([{ 1: 1 }])) => ({
+  query,
+  end: vi.fn().mockResolvedValue(undefined),
+});
+
 describe("connect() failure cleanup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // The connectors log the failure; keep test output readable.
     vi.spyOn(console, "error").mockImplementation(() => {});
+    // MariaDB opens and closes one connection before it creates its pool.
+    mariadbCreateConnection.mockResolvedValue(fakeMariadbConnection());
   });
 
   afterEach(() => {
@@ -82,6 +91,68 @@ describe("connect() failure cleanup", () => {
 
     await expect(new Connector().connect(dsn)).rejects.toThrow("ECONNREFUSED");
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  // A mariadb pool that cannot connect keeps trying until its acquireTimeout
+  // (10 s) and then rejects with its own "pool timeout". With a wrong password
+  // that was ten logins for one connect, which can lock the account. So
+  // connect() opens one connection first, and creates the pool only when that
+  // one worked.
+  describe("MariaDB's first connection", () => {
+    const DSN = "mariadb://u:p@localhost:3306/db";
+
+    it("is tried once, and no pool is created when it is refused", async () => {
+      const denied = Object.assign(new Error("Access denied for user 'u'@'10.0.0.9' (using password: YES)"), {
+        code: "ER_ACCESS_DENIED_ERROR",
+        errno: 1045,
+      });
+      mariadbCreateConnection.mockRejectedValue(denied);
+
+      // The driver's own error, not a pool timeout that wraps it.
+      await expect(new MariaDBConnector().connect(DSN)).rejects.toBe(denied);
+
+      expect(mariadbCreateConnection).toHaveBeenCalledTimes(1);
+      expect(mariadbCreatePool).not.toHaveBeenCalled();
+    });
+
+    it("is closed when its query fails, and no pool is created", async () => {
+      const connection = fakeMariadbConnection(vi.fn().mockRejectedValue(PROBE_FAILURE));
+      mariadbCreateConnection.mockResolvedValue(connection);
+
+      await expect(new MariaDBConnector().connect(DSN)).rejects.toThrow("ECONNREFUSED");
+
+      expect(connection.end).toHaveBeenCalledTimes(1);
+      expect(mariadbCreatePool).not.toHaveBeenCalled();
+    });
+
+    it("is closed before the pool is created, with the settings the pool gets", async () => {
+      const connection = fakeMariadbConnection();
+      mariadbCreateConnection.mockResolvedValue(connection);
+      const closedFirst: boolean[] = [];
+      mariadbCreatePool.mockImplementation(() => {
+        closedFirst.push(connection.end.mock.calls.length === 1);
+        return { query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() };
+      });
+
+      const connector = new MariaDBConnector();
+      await connector.connect(DSN, undefined, { connectionTimeoutSeconds: 7 });
+
+      expect(closedFirst).toEqual([true]);
+      expect(mariadbCreateConnection.mock.calls[0][0]).toMatchObject({ host: "localhost", connectTimeout: 7000 });
+      expect(mariadbCreatePool.mock.calls[0][0]).toBe(mariadbCreateConnection.mock.calls[0][0]);
+      await connector.disconnect();
+    });
+
+    it("does not hide the result when closing it fails", async () => {
+      const connection = fakeMariadbConnection();
+      connection.end.mockRejectedValue(new Error("end exploded"));
+      mariadbCreateConnection.mockResolvedValue(connection);
+      mariadbCreatePool.mockReturnValue({ query: vi.fn().mockResolvedValue([{ 1: 1 }]), end: vi.fn(), on: vi.fn() });
+
+      const connector = new MariaDBConnector();
+      await expect(connector.connect(DSN)).resolves.toBeUndefined();
+      await connector.disconnect();
+    });
   });
 
   it("surfaces the original error even when teardown itself fails", async () => {

@@ -56,7 +56,11 @@ const mariadbPool = fakePool(
 );
 
 vi.mock("mysql2/promise", () => ({ default: { createPool: () => mysqlPool } }));
-vi.mock("mariadb", () => ({ createPool: () => mariadbPool }));
+vi.mock("mariadb", () => ({
+  createPool: () => mariadbPool,
+  // The one connection connect() opens and closes before it creates the pool.
+  createConnection: async () => ({ query: async () => [{ 1: 1 }], end: async () => undefined }),
+}));
 
 const { MySQLConnector } = await import("../mysql/index.js");
 const { MariaDBConnector } = await import("../mariadb/index.js");

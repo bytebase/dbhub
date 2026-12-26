@@ -161,6 +161,19 @@ class MariadbDSNParser implements DSNParser {
 }
 
 /**
+ * Open one connection with the pool's settings, check that it answers, and
+ * close it. Rejects with the driver's own error, after one attempt.
+ */
+async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Promise<void> {
+  const connection = await mariadb.createConnection(connectionConfig);
+  try {
+    await connection.query("SELECT 1");
+  } finally {
+    await closeQuietly(() => connection.end());
+  }
+}
+
+/**
  * MariaDB Connector Implementation
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
@@ -188,6 +201,15 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // Identifies DBHub in performance_schema.session_connect_attrs, on a
       // server that has performance_schema on (it is off by default).
       connectionConfig.connectAttributes = { program_name: getApplicationName() };
+
+      // One connection, opened and closed, before there is a pool. A pool
+      // that cannot connect keeps trying for its whole `acquireTimeout` (10 s)
+      // and then rejects with its own "pool timeout": a wrong password was
+      // ten login attempts, enough to lock an account, and a refused port
+      // took ten seconds to report. A single connection fails at once, with
+      // the error the server or the socket gave.
+      await probeConnection(connectionConfig);
+
       this.pool = mariadb.createPool(connectionConfig);
 
       // The mariadb pool keeps `minimumIdle` connections open in the background
@@ -198,11 +220,12 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // is all that is needed here. The typings omit this event, but the runtime
       // Pool is an EventEmitter.
       //
-      // The pool emits the same event while the probe below waits for a first
-      // connection. That is not a background retry: the probe fails, this
-      // method closes the pool, and whoever asked for the connection reports
-      // the failure. So the listener is installed from the start, to keep the
-      // event handled, and logs only once the probe has succeeded.
+      // The pool emits the same event while the query below waits for its
+      // first connection, which can still fail if the server went away after
+      // the probe above. That is not a background retry: the query fails,
+      // this method closes the pool, and whoever asked for the connection
+      // reports the failure. So the listener is installed from the start, to
+      // keep the event handled, and logs only once the query has succeeded.
       let connected = false;
       (this.pool as unknown as NodeJS.EventEmitter).on("error", (err: Error) => {
         if (!connected) {
@@ -214,9 +237,10 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         );
       });
 
-      // Test the connection. No server detection here: MySQL-compatible
-      // servers (TiDB, Apache Doris, ...) are special-cased on the MySQL
-      // connector only, and are expected to be reached through `mysql://`.
+      // Wait for the pool's first connection, so a call finds it ready. No
+      // server detection here: MySQL-compatible servers (TiDB, Apache Doris,
+      // ...) are special-cased on the MySQL connector only, and are expected
+      // to be reached through `mysql://`.
       await this.pool.query("SELECT 1");
       connected = true;
     } catch (err) {

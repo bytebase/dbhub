@@ -31,13 +31,8 @@ describe('MariaDB Connector Integration Tests', () => {
 
   // Everything shared with MySQL, including the common connector tests.
   mariadbTest.createFamilyTests({
-    // Against a server without TLS the driver's pool keeps retrying until its
-    // own 10 s acquire timeout rather than reporting the refusal, so the test
-    // gives up first.
-    ssl: {
-      requireFailure: /SSL|does not support SSL|timeout|ETIMEDOUT|Connection timeout/,
-      requireDeadlineMs: 3000,
-    },
+    // The driver's own words for a server without TLS.
+    ssl: { requireFailure: /ssl not enabled in the server/ },
     // Neither the server default (utf8mb4_unicode_ci) nor the default of the
     // utf8mb4 charset (utf8mb4_general_ci), so it shows the option took effect
     collation: 'utf8mb4_bin',
@@ -65,6 +60,41 @@ describe('MariaDB Connector Integration Tests', () => {
         const after = await connector.executeSQL('SELECT 1 AS ok', { readonly: true });
         expect(Number(after.resultSets[0].rows[0].ok)).toBe(1);
       });
+    }, 20_000);
+  });
+
+  // The driver's pool, left to connect on its own, keeps trying for 10 s and
+  // then reports a "pool timeout" that hides why. connect() opens one
+  // connection first, so a source that cannot connect says so at once.
+  describe('a connect that cannot succeed', () => {
+    const dsnWith = (change: (url: URL) => void): string => {
+      const url = new URL(mariadbTest.connectionString);
+      change(url);
+      return url.toString();
+    };
+    const failedLogins = async (): Promise<number> => {
+      const status = await mariadbTest.connector.executeSQL("SHOW GLOBAL STATUS LIKE 'Aborted_connects'", {});
+      return Number(status.resultSets[0].rows[0].Value);
+    };
+
+    it('makes one login attempt with a wrong password, and reports what the server said', async () => {
+      const before = await failedLogins();
+
+      const result = await settle(
+        new MariaDBConnector().connect(dsnWith((url) => (url.password = 'not-the-password')))
+      );
+
+      expect(result.error).toMatchObject({ code: 'ER_ACCESS_DENIED_ERROR', errno: 1045 });
+      expect(result.elapsedMs).toBeLessThan(3000);
+      // Ten of these in a row is what locks an account.
+      expect((await failedLogins()) - before).toBe(1);
+    }, 20_000);
+
+    it('reports a refused port without waiting for the pool to give up', async () => {
+      const result = await settle(new MariaDBConnector().connect(dsnWith((url) => (url.port = '1'))));
+
+      expect(result.error).toMatchObject({ code: 'ECONNREFUSED' });
+      expect(result.elapsedMs).toBeLessThan(3000);
     }, 20_000);
   });
 });
