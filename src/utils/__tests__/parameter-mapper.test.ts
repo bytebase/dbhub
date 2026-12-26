@@ -163,6 +163,19 @@ describe("Parameter Mapper", () => {
     ])("should still reject a tool whose parameter is not in its database's style: %j for %s", (sql, connector, message) => {
       expect(() => validateParameters(sql, [idParam], connector)).toThrow(message);
     });
+
+    // SQLite binds NULL to a placeholder it gets no value for, so a mix that
+    // loads returns no rows instead of an error
+    it.each<[string, SqlConnectorType]>([
+      ["SELECT * FROM users WHERE id = ? AND name = $1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = :1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = @p1", "sqlite"],
+      ["SELECT * FROM users WHERE id = ? AND name = $1", "mysql"],
+      ["SELECT * FROM users WHERE id = ? AND name = :1", "mysql"],
+      ["SELECT * FROM users WHERE id = :1 AND name = $1", "oracle"],
+    ])("should reject a mix of placeholder styles: %j for %s", (sql, connector) => {
+      expect(() => validateParameters(sql, [idParam], connector)).toThrow(`Invalid parameter syntax for ${connector}`);
+    });
   });
 
   describe("ClickHouse {pN:Type} placeholders", () => {
