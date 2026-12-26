@@ -1,7 +1,7 @@
 {
   "name": "dbhub",
   "description": "Token-efficient database MCP server with skills for connection setup and schema exploration",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "author": {
     "name": "Bytebase",
     "url": "https://www.bytebase.com"
