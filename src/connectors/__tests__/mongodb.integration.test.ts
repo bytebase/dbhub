@@ -613,6 +613,34 @@ describe("MongoDB connector", () => {
       }
     });
 
+    it("names field types so that $type finds them, in a reference and in nested arrays", async () => {
+      const document = {
+        _id: "shape",
+        owner: { $ref: "users", $id: { $oid: "65f0c0ffee0000000000abcd" } },
+        line: { type: "LineString", coordinates: [[1.5, 2.5], [3.5, 4.5]] },
+      };
+      expect(await run("rw", { insert: "shapes", documents: [document] })).toMatchObject({ success: true });
+
+      const columns = await manager.getConnector("rw").getTableSchema("shapes", "shop");
+      const types = Object.fromEntries(columns.map((column) => [column.column_name, column.data_type]));
+      expect(types).toEqual({
+        _id: "string",
+        owner: "object",
+        "owner.$ref": "string",
+        "owner.$id": "objectId",
+        line: "object",
+        "line.type": "string",
+        "line.coordinates": "array<array<double>>",
+      });
+      for (const [field, type] of Object.entries({ ...types, "line.coordinates": "array" })) {
+        const found = await run("rw", { count: "shapes", query: { [field]: { $type: type } } });
+        expect(found.data.rows, field).toEqual([{ n: 1 }]);
+      }
+      // No number sits in the outer array itself
+      const numbers = await run("rw", { count: "shapes", query: { "line.coordinates": { $type: "double" } } });
+      expect(numbers.data.rows).toEqual([{ n: 0 }]);
+    });
+
     it.each([
       ["one past the largest Int64", "9223372036854775808"],
       ["one past the smallest Int64", "-9223372036854775809"],

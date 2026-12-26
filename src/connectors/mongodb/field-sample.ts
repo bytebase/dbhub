@@ -3,15 +3,20 @@
  * A collection has no declared columns, so what it holds is read off a sample.
  */
 
+import { DBRef } from "mongodb";
 import type { TableColumn } from "../interface.js";
 
 /** Paths deeper than this are reported as their parent object, not descended into. */
 export const MAX_FIELD_DEPTH = 4;
 
-interface FieldStats {
+/** The types seen in one place: at a path, or among an array's elements. */
+interface SeenTypes {
   types: Set<string>;
-  /** Element types, when the path held an array */
-  elementTypes: Set<string>;
+  /** What the arrays seen here hold */
+  elements?: SeenTypes;
+}
+
+interface FieldStats extends SeenTypes {
   /** Documents in which the path held a value other than null */
   present: number;
 }
@@ -53,11 +58,10 @@ export function bsonTypeName(value: unknown): string {
     case "MaxKey":
       return "maxKey";
     case "Code":
-      return "javascript";
+      return (value as { scope?: unknown }).scope ? "javascriptWithScope" : "javascript";
     case "BSONSymbol":
       return "symbol";
-    case "DBRef":
-      return "dbPointer";
+    // DBRef included: see fieldsOf
     default:
       return "object";
   }
@@ -67,13 +71,18 @@ function isDocument(value: unknown): value is Record<string, unknown> {
   return bsonTypeName(value) === "object";
 }
 
+/** A document's fields. bson reads a stored reference ({$ref, $id, ...}) into a DBRef, but it is an ordinary document. */
+function fieldsOf(document: Record<string, unknown>): [string, unknown][] {
+  return Object.entries(document instanceof DBRef ? document.toJSON() : document);
+}
+
 class FieldCollector {
   readonly fields = new Map<string, FieldStats>();
 
   private stats(path: string): FieldStats {
     let stats = this.fields.get(path);
     if (!stats) {
-      stats = { types: new Set(), elementTypes: new Set(), present: 0 };
+      stats = { types: new Set(), present: 0 };
       this.fields.set(path, stats);
     }
     return stats;
@@ -89,7 +98,7 @@ class FieldCollector {
   }
 
   private addFields(document: Record<string, unknown>, prefix: string, depth: number, seen: Set<string>): void {
-    for (const [key, value] of Object.entries(document)) {
+    for (const [key, value] of fieldsOf(document)) {
       const path = prefix ? `${prefix}.${key}` : key;
       const type = bsonTypeName(value);
       const stats = this.stats(path);
@@ -107,11 +116,12 @@ class FieldCollector {
 
   /**
    * An array contributes its element types and the paths inside its elements,
-   * never one path per index.
+   * never one path per index. An array inside it keeps its own element types.
    */
-  private addElements(elements: unknown[], path: string, depth: number, stats: FieldStats, seen: Set<string>): void {
+  private addElements(elements: unknown[], path: string, depth: number, holder: SeenTypes, seen: Set<string>): void {
+    const stats = (holder.elements ??= { types: new Set() });
     for (const element of elements) {
-      stats.elementTypes.add(bsonTypeName(element));
+      stats.types.add(bsonTypeName(element));
       if (Array.isArray(element)) {
         this.addElements(element, path, depth, stats, seen);
       } else if (isDocument(element) && depth < MAX_FIELD_DEPTH) {
@@ -121,11 +131,11 @@ class FieldCollector {
   }
 }
 
-/** `string`, `objectId | null`, `array<object | string>`: null last, the rest as first seen. */
-function describeTypes(stats: FieldStats): string {
+/** `string`, `objectId | null`, `array<object | string>`, `array<array<double>>`: null last, the rest as first seen. */
+function describeTypes(stats: SeenTypes): string {
   const names = [...stats.types]
     .filter((type) => type !== "null")
-    .map((type) => (type === "array" && stats.elementTypes.size > 0 ? `array<${[...stats.elementTypes].join(" | ")}>` : type));
+    .map((type) => (type === "array" && stats.elements?.types.size ? `array<${describeTypes(stats.elements)}>` : type));
   if (stats.types.has("null")) {
     names.push("null");
   }
