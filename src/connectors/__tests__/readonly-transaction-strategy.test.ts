@@ -552,10 +552,13 @@ describe("readonly transaction strategy", () => {
       const { pool } = makeFakePool(MARIADB_VERSION, asMariadb);
       await connectMariadb(pool, { queryTimeoutSeconds: 30 });
 
-      // The driver applies queryTimeout as max_statement_time on each connection.
+      // Set on each new connection through initSql, which the driver waits
+      // for. Its queryTimeout option sends the same statement without waiting
+      // and rejects a promise nothing holds when that connection closes first.
       expect(mariadbCreatePool).toHaveBeenCalledWith(
-        expect.objectContaining({ queryTimeout: 30_000 })
+        expect.objectContaining({ initSql: "SET max_statement_time=30" })
       );
+      expect(mariadbCreatePool.mock.calls[0][0]).not.toHaveProperty("queryTimeout");
     });
 
     it("abandons a statement the server did not stop and destroys the connection, skipping rollback", async () => {

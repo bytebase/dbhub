@@ -23,14 +23,20 @@ import { dropCommentOnlyStatements } from "../utils/sql-parser.js";
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
   type: string;
-  dataTypeFormat?: string;
+  /**
+   * mariadb only: whether the server tagged the column as JSON. The driver's
+   * typings leave it out. Before 3.5 the tag was the string property
+   * `dataTypeFormat`.
+   */
+  isDataTypeFormatJson?(): boolean;
   string(encoding?: string): string | null;
 }
 
 export function castMySQLJson(field: MySQLField, next: () => unknown): any {
   // MySQL labels JSON as binary, so mysql2 needs an explicit UTF-8 encoding.
   // MariaDB marks JSON as LONGTEXT with a format tag and uses the connection encoding.
-  if (field.type === "JSON" || field.dataTypeFormat === "json") {
+  // Read here, not by next(): the driver's own JSON.parse rounds an integer above 2^53.
+  if (field.type === "JSON" || field.isDataTypeFormatJson?.() === true) {
     const text = field.string("utf8");
     return text === null ? null : parseJsonColumn(text);
   }

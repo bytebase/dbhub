@@ -126,6 +126,42 @@ function tunnelMessage(sourceId: string): string {
     `Verify SSH host/credentials and bastion reachability, then retry.`;
 }
 
+/** The mariadb driver's error numbers for a connection that went away, and their codes. */
+const MARIADB_CONNECTION_LOST_CODES: Readonly<Record<string, string>> = {
+  "45009": "ER_SOCKET_UNEXPECTED_CLOSE",
+  "45012": "ER_CONNECTION_TIMEOUT",
+};
+
+// What follows the driver's own words in a failed `initSql`: the driver's
+// error for what went wrong, which starts with its number, or a socket error
+// as Node words it ("read ECONNRESET").
+const MARIADB_INIT_SQL_FAILURE =
+  /Error executing initial sql command: (?:\(conn:-?\d+, no: (\d+),|(?:read|write|connect) (E[A-Z0-9_]+)(?![A-Za-z0-9_]))/;
+
+/**
+ * The mariadb driver reports a failed session setup statement (`initSql`,
+ * where the connector sets max_statement_time) as ER_INITIAL_SQL_ERROR, and
+ * keeps only the text of what failed, not the error. When that text names a
+ * lost connection, this is the error it stood for: the same loss a moment
+ * earlier or later is reported with that code. A statement the server
+ * refused names a server error number, and gives nothing here.
+ */
+function mariadbSessionSetupFailure(err: Record<string, unknown>): { code: string } | undefined {
+  if (err.code !== "ER_INITIAL_SQL_ERROR" || typeof err.message !== "string") {
+    return undefined;
+  }
+  const failure = MARIADB_INIT_SQL_FAILURE.exec(err.message);
+  const code = failure ? (failure[1] ? MARIADB_CONNECTION_LOST_CODES[failure[1]] : failure[2]) : undefined;
+  return code ? { code } : undefined;
+}
+
+// Drivers that wrap an error by quoting its message, with no reference to it.
+const ERRORS_WRAPPED_AS_TEXT: Partial<
+  Record<ConnectorType, (err: Record<string, unknown>) => { code: string } | undefined>
+> = {
+  mariadb: mariadbSessionSetupFailure,
+};
+
 /**
  * How far a driver's wrappers are followed. The mssql pool wraps the socket
  * failure three deep; the bound also ends a cycle of causes.
@@ -137,10 +173,11 @@ const MAX_WRAPPER_DEPTH = 4;
  * only there: the MariaDB pool rejects with its own "pool timeout" whose
  * `cause` is the refused connection or the denied login, mssql keeps the
  * socket error in `originalError`, and Node lists one error for each address
- * it tried in an AggregateError's `errors`.
+ * it tried in an AggregateError's `errors`. One wrapped only as text
+ * (ERRORS_WRAPPED_AS_TEXT) counts too, wherever its wrapper sits in the chain.
  */
-function wrappedErrors(err: Record<string, unknown>): unknown[] {
-  const wrapped = [err.cause, err.originalError];
+function wrappedErrors(err: Record<string, unknown>, connectorType: ConnectorType): unknown[] {
+  const wrapped = [err.cause, err.originalError, ERRORS_WRAPPED_AS_TEXT[connectorType]?.(err)];
   if (Array.isArray(err.errors)) {
     wrapped.push(...err.errors);
   }
@@ -187,7 +224,7 @@ function classifyThroughWrappers(
   if (own || depth === 0) {
     return own;
   }
-  for (const wrapped of wrappedErrors(error as Record<string, unknown>)) {
+  for (const wrapped of wrappedErrors(error as Record<string, unknown>, connectorType)) {
     const classified = classifyThroughWrappers(wrapped, connectorType, sourceId, stage, depth - 1, seen);
     if (classified) {
       return classified;

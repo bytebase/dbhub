@@ -57,6 +57,18 @@ function mariadbSslOptions(mode: MySQLFamilySslMode): mariadb.ConnectionConfig["
 }
 
 /**
+ * The statement that sets a session's server-side limit to `seconds`. The
+ * value goes into SQL as written, so anything but a positive number is
+ * refused here, whatever the config loader already checked.
+ */
+function maxStatementTimeSql(seconds: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`query_timeout must be a positive number of seconds, got ${String(seconds)}`);
+  }
+  return `SET max_statement_time=${seconds}`;
+}
+
+/**
  * MariaDB DSN Parser
  * Handles DSN strings like: mariadb://user:password@localhost:3306/dbname?sslmode=require
  * Supported SSL modes (anything else is rejected):
@@ -96,12 +108,15 @@ class MariadbDSNParser implements DSNParser {
         ...(connectionTimeoutSeconds !== undefined && {
           connectTimeout: connectionTimeoutSeconds * 1000
         }),
-        // Server-side limit: the driver applies `queryTimeout` on each new
-        // connection as the session variable max_statement_time. It sends
-        // that statement without waiting for it; see stray-rejections.ts for
-        // what happens when the connection closes first.
+        // Server-side limit: the session variable max_statement_time, set on
+        // each new connection. Through `initSql`, which the driver waits for
+        // before it reports the connection open, so a connection that fails
+        // there fails its connect. The driver's own `queryTimeout` option
+        // sends the same statement and does not wait: when that connection
+        // closes before the answer, the driver rejects a promise nothing
+        // holds, and Node ends the process.
         ...(queryTimeoutSeconds !== undefined && {
-          queryTimeout: queryTimeoutSeconds * 1000
+          initSql: maxStatementTimeSql(queryTimeoutSeconds)
         }),
         // Controls how the driver interprets DATETIME values ("Z", "local", or "±HH:MM").
         ...(config?.timezone !== undefined && {
