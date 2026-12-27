@@ -6,8 +6,20 @@ import { executeTool, type QueryResult } from '../../api/tools';
 import { ApiError } from '../../api/errors';
 import { generateId } from '../../lib/utils';
 import type { Tool } from '../../types/datasource';
-import { SqlEditor, ParameterForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
+import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
 import { parseParameterValues, validateParameterInput, type ParameterValues } from '../tool/ParameterForm';
+import {
+  DEFAULT_SEARCH_OBJECTS_VALUES,
+  buildSearchObjectsArgs,
+  formatSearchObjectsCall,
+  isSearchDetailLevel,
+  isSearchObjectType,
+  supportsSchemaFilter,
+  supportsTableFilter,
+  validateSearchObjects,
+  type SearchObjectsErrors,
+  type SearchObjectsValues,
+} from '../tool/SearchObjectsForm';
 import { Button } from '../ui/button';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
@@ -84,6 +96,8 @@ export default function ToolDetailView() {
     return searchParams.get('sql') || '';
   });
   const [params, setParams] = useState<ParameterValues>({});
+  const [searchValues, setSearchValues] = useState<SearchObjectsValues>(DEFAULT_SEARCH_OBJECTS_VALUES);
+  const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
   const [resultTabs, setResultTabs] = useState<ResultTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -160,6 +174,17 @@ export default function ToolDetailView() {
       const value = searchParams.get(parameter.name);
       return value === null ? [] : [[parameter.name, value]];
     })));
+    const urlObjectType = searchParams.get('object_type');
+    const urlDetailLevel = searchParams.get('detail_level');
+    setSearchValues({
+      object_type: isSearchObjectType(urlObjectType) ? urlObjectType : DEFAULT_SEARCH_OBJECTS_VALUES.object_type,
+      detail_level: isSearchDetailLevel(urlDetailLevel) ? urlDetailLevel : DEFAULT_SEARCH_OBJECTS_VALUES.detail_level,
+      pattern: searchParams.get('pattern') ?? DEFAULT_SEARCH_OBJECTS_VALUES.pattern,
+      schema: searchParams.get('schema') ?? '',
+      table: searchParams.get('table') ?? '',
+      limit: searchParams.get('limit') ?? DEFAULT_SEARCH_OBJECTS_VALUES.limit,
+    });
+    setSearchErrors({});
     setSql(searchParams.get('sql') || '');
     setSqlError('');
     setCopyError('');
@@ -218,6 +243,44 @@ export default function ToolDetailView() {
     return () => clearTimeout(timer);
   }, [params, toolType, isLoading, setSearchParams]);
 
+  // Update URL when search_objects filters change (debounced)
+  useEffect(() => {
+    if (toolType !== 'search_objects' || isLoading) return;
+
+    const timer = setTimeout(() => {
+      setSearchParams((currentParams) => {
+        const newParams = new URLSearchParams(currentParams);
+        for (const key of ['object_type', 'detail_level', 'pattern', 'schema', 'table', 'limit']) {
+          newParams.delete(key);
+        }
+
+        if (searchValues.object_type !== DEFAULT_SEARCH_OBJECTS_VALUES.object_type) {
+          newParams.set('object_type', searchValues.object_type);
+        }
+        if (searchValues.detail_level !== DEFAULT_SEARCH_OBJECTS_VALUES.detail_level) {
+          newParams.set('detail_level', searchValues.detail_level);
+        }
+        if (searchValues.pattern !== DEFAULT_SEARCH_OBJECTS_VALUES.pattern) {
+          newParams.set('pattern', searchValues.pattern);
+        }
+        if (supportsSchemaFilter(searchValues.object_type) && searchValues.schema.trim()) {
+          newParams.set('schema', searchValues.schema.trim());
+        }
+        if (supportsTableFilter(searchValues.object_type) && searchValues.table.trim()) {
+          newParams.set('table', searchValues.table.trim());
+        }
+        if (searchValues.limit.trim() && searchValues.limit.trim() !== DEFAULT_SEARCH_OBJECTS_VALUES.limit) {
+          newParams.set('limit', searchValues.limit.trim());
+        }
+
+        syncedSearch.current = newParams.toString();
+        return newParams;
+      }, { replace: true });
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [searchValues, toolType, isLoading, setSearchParams]);
+
   // Transform statement placeholders to named format
   const transformedStatement = useCallback((): string => {
     if (!tool?.statement) return '';
@@ -260,39 +323,63 @@ export default function ToolDetailView() {
     return sqlText;
   }, [transformedStatement, params, tool]);
 
+  const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
+    setSearchValues(nextValues);
+    setSearchErrors((prev) => (Object.keys(prev).length > 0 ? validateSearchObjects(nextValues) : prev));
+  }, []);
+
   // Run query
   const handleRun = useCallback(async () => {
     if (!tool || !toolName || runningRef.current) return;
-    for (const parameter of tool.parameters) {
-      const input = formRef.current?.elements.namedItem(parameter.name);
-      if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
-        validateParameterInput(input, parameter);
+
+    if (toolType === 'search_objects') {
+      const nextErrors = validateSearchObjects(searchValues);
+      if (Object.keys(nextErrors).length > 0) {
+        setSearchErrors(nextErrors);
+        const firstInvalidField = nextErrors.schema ? 'schema' : 'limit';
+        const input = formRef.current?.elements.namedItem(firstInvalidField);
+        if (input instanceof HTMLElement) input.focus();
+        return;
+      }
+      setSearchErrors({});
+    } else {
+      for (const parameter of tool.parameters) {
+        const input = formRef.current?.elements.namedItem(parameter.name);
+        if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
+          validateParameterInput(input, parameter);
+        }
+      }
+      if (!formRef.current?.checkValidity()) {
+        formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
+        return;
+      }
+      if (toolType === 'execute_sql' && !sql.trim()) {
+        setSqlError('Enter a SQL statement to run.');
+        sqlEditorRef.current?.focus();
+        return;
       }
     }
-    if (!formRef.current?.checkValidity()) {
-      formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
-      return;
-    }
-    if (toolType === 'execute_sql' && !sql.trim()) {
-      setSqlError('Enter a SQL statement to run.');
-      sqlEditorRef.current?.focus();
-      return;
-    }
+
     runningRef.current = true;
     setIsRunning(true);
     setJustCompleted(false);
 
     const startTime = performance.now();
     const generation = runGeneration.current;
+    const searchArgs = toolType === 'search_objects' ? buildSearchObjectsArgs(searchValues) : null;
     const sqlToExecute = toolType === 'execute_sql'
       ? sqlEditorRef.current?.getSelectedSql() ?? sql
-      : getSqlPreview();
+      : toolType === 'search_objects' && searchArgs
+        ? formatSearchObjectsCall(toolName, searchArgs)
+        : getSqlPreview();
 
     try {
       let queryResults: QueryResult[];
 
       if (toolType === 'execute_sql') {
         queryResults = await executeTool(toolName, { sql: sqlToExecute });
+      } else if (toolType === 'search_objects' && searchArgs) {
+        queryResults = await executeTool(toolName, searchArgs);
       } else {
         queryResults = await executeTool(toolName, parseParameterValues(tool.parameters, params));
       }
@@ -338,7 +425,7 @@ export default function ToolDetailView() {
         setIsRunning(false);
       }
     }
-  }, [tool, toolName, toolType, sql, params, getSqlPreview]);
+  }, [tool, toolName, toolType, sql, params, searchValues, getSqlPreview]);
 
   const handleCopy = useCallback(async () => {
     const sqlToCopy = toolType === 'execute_sql' ? sql : getSqlPreview();
@@ -387,9 +474,8 @@ export default function ToolDetailView() {
     return <Navigate to="/404" replace />;
   }
 
-  // search_objects and execute_command (MongoDB) placeholder: the form below
-  // runs SQL, and a command document has no input here yet.
-  if (toolType === 'search_objects' || toolType === 'execute_command') {
+  // execute_command (MongoDB / Redis) placeholder: a command document has no input here yet.
+  if (toolType === 'execute_command') {
     return (
       <div {...stylex.props(layout.page, layout.narrow)}>
         <div {...stylex.props(layout.stack, styles.placeholderSections)}>
@@ -421,6 +507,20 @@ export default function ToolDetailView() {
         </div>
 
         <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
+          {/* Search Objects Form */}
+          {toolType === 'search_objects' && (
+            <div {...stylex.props(layout.stack, styles.section)}>
+              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Search parameters</h2>
+              <div {...stylex.props(card.base, card.padded)}>
+                <SearchObjectsForm
+                  values={searchValues}
+                  errors={searchErrors}
+                  onChange={handleSearchChange}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Parameter Form (custom tools only, show before SQL) */}
           {toolType === 'custom' && tool.parameters.length > 0 && (
             <div {...stylex.props(layout.stack, styles.section)}>
@@ -437,51 +537,53 @@ export default function ToolDetailView() {
           )}
 
           {/* SQL Editor */}
-          <div {...stylex.props(layout.stack, styles.section)}>
-            <div {...stylex.props(styles.editorHeader)}>
-              <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
-                SQL statement
-              </h2>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={handleCopy}
-                sx={[styles.copy, styles.copyColor]}
-                aria-label={copied ? 'SQL copied' : 'Copy SQL'}
-                title="Copy SQL"
-              >
-                {copied ? (
-                  <>
-                    <CheckIcon />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <CopyIcon />
-                    Copy
-                  </>
-                )}
-              </Button>
+          {toolType !== 'search_objects' && (
+            <div {...stylex.props(layout.stack, styles.section)}>
+              <div {...stylex.props(styles.editorHeader)}>
+                <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
+                  SQL statement
+                </h2>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={handleCopy}
+                  sx={[styles.copy, styles.copyColor]}
+                  aria-label={copied ? 'SQL copied' : 'Copy SQL'}
+                  title="Copy SQL"
+                >
+                  {copied ? (
+                    <>
+                      <CheckIcon />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <CopyIcon />
+                      Copy
+                    </>
+                  )}
+                </Button>
+              </div>
+              <SqlEditor
+                ref={sqlEditorRef}
+                value={toolType === 'execute_sql' ? sql : getSqlPreview()}
+                onChange={toolType === 'execute_sql' ? handleSqlChange : undefined}
+                onRunShortcut={handleRun}
+                disabled={isRunning}
+                ariaLabelledBy="sql-statement-label"
+                error={sqlError}
+                readOnly={toolType !== 'execute_sql'}
+                placeholder={
+                  toolType === 'execute_sql'
+                    ? 'SELECT * FROM table_name LIMIT 10;'
+                    : undefined
+                }
+              />
+              {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
+              {copyError && <p role="alert" {...stylex.props(text.caption, styles.error)}>{copyError}</p>}
+              <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
             </div>
-            <SqlEditor
-              ref={sqlEditorRef}
-              value={toolType === 'execute_sql' ? sql : getSqlPreview()}
-              onChange={toolType === 'execute_sql' ? handleSqlChange : undefined}
-              onRunShortcut={handleRun}
-              disabled={isRunning}
-              ariaLabelledBy="sql-statement-label"
-              error={sqlError}
-              readOnly={toolType !== 'execute_sql'}
-              placeholder={
-                toolType === 'execute_sql'
-                  ? 'SELECT * FROM table_name LIMIT 10;'
-                  : undefined
-              }
-            />
-            {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
-            {copyError && <p role="alert" {...stylex.props(text.caption, styles.error)}>{copyError}</p>}
-            <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
-          </div>
+          )}
 
           {/* Run Button */}
           <div {...stylex.props(styles.run)}>
@@ -490,7 +592,7 @@ export default function ToolDetailView() {
               loading={isRunning}
             />
             <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
-              {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>Query completed</>}
+              {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
             </span>
           </div>
 
@@ -503,8 +605,9 @@ export default function ToolDetailView() {
           onTabSelect={setActiveTabId}
           onTabClose={handleTabClose}
           isLoading={isRunning}
+          executedLabel={toolType === 'search_objects' ? 'search call' : 'executed SQL'}
           onEditQuery={() => {
-            const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"]');
+            const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
             if (input) input.focus();
             else sqlEditorRef.current?.focus();
           }}

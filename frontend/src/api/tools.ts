@@ -7,6 +7,10 @@ export interface QueryResult {
   columns: string[];
   rows: any[][];
   rowCount: number;
+  /** Whether more matching rows/objects exist beyond the applied limit. */
+  truncated?: boolean;
+  /** Optional engine note explaining inferred or sampled results (e.g. MongoDB/Redis). */
+  note?: string;
 }
 
 interface McpResponse {
@@ -21,29 +25,66 @@ interface McpResponse {
   };
 }
 
+interface StatementResult {
+  sql?: string;
+  rows: Record<string, any>[];
+  count: number;
+  truncated?: boolean;
+}
+
 interface ToolResultData {
   success: boolean;
   data: {
-    statements: Array<{
-      sql?: string;
-      rows: Record<string, any>[];
-      count: number;
-    }>;
-    source_id: string;
+    statements?: StatementResult[];
+    results?: Record<string, any>[];
+    count?: number;
+    truncated?: boolean;
+    note?: string;
+    source_id?: string;
   } | null;
   error: string | null;
 }
 
-function toQueryResult(statement: { sql?: string; rows: Record<string, any>[]; count: number }): QueryResult {
-  if (statement.rows.length === 0) {
+function toQueryResult(
+  items: Record<string, any>[],
+  meta: { sql?: string; count: number; truncated?: boolean; note?: string }
+): QueryResult {
+  if (items.length === 0) {
     // For INSERT/UPDATE/DELETE, rows is empty but count reflects affected rows
-    return { sql: statement.sql, columns: [], rows: [], rowCount: statement.count };
+    return {
+      sql: meta.sql,
+      columns: [],
+      rows: [],
+      rowCount: meta.count,
+      truncated: meta.truncated,
+      note: meta.note,
+    };
   }
 
-  const columns = Object.keys(statement.rows[0]);
-  const rowArrays = statement.rows.map((row) => columns.map((col) => row[col]));
+  // Collect the ordered union of keys across all rows so optional fields
+  // (e.g. table comment, column description, included_columns) that are absent
+  // on the first row still appear as columns.
+  const columnSet = new Set<string>();
+  for (const item of items) {
+    for (const key of Object.keys(item)) {
+      if (item[key] !== undefined) {
+        columnSet.add(key);
+      }
+    }
+  }
+  const columns = Array.from(columnSet);
+  const rowArrays = items.map((row) =>
+    columns.map((col) => (col in row && row[col] !== undefined ? row[col] : null))
+  );
 
-  return { sql: statement.sql, columns, rows: rowArrays, rowCount: statement.count };
+  return {
+    sql: meta.sql,
+    columns,
+    rows: rowArrays,
+    rowCount: meta.count,
+    truncated: meta.truncated,
+    note: meta.note,
+  };
 }
 
 /**
@@ -105,9 +146,29 @@ export async function executeTool(
     throw new ApiError(toolResult.error || 'Tool execution failed', 500);
   }
 
-  if (!toolResult.data || !toolResult.data.statements?.length) {
+  if (!toolResult.data) {
     return [{ columns: [], rows: [], rowCount: 0 }];
   }
 
-  return toolResult.data.statements.map(toQueryResult);
+  if (toolResult.data.statements?.length) {
+    return toolResult.data.statements.map((statement) =>
+      toQueryResult(statement.rows, {
+        sql: statement.sql,
+        count: statement.count,
+        truncated: statement.truncated,
+      })
+    );
+  }
+
+  if (toolResult.data.results !== undefined) {
+    return [
+      toQueryResult(toolResult.data.results, {
+        count: toolResult.data.count ?? toolResult.data.results.length,
+        truncated: toolResult.data.truncated,
+        note: toolResult.data.note,
+      }),
+    ];
+  }
+
+  return [{ columns: [], rows: [], rowCount: 0 }];
 }

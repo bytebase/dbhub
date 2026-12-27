@@ -106,6 +106,7 @@ interface ResultsTabsProps {
   onTabClose: (id: string) => void;
   isLoading?: boolean;
   onEditQuery: () => void;
+  executedLabel?: string;
 }
 
 function formatTimestamp(date: Date): string {
@@ -132,6 +133,7 @@ export function ResultsTabs({
   onTabClose,
   isLoading,
   onEditQuery,
+  executedLabel,
 }: ResultsTabsProps) {
   const id = useId();
   const tabsContainerRef = useRef<HTMLDivElement>(null);
@@ -291,7 +293,8 @@ export function ResultsTabs({
           {...stylex.props(styles.panel, focus.ring, focus.offset)}>
           {tab.id === activeTabId && activeTab && (
             <ResultsTable result={activeTab.result} error={activeTab.error} onEditQuery={onEditQuery}
-              executedSql={activeTab.executedSql} executionTimeMs={activeTab.executionTimeMs} />
+              executedSql={activeTab.executedSql} executionTimeMs={activeTab.executionTimeMs}
+              executedLabel={executedLabel} />
           )}
         </div>
       ))}
