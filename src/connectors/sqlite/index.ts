@@ -215,7 +215,11 @@ export class SQLiteConnector implements Connector {
     return false;
   }
 
-  private readRows(statement: StatementSync, parameters: any[]): Record<string, unknown>[] {
+  private readRows(
+    statement: StatementSync,
+    parameters: any[],
+    asWritten: StatementSync = statement
+  ): Record<string, unknown>[] {
     const positional = statement as unknown as {
       columns?: () => { name: string }[];
       setReturnArrays?: (enabled: boolean) => void;
@@ -226,7 +230,9 @@ export class SQLiteConnector implements Connector {
     ) {
       return statement.all(...parameters);
     }
-    const names = positional.columns().map((column) => column.name);
+    const names = (asWritten as unknown as Required<typeof positional>)
+      .columns()
+      .map((column) => column.name);
     positional.setReturnArrays(true);
     return objectRows(names, statement.all(...parameters) as unknown as unknown[][]);
   }
@@ -631,8 +637,14 @@ export class SQLiteConnector implements Connector {
 
         // all() runs every kind of statement and returns the rows of the ones
         // that have any, so whether a statement is a query is never guessed
-        // from its text.
-        const rows = this.readRows(this.prepare(processedStatement), statementParameters);
+        // from its text. The column names come from the statement as written:
+        // the limit can wrap it in a subquery, where SQLite renames a repeated
+        // column itself (`id:1`).
+        const rows = this.readRows(
+          this.prepare(processedStatement),
+          statementParameters,
+          processedStatement === statement ? undefined : this.prepare(statement)
+        );
 
         // A statement that returned no rows reports the rows it changed.
         // changes() alone cannot say: it is connection-level and keeps the count
