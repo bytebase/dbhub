@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { fakeMysqlProbe } from "./shared/fake-mysql-probe.js";
 
 /**
  * A comment after the last `;` must not count as a statement.
@@ -60,6 +61,8 @@ const mariadbPool = fakePool(
 );
 
 vi.mock("mysql2/promise", () => ({ default: { createPool: () => mysqlPool } }));
+// The one connection connect() opens and closes before it creates the pool.
+vi.mock("mysql2", () => ({ default: { createConnection: () => fakeMysqlProbe() } }));
 vi.mock("mariadb", () => ({
   createPool: () => mariadbPool,
   // The one connection connect() opens and closes before it creates the pool.

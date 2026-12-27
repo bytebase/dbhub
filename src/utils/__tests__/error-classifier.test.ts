@@ -268,6 +268,18 @@ describe("classifyConnectionError", () => {
       expect(classifyConnectionError(ended, "mysql", "shop")).toBeNull();
     });
 
+    // What a source without connection_timeout fails with after the default
+    // 30 s, when the server accepts the connection and does not answer.
+    it("postgres: the client's own connect timeout is SOURCE_UNREACHABLE", () => {
+      const timedOut = new Error("timeout expired");
+
+      expect(classifyConnectionError(timedOut, "postgres", "pg")?.code).toBe("SOURCE_UNREACHABLE");
+      expect(classifyConnectionError(timedOut, "mysql", "shop")).toBeNull();
+      // A server error with the same words has a SQLSTATE.
+      const raised = Object.assign(new Error("timeout expired"), { name: "error", code: "P0001", severity: "ERROR" });
+      expect(classifyConnectionError(raised, "postgres", "pg")).toBeNull();
+    });
+
     // RAISE EXCEPTION 'Connection terminated unexpectedly' on a healthy
     // connection: the server's error has a SQLSTATE, pg's own has no code.
     it("postgres: a server error with the same words is read by its code", () => {

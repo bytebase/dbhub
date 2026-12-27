@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { IntegrationTestBase, type TestContainer } from './integration-test-base.js';
+import type { ConnectStallConfig } from './connect-stall.js';
 import { settle, waitFor } from './query-timeout-helpers.js';
 import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../../utils/query-timeout.js';
 import { setApplicationVersion } from '../../../utils/app-identity.js';
@@ -68,8 +69,10 @@ export async function expectProgramNameAttribute(
 export abstract class MySQLFamilyIntegrationTest<
   TContainer extends TestContainer,
 > extends IntegrationTestBase<TContainer> {
-  constructor() {
+  /** `connectStall`: where this driver's connect is cut off (see connect-stall.ts). */
+  constructor(connectStall: ConnectStallConfig) {
     super({
+      connectStall,
       expectedSchemas: ['testdb'],
       expectedTables: ['users', 'orders', 'products'],
       supportsStoredProcedures: false, // Disabled due to container privilege restrictions

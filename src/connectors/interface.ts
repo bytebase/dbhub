@@ -186,6 +186,13 @@ export interface ExecuteOptions {
 export interface ConnectorConfig {
   /** Password resolved for each new physical connection (PostgreSQL). */
   password?: () => Promise<string>;
+  /**
+   * Called by a connector whose connect() runs the init script on the server
+   * (Oracle, ClickHouse), once it is connected and set up and just before the
+   * script's first statement. The limit on a connect ends there: a script
+   * takes as long as its statements take (see connectWithinLimit).
+   */
+  onInitScriptStart?: () => void;
   /** Connection timeout in seconds (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse) */
   connectionTimeoutSeconds?: number;
   /** Query timeout in seconds (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse) */

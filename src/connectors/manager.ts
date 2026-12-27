@@ -14,6 +14,7 @@ import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJump
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
 import { errorLine } from "../utils/error-text.js";
+import { connectWithinLimit } from "../utils/connect-timeout.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
 import { isMongodbDsn } from "../utils/mongodb-dsn.js";
 import { isRedisDsn } from "../utils/redis-dsn.js";
@@ -510,7 +511,7 @@ export class ConnectorManager {
       }
 
       // Connect to the database with config and optional init script
-      await connector.connect(actualDSN, source.init_script, config);
+      await connectWithinLimit(connector, actualDSN, source.init_script, config);
     } catch (error) {
       if (tunnel) {
         try {

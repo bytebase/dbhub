@@ -14,6 +14,8 @@ const pgPoolCtor = vi.fn();
 
 vi.mock("pg", () => ({
   default: {
+    // The connector derives its client class from this one.
+    Client: class {},
     Pool: function (this: any, ...args: any[]) {
       return pgPoolCtor(...args);
     },

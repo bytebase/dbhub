@@ -3,6 +3,7 @@ import type { Connector, ConnectorConfig } from '../../interface.js';
 import { ConnectorManager } from '../../manager.js';
 import { liveToolHandler, startConfig } from '../../../__fixtures__/helpers.js';
 import { bigIntReplacer } from '../../../utils/response-formatter.js';
+import { describeConnectStall, type ConnectStallConfig } from './connect-stall.js';
 
 export interface DatabaseTestConfig {
   expectedSchemas: string[];
@@ -24,6 +25,11 @@ export interface DatabaseTestConfig {
   readonlyWriteError?: RegExp;
   /** What createValueFormatTests reads back on this engine. */
   valueFormat: ValueFormatConfig;
+  /**
+   * What createConnectStallTests needs to stall this engine's connect. `null`
+   * for an embedded engine, which has no server to go quiet.
+   */
+  connectStall: ConnectStallConfig | null;
   /**
    * The session state createSessionStateTests tries on this engine: what a
    * statement of one call can change for the calls after it. Every engine
@@ -283,6 +289,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createTableTests();
     this.createSQLExecutionTests();
     this.createValueFormatTests();
+    this.createConnectStallTests();
     if (this.config.supportsStoredProcedures) {
       this.createStoredProcedureTests();
     }
@@ -291,6 +298,19 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createMaxRowsTests();
     this.createReadonlyBackstopTests();
     this.createSessionStateTests();
+  }
+
+  /** The connect-stall contract (see connect-stall.ts), against this suite's server. */
+  createConnectStallTests(): void {
+    const { connectStall } = this.config;
+    if (connectStall === null) {
+      return;
+    }
+    describeConnectStall({
+      config: connectStall,
+      dsn: () => this.connectionString,
+      createConnector: () => this.createConnector(),
+    });
   }
 
   createConnectionTests(): void {

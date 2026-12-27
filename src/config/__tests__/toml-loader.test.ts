@@ -3,6 +3,7 @@ import { loadTomlConfig, buildDSNFromSource, interpolateEnvVars, findUnresolvedE
 import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../prepare.js';
 import { SQLiteConnector } from '../../connectors/sqlite/index.js';
+import { MAX_CONNECTION_TIMEOUT_SECONDS } from '../../utils/connect-timeout.js';
 import { MAX_QUERY_TIMEOUT_SECONDS } from '../../utils/query-timeout.js';
 import { SQLServerConnector } from '../../connectors/sqlserver/index.js';
 import fs from 'fs';
@@ -433,6 +434,8 @@ ssh_host_key_fingerprint = "${fingerprints}"
     describe('optional source fields', () => {
       it.each([
         ['connection_timeout = 60', 'postgres', 'connection_timeout', 60],
+        // The largest value whose connect limit a timer holds (see the rejected rows below)
+        [`connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS}`, 'postgres', 'connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
         ['description = "Production read replica for analytics"', 'postgres', 'description', 'Production read replica for analytics'],
         ['query_timeout = 120', 'postgres', 'query_timeout', 120],
         // The largest value the timer range allows (see the rejected rows below)
@@ -558,6 +561,10 @@ wallet_password = "fieldSecret"
       it.each([
         ['negative connection_timeout', 'postgres', 'connection_timeout = -30', 'invalid connection_timeout'],
         ['zero connection_timeout', 'postgres', 'connection_timeout = 0', 'invalid connection_timeout'],
+        // A timer takes such a delay as 1ms: every connect would fail at once.
+        ['infinite connection_timeout', 'postgres', 'connection_timeout = inf', 'invalid connection_timeout'],
+        ['NaN connection_timeout', 'postgres', 'connection_timeout = nan', 'invalid connection_timeout'],
+        ['connection_timeout beyond the timer range', 'postgres', `connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS + 1}`, 'invalid connection_timeout'],
         ['negative query_timeout', 'postgres', 'query_timeout = -60', 'invalid query_timeout'],
         ['zero query_timeout', 'postgres', 'query_timeout = 0', 'invalid query_timeout'],
         // Node's setTimeout clamps delays above 2^31-1 ms (and non-finite ones)

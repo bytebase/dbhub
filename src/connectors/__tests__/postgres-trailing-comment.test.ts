@@ -33,6 +33,8 @@ let pool: FakePgPool;
 
 vi.mock("pg", () => ({
   default: {
+    // The connector derives its client class from this one.
+    Client: class {},
     Pool: function () {
       return pool;
     },

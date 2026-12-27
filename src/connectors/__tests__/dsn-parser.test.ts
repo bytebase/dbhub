@@ -234,11 +234,52 @@ describe('DSN Parser - PostgreSQL TLS', () => {
       } as typeof pg.Client.prototype.connect);
     });
 
+    // With connection_timeout set, nothing else gives the pool a Client of
+    // its own (without one, the default connect timeout does; see below).
     it('installs a custom pool Client only when PEM files are configured', async () => {
-      const withPems = await parser.parse(dsn());
+      const withPems = await parser.parse(dsn(), { connectionTimeoutSeconds: 5 });
       expect(withPems.Client).toBeDefined();
-      const withoutPems = await parser.parse(`${base}?sslmode=require`);
+      const withoutPems = await parser.parse(`${base}?sslmode=require`, { connectionTimeoutSeconds: 5 });
       expect(withoutPems.Client).toBeUndefined();
+    });
+
+    // pg has no connect timeout of its own. The default goes on the client:
+    // the pool's connectionTimeoutMillis is also how long a query waits for
+    // a free connection, and that wait stays unlimited.
+    it('gives each new connection 30 s to connect when no connection_timeout is set', async () => {
+      const config = await parser.parse(`${base}?sslmode=require`);
+      expect(config.connectionTimeoutMillis).toBeUndefined();
+      const client = newPoolClient(config) as unknown as { _connectionTimeoutMillis: number };
+      expect(client._connectionTimeoutMillis).toBe(30_000);
+
+      const withPems = await parser.parse(dsn());
+      const pemClient = newPoolClient(withPems) as unknown as { _connectionTimeoutMillis: number };
+      expect(pemClient._connectionTimeoutMillis).toBe(30_000);
+    });
+
+    // pg-pool keeps the password on its options as a property that is not
+    // enumerable, and builds each client from those options.
+    it('keeps the password the pool hides when it adds the default', async () => {
+      const config = await parser.parse(`${base}?sslmode=require`);
+      const poolOptions = new pg.Pool(config).options;
+      expect(Object.keys(poolOptions)).not.toContain('password');
+
+      const client = newPoolClient(poolOptions) as unknown as {
+        _connectionTimeoutMillis: number;
+        password: string;
+        ssl: unknown;
+      };
+
+      expect(client.password).toBe(poolOptions.password);
+      expect(client.password).toBeTruthy();
+      expect(client.ssl).toBe(poolOptions.ssl);
+      expect(client._connectionTimeoutMillis).toBe(30_000);
+    });
+
+    it('leaves the client alone when connection_timeout is set', async () => {
+      const config = await parser.parse(`${base}?sslmode=require`, { connectionTimeoutSeconds: 5 });
+      expect(config.connectionTimeoutMillis).toBe(5000);
+      expect(config.Client).toBeUndefined();
     });
 
     it('re-reads rotated PEM files when a new connection is opened', async () => {
@@ -745,7 +786,8 @@ describe('DSN Parser - Oracle', () => {
       poolMin: 0,
       poolMax: 4,
     });
-    expect(config.pool.connectTimeout).toBeUndefined();
+    // node-oracledb's own default limits only the TCP connect.
+    expect(config.pool.connectTimeout).toBe(30);
     expect(config.pool.sslServerDNMatch).toBeUndefined();
     expect(config.callTimeoutMs).toBeUndefined();
   });

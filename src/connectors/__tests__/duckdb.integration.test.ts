@@ -45,6 +45,7 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
       supportsComments: true,
       beginTransaction: "BEGIN TRANSACTION",
       readonlyWriteError: /read-only mode/i,
+      connectStall: null,
       valueFormat: {
         expressions: {
           date: "DATE '2024-03-01'",

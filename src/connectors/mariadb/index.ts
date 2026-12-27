@@ -197,19 +197,43 @@ async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Prom
 const MARIADB_DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 
 /**
- * Run `SELECT 1` on a connection of the pool, and give the server `timeoutMs`
- * to answer: what it was given to accept the login.
+ * Take the pool's first connection and run `SELECT 1` on it, with `timeoutMs`
+ * for each of the two: what the server was given to accept the login.
  *
- * The driver has no client-side timer once a connection is open, so without
- * this a server that accepts the login and then stops answering would hold
- * connect() for good, and with it every call waiting on the same connect.
+ * Neither wait has a limit of the driver's that fits. A pool whose
+ * connections fail keeps trying, and answers a request only after its
+ * `acquireTimeout` (10 s), so a server that went away right after the probe
+ * held connect() that long. And the driver has no client-side timer once a
+ * connection is open, so a server that accepts the login and then stops
+ * answering held it for good. Either way every call waiting on the same
+ * connect waited too.
  *
  * The query runs on a connection taken from the pool, not through
  * pool.query(), so one that timed out can be discarded here. Left in the
  * pool it would keep pool.end() waiting ten seconds for it.
  */
 async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Promise<void> {
-  const connection = await pool.getConnection();
+  const request = pool.getConnection();
+  let connection: mariadb.PoolConnection;
+  try {
+    connection = await withClientQueryDeadline(request, timeoutMs);
+  } catch (error) {
+    if (!isClientSideTimeout(error)) {
+      throw error;
+    }
+    // The caller closes the pool, which turns the request down. A connection
+    // that arrives before that goes back, so closing does not wait for it.
+    request.then(
+      (late) => closeQuietly(() => late.release()),
+      () => {}
+    );
+    // The pool keeps why its attempts failed to itself until its own timeout,
+    // and closing it discards that, so this cannot say more.
+    throw Object.assign(
+      new Error(`Connected once, but the pool opened no connection within ${timeoutMs}ms`),
+      { code: "ETIMEDOUT" }
+    );
+  }
   try {
     await withClientQueryDeadline(connection.query("SELECT 1"), timeoutMs);
   } catch (error) {
