@@ -318,6 +318,32 @@ describe('ClickHouseConnector', () => {
       ]);
     });
 
+    it.each([
+      ['SELECT 1 AS n; -- done', ['SELECT 1 AS n']],
+      ['SELECT 1 AS n; /* done */', ['SELECT 1 AS n']],
+      ['INSERT INTO t VALUES (1); SELECT 1 AS n; # done', ['INSERT INTO t VALUES (1)', 'SELECT 1 AS n']],
+    ])('does not send a comment after the last semicolon: %s', async (sql, sent) => {
+      await connect();
+      // What a server says to a request that is only a comment.
+      fake.respond = ({ body }) =>
+        body.startsWith('SELECT') || body.startsWith('INSERT')
+          ? {}
+          : { status: 400, body: 'Code: 62. DB::Exception: Empty query. (SYNTAX_ERROR) (version 25.8.1.1)' };
+
+      const result = await connector.executeSQL(sql, {});
+
+      expect(fake.statements.map((request) => request.body)).toEqual(sent);
+      expect(result.resultSets).toHaveLength(sent.length);
+    });
+
+    it('sends an input that is only a comment, so the server answers for it', async () => {
+      await connect();
+
+      await connector.executeSQL('-- nothing here', {});
+
+      expect(fake.statements.map((request) => request.body)).toEqual(['-- nothing here']);
+    });
+
     it('returns no result sets for an empty batch without calling the server', async () => {
       await connect();
       expect(await connector.executeSQL('  ;  ', {})).toEqual({ resultSets: [] });

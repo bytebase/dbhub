@@ -26,7 +26,7 @@ import { computeHitRatioPct } from "../health-check-utils.js";
 import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { obfuscateDSNPassword, getDefaultPortForType } from "../../utils/dsn-obfuscate.js";
-import { splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { ClientQueryTimeoutError, clientQueryTimeoutMs } from "../../utils/query-timeout.js";
@@ -1009,7 +1009,7 @@ export class ClickHouseConnector implements Connector {
    */
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
     const client = this.requireClient();
-    const statements = splitSQLStatements(sql, "clickhouse");
+    const statements = dropCommentOnlyStatements(splitSQLStatements(sql, "clickhouse"), "clickhouse");
     // Under `readonly = 1` the server refuses a statement that changes
     // settings. A user whose own profile is `readonly = 2` cannot be sent that
     // setting and may change others, so the same refusal is made here: without
