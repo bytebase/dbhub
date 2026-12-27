@@ -240,6 +240,35 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it("returns a FLOAT without the digits of its 64-bit form, nested ones included", async () => {
+      const c = await open("duckdb:///:memory:");
+      const result = await c.executeSQL(
+        `SELECT 0.1::FLOAT AS tenth, 19.99::FLOAT AS price, -1234.5678::FLOAT AS negative, 16777216::FLOAT AS whole,
+           1e30::FLOAT AS large, 1e-45::FLOAT AS smallest, 'nan'::FLOAT AS nan, NULL::FLOAT AS missing,
+           [0.1::FLOAT, NULL] AS list, {'k': 0.7::FLOAT} AS struct, 0.1::FLOAT::DOUBLE AS wide,
+           [0.1::FLOAT, NULL]::VARIANT AS variant_list,
+           {'f': 0.1::FLOAT, 'd': 0.1::FLOAT::DOUBLE, 'm': MAP {'k': 0.7::FLOAT}}::VARIANT AS variant_struct`,
+        {}
+      );
+      expect(result.resultSets[0].rows).toEqual([
+        {
+          tenth: 0.1,
+          price: 19.99,
+          negative: -1234.5677,
+          whole: 16777216,
+          large: 1e30,
+          smallest: 1e-45,
+          nan: "NaN",
+          missing: null,
+          list: [0.1, null],
+          struct: { k: 0.7 },
+          wide: 0.10000000149011612,
+          variant_list: [0.1, null],
+          variant_struct: { f: 0.1, d: 0.10000000149011612, m: [{ key: "k", value: 0.7 }] },
+        },
+      ]);
+    });
+
     it("binds positional parameters", async () => {
       const c = await open("duckdb:///:memory:");
       const result = await c.executeSQL("SELECT ? + 1 AS v, ? AS s", {}, [41, "x"]);
