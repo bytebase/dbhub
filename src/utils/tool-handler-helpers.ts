@@ -16,6 +16,8 @@ import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
+import { OmniError } from "./omni-runtime.js";
+import { isOmniDialect, mysqlDenialReason } from "./mysql-sql.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
 import { buildSqlComment, percentEncode, removeSqlComment } from "./sql-comment.js";
@@ -50,8 +52,7 @@ export function toStatementsPayload(
 
 /**
  * For a read-only denial: the parser's error when the SQL was refused because
- * it could not be read, rather than because it writes. PostgreSQL only; other
- * dialects are classified by keyword and have no parser to fail. Without it a
+ * it could not be read, rather than because it writes. PostgreSQL only. Without it a
  * typo reads as a blocked write and gives the caller nothing to correct.
  */
 export function unparsedSQLReason(sql: string, connectorType: SqlConnectorType): string | null {
@@ -73,6 +74,7 @@ export function createReadonlyViolationMessage(
   statement?: string
 ): string {
   const prefix = `Tool '${toolName}' cannot execute in readonly mode for source '${sourceId}'.`;
+  if (isOmniDialect(connectorType)) return `${prefix} ${mysqlDenialReason(statement, connectorType)}`;
   const unparsed = statement === undefined ? null : unparsedSQLReason(statement, connectorType);
   if (unparsed) {
     return `${prefix} Its statement could not be parsed as PostgreSQL, so it was not run: ${unparsed}`;
@@ -321,7 +323,7 @@ export async function runToolRequest<T>(
     const error = withoutSqlComment(thrown, attribution.sqlComment);
     errorMessage = (error as Error).message;
 
-    if (error instanceof ToolError) {
+    if (error instanceof ToolError || error instanceof OmniError) {
       outcome = error.code;
       return createToolErrorResponse(error.message, error.code);
     }

@@ -35,7 +35,7 @@ The [MCP Bundle](/docs/mcpb), the [Claude Code Plugin](/docs/claude-code-plugin)
 
 A statement goes through two layers.
 
-**1. SQL classifier.** Before anything reaches the database, DBHub checks that every statement in the request only reads. PostgreSQL statements are parsed with the PostgreSQL parser (`libpg-query`), and SQL it cannot parse is rejected. Other dialects use a keyword classifier that ignores comments and string literals.
+**1. SQL classifier.** Before anything reaches the database, DBHub checks that every statement in the request only reads. DBHub uses `libpg-query` for PostgreSQL and Omni for MySQL and MariaDB. An unsupported or ambiguous statement causes the entire batch to be rejected. Other dialects use a keyword classifier that ignores comments and string literals.
 
 **2. Engine-level backstop.** The statement then runs under the database's own read-only mechanism, so the database rejects or discards a write even if the classifier is evaded:
 
@@ -50,6 +50,14 @@ A statement goes through two layers.
 | DuckDB | `BEGIN TRANSACTION READ ONLY`, plus the statement type DuckDB's parser reports (only `SELECT` and `EXPLAIN` run). When every tool on the source is read-only (in-memory sources included), the database is also opened (or attached) `READ_ONLY` and the configuration is locked; a source that reaches no remote database additionally loses filesystem and network access (`enable_external_access = false`) | File reads (`read_csv`, `FROM 'file.csv'`) on a source shared with a writable tool, or on a remote source |
 | TiDB (`mysql://`) | Transaction that is always rolled back (TiDB rejects `READ ONLY` transactions) | DDL |
 | Apache Doris (`mysql://`) | None. Doris does not run queries inside a transaction; DBHub logs a warning when it connects | Everything |
+
+For MySQL and MariaDB, the whole SQL batch must fit in 100 KiB of UTF-8, including on stdio. HTTP also limits the whole JSON body to 100 KiB. The parser allows 128 active nesting levels. Different SQL constructs consume different numbers of levels. TiDB and Doris use the MySQL grammar, so some vendor-specific reads can be rejected.
+
+If DBHub reports ambiguous quoting, use single-quoted strings and double embedded single quotes. For example, write `'O''Brien'` instead of `'O\'Brien'`, and `'a"b'` instead of `"a\"b"`. These forms work across SQL modes.
+
+Some valid reads are unsupported, including `EXPLAIN FOR CONNECTION 5`, `EXPLAIN TABLE t`, `SELECT * FROM (VALUES ROW(1)) v` and `IN (TABLE u)`. DBHub also rejects a line starting with the word `DELIMITER`, even as an unquoted alias. Use a different alias or keep it on the same line as `AS`.
+
+For query timings in `execute_sql` or a custom tool, use `EXPLAIN ANALYZE SELECT …` on MySQL or `ANALYZE [FORMAT=JSON] SELECT …` on MariaDB. The target must pass the same read-only checks on its own. Plain `EXPLAIN` can describe a write without running it. The separate `explain_sql` tool never executes the target.
 
 On MySQL and MariaDB, [executable comments](https://dev.mysql.com/doc/refman/8.0/en/comments.html) (`/*! ... */`, `/*M! ... */`) are rejected, since whether the server runs their contents depends on its version. The exception is a comment holding only `SELECT` modifiers such as `SQL_NO_CACHE` or `STRAIGHT_JOIN`. Optimizer hints (`/*+ ... */`) are unaffected.
 

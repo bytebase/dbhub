@@ -289,7 +289,7 @@ See documentation for more details on configuring database connections.
       const app = express();
 
       // Enable JSON parsing
-      app.use(express.json());
+      app.use(express.json({ limit: 100 * 1024 }));
 
       // DNS-rebinding guard: validate the Host header against an explicit
       // allow-list (loopback + the bind host + any --allowed-hosts) on every

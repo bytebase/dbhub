@@ -80,6 +80,12 @@ jobs:
           version: 10.17.1
 
       # Install project dependencies
+      - name: Set up Go for the bundled parser
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: omni/go.mod
+          cache-dependency-path: omni/go.sum
+
       - name: Install dependencies
         run: pnpm install
 
@@ -158,6 +164,17 @@ jobs:
             echo "Skipping package.json modifications as we won't be publishing"
           fi
 
+      - name: Verify the parser in the npm tarball
+        if: env.SHOULD_PUBLISH == 'true'
+        run: |
+          pnpm test:build
+          archive=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          unpacked=$(mktemp -d "$GITHUB_WORKSPACE/.npm-check.XXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$unpacked"
+          test -s "$unpacked/package/dist/omni/NOTICES"
+          node scripts/smoke-test-omni.mjs "$unpacked/package/dist/index.js"
+          echo "DBHUB_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
+
       # Publish the package to npm using OIDC trusted publishing
       # Note: Must use npm (not pnpm) for OIDC - feature is implemented in npm CLI 11.5+
       - name: Publish to npm
@@ -167,7 +184,7 @@ jobs:
           echo "npm version: $(npm --version)"
           # --provenance enables OIDC authentication and signed attestation
           # No NODE_AUTH_TOKEN needed - authentication via GitHub OIDC
-          npm publish --access public --tag ${{ env.NPM_TAG }} --provenance
+          npm publish "$DBHUB_ARCHIVE" --access public --tag ${{ env.NPM_TAG }} --provenance
           echo "✅ Successfully published to npm with provenance!"
 
       # ---- MCP Registry publish ----

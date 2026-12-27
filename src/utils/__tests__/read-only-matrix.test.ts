@@ -97,8 +97,11 @@ const attacks: Record<string, Row> = {
   },
   "executes a write through EXPLAIN": {
     postgres: ["EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN (ANALYZE) DELETE FROM t"],
-    mysql: ["EXPLAIN ANALYZE DELETE FROM t"],
-    mariadb: ["EXPLAIN ANALYZE DELETE FROM t"],
+    mysql: ["EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN ANALYZE UPDATE t SET a = 1", "EXPLAIN ANALYZE SELECT 1 INTO @a"],
+    mariadb: [
+      "EXPLAIN ANALYZE DELETE FROM t", "ANALYZE DELETE FROM t", "ANALYZE UPDATE t SET a = 1",
+      "ANALYZE SELECT GET_LOCK('x', 1)", "ANALYZE (SELECT 1)", "ANALYZE VALUES (1)",
+    ],
     sqlite: ["EXPLAIN ANALYZE DELETE FROM t"],
     sqlserver: ["EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN SELECT 1 a USE master"],
     oracle: ["EXPLAIN ANALYZE DELETE FROM t"],
@@ -317,13 +320,19 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT col1, into_date FROM t",
     "SELECT REPLACE(a, 'x', 'y') FROM t",
     "SELECT IS_FREE_LOCK('x')",
+    "EXPLAIN ANALYZE SELECT 1",
+    "EXPLAIN UPDATE t SET a = 1",
+    "WITH c AS (SELECT ABS(?) AS x) SELECT SUM(x) FROM c",
     "SELECT /*!40001 SQL_NO_CACHE */ * FROM t",
     "SELECT /*!STRAIGHT_JOIN*/ a FROM t",
     "SELECT '/*!50000 load_file*/' AS s /* /*!x */",
     "SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1",
     "EXPLAIN DELETE FROM t",
   ],
-  mariadb: ["SELECT `load_file` FROM `t`", "SELECT 1.0 AS n FROM t"],
+  mariadb: [
+    "SELECT `load_file` FROM `t`", "SELECT 1.0 AS n FROM t",
+    "ANALYZE SELECT 1", "ANALYZE FORMAT=JSON SELECT 1", "EXPLAIN UPDATE t SET a = 1",
+  ],
   sqlite: ['SELECT "load_extension" FROM t', "SELECT [load_extension] FROM t", "PRAGMA table_info(t)"],
   sqlserver: [
     "SELECT [use], [set], [delete], [open] FROM t",
@@ -394,6 +403,24 @@ describe("read-only mode allows", () => {
     sqls.map((sql) => [dialect as SqlConnectorType, sql] as const)
   );
   it.each(cases)("%s: %s", (dialect, sql) => {
+    expect(verdict(dialect, sql)).toBe("allow");
+  });
+});
+
+
+describe.each(["mysql", "mariadb"] as const)("%s read-only query forms", (dialect) => {
+  it.each([
+    "ANALYZE TABLE t", "WITH c AS (SELECT 1) (SELECT * FROM c)", "(SELECT 1)",
+    "TABLE t", "VALUES ROW(1)", "SELECT 1; SELECT (", "SELECT 1; SET @v = 1",
+    "SELECT 1 UNION SELECT GET_LOCK('x', 1)", "SELECT db.`load_file`('x')",
+  ])("denies %s", (sql) => {
+    expect(verdict(dialect, sql)).toBe("deny");
+  });
+
+  it.each([
+    "SELECT @row := @row + 1 FROM t", "SELECT LAST_INSERT_ID(5)", "SELECT * FROM t FOR UPDATE",
+    "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1; SELECT 2; /* trailing comment */",
+  ])("allows %s", (sql) => {
     expect(verdict(dialect, sql)).toBe("allow");
   });
 });

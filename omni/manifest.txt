@@ -1,0 +1,236 @@
+mariadb maxNestingDepth = 10000
+mariadb.Assignment struct { Loc Scope string Column *ColumnRef Value ExprNode CharsetForm bool SystemVariable bool }
+mariadb.BetweenExpr struct { Loc Not bool Expr ExprNode Low ExprNode High ExprNode }
+mariadb.BinaryExpr struct { Loc Op BinaryOp Left ExprNode Right ExprNode OriginalOp string }
+mariadb.BitLit struct { Loc Value string }
+mariadb.BoolLit struct { Loc Value bool }
+mariadb.CaseExpr struct { Loc Operand ExprNode Whens []*CaseWhen Default ExprNode }
+mariadb.CaseWhen struct { Loc Cond ExprNode Result ExprNode }
+mariadb.CastExpr struct { Loc Expr ExprNode TypeName *DataType }
+mariadb.CollateExpr struct { Loc Expr ExprNode Collation string }
+mariadb.ColumnRef struct { Loc Table string Schema string Column string Star bool }
+mariadb.CommonTableExpr struct { Loc Name string Columns []string Select *SelectStmt Recursive bool }
+mariadb.ConvertExpr struct { Loc Expr ExprNode TypeName *DataType Charset string }
+mariadb.DataType struct { Loc Name string Length int Scale int Unsigned bool Zerofill bool Charset string Collate string Binary bool EnumValues []string ArrayDim int SRID int RefSystemID int Compressed bool }
+mariadb.DefaultExpr struct { Loc Schema string Table string Column string }
+mariadb.DeleteStmt struct { Loc LowPriority bool Quick bool Ignore bool Tables []TableExpr ForPortionOf *ForPortionOf Using []TableExpr Where ExprNode OrderBy []*OrderByItem Limit *Limit Returning []Node History bool HistoryBefore ExprNode HistoryUnit string }
+mariadb.ExistsExpr struct { Loc Select *SelectStmt }
+mariadb.ExplainStmt struct { Loc Format string Analyze bool Extended bool ExtendedAll bool Partitions bool ForConnection int64 Connection ExprNode Stmt StmtNode }
+mariadb.ExtractExpr struct { Loc Unit string Expr ExprNode }
+mariadb.FloatLit struct { Loc Value string }
+mariadb.ForPortionOf struct { Loc PeriodName string From ExprNode To ExprNode }
+mariadb.ForUpdate struct { Loc Share bool LockInShareMode bool Tables []*TableRef NoWait bool HasWait bool WaitSeconds string SkipLocked bool }
+mariadb.FuncCallExpr struct { Loc Name string RawName string Schema string Package string Args []ExprNode ArgTypes []*DataType Quantifier AggQuantifier Star bool HasParens bool SpacedParen bool NameQuoted bool OrderBy []*OrderByItem WithinGroup bool SpecialSyntax bool Over *WindowDef Separator ExprNode Using string Limit *Limit WeightAs string WeightAsLen uint64 WeightLevels string }
+mariadb.HexLit struct { Loc Value string }
+mariadb.InExpr struct { Loc Not bool Expr ExprNode List []ExprNode Select *SelectStmt }
+mariadb.IndexHint struct { Loc Type IndexHintType Scope IndexHintScope Indexes []string }
+mariadb.InsertStmt struct { Loc IsReplace bool Priority InsertPriority Ignore bool Table *TableRef Partitions []string Columns []*ColumnRef Values [][]ExprNode Select *SelectStmt SetList []*Assignment OnDuplicateKey []*Assignment Returning []Node }
+mariadb.IntLit struct { Loc Value int64 Text string }
+mariadb.IntervalExpr struct { Loc Value ExprNode Unit string }
+mariadb.IntoClause struct { Loc Outfile string Dumpfile string Vars []*VariableRef Charset string FieldsTerminatedBy string FieldsEnclosedBy string FieldsOptionalEncl bool FieldsEscapedBy string LinesStartingBy string LinesTerminatedBy string HasFieldsClause bool HasLinesClause bool }
+mariadb.IsExpr struct { Loc Not bool Expr ExprNode Test IsTestType }
+mariadb.JoinClause struct { Loc Type JoinType Left TableExpr Right TableExpr Condition Node }
+mariadb.JsonTableColumn struct { Loc Name string TypeName *DataType Path string Exists bool ErrorOption string EmptyOption string Ordinality bool Nested bool NestedPath string NestedCols []*JsonTableColumn }
+mariadb.JsonTableExpr struct { Loc Expr ExprNode Path ExprNode Columns []*JsonTableColumn Alias string }
+mariadb.KeywordArg struct { Loc Keyword string }
+mariadb.LikeExpr struct { Loc Not bool Expr ExprNode Pattern ExprNode Escape ExprNode }
+mariadb.Limit struct { Loc Count ExprNode Offset ExprNode OffsetKeyword bool Fetch bool WithTies bool }
+mariadb.MatchExpr struct { Loc Columns []*ColumnRef Against ExprNode Modifier string }
+mariadb.NextValueForExpr struct { Loc Sequence *TableRef }
+mariadb.NullLit struct { Loc }
+mariadb.OnCondition struct { Loc Expr ExprNode }
+mariadb.OrderByItem struct { Loc Expr ExprNode Direction OrderDirection Desc bool NullsFirst *bool }
+mariadb.ParamMarkerExpr struct { Loc }
+mariadb.ParenExpr struct { Loc Expr ExprNode }
+mariadb.PositionExpr struct { Loc Substr ExprNode Str ExprNode }
+mariadb.PreviousValueForExpr struct { Loc Sequence *TableRef }
+mariadb.ResTarget struct { Loc Name string Val ExprNode NameWritten bool }
+mariadb.RowExpr struct { Loc Items []ExprNode }
+mariadb.SelectStmt struct { Loc CTEs []*CommonTableExpr DistinctKind DistinctKind CalcFoundRows bool HighPriority bool StraightJoin bool SmallResult bool BigResult bool BufferResult bool NoCache bool TargetList []ExprNode From []TableExpr Where ExprNode GroupBy []*OrderByItem WithRollup bool Having ExprNode OrderBy []*OrderByItem OrderByWithRollup bool Limit *Limit ForUpdate *ForUpdate WindowClause []*WindowDef Into *IntoClause Procedure *ProcedureClause SetOp SetOperation SetAll bool Left *SelectStmt Right *SelectStmt ValuesSource *ValuesStmt ParenSource *SelectStmt }
+mariadb.ShowStmt struct { Loc Type string From *TableRef Like ExprNode Where ExprNode IfNotExists bool ProfileTypes []string ForQuery ExprNode Format string ForUser *UserSpec Using []*UserSpec FromPos ExprNode LimitCount ExprNode LimitOffset ExprNode Channel string }
+mariadb.StarExpr struct { Loc }
+mariadb.StringLit struct { Loc Value string Charset string National bool }
+mariadb.SubqueryExpr struct { Loc Select *SelectStmt Exists bool Lateral bool Alias string Columns []string Quantifier string }
+mariadb.SystemTime struct { Loc Kind SystemTimeKind From ExprNode To ExprNode FromTransaction bool ToTransaction bool }
+mariadb.TableRef struct { Loc Schema string Name string Alias string Partitions []string IndexHints []*IndexHint SystemTime *SystemTime }
+mariadb.TemporalLit struct { Loc Type string Value string }
+mariadb.UnaryExpr struct { Loc Op UnaryOp Operand ExprNode OriginalOp string }
+mariadb.UpdateStmt struct { Loc LowPriority bool Ignore bool Tables []TableExpr ForPortionOf *ForPortionOf SetList []*Assignment Where ExprNode OrderBy []*OrderByItem Limit *Limit }
+mariadb.UserSpec struct { Loc Name string Host string AuthPlugin string Password string AuthHash string PasswordRandom bool RetainCurrentPassword bool DiscardOldPassword bool Replace string AuthFactors []*UserSpec InitialAuthPlugin string InitialAuthString string InitialAuthRandom bool AuthAlternatives []*UserSpec }
+mariadb.UsingCondition struct { Loc Columns []string }
+mariadb.VariableRef struct { Loc Name string System bool Scope string }
+mariadb.WindowDef struct { Loc Name string RefName string PartitionBy []ExprNode OrderBy []*OrderByItem Frame *WindowFrame BareRef bool }
+mariadb.WindowFrame struct { Loc Type WindowFrameType Start *WindowFrameBound End *WindowFrameBound Exclude string }
+mariadb.WindowFrameBound struct { Loc Type WindowBoundType Offset ExprNode }
+mariadb/compound.go parseCompoundStmtOrStmt enterNesting
+mariadb/compound.go parseCompoundStmtOrStmt leaveNesting
+mariadb/depth.go enterNesting depth
+mariadb/depth.go enterNesting depth
+mariadb/depth.go enterNesting enterNesting
+mariadb/depth.go enterNesting maxNestingDepth
+mariadb/depth.go leaveNesting depth
+mariadb/depth.go leaveNesting leaveNesting
+mariadb/depth.go package maxNestingDepth
+mariadb/depth.go treeHeightExceeds depth
+mariadb/depth.go treeHeightExceeds depth
+mariadb/depth.go treeHeightExceeds depth
+mariadb/exec_opener.go skippedCommentEnd depth
+mariadb/exec_opener.go skippedCommentEnd depth
+mariadb/exec_opener.go skippedCommentEnd depth
+mariadb/exec_opener.go skippedCommentEnd depth
+mariadb/expr.go parseExprPrec enterNesting
+mariadb/expr.go parseExprPrec leaveNesting
+mariadb/expr.go parseInfixExprPrec enterNesting
+mariadb/expr.go parseInfixExprPrec leaveNesting
+mariadb/expr.go parsePredicateRHS enterNesting
+mariadb/expr.go parsePredicateRHS leaveNesting
+mariadb/expr.go parsePrefixExpr enterNesting
+mariadb/expr.go parsePrefixExpr leaveNesting
+mariadb/parser.go package depth
+mariadb/select.go parseJsonTableColumn enterNesting
+mariadb/select.go parseJsonTableColumn leaveNesting
+mariadb/select.go parseQueryAfterValues enterNesting
+mariadb/select.go parseQueryAfterValues leaveNesting
+mariadb/select.go parseSelectClause enterNesting
+mariadb/select.go parseSelectClause leaveNesting
+mariadb/select.go parseTableFactor enterNesting
+mariadb/select.go parseTableFactor leaveNesting
+mariadb/select.go parseWithClause enterNesting
+mariadb/select.go parseWithClause leaveNesting
+mariadb/set_show.go parseSetStatementStmt enterNesting
+mariadb/set_show.go parseSetStatementStmt leaveNesting
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mariadb/split.go Split depth
+mysql maxNestingDepth = 10000
+mysql.Assignment struct { Loc Scope string Column *ColumnRef Value ExprNode CharsetForm bool SystemVariable string }
+mysql.BetweenExpr struct { Loc Not bool Expr ExprNode Low ExprNode High ExprNode }
+mysql.BinaryExpr struct { Loc Op BinaryOp Left ExprNode Right ExprNode OriginalOp string }
+mysql.BitLit struct { Loc Value string }
+mysql.BoolLit struct { Loc Value bool }
+mysql.CaseExpr struct { Loc Operand ExprNode Whens []*CaseWhen Default ExprNode }
+mysql.CaseWhen struct { Loc Cond ExprNode Result ExprNode }
+mysql.CastExpr struct { Loc Expr ExprNode TypeName *DataType Array bool AtTimeZone string AtTimeZoneInterval bool }
+mysql.CollateExpr struct { Loc Expr ExprNode Collation string }
+mysql.ColumnRef struct { Loc Table string Schema string Column string Star bool }
+mysql.CommonTableExpr struct { Loc Name string Columns []string Select *SelectStmt Recursive bool }
+mysql.ConvertExpr struct { Loc Expr ExprNode TypeName *DataType Charset string }
+mysql.DataType struct { Loc Name string Length int HasLength bool Scale int HasScale bool Unsigned bool Zerofill bool Charset string Collate string Binary bool EnumValues []string ArrayDim int SRID int HasSRID bool }
+mysql.DefaultExpr struct { Loc Column string }
+mysql.DeleteStmt struct { Loc LowPriority bool Quick bool Ignore bool Tables []TableExpr Using []TableExpr Where ExprNode OrderBy []*OrderByItem Limit *Limit }
+mysql.ExistsExpr struct { Loc Select *SelectStmt }
+mysql.ExplainStmt struct { Loc Format string Analyze bool Extended bool Partitions bool ForConnection int64 Stmt StmtNode }
+mysql.ExtractExpr struct { Loc Unit string Expr ExprNode }
+mysql.FloatLit struct { Loc Value string }
+mysql.ForUpdate struct { Loc Share bool LockInShareMode bool Tables []*TableRef NoWait bool SkipLocked bool }
+mysql.FuncCallExpr struct { Loc Name string Schema string Args []ExprNode Quantifier AggQuantifier Star bool HasParens bool SpacedParen bool OrderBy []*OrderByItem Over *WindowDef Separator ExprNode JSONValue *JSONValueOptions JSONValueArm bool Using string FromFirstLast string NullTreatment string ArgAliases []*string }
+mysql.HexLit struct { Loc Value string }
+mysql.InExpr struct { Loc Not bool Expr ExprNode List []ExprNode Select *SelectStmt }
+mysql.IndexHint struct { Loc Type IndexHintType Scope IndexHintScope Indexes []string }
+mysql.InsertStmt struct { Loc IsReplace bool Priority InsertPriority Ignore bool Table *TableRef Partitions []string Columns []*ColumnRef Values [][]ExprNode Select *SelectStmt SetList []*Assignment RowAlias string ColAliases []string OnDuplicateKey []*Assignment Returning []Node }
+mysql.IntLit struct { Loc Value int64 Text string }
+mysql.IntervalExpr struct { Loc Value ExprNode Unit string }
+mysql.IntoClause struct { Loc Outfile string Dumpfile string Vars []*VariableRef Charset string FieldsTerminatedBy string FieldsEnclosedBy string FieldsOptionalEncl bool FieldsEscapedBy string LinesStartingBy string LinesTerminatedBy string HasFieldsClause bool HasLinesClause bool OutfileS3 bool Format string Header bool Manifest string Overwrite string Encryption string EncryptionKey string }
+mysql.IsExpr struct { Loc Not bool Expr ExprNode Test IsTestType }
+mysql.JSONValueOptions struct { Loc Returning *DataType OnEmpty *JSONValueResponse OnError *JSONValueResponse }
+mysql.JSONValueResponse struct { Loc Error bool Default ExprNode }
+mysql.JoinClause struct { Loc Type JoinType Left TableExpr Right TableExpr Condition Node }
+mysql.JsonTableColumn struct { Loc Name string TypeName *DataType Path string Exists bool ErrorOption string EmptyOption string Ordinality bool Nested bool NestedPath string NestedCols []*JsonTableColumn }
+mysql.JsonTableExpr struct { Loc Expr ExprNode Path ExprNode Columns []*JsonTableColumn Alias string }
+mysql.KeywordArg struct { Loc Keyword string }
+mysql.LikeExpr struct { Loc Not bool Expr ExprNode Pattern ExprNode Escape ExprNode }
+mysql.Limit struct { Loc Count ExprNode Offset ExprNode OffsetKeyword bool }
+mysql.MatchExpr struct { Loc Columns []*ColumnRef Against ExprNode Modifier string }
+mysql.MemberOfExpr struct { Loc Value ExprNode Array ExprNode }
+mysql.NullLit struct { Loc }
+mysql.OnCondition struct { Loc Expr ExprNode }
+mysql.OrderByItem struct { Loc Expr ExprNode Direction OrderDirection Desc bool NullsFirst *bool }
+mysql.ParamMarkerExpr struct { Loc }
+mysql.ParenExpr struct { Loc Expr ExprNode }
+mysql.PositionExpr struct { Loc Substr ExprNode Str ExprNode }
+mysql.ResTarget struct { Loc Name string Val ExprNode }
+mysql.RowExpr struct { Loc Items []ExprNode }
+mysql.SelectStmt struct { Loc CTEs []*CommonTableExpr DistinctKind DistinctKind CalcFoundRows bool HighPriority bool StraightJoin bool SmallResult bool BigResult bool BufferResult bool NoCache bool TargetList []ExprNode From []TableExpr Where ExprNode GroupBy []ExprNode WithRollup bool Having ExprNode OrderBy []*OrderByItem OrderByWithRollup bool Limit *Limit ForUpdate *ForUpdate MoreLocking []*ForUpdate WindowClause []*WindowDef Into *IntoClause SetOp SetOperation SetAll bool Left *SelectStmt Right *SelectStmt TableSource *TableStmt ValuesSource *ValuesStmt ParenSource *SelectStmt }
+mysql.ShowStmt struct { Loc Type string From *TableRef Like ExprNode Where ExprNode IfNotExists bool ProfileTypes []string ForQuery ExprNode ForUser *UserSpec Using []*UserSpec FromPos ExprNode LimitCount ExprNode LimitOffset ExprNode Channel string }
+mysql.StarExpr struct { Loc }
+mysql.StringLit struct { Loc Value string Charset string National bool Concatenated bool FirstSegment string ByteLiteral bool }
+mysql.SubqueryExpr struct { Loc Select *SelectStmt Exists bool Lateral bool Alias string Columns []string Quantifier string }
+mysql.TableRef struct { Loc Schema string Name string Alias string Partitions []string IndexHints []*IndexHint }
+mysql.TemporalLit struct { Loc Type string Value string }
+mysql.UnaryExpr struct { Loc Op UnaryOp Operand ExprNode OriginalOp string }
+mysql.UpdateStmt struct { Loc LowPriority bool Ignore bool Tables []TableExpr SetList []*Assignment Where ExprNode OrderBy []*OrderByItem Limit *Limit }
+mysql.UserSpec struct { Loc Name string Host string AuthPlugin string Password string AuthHash string PasswordRandom bool RetainCurrentPassword bool DiscardOldPassword bool Replace string AuthFactors []*UserSpec InitialAuthPlugin string InitialAuthString string InitialAuthRandom bool }
+mysql.UsingCondition struct { Loc Columns []string }
+mysql.VariableRef struct { Loc Name string System bool Scope string }
+mysql.WeightStringExpr struct { Loc Expr ExprNode AsChar *DataType Numbers bool ResultLength uint64 Flags uint64 }
+mysql.WindowDef struct { Loc Name string RefName string PartitionBy []ExprNode OrderBy []*OrderByItem Frame *WindowFrame }
+mysql.WindowFrame struct { Loc Type WindowFrameType Start *WindowFrameBound End *WindowFrameBound Exclude string }
+mysql.WindowFrameBound struct { Loc Type WindowBoundType Offset ExprNode }
+mysql/compound.go parseCompoundStmtOrStmt enterNesting
+mysql/compound.go parseCompoundStmtOrStmt leaveNesting
+mysql/depth.go enterNesting depth
+mysql/depth.go enterNesting depth
+mysql/depth.go enterNesting enterNesting
+mysql/depth.go enterNesting maxNestingDepth
+mysql/depth.go leaveNesting depth
+mysql/depth.go leaveNesting leaveNesting
+mysql/depth.go package maxNestingDepth
+mysql/depth.go treeHeightExceeds depth
+mysql/depth.go treeHeightExceeds depth
+mysql/depth.go treeHeightExceeds depth
+mysql/expr.go parseExprPrec enterNesting
+mysql/expr.go parseExprPrec leaveNesting
+mysql/expr.go parseInfixExprPrec enterNesting
+mysql/expr.go parseInfixExprPrec leaveNesting
+mysql/expr.go parsePrefixExpr enterNesting
+mysql/expr.go parsePrefixExpr leaveNesting
+mysql/parser.go package depth
+mysql/select.go package depth
+mysql/select.go package depth
+mysql/select.go parseJsonTableColumn enterNesting
+mysql/select.go parseJsonTableColumn leaveNesting
+mysql/select.go parseSelectClause enterNesting
+mysql/select.go parseSelectClause leaveNesting
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParens depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseSelectWithParensCompleting depth
+mysql/select.go parseTableFactor enterNesting
+mysql/select.go parseTableFactor leaveNesting
+mysql/select.go parseWithClause enterNesting
+mysql/select.go parseWithClause leaveNesting
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth
+mysql/split.go Split depth

@@ -7,7 +7,8 @@ import { setApplicationVersion } from '../../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../../interface.js';
 import { requestStore } from '../../../requests/index.js';
 import { runToolRequest } from '../../../utils/tool-handler-helpers.js';
-import { bindTool } from '../../../tools/__tests__/helpers.js';
+import { bindTool, parseToolResponse } from '../../../tools/__tests__/helpers.js';
+import { createExecuteSqlToolHandler } from '../../../tools/execute-sql.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
@@ -210,6 +211,22 @@ export abstract class MySQLFamilyIntegrationTest<
     this.createSSLTests(traits.ssl);
 
     describe('MySQL-family Features', () => {
+      it('returns a timing plan for a read and refuses an executing plan of a write', async () => {
+        const plan = this.connector.id === 'mysql' ? 'EXPLAIN ANALYZE' : 'ANALYZE FORMAT=JSON';
+        const handler = createExecuteSqlToolHandler(
+          bindTool(this.connector, { name: 'execute_sql', source: 'default', readonly: true })
+        );
+        const execute = async (target: string) =>
+          parseToolResponse(await handler({ sql: `${plan} ${target}` }, null));
+        expect(await execute('UPDATE users SET age = 1 WHERE 1 = 0')).toMatchObject({
+          code: 'READONLY_VIOLATION',
+        });
+        expect(await execute('SELECT 1')).toMatchObject({
+          success: true,
+          data: { statements: [{ count: 1 }] },
+        });
+      });
+
       it('should keep integers above 2^53 inside a JSON column exact', async () => {
         const result = await this.connector.executeSQL(
           `CREATE TEMPORARY TABLE json_ids (doc JSON);

@@ -38,6 +38,12 @@ if (unpack.status !== 0) {
   process.exit(1);
 }
 
+const parserCheck = spawnSync(process.execPath, [
+  join(import.meta.dirname, "smoke-test-omni.mjs"),
+  join(bundleDir, "server", "index.js"),
+], { stdio: "inherit" });
+if (parserCheck.status !== 0) process.exit(1);
+
 let failures = 0;
 function check(name, condition, detail) {
   if (condition) {

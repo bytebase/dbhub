@@ -15,48 +15,21 @@
  * derives from this module instead of re-interpreting the boolean.
  */
 
+import { classifyMySQL, isOmniDialect, MAX_MYSQL_BYTES } from "./mysql-sql.js";
+import { OmniError } from "./omni-runtime.js";
 import { SqlConnectorType } from "../connectors/interface.js";
-import {
-  isReadOnlySQL,
-  findSqlServerWord,
-  hasBlockedCall,
-} from "./allowed-keywords.js";
+import { isReadOnlySQL, findSqlServerWord, hasBlockedCall } from "./allowed-keywords.js";
 import { classifyPostgresSQL } from "./postgres-sql.js";
 import { sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
 import { splitSQLStatementVariants, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { stricterClass, type StatementClass } from "./statement-class.js";
 
-/**
- * Statement classes, in increasing order of privilege:
- * - read: allowed by the read-only classifier (select/with/explain/show/...)
- * - dml: data modification (insert/update/delete/merge, REPLACE INTO)
- * - ddl: schema modification (create/alter/drop/truncate/rename)
- * - admin: privilege changes plus privilege-gated and server-side-effect
- *   escape hatches (grant/revoke; T-SQL EXEC/sp_executesql/xp_cmdshell and
- *   OPENQUERY & co.; MySQL/MariaDB LOAD_FILE and the GET_LOCK family;
- *   PostgreSQL pg_read_file & co.)
- * - unknown: not classifiable (vacuum, set, call, ...) — ranked above the
- *   named classes because an unclassifiable statement must be treated at
- *   least as cautiously as any known one
- */
-export type StatementClass = "read" | "dml" | "ddl" | "admin" | "unknown";
+export { stricterClass, type StatementClass };
 
 /** Verdict for a class. "confirm" is the designed extension point. */
 export type AccessVerdict = "allow" | "deny";
 
 export type AccessPolicy = Record<StatementClass, AccessVerdict>;
-
-const CLASS_SEVERITY: Record<StatementClass, number> = {
-  read: 0,
-  dml: 1,
-  ddl: 2,
-  admin: 3,
-  unknown: 4,
-};
-
-/** The more privileged of two classes. */
-export function stricterClass(a: StatementClass, b: StatementClass): StatementClass {
-  return CLASS_SEVERITY[b] > CLASS_SEVERITY[a] ? b : a;
-}
 
 const ddlPattern = /\b(?:create|alter|drop|truncate|rename)\b/i;
 const dmlPattern = /\b(?:insert|update|delete|merge|replace\s+(?:(?:low_priority|delayed)\s+)?into)\b/i;
@@ -89,12 +62,12 @@ export function isReadOnlyPolicy(policy: AccessPolicy): boolean {
 }
 
 /**
- * Classify a single SQL statement. Reuses isReadOnlySQL for the read/non-read
- * boundary (the dialect-sensitive part), then names the non-read class from
- * the first matching keyword family.
+ * PostgreSQL, MySQL and MariaDB classify the parsed statement. For other
+ * dialects, reuse isReadOnlySQL and identify writes by keyword family.
  */
 export function classifyStatement(sql: string, connectorType: SqlConnectorType): StatementClass {
   if (connectorType === "postgres") return classifyPostgresSQL(sql);
+  if (isOmniDialect(connectorType)) return classifyMySQL(sql, connectorType, true);
   if (isReadOnlySQL(sql, connectorType)) {
     return "read";
   }
@@ -113,13 +86,12 @@ export function classifyStatement(sql: string, connectorType: SqlConnectorType):
  */
 export function classifySQL(sql: string, connectorType: SqlConnectorType): StatementClass {
   if (connectorType === "postgres") return classifyPostgresSQL(sql);
+  if (isOmniDialect(connectorType)) return classifyMySQL(sql, connectorType);
   let strictest: StatementClass = "read";
   for (const statements of splitSQLStatementVariants(sql, connectorType)) {
     for (const statement of statements) {
       const cls = classifyStatement(statement, connectorType);
-      if (CLASS_SEVERITY[cls] > CLASS_SEVERITY[strictest]) {
-        strictest = cls;
-      }
+      strictest = stricterClass(strictest, cls);
     }
   }
   return strictest;
@@ -131,5 +103,11 @@ export function sqlVerdict(
   sql: string,
   connectorType: SqlConnectorType
 ): AccessVerdict {
+  if (isOmniDialect(connectorType)) {
+    if (Object.values(policy).every((verdict) => verdict === "allow")) return "allow";
+    if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES) {
+      throw new OmniError("Read-only SQL exceeds 100 KiB (102,400 UTF-8 bytes).", "INVALID_INPUT");
+    }
+  }
   return policy[classifySQL(sql, connectorType)];
 }

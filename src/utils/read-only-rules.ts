@@ -2,7 +2,7 @@ import type { SqlConnectorType } from "../connectors/interface.js";
 
 /**
  * What a read-only tool may run, per engine: the one place the classifiers
- * (allowed-keywords.ts, postgres-sql.ts) and the connectors' own checks read.
+ * (allowed-keywords.ts, postgres-sql.ts, mysql-sql.ts) and the connectors' own checks read.
  *
  * Every field is required for every engine, so adding an engine means deciding
  * each of them; an empty list says the engine has nothing of that kind. The
@@ -14,7 +14,7 @@ import type { SqlConnectorType } from "../connectors/interface.js";
  * least-privilege database account remains the security boundary (issue #377).
  */
 export interface ReadOnlyRules {
-  /** Keywords a read statement may start with. */
+  /** Starting keywords used by the classifier or denial messages, when applicable. */
   keywords: readonly string[];
   /**
    * Functions a plain SELECT can call whose effect a read-only transaction does
@@ -95,6 +95,16 @@ const mysqlFamilyFunctions = [
   "keyring_key_remove",
   "keyring_key_generate",
 ] as const;
+
+// Omni identifies allowed statements by their AST. Only the function list
+// participates in the MySQL and MariaDB read-only policy.
+const mysqlFamilyRules: ReadOnlyRules = {
+  keywords: [],
+  functions: mysqlFamilyFunctions,
+  packages: [],
+  patterns: [],
+  statementWords: NO_STATEMENT_WORDS,
+};
 
 export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
   // Classified from the parser's AST (postgres-sql.ts), which matches
@@ -220,20 +230,8 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     patterns: [],
     statementWords: NO_STATEMENT_WORDS,
   },
-  mysql: {
-    keywords: ["select", "with", "explain", "show", "describe", "desc"],
-    functions: mysqlFamilyFunctions,
-    packages: [],
-    patterns: [],
-    statementWords: NO_STATEMENT_WORDS,
-  },
-  mariadb: {
-    keywords: ["select", "with", "explain", "show", "describe", "desc"],
-    functions: mysqlFamilyFunctions,
-    packages: [],
-    patterns: [],
-    statementWords: NO_STATEMENT_WORDS,
-  },
+  mysql: mysqlFamilyRules,
+  mariadb: mysqlFamilyRules,
   sqlite: {
     keywords: ["select", "with", "explain", "pragma"],
     functions: ["load_extension"],

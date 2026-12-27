@@ -35,8 +35,13 @@ export default defineConfig({
     '@aws-sdk/rds-signer',
     '@azure/identity',
   ],
-  // Copy the employee-sqlite demo data to dist
   async onSuccess() {
+    // tsup cleans dist before each build. Ship the parser with every server.
+    fs.mkdirSync('dist/omni', { recursive: true });
+    for (const file of ['adapter.wasm', 'wasm_exec.cjs', 'NOTICES']) {
+      fs.copyFileSync(path.join('omni/build', file), path.join('dist/omni', file));
+    }
+
     // Create target directory
     const targetDir = path.join('dist', 'demo', 'employee-sqlite');
     fs.mkdirSync(targetDir, { recursive: true });
