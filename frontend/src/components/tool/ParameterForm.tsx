@@ -1,7 +1,30 @@
 import { useId, useState } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { Input } from '../ui/input';
 import { Checkbox } from '../ui/checkbox';
 import type { ToolParameter } from '../../types/datasource';
+import { layout, text } from '../../styles';
+import { colors, radius } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  form: { gap: '1.25rem' },
+  field: { gap: '0.375rem' },
+  label: { minWidth: 0 },
+  requirement: { marginLeft: '0.5rem', fontWeight: 400 },
+  checkboxLabel: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.75rem',
+    minHeight: '2.75rem',
+    borderRadius: radius.md,
+    cursor: 'pointer',
+  },
+  inputLabel: { display: 'block' },
+  // A 44px field at 16px on every screen: parameters are typed on phones too.
+  control: { fontSize: '1rem' },
+  input: { minHeight: '2.75rem' },
+  error: { color: colors.destructiveForeground },
+});
 
 export type ParameterValues = Record<string, string | number | boolean | string[] | undefined>;
 
@@ -27,7 +50,7 @@ export function parseParameterValues(parameters: ToolParameter[], values: Parame
 
 export function ParameterForm({ parameters, values, onChange }: ParameterFormProps) {
   return (
-    <div className="space-y-5">
+    <div {...stylex.props(layout.stack, styles.form)}>
       {parameters.map(parameter => (
         <ParameterInput
           key={parameter.name}
@@ -53,22 +76,22 @@ function ParameterInput({ parameter, value, onChange }: {
   const hint = [description, type === 'array' ? 'Separate values with commas.' : ''].filter(Boolean).join(' ');
   const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined;
   const label = (
-    <span className="min-w-0 text-label [overflow-wrap:anywhere]">
-      <span className="font-mono">{name}</span>
-      <span className="ml-2 text-caption font-normal text-muted-foreground">{' '}{required ? 'Required' : 'Optional'}</span>
+    <span {...stylex.props(text.label, text.anywhere, styles.label)}>
+      <span {...stylex.props(text.mono)}>{name}</span>
+      <span {...stylex.props(text.caption, text.muted, styles.requirement)}>{' '}{required ? 'Required' : 'Optional'}</span>
     </span>
   );
 
   return (
-    <div className="space-y-1.5">
+    <div {...stylex.props(layout.stack, styles.field)}>
       {isBoolean ? (
-        <label htmlFor={id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md">
+        <label htmlFor={id} {...stylex.props(styles.checkboxLabel)}>
           <Checkbox id={id} name={name} checked={value === true || value === 'true'} onCheckedChange={onChange} aria-describedby={describedBy} />
           {label}
         </label>
       ) : (
         <>
-          <label htmlFor={id} className="block">{label}</label>
+          <label htmlFor={id} {...stylex.props(styles.inputLabel)}>{label}</label>
           <Input
             id={id}
             name={name}
@@ -82,7 +105,8 @@ function ParameterInput({ parameter, value, onChange }: {
             data-1p-ignore
             aria-describedby={describedBy}
             aria-invalid={error ? true : undefined}
-            className="[&_input]:min-h-11 sm:text-base"
+            sx={styles.control}
+            inputSx={styles.input}
             onChange={event => {
               const message = validateParameterInput(event.currentTarget, parameter);
               if (error) setError(message);
@@ -96,8 +120,8 @@ function ParameterInput({ parameter, value, onChange }: {
           />
         </>
       )}
-      {hint && <p id={`${id}-hint`} className="text-caption text-muted-foreground max-w-prose text-pretty [overflow-wrap:anywhere]">{hint}</p>}
-      {error && <p id={`${id}-error`} className="text-caption text-destructive-foreground" role="alert">{error}</p>}
+      {hint && <p id={`${id}-hint`} {...stylex.props(text.caption, text.muted, text.prose, text.pretty, text.anywhere)}>{hint}</p>}
+      {error && <p id={`${id}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>{error}</p>}
     </div>
   );
 }

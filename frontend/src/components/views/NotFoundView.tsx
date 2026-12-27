@@ -1,34 +1,55 @@
+import * as stylex from '@stylexjs/stylex';
 import { Link } from 'react-router-dom';
+import { layout, text, transition } from '../../styles';
+import { colors, radius } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  sections: { gap: '1.5rem' },
+  title: { marginBottom: '1rem', color: colors.foreground },
+  panel: { padding: '1.5rem', borderRadius: radius.lg, backgroundColor: colors.muted },
+  lead: { marginBottom: '1rem' },
+  reasons: { listStyleType: 'disc', listStylePosition: 'inside' },
+  reason: { marginBottom: { default: '0.5rem', ':last-child': 0 } },
+  home: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    paddingInline: '1rem',
+    paddingBlock: '0.5rem',
+    borderRadius: radius.md,
+    backgroundColor: {
+      default: colors.primary,
+      ':hover': `color-mix(in oklab, ${colors.primary} 90%, transparent)`,
+    },
+    color: colors.primaryForeground,
+  },
+});
 
 export default function NotFoundView() {
   return (
-    <div className="container mx-auto px-4 py-6 sm:px-8 sm:py-10 max-w-4xl">
-      <div className="space-y-6">
+    <div {...stylex.props(layout.page, layout.narrow)}>
+      <div {...stylex.props(layout.stack, styles.sections)}>
         <div>
-          <h1 className="text-page text-foreground mb-4">
+          <h1 {...stylex.props(text.page, styles.title)}>
             404 - Page Not Found
           </h1>
-          <p className="text-body text-muted-foreground max-w-prose text-pretty">
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty)}>
             The page you're looking for doesn't exist.
           </p>
         </div>
 
-        <div className="bg-muted rounded-lg p-6">
-          <p className="text-muted-foreground mb-4">
+        <div {...stylex.props(styles.panel)}>
+          <p {...stylex.props(text.muted, styles.lead)}>
             The URL you entered could not be found. This might be because:
           </p>
-          <ul className="space-y-2 text-muted-foreground list-disc list-inside">
-            <li>The page was moved or deleted</li>
-            <li>You typed the URL incorrectly</li>
-            <li>The resource ID is invalid</li>
+          <ul {...stylex.props(text.muted, styles.reasons)}>
+            <li {...stylex.props(styles.reason)}>The page was moved or deleted</li>
+            <li {...stylex.props(styles.reason)}>You typed the URL incorrectly</li>
+            <li {...stylex.props(styles.reason)}>The resource ID is invalid</li>
           </ul>
         </div>
 
         <div>
-          <Link
-            to="/"
-            className="inline-flex items-center px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
-          >
+          <Link to="/" {...stylex.props(styles.home, transition.colors)}>
             Go to Data Sources
           </Link>
         </div>

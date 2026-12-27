@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate, useSearchParams } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
 import { executeTool, type QueryResult } from '../../api/tools';
@@ -12,6 +13,59 @@ import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
 import CopyIcon from '../icons/CopyIcon';
 import CheckIcon from '../icons/CheckIcon';
+import { a11y, card, layout, text } from '../../styles';
+import { colors, radius, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  sections: { gap: '1.5rem' },
+  placeholderSections: { gap: '1rem' },
+  header: { gap: '0.5rem' },
+  heading: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: '0.75rem',
+    rowGap: '0.5rem',
+  },
+  title: { minWidth: 0, color: colors.foreground },
+  preLine: { whiteSpace: 'pre-line' },
+  placeholder: {
+    padding: '2rem',
+    borderWidth: '1px',
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    backgroundColor: colors.card,
+    textAlign: 'center',
+  },
+
+  form: { gap: '1rem' },
+  section: { gap: '0.5rem' },
+  sectionTitle: { color: colors.foreground },
+  editorHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' },
+  copy: { minWidth: '5rem', minHeight: size.target },
+  copyColor: { color: colors.mutedForeground },
+  error: { color: colors.destructiveForeground },
+  run: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' },
+  completed: { display: 'flex', alignItems: 'center', gap: '0.375rem' },
+  completedIcon: { color: colors.successForeground },
+
+  badge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.375rem',
+    paddingInline: '0.625rem',
+    paddingBlock: '0.125rem',
+    borderRadius: '9999px',
+    fontWeight: 500,
+    whiteSpace: 'nowrap',
+  },
+  readOnly: { backgroundColor: colors.muted, color: colors.mutedForeground },
+  writable: {
+    backgroundColor: `color-mix(in oklab, ${colors.warning} 10%, transparent)`,
+    color: colors.warningForeground,
+  },
+  badgeIcon: { flexShrink: 0, width: '0.75rem', height: '0.75rem' },
+});
 
 export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
@@ -337,15 +391,15 @@ export default function ToolDetailView() {
   // runs SQL, and a command document has no input here yet.
   if (toolType === 'search_objects' || toolType === 'execute_command') {
     return (
-      <div className="container mx-auto px-4 py-6 sm:px-8 sm:py-10 max-w-4xl">
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
-            <h1 className="min-w-0 text-page text-foreground [overflow-wrap:anywhere]">{tool.name}</h1>
+      <div {...stylex.props(layout.page, layout.narrow)}>
+        <div {...stylex.props(layout.stack, styles.placeholderSections)}>
+          <div {...stylex.props(styles.heading)}>
+            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
             <ToolAccessBadge readonly={tool.readonly} />
           </div>
-          <p className="text-body text-muted-foreground max-w-prose text-pretty whitespace-pre-line [overflow-wrap:anywhere]">{tool.description}</p>
-          <div className="border border-border rounded-lg bg-card p-8 text-center">
-            <p className="text-muted-foreground">
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere, styles.preLine)}>{tool.description}</p>
+          <div {...stylex.props(styles.placeholder)}>
+            <p {...stylex.props(text.muted)}>
               Interactive UI for this tool is coming soon.
             </p>
           </div>
@@ -355,23 +409,23 @@ export default function ToolDetailView() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-6 sm:px-8 sm:py-10 max-w-4xl">
-      <div className="space-y-6">
+    <div {...stylex.props(layout.page, layout.narrow)}>
+      <div {...stylex.props(layout.stack, styles.sections)}>
         {/* Header */}
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
-            <h1 className="min-w-0 text-page text-foreground [overflow-wrap:anywhere]">{tool.name}</h1>
+        <div {...stylex.props(layout.stack, styles.header)}>
+          <div {...stylex.props(styles.heading)}>
+            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
             <ToolAccessBadge readonly={tool.readonly} />
           </div>
-          <p className="text-body text-muted-foreground max-w-prose text-pretty [overflow-wrap:anywhere]">{tool.description}</p>
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere)}>{tool.description}</p>
         </div>
 
-        <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} className="space-y-4">
+        <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
           {/* Parameter Form (custom tools only, show before SQL) */}
           {toolType === 'custom' && tool.parameters.length > 0 && (
-            <div className="space-y-2">
-              <h2 className="text-label text-foreground">Parameters</h2>
-              <div className="rounded-xl border border-border bg-card p-4 sm:p-6">
+            <div {...stylex.props(layout.stack, styles.section)}>
+              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
+              <div {...stylex.props(card.base, card.padded)}>
                 <ParameterForm
                   key={`${sourceId}/${toolName}`}
                   parameters={tool.parameters}
@@ -383,27 +437,27 @@ export default function ToolDetailView() {
           )}
 
           {/* SQL Editor */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 id="sql-statement-label" className="text-label text-foreground">
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <div {...stylex.props(styles.editorHeader)}>
+              <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
                 SQL statement
               </h2>
               <Button
                 type="button"
                 variant="ghost"
                 onClick={handleCopy}
-                className="min-h-9 min-w-20 pointer-coarse:min-h-11 text-muted-foreground"
+                sx={[styles.copy, styles.copyColor]}
                 aria-label={copied ? 'SQL copied' : 'Copy SQL'}
                 title="Copy SQL"
               >
                 {copied ? (
                   <>
-                    <CheckIcon className="w-3.5 h-3.5" />
+                    <CheckIcon />
                     Copied
                   </>
                 ) : (
                   <>
-                    <CopyIcon className="w-3.5 h-3.5" />
+                    <CopyIcon />
                     Copy
                   </>
                 )}
@@ -424,19 +478,19 @@ export default function ToolDetailView() {
                   : undefined
               }
             />
-            {sqlError && <p id="sql-statement-error" role="alert" className="text-caption text-destructive-foreground">{sqlError}</p>}
-            {copyError && <p role="alert" className="text-caption text-destructive-foreground">{copyError}</p>}
-            <span role="status" className="sr-only">{copied ? 'SQL copied to clipboard.' : ''}</span>
+            {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
+            {copyError && <p role="alert" {...stylex.props(text.caption, styles.error)}>{copyError}</p>}
+            <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
           </div>
 
           {/* Run Button */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div {...stylex.props(styles.run)}>
             <RunButton
               onShortcut={handleRun}
               loading={isRunning}
             />
-            <span role="status" className="flex items-center gap-1.5 text-caption text-muted-foreground">
-              {justCompleted && <><span aria-hidden="true" className="text-query-complete"><CheckIcon /></span>Query completed</>}
+            <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
+              {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>Query completed</>}
             </span>
           </div>
 
@@ -467,9 +521,9 @@ function ToolAccessBadge({ readonly }: { readonly?: boolean }) {
   return (
     <span
       title={isReadOnly ? 'This tool is restricted to read-only operations.' : 'This tool allows write operations, subject to database permissions.'}
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${isReadOnly ? 'bg-muted text-muted-foreground' : 'bg-warning/10 text-warning-foreground'}`}
+      {...stylex.props(text.xs, styles.badge, isReadOnly ? styles.readOnly : styles.writable)}
     >
-      <Icon className="size-3 shrink-0" aria-hidden="true" />
+      <Icon {...stylex.props(styles.badgeIcon)} aria-hidden="true" />
       {isReadOnly ? 'Read-only' : 'Write access'}
     </span>
   );

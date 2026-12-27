@@ -1,6 +1,12 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import * as stylex from '@stylexjs/stylex';
 import { fetchSources } from '../../api/sources';
+import { text } from '../../styles';
+
+const styles = stylex.create({
+  root: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' },
+});
 
 export default function HomeRedirect() {
   const navigate = useNavigate();
@@ -18,8 +24,8 @@ export default function HomeRedirect() {
   }, []);
 
   return (
-    <div className="flex items-center justify-center h-full">
-      <div className="text-muted-foreground">Loading...</div>
+    <div {...stylex.props(styles.root)}>
+      <div {...stylex.props(text.muted)}>Loading...</div>
     </div>
   );
 }

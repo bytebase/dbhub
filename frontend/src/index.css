@@ -1,259 +1,193 @@
-@import "tailwindcss";
-@import "tw-animate-css";
-
-@custom-variant dark (&:is(.dark *));
-
-@utility container {
-  margin-inline: auto;
-  padding-inline: 2rem;
-  @media (width >= --theme(--breakpoint-sm)) {
-    max-width: none;
-  }
-  @media (width >= 1400px) {
-    max-width: 1400px;
-  }
-}
-
-/* Foundations extend Tailwind so existing utilities use the same scale. */
-@theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  --spacing: 0.25rem;
-
-  --text-xs: 0.75rem;
-  --text-xs--line-height: 1.5;
-  --text-caption: 0.8125rem;
-  --text-caption--line-height: 1.5;
-  --text-sm: 0.875rem;
-  --text-sm--line-height: 1.5;
-  --text-base: 1rem;
-  --text-base--line-height: 1.5;
-  --text-lg: 1.125rem;
-  --text-lg--line-height: 1.4;
-  --text-xl: 1.25rem;
-  --text-xl--line-height: 1.3;
-  --text-2xl: 1.5rem;
-  --text-2xl--line-height: 1.25;
-  --text-3xl: 1.75rem;
-  --text-3xl--line-height: 1.2;
-  /* UI hierarchy: page 24px, section/body 16px, labels/code 14px, captions 13px. */
-  --text-page: 1.5rem;
-  --text-page--line-height: 1.25;
-  --text-page--letter-spacing: -0.02em;
-  --text-page--font-weight: 600;
-  --text-section: 1rem;
-  --text-section--line-height: 1.5;
-  --text-section--font-weight: 600;
-  --text-body: 1rem;
-  --text-body--line-height: 1.6;
-  --text-label: 0.875rem;
-  --text-label--line-height: 1.5;
-  --text-label--font-weight: 500;
-  --text-code: 0.875rem;
-  --text-code--line-height: 1.5;
-
-  --default-transition-duration: 150ms;
-  --default-transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-@theme inline {
-  /* Corners: small controls 4px, navigation 6px, controls 8px, surfaces 12px. */
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --shadow-xs: var(--elevation-control);
-  --shadow-sm: var(--elevation-raised);
-  --shadow-md: var(--elevation-floating);
-  --shadow-lg: var(--elevation-floating);
-  --color-brand-accent: var(--brand-accent);
-  --color-query-complete: var(--query-complete);
-  --color-canvas: var(--canvas);
-  --color-border-subtle: var(--border-subtle);
-  --color-selection: var(--selection);
-  --color-selection-foreground: var(--selection-foreground);
-  --color-primary-hover: var(--primary-hover);
-  --color-primary-active: var(--primary-active);
-  --color-disabled: var(--disabled);
-  --color-disabled-foreground: var(--disabled-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--foreground);
-  --color-sidebar-accent: var(--selection);
-  --color-sidebar-accent-foreground: var(--selection-foreground);
-  --color-sidebar-border: var(--border);
-  --color-sidebar-primary: var(--primary);
-  --color-sidebar-primary-foreground: var(--primary-foreground);
-  --color-sidebar-ring: var(--ring);
-  --animate-skeleton: skeleton 2s -1s infinite linear;
-  --color-warning-foreground: var(--warning-foreground);
-  --color-warning: var(--warning);
-  --color-success-foreground: var(--success-foreground);
-  --color-success: var(--success);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-ring: var(--ring);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-input: var(--input);
-  --color-info-foreground: var(--info-foreground);
-  --color-info: var(--info);
-  --color-foreground: var(--foreground);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-destructive: var(--destructive);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-border: var(--border);
-  --color-background: var(--background);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  @keyframes skeleton {
-    to {
-      background-position: -200% 0;
-    }
-  }
-}
-
-:root {
-  /* Match the Zinc and white brand palette in docs/docs.json. */
-  --brand-zinc: oklch(0.318676 0.007035 285.9938); /* #323236 */
-  --brand-white: oklch(1 0 0);
-  --brand-accent: var(--brand-zinc);
-  --query-complete: var(--success-foreground);
-  --radius: 0.5rem;
-  --border-hairline: 1px;
-
-  /* Surfaces: canvas → working surface → floating surface. */
-  --canvas: var(--color-zinc-50);
-  --background: var(--brand-white);
-  --card: var(--brand-white);
-  --popover: var(--brand-white);
-  --sidebar: var(--color-zinc-100);
-  --muted: var(--color-zinc-50);
-  --accent: var(--color-zinc-100);
-  --secondary: var(--color-zinc-100);
-  --selection: var(--color-zinc-200);
-
-  --foreground: var(--brand-zinc);
-  --card-foreground: var(--foreground);
-  --popover-foreground: var(--foreground);
-  --accent-foreground: var(--foreground);
-  --secondary-foreground: var(--foreground);
-  --selection-foreground: var(--foreground);
-  --muted-foreground: oklch(0.48 0.012 286);
-
-  /* Cards use 1px borders; pane and table dividers use --border-hairline.
-     Input edges stay 1px and stronger than layout dividers in both themes. */
-  --border: oklch(0 0 0 / 0.08);
-  --border-subtle: oklch(0 0 0 / 0.05);
-  --input: oklch(0.65 0.01 286);
-  --ring: var(--brand-accent);
-
-  --primary: var(--brand-zinc);
-  --primary-foreground: var(--brand-white);
-  --primary-hover: color-mix(in oklch, var(--primary) 90%, oklch(0 0 0));
-  --primary-active: color-mix(in oklch, var(--primary) 80%, oklch(0 0 0));
-  --disabled: var(--color-zinc-100);
-  --disabled-foreground: var(--color-zinc-500);
-
-  /* Status foregrounds are for text; the base colors are for fills. */
-  --destructive: var(--color-red-500);
-  --destructive-foreground: var(--color-red-700);
-  --info: var(--color-blue-500);
-  --info-foreground: var(--color-blue-700);
-  --success: var(--color-emerald-500);
-  --success-foreground: var(--color-emerald-700);
-  --warning: var(--color-amber-500);
-  --warning-foreground: var(--color-amber-700);
-
-  --syntax-keyword: oklch(0.46 0.12 300);
-  --syntax-string: oklch(0.49 0.1 165.612);
-  --syntax-number: var(--color-blue-700);
-
-  --elevation-control: 0 1px 2px oklch(0 0 0 / 0.04);
-  --elevation-raised:
-    0 0 0 1px oklch(0 0 0 / 0.05),
-    0 1px 3px oklch(0 0 0 / 0.04),
-    0 4px 10px -4px oklch(0 0 0 / 0.05);
-  --elevation-floating:
-    0 0 0 1px oklch(0 0 0 / 0.06),
-    0 4px 8px -2px oklch(0 0 0 / 0.06),
-    0 12px 24px -6px oklch(0 0 0 / 0.08);
-  color-scheme: light;
-}
-
-.dark {
-  --brand-accent: var(--brand-white);
-  --query-complete: var(--success-foreground);
-  --canvas: var(--color-zinc-950);
-  --background: var(--color-zinc-900);
-  --card: var(--color-zinc-900);
-  --popover: var(--color-zinc-800);
-  --sidebar: var(--color-zinc-900);
-  --muted: var(--color-zinc-800);
-  --accent: var(--color-zinc-800);
-  --secondary: var(--color-zinc-800);
-  --selection: var(--brand-zinc);
-
-  --foreground: var(--color-zinc-100);
-  --muted-foreground: var(--color-zinc-400);
-  --border: var(--color-zinc-800);
-  --border-subtle: oklch(0.25 0.006 286);
-  --input: oklch(0.56 0.012 286);
-  --ring: var(--brand-accent);
-  --primary: var(--brand-white);
-  --primary-foreground: var(--brand-zinc);
-  --disabled: var(--color-zinc-800);
-  --disabled-foreground: var(--color-zinc-400);
-
-  --destructive-foreground: var(--color-red-400);
-  --info-foreground: var(--color-blue-400);
-  --success-foreground: var(--color-emerald-400);
-  --warning-foreground: var(--color-amber-400);
-
-  --syntax-keyword: oklch(0.78 0.1 300);
-  --syntax-string: oklch(0.765 0.164 163.223);
-  --syntax-number: oklch(0.809 0.098 251.813);
-
-  --elevation-control: 0 0 0 1px oklch(1 0 0 / 0.06);
-  --elevation-raised: 0 0 0 1px oklch(1 0 0 / 0.08);
-  --elevation-floating: 0 0 0 1px oklch(1 0 0 / 0.1);
-  color-scheme: dark;
-}
-
-@media (min-resolution: 2dppx) {
-  :root {
-    --border-hairline: 0.5px;
-  }
-}
-
+/*
+ * Global rules only: the reset, and the few rules that have to reach elements
+ * no component renders. Everything else is StyleX, next to its component.
+ *
+ * The rules sit in a cascade layer so that a StyleX class, which is unlayered,
+ * wins over them whatever the selector. The StyleX plugin appends its own CSS
+ * to this file at build time.
+ *
+ * Tokens live in tokens.stylex.ts. The `--app-*` properties used here are set
+ * from them on <html> in main.tsx.
+ */
 @layer base {
-  html, body, #root {
+  *,
+  ::before,
+  ::after,
+  ::backdrop,
+  ::file-selector-button {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+  }
+
+  /* So that a border needs only a width, and an outline only a style. */
+  * {
+    border-color: var(--app-border);
+    outline-color: color-mix(in oklab, var(--app-ring) 50%, transparent);
+  }
+
+  html {
+    line-height: 1.5;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+    tab-size: 4;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html,
+  body,
+  #root {
     height: 100%;
     overflow: hidden;
   }
 
-  * {
-    @apply border-border outline-ring/50;
-  }
   body {
-    @apply bg-canvas text-foreground antialiased;
+    background-color: var(--app-canvas);
+    color: var(--app-foreground);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     font-synthesis: none;
   }
 
-  h1, h2, h3 {
+  ::selection {
+    background: var(--app-selection);
+    color: var(--app-foreground);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  h1,
+  h2,
+  h3 {
     text-wrap: balance;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  b,
+  strong {
+    font-weight: bolder;
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 1em;
+  }
+
+  table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+
+  ol,
+  ul,
+  menu {
+    list-style: none;
+  }
+
+  img,
+  svg,
+  video,
+  canvas {
+    display: block;
+    vertical-align: middle;
+  }
+
+  img,
+  video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  button,
+  input,
+  select,
+  optgroup,
+  textarea,
+  ::file-selector-button {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    opacity: 1;
+    background-color: transparent;
+    border-radius: 0;
+  }
+
+  button,
+  input:where([type="button"], [type="reset"], [type="submit"]),
+  ::file-selector-button {
+    appearance: button;
   }
 
   :is(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):not([data-disabled]) {
     cursor: pointer;
   }
 
-  ::selection {
-    background: var(--selection);
-    color: var(--selection-foreground);
+  ::placeholder {
+    opacity: 1;
+    color: color-mix(in oklab, currentcolor 50%, transparent);
+  }
+
+  textarea {
+    resize: vertical;
+  }
+
+  ::-webkit-search-decoration {
+    -webkit-appearance: none;
+  }
+
+  ::-webkit-inner-spin-button,
+  ::-webkit-outer-spin-button {
+    height: auto;
+  }
+
+  :-moz-focusring {
+    outline: auto;
+  }
+
+  :-moz-ui-invalid {
+    box-shadow: none;
+  }
+
+  [hidden]:where(:not([hidden="until-found"])) {
+    display: none !important;
+  }
+
+  /* An icon inside a button takes the button's icon size unless it sets its own. */
+  [data-button] svg {
+    flex-shrink: 0;
+    width: var(--button-icon-size);
+    height: var(--button-icon-size);
+    margin-inline: -0.125rem;
+    opacity: 0.8;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+    }
   }
 }

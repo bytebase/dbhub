@@ -1,24 +1,51 @@
-"use client";
+import { Checkbox as CheckboxPrimitive } from '@base-ui/react/checkbox';
+import * as stylex from '@stylexjs/stylex';
+import { colors, motion, radius } from '../../tokens.stylex';
 
-import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
+const styles = stylex.create({
+  root: {
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '1rem',
+    height: '1rem',
+    borderWidth: '1px',
+    borderColor: {
+      default: colors.input,
+      ':focus-visible': colors.ring,
+      ':is([aria-invalid="true"])': colors.destructive,
+      ':is([data-checked])': colors.primary,
+    },
+    borderRadius: radius.sm,
+    backgroundColor: { default: null, ':is([data-checked])': colors.primary },
+    color: { default: null, ':is([data-checked])': colors.primaryForeground },
+    outlineStyle: 'none',
+    boxShadow: {
+      default: null,
+      ':focus-visible': {
+        default: `0 0 0 3px color-mix(in oklab, ${colors.ring} 50%, transparent)`,
+        ':is([aria-invalid="true"])': `0 0 0 3px color-mix(in oklab, ${colors.destructive} 20%, transparent)`,
+      },
+    },
+    cursor: { default: null, ':disabled': 'not-allowed' },
+    opacity: { default: null, ':disabled': 0.5 },
+    transitionProperty: 'box-shadow',
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.duration,
+  },
+  indicator: {
+    display: 'grid',
+    placeContent: 'center',
+    color: 'currentcolor',
+  },
+});
 
-import { cn } from "@/lib/utils";
-
-function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
+function Checkbox(props: Omit<CheckboxPrimitive.Root.Props, 'className' | 'style'>) {
   return (
-    <CheckboxPrimitive.Root
-      className={cn(
-        "peer flex size-4 shrink-0 items-center justify-center rounded-sm border border-input outline-none transition-shadow focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground dark:aria-invalid:ring-destructive/40",
-        className,
-      )}
-      data-slot="checkbox"
-      {...props}
-    >
-      <CheckboxPrimitive.Indicator
-        className="grid place-content-center text-current"
-        data-slot="checkbox-indicator"
-      >
-        {(props.checked as boolean | "indeterminate") === "indeterminate" ? (
+    <CheckboxPrimitive.Root data-slot="checkbox" {...props} {...stylex.props(styles.root)}>
+      <CheckboxPrimitive.Indicator data-slot="checkbox-indicator" {...stylex.props(styles.indicator)}>
+        {(props.checked as boolean | 'indeterminate') === 'indeterminate' ? (
           <svg fill="currentcolor" height="9" viewBox="0 0 9 9" width="9">
             <path d="M0.75 4.5C0.75 4.08579 1.08579 3.75 1.5 3.75H7.5C7.91421 3.75 8.25 4.08579 8.25 4.5C8.25 4.91421 7.91421 5.25 7.5 5.25H1.5C1.08579 5.25 0.75 4.91421 0.75 4.5Z" />
           </svg>

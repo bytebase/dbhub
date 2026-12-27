@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import Gutter from './Gutter';
@@ -8,6 +9,91 @@ import { Button } from './ui/button';
 import { Sheet, SheetTrigger, SheetPopup, SheetTitle, SheetClose } from './ui/sheet';
 import { useIsMobile } from '../hooks/use-mobile';
 import type { DataSource } from '../types/datasource';
+import { focus } from '../styles';
+import { colors, media, radius, size } from '../tokens.stylex';
+
+const styles = stylex.create({
+  root: {
+    display: 'flex',
+    flexDirection: 'column',
+    height: '100dvh',
+    overflow: 'hidden',
+    backgroundColor: colors.canvas,
+  },
+  // Hidden until it has keyboard focus.
+  skipLink: {
+    position: { default: 'absolute', ':focus': 'fixed' },
+    insetInlineStart: { default: null, ':focus': '1rem' },
+    top: { default: null, ':focus': '1rem' },
+    zIndex: { default: null, ':focus': 50 },
+    width: { default: '1px', ':focus': 'auto' },
+    height: { default: '1px', ':focus': 'auto' },
+    margin: { default: '-1px', ':focus': 0 },
+    padding: { default: 0, ':focus': '0.75rem' },
+    borderRadius: { default: null, ':focus': radius.md },
+    backgroundColor: { default: null, ':focus': colors.background },
+    overflow: { default: 'hidden', ':focus': 'visible' },
+    clipPath: { default: 'inset(50%)', ':focus': 'none' },
+    whiteSpace: { default: 'nowrap', ':focus': 'normal' },
+    outlineStyle: { default: null, ':focus': 'solid' },
+    outlineWidth: { default: null, ':focus': '2px' },
+    outlineColor: { default: null, ':focus': colors.ring },
+  },
+  mobileHeader: {
+    display: { default: 'flex', [media.md]: 'none' },
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.75rem',
+    height: '3.5rem',
+    paddingInline: '1rem',
+    borderBottomWidth: size.hairline,
+    backgroundColor: colors.sidebar,
+  },
+  menuButton: {
+    display: { default: 'inline-flex', [media.md]: 'none' },
+    touchAction: 'manipulation',
+  },
+  touch: { touchAction: 'manipulation' },
+  sheet: { width: 'min(24rem, 100%)' },
+  sheetHeader: {
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: '3.5rem',
+    paddingInline: '0.75rem',
+    borderBottomWidth: size.hairline,
+  },
+  sheetTitle: { fontWeight: 500 },
+  body: { display: 'flex', flex: '1 1 0%', minWidth: 0, minHeight: 0 },
+  navigation: {
+    display: { default: 'none', [media.md]: 'flex' },
+    flexDirection: 'column',
+    flexShrink: 0,
+    minHeight: 0,
+    backgroundColor: colors.sidebar,
+  },
+  navigationHeader: {
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '1rem',
+    height: '3.5rem',
+    paddingInline: '1rem',
+    borderBottomWidth: size.hairline,
+    borderInlineEndWidth: size.hairline,
+  },
+  panes: { display: 'flex', flex: '1 1 0%', minHeight: 0 },
+  main: {
+    flex: '1 1 0%',
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'auto',
+    scrollbarGutter: 'stable',
+  },
+});
 
 interface LayoutProps {
   sources: DataSource[];
@@ -42,24 +128,24 @@ export default function Layout({ sources, isLoading }: LayoutProps) {
   }, [location.pathname, isMobile]);
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-canvas">
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-background focus:p-3 focus:outline-2 focus:outline-ring">
+    <div {...stylex.props(styles.root)}>
+      <a href="#main-content" {...stylex.props(styles.skipLink)}>
         Skip to content
       </a>
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b-[length:var(--border-hairline)] border-border bg-sidebar px-4 md:hidden">
+      <header {...stylex.props(styles.mobileHeader)}>
         <Logo />
         <Sheet open={navigationOpen} onOpenChange={setNavigationOpen}>
-          <SheetTrigger render={<Button variant="ghost" size="icon-xl" aria-label="Open navigation" className="touch-manipulation md:hidden" />}>
+          <SheetTrigger render={<Button variant="ghost" size="icon-xl" aria-label="Open navigation" sx={styles.menuButton} />}>
             <Menu aria-hidden="true" />
           </SheetTrigger>
-          <SheetPopup side="left" showCloseButton={false} className="w-[min(24rem,100%)] motion-reduce:transition-none">
-            <div className="flex h-14 shrink-0 items-center justify-between border-b-[length:var(--border-hairline)] border-border px-3">
-              <SheetTitle className="text-label">Navigation</SheetTitle>
-              <SheetClose render={<Button variant="ghost" size="icon-xl" aria-label="Close navigation" className="touch-manipulation" />}>
+          <SheetPopup side="left" showCloseButton={false} sx={styles.sheet}>
+            <div {...stylex.props(styles.sheetHeader)}>
+              <SheetTitle sx={styles.sheetTitle}>Navigation</SheetTitle>
+              <SheetClose render={<Button variant="ghost" size="icon-xl" aria-label="Close navigation" sx={styles.touch} />}>
                 <X aria-hidden="true" />
               </SheetClose>
             </div>
-            <div className="flex min-h-0 flex-1" onClick={(event) => {
+            <div {...stylex.props(styles.panes)} onClick={(event) => {
               if ((event.target as HTMLElement).closest('a[href]')) setNavigationOpen(false);
             }}>
               <Gutter sources={sources} hasSidebar />
@@ -68,17 +154,17 @@ export default function Layout({ sources, isLoading }: LayoutProps) {
           </SheetPopup>
         </Sheet>
       </header>
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <div className="hidden min-h-0 shrink-0 flex-col bg-sidebar md:flex">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b-[length:var(--border-hairline)] border-e-[length:var(--border-hairline)] border-border px-4">
+      <div {...stylex.props(styles.body)}>
+        <div {...stylex.props(styles.navigation)}>
+          <header {...stylex.props(styles.navigationHeader)}>
             <Logo />
           </header>
-          <div className="flex min-h-0 flex-1">
+          <div {...stylex.props(styles.panes)}>
             <Gutter sources={sources} hasSidebar={showSidebar} expanded={expanded} onToggleExpanded={showSidebar ? toggleExpanded : undefined} />
             {showSidebar && <Sidebar sources={sources} isLoading={isLoading} />}
           </div>
         </div>
-        <main id="main-content" tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-auto [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" aria-label="Main content">
+        <main id="main-content" tabIndex={-1} {...stylex.props(styles.main, focus.ring, focus.inset)} aria-label="Main content">
           <Outlet />
         </main>
       </div>

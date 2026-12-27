@@ -1,13 +1,61 @@
 import { useId } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Button } from '../ui/button';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { cn } from '@/lib/utils';
+import { TooltipProvider } from '../ui/tooltip';
 import GutterIcon from './GutterIcon';
 import GutterSourceItem from './GutterSourceItem';
 import ActivityIcon from '../icons/ActivityIcon';
 import HelpIcon from '../icons/HelpIcon';
 import type { DataSource } from '../../types/datasource';
+import { layout } from '../../styles';
+import { colors, media, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  root: {
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: 0,
+    minHeight: 0,
+    borderInlineEndWidth: size.hairline,
+    backgroundColor: colors.sidebar,
+  },
+  // Next to the sidebar, the divider between the two panes is the fainter one.
+  besideSidebar: { borderColor: colors.borderSubtle },
+  collapsed: { width: '5rem' },
+  expanded: { width: '14rem' },
+  toggleRow: {
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: '4rem',
+    paddingInline: '0.5rem',
+    borderBottomWidth: size.hairline,
+    borderColor: colors.borderSubtle,
+  },
+  toggleRowExpanded: { justifyContent: 'flex-end' },
+  toggle: {
+    width: { default: size.target, [media.sm]: size.targetCompact },
+    height: { default: size.target, [media.sm]: size.targetCompact },
+  },
+  sources: {
+    flex: '1 1 0%',
+    gap: '0.25rem',
+    minHeight: 0,
+    padding: '0.5rem',
+    overflowY: 'auto',
+  },
+  links: {
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: 0,
+    gap: '0.25rem',
+    padding: '0.5rem',
+    borderTopWidth: size.hairline,
+    borderColor: colors.borderSubtle,
+  },
+});
 
 interface GutterProps {
   sources: DataSource[];
@@ -23,28 +71,24 @@ export default function Gutter({ sources, hasSidebar = false, expanded = false, 
   return (
     <TooltipProvider delay={300}>
       <aside
-        className={cn(
-          'shrink-0 min-h-0 flex flex-col bg-sidebar border-e-[length:var(--border-hairline)]',
-          hasSidebar ? 'border-border-subtle' : 'border-border',
-          expanded ? 'w-56' : 'w-20'
-        )}
+        {...stylex.props(styles.root, hasSidebar && styles.besideSidebar, expanded ? styles.expanded : styles.collapsed)}
         aria-label="Main navigation"
       >
         {onToggleExpanded && (
-          <div className={cn('flex h-16 shrink-0 items-center border-b-[length:var(--border-hairline)] border-border-subtle px-2', expanded ? 'justify-end' : 'justify-center')}>
-            <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11"
+          <div {...stylex.props(styles.toggleRow, expanded && styles.toggleRowExpanded)}>
+            <Button variant="ghost" size="icon" sx={styles.toggle}
               aria-label={toggleLabel} title={toggleLabel} aria-expanded={expanded}
               aria-controls={sourceNavigationId} onClick={onToggleExpanded}>
               {expanded ? <PanelLeftClose aria-hidden="true" /> : <PanelLeftOpen aria-hidden="true" />}
             </Button>
           </div>
         )}
-        <nav id={sourceNavigationId} aria-label="Data sources" className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+        <nav id={sourceNavigationId} aria-label="Data sources" {...stylex.props(layout.stack, styles.sources)}>
           {sources.map((source) => (
             <GutterSourceItem key={source.id} source={source} expanded={expanded} />
           ))}
         </nav>
-        <div className="flex shrink-0 flex-col gap-1 border-t-[length:var(--border-hairline)] border-border-subtle p-2">
+        <div {...stylex.props(styles.links)}>
           <GutterIcon icon={<ActivityIcon />} to="/requests" tooltip="Requests" expanded={expanded} />
           <GutterIcon icon={<HelpIcon />} href="https://dbhub.ai" tooltip="Help" expanded={expanded} />
         </div>

@@ -1,7 +1,27 @@
 import { useEffect, useRef } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { PlayIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
+import { text } from '../../styles';
+import { size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  button: { width: 'fit-content', height: size.target, minHeight: size.target },
+  // Both labels share one grid cell, so the button keeps the wider one's width.
+  labels: { display: 'grid' },
+  label: {
+    display: 'inline-flex',
+    gridRowStart: 1,
+    gridColumnStart: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.5rem',
+  },
+  hidden: { visibility: 'hidden' },
+  icon: { width: '1rem', height: '1rem' },
+  shortcut: { marginLeft: '0.5rem', opacity: 0.8 },
+});
 
 interface RunButtonProps {
   onShortcut: () => void;
@@ -44,15 +64,15 @@ export function RunButton({ onShortcut, disabled = false, loading = false }: Run
   const shortcutKey = isMac ? '⌘' : 'Ctrl';
 
   return (
-    <Button type="submit" disabled={disabled || loading} aria-busy={loading} className="h-9 min-h-9 w-fit pointer-coarse:h-11 pointer-coarse:min-h-11" title={`Run (${shortcutKey}+Enter)`}>
-      <span className="grid">
-        <span aria-hidden={loading || undefined} className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-2 ${loading ? 'invisible' : ''}`}>
-          <PlayIcon className="size-4" />
+    <Button type="submit" disabled={disabled || loading} aria-busy={loading} sx={styles.button} title={`Run (${shortcutKey}+Enter)`}>
+      <span {...stylex.props(styles.labels)}>
+        <span aria-hidden={loading || undefined} {...stylex.props(styles.label, loading && styles.hidden)}>
+          <PlayIcon {...stylex.props(styles.icon)} />
           Run
-          <span className="ml-2 text-xs opacity-80">{shortcutKey}+Enter</span>
+          <span {...stylex.props(text.xs, styles.shortcut)}>{shortcutKey}+Enter</span>
         </span>
-        <span aria-hidden={!loading || undefined} className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-2 ${loading ? '' : 'invisible'}`}>
-          <Spinner className="size-4" />
+        <span aria-hidden={!loading || undefined} {...stylex.props(styles.label, !loading && styles.hidden)}>
+          <Spinner sx={styles.icon} />
           Running…
         </span>
       </span>

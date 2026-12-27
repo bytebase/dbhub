@@ -1,9 +1,59 @@
+import * as stylex from '@stylexjs/stylex';
 import { Link, useParams } from 'react-router-dom';
-import { Tooltip, TooltipTrigger, TooltipPopup } from '@/components/ui/tooltip';
-import { cn } from '../../lib/utils';
+import { Tooltip, TooltipTrigger, TooltipPopup } from '../ui/tooltip';
 import { DB_LOGOS } from '../../lib/db-logos';
 import type { DataSource } from '../../types/datasource';
 import Identifier from '../Identifier';
+import { focus, text, transition } from '../../styles';
+import { colors, radius, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  item: {
+    display: 'flex',
+    // The list is a flex column that scrolls. Without this an item gives up
+    // height before the list overflows, and the name is what it gives up.
+    flexShrink: 0,
+    alignItems: 'center',
+    width: '100%',
+    borderRadius: radius.md,
+    touchAction: 'manipulation',
+  },
+  collapsed: {
+    flexDirection: 'column',
+    justifyContent: 'center',
+    gap: '0.375rem',
+    minHeight: '2.75rem',
+    padding: '0.5rem',
+  },
+  expanded: {
+    justifyContent: 'flex-start',
+    gap: '0.75rem',
+    minHeight: size.target,
+    paddingInline: '0.5rem',
+    paddingBlock: '0.375rem',
+  },
+  active: { backgroundColor: colors.selection, color: colors.foreground },
+  inactive: {
+    backgroundColor: {
+      default: null,
+      ':hover': `color-mix(in oklab, ${colors.selection} 50%, transparent)`,
+    },
+  },
+  logo: { flexShrink: 0 },
+  logoCollapsed: { width: '1.5rem', height: '1.5rem' },
+  logoExpanded: { width: '1.25rem', height: '1.25rem' },
+  nameCollapsed: {
+    display: '-webkit-box',
+    width: '100%',
+    overflow: 'hidden',
+    textAlign: 'center',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 2,
+  },
+  nameExpanded: { minWidth: 0, textAlign: 'start' },
+  nameActive: { color: colors.foreground },
+  tooltip: { maxWidth: '16rem' },
+});
 
 interface GutterSourceItemProps {
   source: DataSource;
@@ -22,10 +72,13 @@ export default function GutterSourceItem({ source, expanded }: GutterSourceItemP
             to={`/source/${source.id}`}
             aria-label={source.id}
             aria-current={isActive ? 'location' : undefined}
-            className={cn(
-              'w-full rounded-md flex items-center touch-manipulation transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-              expanded ? 'min-h-9 gap-3 justify-start px-2 py-1.5 pointer-coarse:min-h-11' : 'min-h-11 flex-col justify-center gap-1.5 p-2',
-              isActive ? 'bg-selection text-selection-foreground' : 'hover:bg-selection/50'
+            {...stylex.props(
+              styles.item,
+              transition.colors,
+              focus.ring,
+              focus.inset,
+              expanded ? styles.expanded : styles.collapsed,
+              isActive ? styles.active : styles.inactive,
             )}
           >
             <img
@@ -33,20 +86,19 @@ export default function GutterSourceItem({ source, expanded }: GutterSourceItemP
               alt=""
               width={24}
               height={24}
-              className={cn('shrink-0', expanded ? 'size-5' : 'size-6')}
+              {...stylex.props(styles.logo, expanded ? styles.logoExpanded : styles.logoCollapsed)}
             />
-            <span className={cn(
-              expanded
-                ? 'min-w-0 text-sm text-start [overflow-wrap:anywhere]'
-                : 'text-xs w-full text-center line-clamp-2 [overflow-wrap:anywhere]',
-              isActive ? 'text-foreground' : 'text-muted-foreground'
+            <span {...stylex.props(
+              text.anywhere,
+              expanded ? [text.sm, styles.nameExpanded] : [text.xs, styles.nameCollapsed],
+              isActive ? styles.nameActive : text.muted,
             )}>
               <Identifier>{source.id}</Identifier>
             </span>
           </Link>
         }
       />
-      <TooltipPopup side="right" sideOffset={8} className="max-w-64 text-caption [overflow-wrap:anywhere]">
+      <TooltipPopup side="right" sideOffset={8} sx={[text.anywhere, styles.tooltip]}>
         {source.id}
       </TooltipPopup>
     </Tooltip>

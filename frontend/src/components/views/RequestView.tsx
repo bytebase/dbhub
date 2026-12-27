@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
 import { Check, Copy, History } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
@@ -11,6 +13,111 @@ import { Button } from '../ui/button';
 import LockIcon from '../icons/LockIcon';
 import type { Request } from '../../types/request';
 import type { DatabaseType } from '../../types/datasource';
+import { card, focus, layout, text, transition } from '../../styles';
+import { colors, media, radius, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  dialog: { maxWidth: '42rem' },
+  // Leaves room for the dialog's close button.
+  dialogTitle: { paddingInlineEnd: '2rem', fontWeight: 600 },
+  dialogText: {
+    minHeight: 0,
+    maxHeight: '50dvh',
+    marginInline: '1.5rem',
+    padding: '0.75rem',
+    overflow: 'auto',
+    borderWidth: '1px',
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    backgroundColor: colors.muted,
+    whiteSpace: 'pre-wrap',
+  },
+  dialogFooter: { alignItems: 'center' },
+  action: { minHeight: size.target },
+  icon: { flexShrink: 0, width: '1rem', height: '1rem' },
+
+  errorTrigger: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: size.target,
+    minHeight: size.target,
+    borderRadius: radius.md,
+    backgroundColor: {
+      default: null,
+      ':hover': `color-mix(in oklab, ${colors.destructive} 10%, transparent)`,
+    },
+    color: colors.destructiveForeground,
+  },
+  succeeded: { color: colors.successForeground },
+  failed: { color: colors.destructiveForeground },
+
+  sections: { gap: '1.5rem' },
+  title: { marginBottom: '0.5rem', color: colors.foreground },
+  filters: { display: 'flex', flexWrap: 'wrap', gap: '0.5rem' },
+  filter: {
+    minHeight: size.target,
+    paddingInline: '0.75rem',
+    paddingBlock: '0.25rem',
+    borderRadius: radius.md,
+    whiteSpace: 'nowrap',
+  },
+  filterWithLogo: { display: 'flex', alignItems: 'center', gap: '0.375rem' },
+  filterOn: { backgroundColor: colors.primary, color: colors.primaryForeground },
+  filterOff: {
+    backgroundColor: { default: colors.muted, ':hover': colors.accent },
+    color: { default: colors.mutedForeground, ':hover': colors.foreground },
+  },
+  filterLogo: { width: '1rem', height: '1rem' },
+
+  tableScroll: { overflowX: 'auto' },
+  table: { width: '100%' },
+  headRow: {
+    borderBottomWidth: size.hairline,
+    borderColor: colors.border,
+    backgroundColor: colors.muted,
+  },
+  columnHeader: { paddingInline: '1rem', paddingBlock: '0.75rem', textAlign: 'start' },
+  nowrap: { whiteSpace: 'nowrap' },
+  // Takes the width the other columns leave.
+  sqlHeader: { width: '100%' },
+  row: {
+    borderBottomWidth: { default: size.hairline, ':last-child': 0 },
+    borderColor: colors.border,
+    backgroundColor: { default: null, ':hover': colors.muted },
+  },
+  cell: { paddingInline: '1rem', paddingBlock: '0.5rem' },
+  // The cell's control is as tall as the row, so the cell adds no padding.
+  controlCell: { paddingInline: '1rem', paddingBlock: 0 },
+  toolLink: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.25rem',
+    color: colors.primary,
+    textDecorationLine: { default: null, ':hover': 'underline' },
+    textDecorationThickness: 'from-font',
+    textUnderlineOffset: '4px',
+  },
+  toolLock: { width: '0.75rem', height: '0.75rem', color: colors.mutedForeground },
+  // `max-width: 0` lets the SQL column shrink below its content and truncate.
+  sqlCell: { maxWidth: 0, color: colors.foreground },
+  sqlTrigger: {
+    display: 'block',
+    width: '100%',
+    minHeight: size.target,
+    borderRadius: radius.sm,
+    textAlign: 'start',
+    textDecorationLine: { default: null, ':hover': 'underline' },
+    textUnderlineOffset: '4px',
+  },
+  result: { display: 'flex', alignItems: 'center', gap: '0.5rem' },
+  principalCell: { color: colors.foreground },
+  principal: { display: 'block', maxWidth: '10rem' },
+
+  empty: { gap: '0.75rem', padding: { default: '1.5rem', [media.sm]: '2rem' } },
+  emptyIcon: { width: '1.25rem', height: '1.25rem', color: colors.brandAccent },
+  emptyAction: { minHeight: '2.75rem' },
+});
 
 function formatTime(timestamp: string): string {
   const date = new Date(timestamp);
@@ -74,37 +181,37 @@ function parseUserAgent(ua: string): string {
   return ua.length > 20 ? ua.substring(0, 20) + '...' : ua;
 }
 
-function RequestTextDialog({ title, text, children, className }: {
+function RequestTextDialog({ title, content, children, sx }: {
   title: string;
-  text: string;
+  content: string;
   children: React.ReactNode;
-  className: string;
+  sx: StyleXStyles;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
   return (
     <Dialog onOpenChange={() => setCopyStatus('')}>
-      <DialogTrigger className={className} aria-label={`View ${title.toLowerCase()}`}>
+      <DialogTrigger aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
         {children}
       </DialogTrigger>
-      <DialogPopup className="max-w-2xl motion-reduce:transition-none">
+      <DialogPopup sx={styles.dialog}>
         <DialogHeader>
-          <DialogTitle className="text-section pe-8">{title}</DialogTitle>
+          <DialogTitle sx={styles.dialogTitle}>{title}</DialogTitle>
           <DialogDescription>Select text or copy the full value.</DialogDescription>
         </DialogHeader>
-        <pre tabIndex={0} className="mx-6 max-h-[50dvh] min-h-0 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-muted p-3 font-mono text-code [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-ring">
-          {text}
+        <pre tabIndex={0} {...stylex.props(styles.dialogText, text.code, text.mono, text.anywhere, focus.ring)}>
+          {content}
         </pre>
-        <DialogFooter variant="bare" className="items-center">
-          <p role="status" className="text-caption text-muted-foreground">{copyStatus}</p>
-          <Button variant="outline" className="min-h-9 pointer-coarse:min-h-11" onClick={async () => {
+        <DialogFooter variant="bare" sx={styles.dialogFooter}>
+          <p role="status" {...stylex.props(text.caption, text.muted)}>{copyStatus}</p>
+          <Button variant="outline" sx={styles.action} onClick={async () => {
             try {
-              await navigator.clipboard.writeText(text);
+              await navigator.clipboard.writeText(content);
               setCopyStatus('Copied');
             } catch {
               setCopyStatus('Could not copy. Select the text and copy it manually.');
             }
           }}>
-            {copyStatus === 'Copied' ? <Check className="size-4" /> : <Copy className="size-4" />}
+            {copyStatus === 'Copied' ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
             Copy
           </Button>
         </DialogFooter>
@@ -115,18 +222,18 @@ function RequestTextDialog({ title, text, children, className }: {
 
 function StatusBadge({ success, error }: { success: boolean; error?: string }) {
   const icon = (
-    <svg aria-hidden="true" className="size-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <svg aria-hidden="true" {...stylex.props(styles.icon)} fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={success ? 'M5 13l4 4L19 7' : 'M6 18L18 6M6 6l12 12'} />
     </svg>
   );
   if (!success && error) {
     return (
-      <RequestTextDialog title="Request error" text={error} className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md text-destructive-foreground hover:bg-destructive/10 pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:outline-2 focus-visible:outline-ring">
+      <RequestTextDialog title="Request error" content={error} sx={styles.errorTrigger}>
         {icon}
       </RequestTextDialog>
     );
   }
-  return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} className={success ? 'text-success-foreground' : 'text-destructive-foreground'}>{icon}</span>;
+  return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} {...stylex.props(success ? styles.succeeded : styles.failed)}>{icon}</span>;
 }
 
 export default function RequestView() {
@@ -186,27 +293,26 @@ export default function RequestView() {
 
   if (error) return <PageLoadError title="Could not load recent requests" message={error} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
 
+  const filter = [styles.filter, text.label, text.tabular, transition.colors, focus.ring, focus.offset];
+  const columnHeader = [styles.columnHeader, text.label, text.muted];
+
   return (
-    <div className="container mx-auto px-4 py-6 sm:px-8 sm:py-10 max-w-6xl">
-      <div className="space-y-6">
+    <div {...stylex.props(layout.page, layout.wide)}>
+      <div {...stylex.props(layout.stack, styles.sections)}>
         <div>
-          <h1 className="text-page text-foreground mb-2">Recent requests</h1>
-          <p className="text-muted-foreground text-body max-w-prose text-pretty">
+          <h1 {...stylex.props(text.page, styles.title)}>Recent requests</h1>
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty)}>
             Up to 100 requests per source
           </p>
         </div>
 
         {requests.length > 0 && (
           <>
-            <div className="flex flex-wrap gap-2">
+            <div {...stylex.props(styles.filters)}>
               <button
                 aria-pressed={selectedSource === null}
                 onClick={() => setSelectedSource(null)}
-                className={`min-h-9 pointer-coarse:min-h-11 px-3 py-1 text-label tabular-nums whitespace-nowrap rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-                  selectedSource === null
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground'
-                }`}
+                {...stylex.props(filter, selectedSource === null ? styles.filterOn : styles.filterOff)}
               >
                 All ({requests.length})
               </button>
@@ -218,17 +324,13 @@ export default function RequestView() {
                     key={sourceId}
                     aria-pressed={selectedSource === sourceId}
                     onClick={() => setSelectedSource(sourceId)}
-                    className={`min-h-9 pointer-coarse:min-h-11 px-3 py-1 text-label tabular-nums whitespace-nowrap rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring flex items-center gap-1.5 ${
-                      selectedSource === sourceId
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground'
-                    }`}
+                    {...stylex.props(filter, styles.filterWithLogo, selectedSource === sourceId ? styles.filterOn : styles.filterOff)}
                   >
                     {dbType && (
                       <img
                         src={DB_LOGOS[dbType]}
                         alt={`${dbType} logo`}
-                        className="w-4 h-4"
+                        {...stylex.props(styles.filterLogo)}
                       />
                     )}
                     {sourceId} ({count})
@@ -236,69 +338,69 @@ export default function RequestView() {
                 );
               })}
             </div>
-            <div className="overflow-x-auto rounded-xl border border-border bg-card">
-              <table className="w-full">
+            <div {...stylex.props(card.base, styles.tableScroll)}>
+              <table {...stylex.props(styles.table)}>
               <thead>
-                <tr className="border-b-[length:var(--border-hairline)] border-border bg-muted">
-                  <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                <tr {...stylex.props(styles.headRow)}>
+                  <th {...stylex.props(columnHeader, styles.nowrap)}>
                     Time
                   </th>
-                  <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                  <th {...stylex.props(columnHeader, styles.nowrap)}>
                     Tool
                   </th>
-                  <th className="px-4 py-3 text-start text-label text-muted-foreground w-full">
+                  <th {...stylex.props(columnHeader, styles.sqlHeader)}>
                     SQL
                   </th>
-                  <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                  <th {...stylex.props(columnHeader, styles.nowrap)}>
                     Result
                   </th>
                   {showPrincipal && (
-                    <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                    <th {...stylex.props(columnHeader, styles.nowrap)}>
                       Principal
                     </th>
                   )}
-                  <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                  <th {...stylex.props(columnHeader, styles.nowrap)}>
                     Client
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y-[length:var(--border-hairline)] divide-border">
+              <tbody>
                 {filteredRequests.map((request) => (
-                  <tr key={request.id} className="hover:bg-muted transition-colors">
-                    <td className="px-4 py-2 text-caption tabular-nums text-muted-foreground whitespace-nowrap">
+                  <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
+                    <td {...stylex.props(styles.cell, styles.nowrap, text.caption, text.tabular, text.muted)}>
                       {formatDate(request.timestamp)} {formatTime(request.timestamp)}
                     </td>
-                    <td className="px-4 py-2 text-sm whitespace-nowrap">
+                    <td {...stylex.props(styles.cell, styles.nowrap, text.sm)}>
                       <Link
                         to={`/source/${request.sourceId}`}
-                        className="font-mono text-caption text-primary hover:underline underline-offset-4 decoration-from-font inline-flex items-center gap-1"
+                        {...stylex.props(styles.toolLink, text.caption, text.mono)}
                       >
                         {request.toolName}
                         {toolReadonly[request.toolName] && (
-                          <LockIcon className="w-3 h-3 text-muted-foreground" />
+                          <LockIcon sx={styles.toolLock} />
                         )}
                       </Link>
                     </td>
-                    <td className="px-4 py-0 text-code font-mono text-foreground max-w-0">
-                      <RequestTextDialog title="Executed SQL" text={request.sql} className="block min-h-9 w-full truncate rounded-sm text-start underline-offset-4 hover:underline pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-ring">
+                    <td {...stylex.props(styles.controlCell, styles.sqlCell, text.code, text.mono)}>
+                      <RequestTextDialog title="Executed SQL" content={request.sql} sx={[styles.sqlTrigger, text.truncate]}>
                         {request.sql}
                       </RequestTextDialog>
                     </td>
-                    <td className="px-4 py-0 text-sm">
-                      <div className="flex items-center gap-2">
+                    <td {...stylex.props(styles.controlCell, text.sm)}>
+                      <div {...stylex.props(styles.result)}>
                         <StatusBadge success={request.success} error={request.error} />
-                        <span className="text-caption tabular-nums whitespace-nowrap text-muted-foreground">{request.durationMs}&nbsp;ms</span>
+                        <span {...stylex.props(styles.nowrap, text.caption, text.tabular, text.muted)}>{request.durationMs}&nbsp;ms</span>
                       </div>
                     </td>
                     {showPrincipal && (
-                      <td className="px-4 py-2 font-mono text-caption text-foreground">
+                      <td {...stylex.props(styles.cell, styles.principalCell, text.caption, text.mono)}>
                         {/* An ID can be 64 characters long. */}
-                        <span title={request.principal} className="block max-w-40 truncate">
+                        <span title={request.principal} {...stylex.props(styles.principal, text.truncate)}>
                           {request.principal}
                         </span>
                       </td>
                     )}
-                    <td title={request.client} className="px-4 py-2 text-caption text-muted-foreground whitespace-nowrap">
+                    <td title={request.client} {...stylex.props(styles.cell, styles.nowrap, text.caption, text.muted)}>
                       {parseUserAgent(request.client)}
                     </td>
                   </tr>
@@ -310,13 +412,13 @@ export default function RequestView() {
         )}
 
         {requests.length === 0 && (
-          <div className="space-y-3 rounded-xl border border-border bg-card p-6 sm:p-8">
-            <History aria-hidden="true" className="size-5 text-brand-accent" />
-            <h2 className="text-label">No requests yet</h2>
-            <p className="text-sm text-muted-foreground max-w-prose text-pretty">
+          <div {...stylex.props(card.base, layout.stack, styles.empty)}>
+            <History aria-hidden="true" {...stylex.props(styles.emptyIcon)} />
+            <h2 {...stylex.props(text.label)}>No requests yet</h2>
+            <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty)}>
               Run a tool in the workbench or through your MCP client. Its request will appear here when you return.
             </p>
-            <Button variant="outline" className="min-h-11" render={<Link to="/" />}>Open workbench</Button>
+            <Button variant="outline" sx={[styles.emptyAction, layout.start]} render={<Link to="/" />}>Open workbench</Button>
           </div>
         )}
       </div>
