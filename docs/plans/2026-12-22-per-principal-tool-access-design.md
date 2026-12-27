@@ -272,7 +272,9 @@ key names.
 **Callers of one source share its connections.** DBHub does not reset a
 pooled session between calls. A principal whose tool can write can leave
 session state behind, and a later caller's tool runs under it. On PostgreSQL
-that includes `search_path`, session settings and temporary tables. A
+that includes `search_path`, session settings and temporary tables; on
+MySQL, MariaDB and SQL Server it includes the database a `USE` switched to,
+so a later caller's unqualified names resolve in another database. A
 read-only tool is refused the statements that set session state on every
 SQL engine. What it can still leave is what a query sets on its own: a user
 variable or `LAST_INSERT_ID(n)` on MySQL and MariaDB, and the seed of
@@ -281,8 +283,9 @@ stored in it, a caller's parameter or a value from a row, so a later caller
 on the same connection can read another caller's data, also when both hold
 read-only tools.
 
-- Schema-qualify the names in a custom tool's SQL when another principal
-  holds a writable tool on the same source, as `public.users` above.
+- Qualify the names in a custom tool's SQL when another principal holds a
+  writable tool on the same source: with the schema, as `public.users`
+  above, and with the database where a `USE` can switch it.
 - Keep user variables out of the queries of a shared source. Assigning one
   in the statement that reads it does not help: MySQL and MariaDB leave the
   order of evaluation undefined.

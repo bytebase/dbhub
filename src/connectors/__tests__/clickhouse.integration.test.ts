@@ -65,8 +65,9 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
       sessionState: [
         {
           state: 'a setting',
-          change: 'SET max_threads = 1',
-          read: "SELECT getSetting('max_threads') AS v",
+          change: 'SET max_result_rows = 7',
+          read: "SELECT getSetting('max_result_rows') AS v",
+          changed: '7',
           leftByWritableTool: false,
         },
       ],

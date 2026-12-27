@@ -45,6 +45,11 @@ export interface SessionStateCase {
   /** Selects the state as `v`. The same statement must read the same value until the state changes. */
   read: string;
   /**
+   * What `read` returns, as text, on a session the change is in effect on. A
+   * new session must read something else, or the test could not tell.
+   */
+  changed: string;
+  /**
    * Whether a later call sees the change a writable tool made. Neither answer
    * is a fault: the test pins what the engine and its driver do, and
    * docs/docs/config/access-control.mdx lists it.
@@ -687,7 +692,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
    */
   createSessionStateTests(): void {
     describe('Session state between calls to one source', () => {
-      for (const { state, change, read, leftByWritableTool, knownGap } of this.config.sessionState) {
+      for (const { state, change, read, changed, leftByWritableTool, knownGap } of this.config.sessionState) {
         const readOnlyName =
           knownGap === undefined
             ? `a read-only tool cannot change ${state} for a later call`
@@ -695,7 +700,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
 
         it(readOnlyName, async () => {
           await this.withExecuteSql(true, async (call) => {
-            const [before] = await this.readState(call, read, 1);
+            const before = await this.readNewSession(call, read, changed);
             // Refused, or run and undone: either way nothing may be left.
             await call(change);
             const after = await this.readState(call, read, CONCURRENT_READS);
@@ -703,19 +708,22 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
             if (knownGap === undefined) {
               expect(after).toEqual(after.map(() => before));
             } else {
-              const left = after.some((value) => value !== before);
-              expect(left, `${state} is no longer left behind: remove its knownGap`).toBe(true);
+              expect(after, `${state} is no longer left behind: remove its knownGap`).toContain(changed);
             }
           });
         });
 
         it(`a writable tool's change to ${state} ${leftByWritableTool ? 'is' : 'is not'} there for a later call`, async () => {
           await this.withExecuteSql(false, async (call) => {
-            const [before] = await this.readState(call, read, 1);
+            const before = await this.readNewSession(call, read, changed);
             expect(await call(change)).toMatchObject({ success: true });
             const after = await this.readState(call, read, CONCURRENT_READS);
 
-            expect(after.some((value) => value !== before)).toBe(leftByWritableTool);
+            if (leftByWritableTool) {
+              expect(after).toContain(changed);
+            } else {
+              expect(after).toEqual(after.map(() => before));
+            }
           });
         });
       }
@@ -769,6 +777,13 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     } finally {
       await manager.disconnect();
     }
+  }
+
+  /** What `read` selects on a session nothing has changed, which must not be the changed value already. */
+  private async readNewSession(call: (sql: string) => Promise<any>, read: string, changed: string): Promise<string> {
+    const [before] = await this.readState(call, read, 1);
+    expect(before, 'the state already reads as changed, so the change cannot be seen').not.toBe(changed);
+    return before;
   }
 
   /** What `read` selects as `v`, from `count` calls made at once, as text. */
