@@ -130,15 +130,18 @@ function toDuckDBValue(duckdb: DuckDBModule, value: unknown): DuckDBValue {
 }
 
 /**
- * The rows `reader` has read, as the driver's JSON values except for a BLOB,
- * nested ones included: the driver renders its bytes as text, so they are kept
- * for the response serializer to write as hex, as on every other engine.
+ * The rows `reader` has read, as the driver's JSON values except for a BLOB
+ * and an INTERVAL, nested ones included. The driver renders a BLOB's bytes as
+ * text, so they are kept for the response serializer to write as hex, as on
+ * every other engine. It renders an INTERVAL as its `{months, days, micros}`
+ * fields, so it is written as DuckDB's own text (`1 day 02:00:00`) instead.
  */
 function readRows(duckdb: DuckDBModule, reader: DuckDBResultReader): unknown[][] {
-  const convert: DuckDBValueConverter<unknown> = (value, type, converter) =>
-    value instanceof duckdb.DuckDBBlobValue
-      ? value.bytes
-      : duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
+  const convert: DuckDBValueConverter<unknown> = (value, type, converter) => {
+    if (value instanceof duckdb.DuckDBBlobValue) return value.bytes;
+    if (value instanceof duckdb.DuckDBIntervalValue) return value.toString();
+    return duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
+  };
   return reader.convertRows(convert);
 }
 

@@ -212,6 +212,33 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it("returns an INTERVAL as DuckDB's text, nested ones included", async () => {
+      const manager = new ConnectorManager();
+      await startConfig(manager, { sources: [{ id: "duck", type: "duckdb", dsn: "duckdb:///:memory:" }] });
+      try {
+        const response = await liveToolHandler("duck", "execute_sql")(
+          {
+            sql: `SELECT INTERVAL '1 day 2 hours' AS span, INTERVAL '1 year 2 months' AS months,
+              INTERVAL '0 seconds' AS zero, NULL::INTERVAL AS missing, [INTERVAL '90 minutes', NULL] AS list,
+              {'k': INTERVAL '-3 days'} AS struct`,
+          },
+          null
+        );
+        expect(JSON.parse(response.content[0].text).data.statements[0].rows).toEqual([
+          {
+            span: "1 day 02:00:00",
+            months: "1 year 2 months",
+            zero: "00:00:00",
+            missing: null,
+            list: ["01:30:00", null],
+            struct: { k: "-3 days" },
+          },
+        ]);
+      } finally {
+        await manager.disconnect();
+      }
+    });
+
     it("binds positional parameters", async () => {
       const c = await open("duckdb:///:memory:");
       const result = await c.executeSQL("SELECT ? + 1 AS v, ? AS s", {}, [41, "x"]);
