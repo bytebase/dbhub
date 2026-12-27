@@ -20,21 +20,29 @@ Attribution is always on. There is nothing to configure and no option to turn it
 
 **Connection identity.** Every connection DBHub opens names itself `dbhub/<version>`, for example `dbhub/2.4.0`. It covers everything DBHub does on that connection, including the catalog queries behind [`search_objects`](/docs/tools/search-objects).
 
-**Statement tag.** Statements run by [`execute_sql`](/docs/tools/execute-sql), [`explain_sql`](/docs/tools/explain-sql) and [custom tools](/docs/tools/custom-tools) carry three keys:
+**Statement tag.** Statements run by [`execute_sql`](/docs/tools/execute-sql), [`explain_sql`](/docs/tools/explain-sql) and [custom tools](/docs/tools/custom-tools) carry up to four keys:
 
 | Key | Value | Example |
 | --- | ----- | ------- |
 | `action` | The tool name, as the client called it. With several sources that includes the source suffix | `execute_sql`, `execute_sql_prod_pg`, `get_active_users` |
 | `application` | Always `dbhub` | `dbhub` |
 | `client` | The name the MCP client reports for itself. Left out when the client does not say | `claude-code` |
+| `principal` | The ID of the [principal](/docs/config/access-control) whose token made the call. Left out for every other caller: an operator token, a server without authentication, and stdio | `alice` |
 
-The tag follows the [sqlcommenter](https://google.github.io/sqlcommenter/spec/) format: `key='value'` pairs sorted by key and joined by commas. Values are percent-encoded and cut to 64 characters. It holds no request ID or other per-call value, so the same statement from the same tool and client always produces the same text.
+The tag follows the [sqlcommenter](https://google.github.io/sqlcommenter/spec/) format: `key='value'` pairs sorted by key and joined by commas. Values are percent-encoded and cut to 64 characters. It holds no request ID or other per-call value, so the same statement from the same tool, client and principal always produces the same text.
 
 On PostgreSQL, MySQL, MariaDB and SQL Server the tag is a comment appended to each statement on its own line, ahead of the closing semicolon if there is one:
 
 ```sql
 SELECT count(*) FROM orders WHERE status = 'pending'
 /*action='execute_sql',application='dbhub',client='claude-code'*/
+```
+
+A call by a named principal says so last:
+
+```sql
+SELECT count(*) FROM orders WHERE status = 'pending'
+/*action='execute_sql',application='dbhub',client='claude-code',principal='alice'*/
 ```
 
 ClickHouse and Oracle receive the same information without a change to the SQL text; see their sections below.
@@ -114,7 +122,7 @@ FROM v$session
 WHERE module IN ('execute_sql', 'explain_sql', 'search_objects', 'health_check');
 ```
 
-The same values are available inside the session as `SYS_CONTEXT('USERENV', 'MODULE')` and `SYS_CONTEXT('USERENV', 'ACTION')`. The `client` name is not reported on Oracle, and the session is not named `dbhub`.
+The same values are available inside the session as `SYS_CONTEXT('USERENV', 'MODULE')` and `SYS_CONTEXT('USERENV', 'ACTION')`. The `client` name and the `principal` are not reported on Oracle, and the session is not named `dbhub`.
 
 ### SQLite and DuckDB
 
@@ -136,9 +144,10 @@ Error messages are reported without the tag, even where the database quotes the 
 ## Limits
 
 - **Long statements can lose the tag in live views.** The tag comes last, and views of running statements keep only the start of a long one. PostgreSQL keeps `track_activity_query_size` bytes in `pg_stat_activity.query`, 1024 by default. The connection identity is not affected
-- **`client` is self-reported.** It is whatever name the MCP client sends, and over HTTP it falls back to the first word of the `User-Agent` header. Any client can claim any name
-- **This is attribution, not a security control.** It records what DBHub says about a statement. It does not restrict what a connection can do, and it is not an audit trail of who was behind the client. Use database accounts and privileges for that
-- **Cloud SQL Query Insights** keeps a fixed set of sqlcommenter keys. `application` and `action` are among them; `client` is dropped
+- **`client` is self-reported, `principal` is not.** `client` is whatever name the MCP client sends, and over HTTP it falls back to the first word of the `User-Agent` header. Any client can claim any name. `principal` is the ID DBHub matched the request's bearer token to, so it says whose token made the call. Anyone holding that token is that principal
+- **This is attribution, not a security control.** It records what DBHub says about a statement. It does not restrict what a connection can do. Without principals it is not a record of who was behind the client. Use [access control](/docs/config/access-control) to decide who may call a tool, and database accounts and privileges for what the connection may do
+- **The tag is left out of some calls**, as [What Is Not Tagged](#what-is-not-tagged) lists. For a call by a principal, the [access log line](/docs/config/access-control#attribution) is written either way
+- **Cloud SQL Query Insights** keeps a fixed set of sqlcommenter keys. `application` and `action` are among them; `client` and `principal` are not, so they are dropped
 
 ## Overriding the PostgreSQL Application Name
 

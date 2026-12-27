@@ -393,6 +393,11 @@ an operator's tag is byte-identical to today's.
   `frontend/src/components/views/RequestView.tsx` shows a Principal column
   when any listed request has one.
 
+As built, `openapi.yaml` is unchanged: it describes `/api/sources` only and
+has never listed `/api/requests`. The column is decided over every loaded
+request, not the filtered ones, so the table keeps its shape when the
+source filter changes.
+
 ### 12. Log line
 
 In the `finally` of `runToolRequest`, when there is a principal:
@@ -407,6 +412,21 @@ access principal=alice source=production tool=execute_sql outcome=ok duration_ms
 - `source` and `tool` go through the tag's value encoder. A source ID is
   free text.
 - Nothing else is written: no SQL, no command, no arguments, no message.
+
+As built, `tool` is the configured name (`execute_sql`), as an `[[iam]]`
+rule lists it, not the name the tool is exposed under
+(`execute_sql_production`): `source` is already on the line.
+`tryClassifyConnectionError` returns the classification and the caller
+builds the response, which is where the code is recorded. The principal's
+ID goes through the encoder too, though a valid ID passes unchanged.
+
+Changed in review: the values are percent-encoded whole (`percentEncode`),
+not through the tag's encoder, which drops control characters and cuts at
+64 characters. Two source IDs that differ only after their 64th character
+logged the same `source`, and the line is the record that outlives the
+trace. A call whose arguments fail the tool's input schema is answered by
+the SDK before any handler runs, so it writes no line and no trace entry;
+the docs say so.
 
 Test, in `http-auth.integration.test.ts`: run a failing statement that
 holds a sentinel string. The server's `logs` contain exactly one `access`

@@ -220,6 +220,7 @@ describe('JSON RPC Integration Tests', () => {
  * parameter (`log_comment`) and so shows exactly what the connector was given.
  */
 describe('statement attribution over JSON RPC', () => {
+  const OPERATOR = 'operator-token';
   const logComments: string[] = [];
   const clickhouse = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -245,7 +246,15 @@ describe('statement attribution over JSON RPC', () => {
   beforeAll(async () => {
     await new Promise<void>((resolve) => clickhouse.listen(0, '127.0.0.1', resolve));
     const { port } = clickhouse.address() as AddressInfo;
-    server = await spawnHttpServer({ dsn: `clickhouse://reader:secret@127.0.0.1:${port}/analytics` });
+    // One source, so its tool keeps the bare name. Alice is a named principal;
+    // the operator token stands for every caller that is not one.
+    server = await spawnHttpServer({
+      config:
+        `[[sources]]\nid = "analytics"\ndsn = "clickhouse://reader:secret@127.0.0.1:${port}/analytics"\n\n` +
+        '[[principals]]\nid = "alice"\ntoken = "alice-token"\n\n' +
+        '[[iam]]\nsource = "analytics"\ntools = ["execute_sql"]\nmembers = ["alice"]\n',
+      env: { DBHUB_AUTH_TOKEN: OPERATOR },
+    });
   }, 45000);
 
   afterAll(async () => {
@@ -254,11 +263,20 @@ describe('statement attribution over JSON RPC', () => {
     await new Promise((resolve) => clickhouse.close(resolve));
   });
 
-  async function callExecuteSql(params: Record<string, unknown>, headers: Record<string, string>): Promise<string> {
+  async function callExecuteSql(
+    params: Record<string, unknown>,
+    headers: Record<string, string>,
+    token: string = OPERATOR
+  ): Promise<string> {
     logComments.length = 0;
     const response = await fetch(`${server.baseUrl}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${token}`,
+        ...headers,
+      },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 'attribution-1',
@@ -297,5 +315,11 @@ describe('statement attribution over JSON RPC', () => {
     );
 
     expect(tag).toBe("action='execute_sql',application='dbhub',client='cursor'");
+  });
+
+  it('adds the principal DBHub verified to a named principal\'s call, after the client', async () => {
+    const tag = await callExecuteSql({}, { 'User-Agent': 'claude-code/2.1.0 (cli)' }, 'alice-token');
+
+    expect(tag).toBe("action='execute_sql',application='dbhub',client='claude-code',principal='alice'");
   });
 });

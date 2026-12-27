@@ -9,6 +9,12 @@ The Request Trace page (`/requests`) displays recent tool executions, helping yo
   ![Recent requests with source filters, SQL statements, execution times, and client details](/images/workbench/request-trace.webp)
 </Frame>
 
+## Principal
+
+With [access control](/docs/config/access-control) in use, a **Principal** column names the principal whose token made each call. It is empty for a call made with an operator token. The column is hidden while no request in the trace was made by a principal.
+
+The principal is the ID DBHub matched the request's token to. The client beside it is the name the MCP client reports about itself.
+
 ## Data Retention
 
 Request traces are stored in memory (resets on restart), keeping the latest 100 requests per source.
