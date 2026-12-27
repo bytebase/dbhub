@@ -1,8 +1,10 @@
 import net from 'node:net';
 
+import mysql from 'mysql2';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeSocket, LoginDeadline } from '../mysql/login-deadline.js';
+import { classifyConnectionError } from '../../utils/error-classifier.js';
 
 /**
  * mysql2 times a connection only until the server's first packet. These run
@@ -170,6 +172,85 @@ describe('LoginDeadline', () => {
 
     // No timer left to fire on it.
     expect(await outcome(socket)).toBe('open');
+  });
+});
+
+// While TLS is negotiating, mysql2 gives whatever ended the connection the code
+// HANDSHAKE_SSL_ERROR, by assigning it on the error. With the real driver,
+// against a server that offers TLS in its greeting.
+describe('a login over TLS', () => {
+  const TIMEOUT_MS = 200;
+  const servers: net.Server[] = [];
+
+  /** A MySQL 8 greeting (protocol 10) that offers TLS and native-password authentication. */
+  const greeting = (): Buffer => {
+    const payload = Buffer.concat([
+      Buffer.from([10]),
+      Buffer.from('8.0.36\0'),
+      Buffer.from([1, 0, 0, 0]), // thread id
+      Buffer.from('abcdefgh\0'), // scramble, first part
+      Buffer.from([0xff, 0xff]), // capabilities, low: CLIENT_SSL among them
+      Buffer.from([0xff]), // character set
+      Buffer.from([2, 0]), // status
+      Buffer.from([0x0f, 0x00]), // capabilities, high: CLIENT_PLUGIN_AUTH
+      Buffer.from([21]), // scramble length
+      Buffer.alloc(10),
+      Buffer.from('ijklmnopqrst\0'), // scramble, second part
+      Buffer.from('mysql_native_password\0'),
+    ]);
+    const header = Buffer.alloc(4);
+    header.writeUIntLE(payload.length, 0, 3);
+    return Buffer.concat([header, payload]);
+  };
+
+  /** A server that greets, then answers the client's next packets with `answer`, or with nothing. */
+  const listen = async (answer?: string): Promise<number> => {
+    const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+      socket.on('error', () => {});
+      socket.write(greeting());
+      socket.on('data', () => answer !== undefined && socket.write(answer));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return (server.address() as net.AddressInfo).port;
+  };
+
+  /** The error a connection over TLS to `port` fails with. */
+  const loginError = async (port: number): Promise<Error & { code?: string }> => {
+    const connection = mysql.createConnection({
+      host: 'localhost',
+      port,
+      user: 'u',
+      password: 'p',
+      ssl: { rejectUnauthorized: false },
+      stream: new LoginDeadline(TIMEOUT_MS).open,
+    } as mysql.ConnectionOptions);
+    try {
+      return await new Promise((resolve) => connection.once('error', resolve));
+    } finally {
+      closeSocket(connection as unknown as Parameters<typeof closeSocket>[0]);
+    }
+  };
+
+  afterEach(() => {
+    servers.splice(0).forEach((server) => server.close());
+  });
+
+  it('that runs out of time is still a timeout, not a TLS failure', async () => {
+    const error = await loginError(await listen());
+
+    expect(error).toMatchObject({
+      code: 'ETIMEDOUT',
+      message: `The server accepted the connection, but did not finish the login within ${TIMEOUT_MS}ms`,
+    });
+    expect(classifyConnectionError(error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
+  });
+
+  it('that fails on its own keeps the code of a TLS failure', async () => {
+    const error = await loginError(await listen('this is not a TLS handshake'));
+
+    expect(error.code).toBe('HANDSHAKE_SSL_ERROR');
+    expect(classifyConnectionError(error, 'mysql', 'test')?.code).not.toBe('SOURCE_UNREACHABLE');
   });
 });
 

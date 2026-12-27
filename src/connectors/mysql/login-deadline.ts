@@ -117,9 +117,24 @@ export class LoginDeadline {
     );
   }
 
-  /** ETIMEDOUT, which a caller reports as a source that cannot be reached. */
+  /**
+   * ETIMEDOUT, which a caller reports as a source that cannot be reached.
+   *
+   * The code is a property that takes a write and keeps its value. While TLS
+   * is negotiating, mysql2 gives whatever ended the connection the code
+   * HANDSHAKE_SSL_ERROR, by assigning it on the error itself: a login that
+   * ran out of time then read as a TLS failure, which is not reported as an
+   * unreachable source. A TLS failure of its own (a certificate that does
+   * not verify) is another error, and keeps that code.
+   */
   private outOfTime(reached: string): Error {
-    return Object.assign(new Error(`${reached} within ${this.timeoutMs}ms`), { code: "ETIMEDOUT" });
+    return Object.defineProperty(new Error(`${reached} within ${this.timeoutMs}ms`), "code", {
+      get: () => "ETIMEDOUT",
+      // Not left out: mysql2 assigns in strict mode, where a property with no
+      // setter throws.
+      set: () => {},
+      enumerable: true,
+    });
   }
 }
 

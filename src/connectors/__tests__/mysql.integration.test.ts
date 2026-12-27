@@ -75,13 +75,18 @@ describe('MySQL Connector Integration Tests', () => {
     // connection logs in under the first call. A login the server never
     // answers there held the pool's slot: with one connection allowed, every
     // call timed out waiting for it, for good.
-    it.each<[string, (connector: MySQLConnector) => Promise<unknown>]>([
-      ['executeSQL', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
-      ['getSchemas', (connector) => connector.getSchemas()],
-    ])("ends a pool connection's login that is never answered, and %s then gets a new one", async (_name, call) => {
+    //
+    // Over TLS the login stalls while TLS is negotiating, where mysql2 renames
+    // whatever ended the connection HANDSHAKE_SSL_ERROR: it must still be the
+    // timeout it is.
+    it.each<[string, string, (connector: MySQLConnector) => Promise<unknown>]>([
+      ['executeSQL', '', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
+      ['getSchemas', '', (connector) => connector.getSchemas()],
+      ['executeSQL over TLS', '?sslmode=require', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
+    ])("ends a pool connection's login that is never answered, and %s then gets a new one", async (_name, tls, call) => {
       // connect()'s own connection goes through, the pool's first one stalls
       // at its login, and every one after that goes through.
-      const proxy = await stallingProxy(mysqlTest.connectionString, 0, { spare: 1, count: 1 });
+      const proxy = await stallingProxy(`${mysqlTest.connectionString}${tls}`, 0, { spare: 1, count: 1 });
       const connector = new MySQLConnector();
       try {
         await connector.connect(proxy.dsn, undefined, { connectionTimeoutSeconds: 1, poolMaxConnections: 1 });
@@ -92,6 +97,7 @@ describe('MySQL Connector Integration Tests', () => {
         expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
         expect(result.error.message).toContain('did not finish the login within 1000ms');
         expect(result.elapsedMs).toBeLessThan(3000);
+        expect(classifyConnectionError(result.error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
         expect(unhandled).toEqual([]);
         // The stalled connection is closed, not left holding the slot.
         expect(await clientClosedConnections(proxy)).toBe(true);
@@ -204,9 +210,13 @@ describe('MySQL Connector Integration Tests', () => {
     // mysql2 drops its connect timer at the greeting, so the connector times
     // the login itself and destroys the socket: mysql2's own destroy() only
     // ends the client's side, and the proxy, like a server that has gone
-    // quiet, never closes its own.
-    it('fails the connect at connection_timeout when the login is never answered', async () => {
-      const proxy = await stallingProxy(mysqlTest.connectionString, 0);
+    // quiet, never closes its own. Over TLS that is a login cut off while TLS
+    // is negotiating (see above).
+    it.each([
+      ['', ''],
+      [' over TLS', '?sslmode=require'],
+    ])('fails the connect at connection_timeout when the login%s is never answered', async (_name, tls) => {
+      const proxy = await stallingProxy(`${mysqlTest.connectionString}${tls}`, 0);
       try {
         const { result, unhandled } = await settleWatchingRejections(() =>
           new MySQLConnector().connect(proxy.dsn, undefined, { connectionTimeoutSeconds: 1 })
@@ -216,6 +226,7 @@ describe('MySQL Connector Integration Tests', () => {
         expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
         expect(result.error.message).toContain('did not finish the login within 1000ms');
         expect(result.elapsedMs).toBeLessThan(3000);
+        expect(classifyConnectionError(result.error, 'mysql', 'test')?.code).toBe('SOURCE_UNREACHABLE');
         expect(unhandled).toEqual([]);
         expect(await clientClosedConnections(proxy)).toBe(true);
       } finally {

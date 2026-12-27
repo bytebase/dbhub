@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { BSON } from 'mongodb';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Connector, ConnectorType } from '../interface.js';
 import { PostgresConnector } from '../postgres/index.js';
 import { MySQLConnector } from '../mysql/index.js';
@@ -19,6 +19,15 @@ import {
   stillOpen,
 } from './shared/connect-stall.js';
 import { settle } from './shared/query-timeout-helpers.js';
+
+// The time a source without a connection_timeout gets, which is 30 s: too long
+// to wait out here. Only a connector reads this export; connectWithinLimit
+// keeps the real one, and every other test here sets a connection_timeout.
+const DEFAULT_SECONDS_HERE = vi.hoisted(() => 1);
+vi.mock('../../utils/connect-timeout.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/connect-timeout.js')>()),
+  DEFAULT_CONNECTION_TIMEOUT_SECONDS: DEFAULT_SECONDS_HERE,
+}));
 
 /**
  * Every network driver against a server that accepts the connection and never
@@ -225,4 +234,31 @@ describe('a MongoDB server that answers the handshake and never the ping', () =>
     expect(server.pings()).toBe(2);
     expect(server.open()).toBe(0);
   }, 30_000);
+});
+
+// Without a connection_timeout the connection string's own limits apply, and
+// it can turn them off. The driver then never gave up, and the manager's limit
+// could not close the client, which is not the connector's until it has
+// connected: every retry left another one trying.
+describe("a MongoDB connection string that turns the driver's limits off", () => {
+  it('ends each connect at the default, and leaves no connection open after two failed attempts', async () => {
+    const server = await listen((socket) => socket.resume());
+    const dsn = `mongodb://127.0.0.1:${server.port}/db?directConnection=true&serverSelectionTimeoutMS=0&connectTimeoutMS=0`;
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { error, elapsedMs } = await settle(connectWithinLimit(new MongoDBConnector(), dsn, undefined, {}));
+
+        expect(error, 'the connect must fail').toBeDefined();
+        // By the driver, at the limit it was given: the manager's own is the real default.
+        expect(elapsedMs).toBeLessThan(DEFAULT_SECONDS_HERE * 1000 + 1500);
+        expect(classifyConnectionError(error, 'mongodb', 'stall')?.code).toBe('SOURCE_UNREACHABLE');
+      }
+
+      await clientClosedConnections(server);
+      expect(server.opened(), "the driver's sockets to the server").toBeGreaterThan(0);
+      expect(server.open(), 'connections the failed connects left open').toBe(0);
+    } finally {
+      server.close();
+    }
+  }, 20_000);
 });

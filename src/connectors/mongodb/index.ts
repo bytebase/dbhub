@@ -39,7 +39,12 @@ import {
   isCursorCommand,
   MongoWriteError,
 } from "../../utils/mongodb-command-policy.js";
-import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
+import {
+  isMongodbDsn,
+  mongodbConnectTimeouts,
+  parseMongodbDsn,
+  type ParsedMongodbDsn,
+} from "../../utils/mongodb-dsn.js";
 import { decodeCommand, serializeDocument } from "./extended-json.js";
 import { inferFields } from "./field-sample.js";
 import {
@@ -127,20 +132,23 @@ export class MongoDBConnector implements CommandConnector {
     const parsed = await this.dsnParser.parse(dsn);
     const timeoutMs =
       config?.connectionTimeoutSeconds !== undefined ? config.connectionTimeoutSeconds * 1000 : undefined;
+    const defaultTimeoutMs = DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
 
     const client = new MongoClient(dsn, {
       appName: getApplicationName(),
       // Int64 as bigint: the driver's default turns it into a JavaScript
       // number and rounds anything beyond 2^53.
       useBigInt64: true,
-      ...(timeoutMs !== undefined ? { serverSelectionTimeoutMS: timeoutMs, connectTimeoutMS: timeoutMs } : {}),
+      // Server selection and each socket's connect, which the connection
+      // string can otherwise leave without a limit.
+      ...mongodbConnectTimeouts(parsed.query, timeoutMs, defaultTimeoutMs),
     });
     // The driver times server selection and each socket's connect, and puts
     // no timer on a command: a deployment that answered the handshake and not
     // the ping held connect() for good, with the client (its monitor still
     // sending heartbeats) known only to this call, where nothing could close
     // it.
-    const pingTimeoutMs = timeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
+    const pingTimeoutMs = timeoutMs ?? defaultTimeoutMs;
     try {
       await client.connect();
       // connect() only selects a server; a command is what proves the
