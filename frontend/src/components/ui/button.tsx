@@ -1,70 +1,134 @@
-import { mergeProps } from "@base-ui/react/merge-props";
-import { useRender } from "@base-ui/react/use-render";
-import { cva, type VariantProps } from "class-variance-authority";
-import type * as React from "react";
+import { mergeProps } from '@base-ui/react/merge-props';
+import { useRender } from '@base-ui/react/use-render';
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
+import type * as React from 'react';
+import { colors, media, motion, radius, surface } from '../../tokens.stylex';
 
-import { cn } from "@/lib/utils";
-
-const buttonVariants = cva(
-  "[&_svg]:-mx-0.5 relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border font-medium text-base outline-none transition-[background-color,box-shadow] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:bg-disabled disabled:text-disabled-foreground disabled:border-transparent disabled:before:hidden sm:text-sm [&_svg:not([class*='opacity-'])]:opacity-80 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-  {
-    defaultVariants: {
-      size: "default",
-      variant: "default",
+const styles = stylex.create({
+  base: {
+    position: 'relative',
+    display: 'inline-flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.5rem',
+    borderWidth: '1px',
+    borderRadius: radius.lg,
+    fontSize: { default: '1rem', [media.sm]: '0.875rem' },
+    lineHeight: 1.5,
+    fontWeight: 500,
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    outlineStyle: 'none',
+    pointerEvents: { default: null, ':disabled': 'none' },
+    boxShadow: {
+      default: null,
+      ':focus-visible': `0 0 0 1px ${colors.background}, 0 0 0 3px ${colors.ring}`,
     },
-    variants: {
-      size: {
-        default: "h-9 px-[calc(--spacing(3)-1px)] sm:h-8",
-        icon: "size-9 sm:size-8",
-        "icon-lg": "size-10 sm:size-9",
-        "icon-sm": "size-8 sm:size-7",
-        "icon-xl":
-          "size-11 sm:size-10 [&_svg:not([class*='size-'])]:size-5 sm:[&_svg:not([class*='size-'])]:size-4.5",
-        "icon-xs":
-          "size-7 rounded-sm before:rounded-[calc(var(--radius-sm)-1px)] sm:size-6 not-in-data-[slot=input-group]:[&_svg:not([class*='size-'])]:size-4 sm:not-in-data-[slot=input-group]:[&_svg:not([class*='size-'])]:size-3.5",
-        lg: "h-10 px-[calc(--spacing(3.5)-1px)] sm:h-9",
-        sm: "h-8 gap-1.5 px-[calc(--spacing(2.5)-1px)] sm:h-7",
-        xl: "h-11 px-[calc(--spacing(4)-1px)] text-lg sm:h-10 sm:text-base [&_svg:not([class*='size-'])]:size-5 sm:[&_svg:not([class*='size-'])]:size-4.5",
-        xs: "h-7 gap-1 rounded-sm px-[calc(--spacing(2)-1px)] text-sm before:rounded-[calc(var(--radius-sm)-1px)] sm:h-6 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
-      },
-      variant: {
-        default:
-          "border-primary bg-primary text-primary-foreground not-disabled:hover:bg-primary-hover not-disabled:active:bg-primary-active data-pressed:bg-primary-active",
-        destructive:
-          "border-destructive bg-destructive text-white hover:bg-destructive/90",
-        "destructive-outline":
-          "border-border bg-transparent bg-clip-padding text-destructive-foreground dark:bg-input/32 dark:not-in-data-[slot=group]:bg-clip-border [:hover,[data-pressed]]:border-destructive/32 [:hover,[data-pressed]]:bg-destructive/4",
-        ghost: "border-transparent hover:bg-accent data-pressed:bg-accent",
-        link: "border-transparent underline-offset-4 hover:underline",
-        outline:
-          "border-border bg-background bg-clip-padding dark:bg-input/32 dark:not-in-data-[slot=group]:bg-clip-border [:hover,[data-pressed]]:bg-accent/50 dark:[:hover,[data-pressed]]:bg-input/64",
-        secondary:
-          "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 [:active,[data-pressed]]:bg-secondary/80",
-      },
+    transitionProperty: 'background-color, box-shadow',
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.duration,
+    // Read by the icon rule in index.css.
+    '--button-icon-size': { default: '1.125rem', [media.sm]: '1rem' },
+    // On a touch screen the hit area is at least 44px, whatever the button's size.
+    '::after': {
+      content: { default: null, [media.coarse]: '""' },
+      position: 'absolute',
+      width: '100%',
+      height: '100%',
+      minWidth: '2.75rem',
+      minHeight: '2.75rem',
     },
   },
-);
+});
 
-interface ButtonProps extends useRender.ComponentProps<"button"> {
-  variant?: VariantProps<typeof buttonVariants>["variant"];
-  size?: VariantProps<typeof buttonVariants>["size"];
+// A disabled button cannot be hovered (`pointer-events: none`), so the order
+// StyleX gives `:hover` and `:disabled` does not matter here.
+const variants = stylex.create({
+  default: {
+    borderColor: { default: colors.primary, ':disabled': 'transparent' },
+    backgroundColor: {
+      default: colors.primary,
+      ':is([data-pressed])': `color-mix(in oklch, ${colors.primary} 80%, oklch(0 0 0))`,
+      ':disabled': colors.disabled,
+      ':hover': `color-mix(in oklch, ${colors.primary} 90%, oklch(0 0 0))`,
+      ':active': `color-mix(in oklch, ${colors.primary} 80%, oklch(0 0 0))`,
+    },
+    color: { default: colors.primaryForeground, ':disabled': colors.disabledForeground },
+  },
+  outline: {
+    borderColor: { default: colors.border, ':disabled': 'transparent' },
+    backgroundColor: {
+      default: surface.control,
+      ':is([data-pressed])': surface.controlHover,
+      ':disabled': colors.disabled,
+      ':hover': surface.controlHover,
+    },
+    backgroundClip: surface.clip,
+    color: { default: null, ':disabled': colors.disabledForeground },
+  },
+  ghost: {
+    borderColor: 'transparent',
+    backgroundColor: {
+      default: null,
+      ':is([data-pressed])': colors.accent,
+      ':disabled': colors.disabled,
+      ':hover': colors.accent,
+    },
+    color: { default: null, ':disabled': colors.disabledForeground },
+  },
+});
+
+const sizes = stylex.create({
+  default: {
+    height: { default: '2.25rem', [media.sm]: '2rem' },
+    paddingInline: 'calc(0.75rem - 1px)',
+  },
+  xs: {
+    height: { default: '1.75rem', [media.sm]: '1.5rem' },
+    gap: '0.25rem',
+    paddingInline: 'calc(0.5rem - 1px)',
+    borderRadius: radius.sm,
+    fontSize: { default: '0.875rem', [media.sm]: '0.75rem' },
+    '--button-icon-size': { default: '1rem', [media.sm]: '0.875rem' },
+  },
+  icon: {
+    width: { default: '2.25rem', [media.sm]: '2rem' },
+    height: { default: '2.25rem', [media.sm]: '2rem' },
+  },
+  'icon-xl': {
+    width: { default: '2.75rem', [media.sm]: '2.5rem' },
+    height: { default: '2.75rem', [media.sm]: '2.5rem' },
+    '--button-icon-size': { default: '1.25rem', [media.sm]: '1.125rem' },
+  },
+});
+
+interface ButtonProps extends Omit<useRender.ComponentProps<'button'>, 'className' | 'style'> {
+  variant?: keyof typeof variants;
+  size?: keyof typeof sizes;
+  /** Styles applied after the button's own. */
+  sx?: StyleXStyles;
 }
 
-function Button({ className, variant, size, render, ...props }: ButtonProps) {
-  const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] =
-    render ? undefined : "button";
+function Button({ variant = 'default', size = 'default', sx, render, ...props }: ButtonProps) {
+  const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] =
+    render ? undefined : 'button';
 
   const defaultProps = {
-    className: cn(buttonVariants({ className, size, variant })),
-    "data-slot": "button",
+    ...stylex.props(styles.base, variants[variant], sizes[size], sx),
+    'data-slot': 'button',
+    // What the icon rule in index.css matches. `data-slot` cannot be it: a
+    // trigger that renders as a Button replaces it with its own.
+    'data-button': '',
     type: typeValue,
   };
 
   return useRender({
-    defaultTagName: "button",
-    props: mergeProps<"button">(defaultProps, props),
+    defaultTagName: 'button',
+    props: mergeProps<'button'>(defaultProps, props),
     render,
   });
 }
 
-export { Button, buttonVariants };
+export { Button };

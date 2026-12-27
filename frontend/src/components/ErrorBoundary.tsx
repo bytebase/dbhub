@@ -1,5 +1,40 @@
 import { Component, ReactNode, ErrorInfo } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { ApiError } from '../api/errors';
+import { text, transition } from '../styles';
+import { colors, radius } from '../tokens.stylex';
+
+const styles = stylex.create({
+  screen: {
+    display: 'flex',
+    height: '100dvh',
+    paddingInline: '1rem',
+    paddingBlock: '1.5rem',
+    overflow: 'auto',
+    backgroundColor: colors.background,
+  },
+  column: { flexShrink: 0, width: '100%', maxWidth: '28rem', margin: 'auto' },
+  panel: {
+    padding: '1.5rem',
+    borderWidth: '1px',
+    borderColor: `color-mix(in oklab, ${colors.destructive} 20%, transparent)`,
+    borderRadius: radius.lg,
+    backgroundColor: `color-mix(in oklab, ${colors.destructive} 10%, transparent)`,
+  },
+  title: { marginBottom: '1rem', color: colors.foreground },
+  message: { marginBottom: '1rem', color: colors.destructiveForeground },
+  code: { marginBottom: '1rem' },
+  reload: {
+    paddingInline: '1rem',
+    paddingBlock: '0.5rem',
+    borderRadius: radius.md,
+    backgroundColor: {
+      default: colors.primary,
+      ':hover': `color-mix(in oklab, ${colors.primary} 90%, transparent)`,
+    },
+    color: colors.primaryForeground,
+  },
+});
 
 interface Props {
   children: ReactNode;
@@ -32,23 +67,23 @@ export default class ErrorBoundary extends Component<Props, State> {
       const isApiError = error instanceof ApiError;
 
       return (
-        <div className="flex h-dvh overflow-auto bg-background px-4 py-6">
-          <div className="m-auto w-full max-w-md shrink-0">
-            <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-6">
-              <h1 className="text-page text-foreground mb-4">
+        <div {...stylex.props(styles.screen)}>
+          <div {...stylex.props(styles.column)}>
+            <div {...stylex.props(styles.panel)}>
+              <h1 {...stylex.props(text.page, styles.title)}>
                 Something went wrong
               </h1>
-              <p className="text-body text-destructive-foreground mb-4 [overflow-wrap:anywhere]">
+              <p {...stylex.props(text.body, text.anywhere, styles.message)}>
                 {error.message}
               </p>
               {isApiError && (
-                <p className="text-sm text-muted-foreground mb-4">
+                <p {...stylex.props(text.sm, text.muted, styles.code)}>
                   Error code: {error.status}
                 </p>
               )}
               <button
                 onClick={() => window.location.reload()}
-                className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
+                {...stylex.props(styles.reload, transition.colors)}
               >
                 Reload page
               </button>

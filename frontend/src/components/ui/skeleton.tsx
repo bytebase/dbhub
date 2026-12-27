@@ -1,16 +1,29 @@
-import { cn } from "@/lib/utils";
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
+import { colors, radius, surface } from '../../tokens.stylex';
 
-function Skeleton({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      className={cn(
-        "animate-skeleton motion-reduce:animate-none rounded-sm [--skeleton-highlight:--alpha(var(--color-white)/64%)] [background:linear-gradient(120deg,transparent_40%,var(--skeleton-highlight),transparent_60%)_var(--color-muted)_0_0/200%_100%_fixed] dark:[--skeleton-highlight:--alpha(var(--color-white)/4%)]",
-        className,
-      )}
-      data-slot="skeleton"
-      {...props}
-    />
-  );
+const shimmer = stylex.keyframes({
+  to: { backgroundPosition: '-200% 0' },
+});
+
+const styles = stylex.create({
+  base: {
+    borderRadius: radius.sm,
+    backgroundColor: colors.muted,
+    backgroundImage: `linear-gradient(120deg, transparent 40%, ${surface.skeletonHighlight}, transparent 60%)`,
+    backgroundPosition: '0 0',
+    backgroundSize: '200% 100%',
+    backgroundAttachment: 'fixed',
+    animationName: shimmer,
+    animationDuration: '2s',
+    animationDelay: '-1s',
+    animationTimingFunction: 'linear',
+    animationIterationCount: 'infinite',
+  },
+});
+
+function Skeleton({ sx }: { sx?: StyleXStyles }) {
+  return <div data-slot="skeleton" {...stylex.props(styles.base, sx)} />;
 }
 
 export { Skeleton };

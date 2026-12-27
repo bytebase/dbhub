@@ -1,51 +1,66 @@
-"use client";
+import { Input as InputPrimitive } from '@base-ui/react/input';
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
+import type * as React from 'react';
+import { colors, media, motion, radius, surface } from '../../tokens.stylex';
 
-import { Input as InputPrimitive } from "@base-ui/react/input";
-import type * as React from "react";
-
-import { cn } from "@/lib/utils";
+const styles = stylex.create({
+  control: {
+    position: 'relative',
+    display: 'inline-flex',
+    width: '100%',
+    borderWidth: '1px',
+    borderColor: {
+      default: colors.input,
+      ':has([aria-invalid="true"])': `color-mix(in oklab, ${colors.destructive} 36%, transparent)`,
+      ':has(:focus-visible)': {
+        default: colors.ring,
+        ':has([aria-invalid="true"])': `color-mix(in oklab, ${colors.destructive} 64%, transparent)`,
+      },
+    },
+    borderRadius: radius.lg,
+    backgroundColor: { default: colors.background, ':has(:disabled)': colors.disabled },
+    backgroundClip: surface.clip,
+    color: { default: null, ':has(:disabled)': colors.disabledForeground },
+    fontSize: { default: '1rem', [media.sm]: '0.875rem' },
+    lineHeight: 1.5,
+    boxShadow: {
+      default: null,
+      ':has(:focus-visible)': {
+        default: `0 0 0 3px color-mix(in oklab, ${colors.ring} 24%, transparent)`,
+        ':has([aria-invalid="true"])': `0 0 0 3px color-mix(in oklab, ${colors.destructive} 16%, transparent)`,
+      },
+    },
+    transitionProperty: 'box-shadow',
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.duration,
+  },
+  input: {
+    width: '100%',
+    minWidth: 0,
+    height: { default: '2.125rem', [media.sm]: '1.875rem' },
+    paddingInline: 'calc(0.75rem - 1px)',
+    borderRadius: 'inherit',
+    lineHeight: { default: '2.125rem', [media.sm]: '1.875rem' },
+    outlineStyle: 'none',
+    '::placeholder': { color: colors.mutedForeground },
+  },
+});
 
 type InputProps = Omit<
   InputPrimitive.Props & React.RefAttributes<HTMLInputElement>,
-  "size"
+  'className' | 'style'
 > & {
-  size?: "sm" | "default" | "lg" | number;
-  unstyled?: boolean;
+  /** Styles for the bordered control around the input. */
+  sx?: StyleXStyles;
+  /** Styles for the input element itself. */
+  inputSx?: StyleXStyles;
 };
 
-function Input({
-  className,
-  size = "default",
-  unstyled = false,
-  ...props
-}: InputProps) {
+function Input({ sx, inputSx, ...props }: InputProps) {
   return (
-    <span
-      className={
-        cn(
-          !unstyled &&
-            "relative inline-flex w-full rounded-lg border border-input bg-background bg-clip-padding text-base ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-disabled:bg-disabled has-disabled:text-disabled-foreground has-focus-visible:ring-[3px] sm:text-sm dark:not-in-data-[slot=group]:bg-clip-border dark:has-aria-invalid:ring-destructive/24",
-          className,
-        ) || undefined
-      }
-      data-size={size}
-      data-slot="input-control"
-    >
-      <InputPrimitive
-        className={cn(
-          "h-8.5 w-full min-w-0 rounded-[inherit] px-[calc(--spacing(3)-1px)] leading-8.5 outline-none placeholder:text-muted-foreground sm:h-7.5 sm:leading-7.5",
-          size === "sm" &&
-            "h-7.5 px-[calc(--spacing(2.5)-1px)] leading-7.5 sm:h-6.5 sm:leading-6.5",
-          size === "lg" && "h-9.5 leading-9.5 sm:h-8.5 sm:leading-8.5",
-          props.type === "search" &&
-            "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none",
-          props.type === "file" &&
-            "text-muted-foreground file:me-3 file:bg-transparent file:font-medium file:text-foreground file:text-sm",
-        )}
-        data-slot="input"
-        size={typeof size === "number" ? size : undefined}
-        {...props}
-      />
+    <span data-slot="input-control" {...stylex.props(styles.control, sx)}>
+      <InputPrimitive data-slot="input" {...props} {...stylex.props(styles.input, inputSx)} />
     </span>
   );
 }

@@ -1,10 +1,103 @@
+import * as stylex from '@stylexjs/stylex';
 import { useMemo, useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
 import { AlertCircle, Table2, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
-import { cn } from '../../lib/utils';
 import { ResultsTable } from './ResultsTable';
 import type { ResultTab } from './types';
 import { Spinner } from '../ui/spinner';
 import XIcon from '../icons/XIcon';
+import { card, focus, layout, text } from '../../styles';
+import { colors, media, radius, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  root: { gap: '0.75rem' },
+
+  progress: { display: 'flex', alignItems: 'center', gap: '0.75rem' },
+  progressCompact: { padding: '1rem' },
+  progressAlone: { minHeight: '8rem', padding: '1.5rem' },
+  progressSpinner: { flexShrink: 0, width: '1rem', height: '1rem', marginTop: '0.125rem' },
+  progressText: { gap: '0.25rem' },
+
+  empty: {
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'center',
+    gap: '0.5rem',
+    minHeight: '8rem',
+    padding: '1.5rem',
+  },
+  emptyIcon: {
+    width: '1.25rem',
+    height: '1.25rem',
+    marginBottom: '0.25rem',
+    color: colors.brandAccent,
+  },
+
+  bar: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    minWidth: 0,
+    borderBottomWidth: size.hairline,
+    borderColor: colors.border,
+  },
+  // A 36px square (44px for touch), the size of every control in the bar.
+  control: {
+    alignItems: 'center',
+    minWidth: size.target,
+    minHeight: size.target,
+    backgroundColor: { default: null, ':hover': colors.accent },
+    touchAction: 'manipulation',
+  },
+  scroll: {
+    display: { default: 'none', [media.sm]: 'flex' },
+    flexShrink: 0,
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    color: { default: colors.mutedForeground, ':disabled': colors.disabledForeground },
+    cursor: { default: null, ':disabled': 'default' },
+  },
+  chevron: { width: '1rem', height: '1rem' },
+  list: {
+    display: 'flex',
+    flex: '1 1 0%',
+    alignItems: 'stretch',
+    minWidth: 0,
+    overflowX: 'auto',
+    overscrollBehaviorX: 'contain',
+    scrollbarWidth: 'thin',
+  },
+  item: {
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'stretch',
+    borderBottomWidth: '2px',
+    borderColor: 'transparent',
+  },
+  itemSelected: {
+    borderColor: colors.primary,
+    backgroundColor: `color-mix(in oklab, ${colors.selection} 50%, transparent)`,
+  },
+  tab: {
+    display: 'flex',
+    gap: '0.5rem',
+    paddingInline: '0.75rem',
+    color: colors.mutedForeground,
+    whiteSpace: 'nowrap',
+  },
+  tabSelected: { color: colors.foreground },
+  failed: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.25rem',
+    color: colors.destructiveForeground,
+  },
+  small: { width: '0.875rem', height: '0.875rem' },
+  close: {
+    display: 'flex',
+    justifyContent: 'center',
+    color: { default: colors.mutedForeground, ':hover': colors.foreground },
+  },
+  panel: { minWidth: 0, borderRadius: radius.sm },
+});
 
 interface ResultsTabsProps {
   tabs: ResultTab[];
@@ -127,11 +220,11 @@ export function ResultsTabs({
   };
 
   const progress = (
-    <div role="status" className={cn("flex items-center gap-3 rounded-xl border border-border bg-card", tabs.length ? "p-4" : "min-h-32 p-6")}>
-      <Spinner aria-hidden="true" role="presentation" className="mt-0.5 size-4 shrink-0 text-brand-accent" />
-      <div className="space-y-1">
-        <p className="text-label">Running query…</p>
-        <p className="text-caption text-muted-foreground">
+    <div role="status" {...stylex.props(card.base, styles.progress, tabs.length ? styles.progressCompact : styles.progressAlone)}>
+      <Spinner aria-hidden="true" role="presentation" sx={styles.progressSpinner} />
+      <div {...stylex.props(layout.stack, styles.progressText)}>
+        <p {...stylex.props(text.label)}>Running query…</p>
+        <p {...stylex.props(text.caption, text.muted)}>
           {tabs.length ? 'Previous results remain available below.' : 'Waiting for the database to respond.'}
         </p>
       </div>
@@ -140,63 +233,62 @@ export function ResultsTabs({
 
   if (tabs.length === 0) {
     return isLoading ? progress : (
-      <div className="flex min-h-32 flex-col justify-center gap-2 rounded-xl border border-border bg-card p-6">
-        <Table2 aria-hidden="true" className="mb-1 size-5 text-brand-accent" />
-        <h2 className="text-label">Results appear here</h2>
-        <p className="max-w-prose text-sm text-muted-foreground">Enter a SQL statement or fill in the tool parameters, then select Run.</p>
+      <div {...stylex.props(card.base, styles.empty)}>
+        <Table2 aria-hidden="true" {...stylex.props(styles.emptyIcon)} />
+        <h2 {...stylex.props(text.label)}>Results appear here</h2>
+        <p {...stylex.props(text.sm, text.muted, text.prose)}>Enter a SQL statement or fill in the tool parameters, then select Run.</p>
       </div>
     );
   }
 
+  const scrollButton = stylex.props(styles.control, styles.scroll, focus.ring, focus.inset);
+
   return (
-    <div className="space-y-3">
+    <div {...stylex.props(layout.stack, styles.root)}>
       {isLoading && progress}
-      <div className="flex min-w-0 items-start border-b-[length:var(--border-hairline)] border-border">
+      <div {...stylex.props(styles.bar)}>
         {(canScrollLeft || canScrollRight) && (
-          <button type="button" onClick={() => scroll('left')} disabled={!canScrollLeft}
-            className="hidden min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:text-disabled-foreground disabled:cursor-default sm:flex touch-manipulation"
+          <button type="button" onClick={() => scroll('left')} disabled={!canScrollLeft} {...scrollButton}
             aria-label="Scroll result tabs left" aria-controls={`${id}-list`}>
-            <ChevronLeftIcon className="size-4" aria-hidden="true" />
+            <ChevronLeftIcon {...stylex.props(styles.chevron)} aria-hidden="true" />
           </button>
         )}
         <div ref={tabsContainerRef} id={`${id}-list`} role="tablist" aria-label="Query results"
-          onScroll={updateScrollButtons}
-          className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:thin]">
+          onScroll={updateScrollButtons} {...stylex.props(styles.list)}>
           {tabs.map((tab, index) => {
             const selected = tab.id === activeTabId;
             const label = `Result at ${formatTimestamp(tab.timestamp)}${tab.statementTotal && tab.statementTotal > 1 ? `, statement ${tab.statementIndex} of ${tab.statementTotal}` : ''}${tab.error ? ', failed' : ''}`;
             return (
-              <div key={tab.id} role="presentation" className={cn('flex shrink-0 items-stretch border-b-2', selected ? 'border-primary bg-selection/50' : 'border-transparent')}>
+              <div key={tab.id} role="presentation" {...stylex.props(styles.item, selected && styles.itemSelected)}>
                 <button type="button" role="tab" id={`${id}-tab-${tab.id}`} aria-controls={`${id}-panel-${tab.id}`}
                   aria-selected={selected} aria-label={label} title={label} tabIndex={selected ? 0 : -1}
                   ref={node => { if (node) tabRefs.current.set(tab.id, node); else tabRefs.current.delete(tab.id); }}
                   onClick={() => onTabSelect(tab.id)} onKeyDown={event => handleTabKeyDown(event, index)}
                   onFocus={() => revealTab(tab.id)}
-                  className={cn('flex min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center gap-2 whitespace-nowrap px-3 text-caption tabular-nums touch-manipulation hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring', selected ? 'text-foreground' : 'text-muted-foreground')}>
+                  {...stylex.props(styles.control, styles.tab, selected && styles.tabSelected, text.tabular, focus.ring, focus.inset)}>
                   <span>{formatTabLabel(tab)}</span>
-                  {tab.error && <span className="flex items-center gap-1 text-destructive-foreground"><AlertCircle className="size-3.5" aria-hidden="true" />Failed</span>}
+                  {tab.error && <span {...stylex.props(styles.failed)}><AlertCircle {...stylex.props(styles.small)} aria-hidden="true" />Failed</span>}
                 </button>
                 <button type="button" tabIndex={selected ? 0 : -1} onClick={() => closeTab(tab.id)}
                   aria-label={`Close ${label.toLowerCase()}`} title="Close result (Delete when tab is focused)"
-                  className="flex min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring touch-manipulation">
-                  <XIcon className="size-3.5" aria-hidden="true" />
+                  {...stylex.props(styles.control, styles.close, focus.ring, focus.inset)}>
+                  <XIcon sx={styles.small} />
                 </button>
               </div>
             );
           })}
         </div>
         {(canScrollLeft || canScrollRight) && (
-          <button type="button" onClick={() => scroll('right')} disabled={!canScrollRight}
-            className="hidden min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:text-disabled-foreground disabled:cursor-default sm:flex touch-manipulation"
+          <button type="button" onClick={() => scroll('right')} disabled={!canScrollRight} {...scrollButton}
             aria-label="Scroll result tabs right" aria-controls={`${id}-list`}>
-            <ChevronRightIcon className="size-4" aria-hidden="true" />
+            <ChevronRightIcon {...stylex.props(styles.chevron)} aria-hidden="true" />
           </button>
         )}
       </div>
       {tabs.map(tab => (
         <div key={tab.id} role="tabpanel" id={`${id}-panel-${tab.id}`} aria-labelledby={`${id}-tab-${tab.id}`}
           hidden={tab.id !== activeTabId} tabIndex={0}
-          className="min-w-0 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          {...stylex.props(styles.panel, focus.ring, focus.offset)}>
           {tab.id === activeTabId && activeTab && (
             <ResultsTable result={activeTab.result} error={activeTab.error} onEditQuery={onEditQuery}
               executedSql={activeTab.executedSql} executionTimeMs={activeTab.executionTimeMs} />

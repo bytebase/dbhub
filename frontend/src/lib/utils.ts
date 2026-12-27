@@ -1,10 +1,3 @@
-import { clsx, type ClassValue } from 'clsx'
-import { twMerge } from 'tailwind-merge'
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
-}
-
 // crypto.randomUUID is only exposed in secure contexts (HTTPS or localhost),
 // so fall back to building a v4 UUID from getRandomValues when the workbench
 // is served over plain HTTP from a remote host.

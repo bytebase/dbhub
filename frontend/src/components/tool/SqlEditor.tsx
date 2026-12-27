@@ -6,13 +6,33 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { defaultKeymap } from '@codemirror/commands';
 import { basicSetup } from 'codemirror';
+import * as stylex from '@stylexjs/stylex';
+import { colors, font, media, radius } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  editor: {
+    overflow: 'hidden',
+    borderWidth: '1px',
+    borderColor: { default: colors.input, ':focus-within': colors.ring },
+    borderRadius: radius.lg,
+    outlineStyle: { default: null, ':focus-within': 'solid' },
+    outlineWidth: { default: null, ':focus-within': '1px' },
+    outlineColor: { default: null, ':focus-within': colors.ring },
+    outlineOffset: { default: null, ':focus-within': 0 },
+    backgroundColor: colors.background,
+    fontFamily: font.mono,
+    // 16px on a phone, where a smaller editor makes iOS zoom the page.
+    fontSize: { default: '1rem', [media.sm]: '0.875rem' },
+    lineHeight: 1.5,
+  },
+});
 
 const sqlHighlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: 'var(--syntax-keyword)' },
-  { tag: tags.string, color: 'var(--syntax-string)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--syntax-number)' },
-  { tag: tags.comment, color: 'var(--muted-foreground)' },
-  { tag: tags.invalid, color: 'var(--destructive-foreground)' },
+  { tag: tags.keyword, color: colors.syntaxKeyword },
+  { tag: tags.string, color: colors.syntaxString },
+  { tag: [tags.number, tags.bool, tags.null], color: colors.syntaxNumber },
+  { tag: tags.comment, color: colors.mutedForeground },
+  { tag: tags.invalid, color: colors.destructiveForeground },
 ]);
 
 export interface SqlEditorHandle {
@@ -99,9 +119,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
       EditorView.theme({
         '&': {
           fontSize: 'inherit',
-          fontFamily: 'var(--font-mono)',
-          color: 'var(--foreground)',
-          backgroundColor: 'var(--background)',
+          fontFamily: 'inherit',
+          color: colors.foreground,
+          backgroundColor: colors.background,
         },
         '.cm-content': {
           padding: '12px',
@@ -111,30 +131,30 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
           outline: 'none',
         },
         '.cm-gutters': {
-          backgroundColor: 'var(--background)',
-          color: 'var(--muted-foreground)',
-          borderColor: 'var(--border-subtle)',
+          backgroundColor: colors.background,
+          color: colors.mutedForeground,
+          borderColor: colors.borderSubtle,
         },
         '.cm-activeLine': {
-          backgroundColor: 'var(--muted)',
+          backgroundColor: colors.muted,
         },
         '.cm-activeLineGutter': {
-          backgroundColor: 'var(--muted)',
-          color: 'var(--foreground)',
+          backgroundColor: colors.muted,
+          color: colors.foreground,
         },
         '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
-          backgroundColor: 'var(--selection)',
+          backgroundColor: colors.selection,
         },
         '.cm-cursor, .cm-dropCursor': {
-          borderLeftColor: 'var(--foreground)',
+          borderLeftColor: colors.foreground,
         },
         '.cm-placeholder': {
-          color: 'var(--muted-foreground)',
+          color: colors.mutedForeground,
         },
         '.cm-scroller': {
           overflow: 'auto',
           fontFamily: 'inherit',
-          lineHeight: 'var(--text-code--line-height)',
+          lineHeight: 'inherit',
         },
       }),
     ];
@@ -196,9 +216,6 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   }, [value]);
 
   return (
-    <div
-      ref={containerRef}
-      className="border border-input rounded-lg bg-background overflow-hidden text-base focus-within:border-ring focus-within:outline-1 focus-within:outline-offset-0 focus-within:outline-ring sm:text-code"
-    />
+    <div ref={containerRef} {...stylex.props(styles.editor)} />
   );
 });

@@ -75,7 +75,8 @@ The workbench expresses Zinc as `oklch(0.319 0.007 286)` and white as
 `oklch(1 0 0)`. Zinc is rounded to three decimals; the exported SVG and PNG files
 retain the exact source color. White and Zinc have approximately 12.76:1 contrast.
 
-Use the semantic tokens in [`frontend/src/index.css`](frontend/src/index.css)
+Use the semantic tokens in
+[`frontend/src/tokens.stylex.ts`](frontend/src/tokens.stylex.ts) (`colors`)
 instead of adding raw colors to components:
 
 | Role | Light mode | Dark mode |
@@ -96,25 +97,29 @@ instead of adding raw colors to components:
 | Input edge | `oklch(0.65 0.01 286)` | `oklch(0.56 0.012 286)` |
 | Disabled surface / text | Zinc 100 / Zinc 500 | Zinc 800 / Zinc 400 |
 
-Supporting Zinc shades come from Tailwind's existing OKLCH palette. Use
-`bg-canvas` for the workspace, `bg-background` for an editable working surface,
-`bg-card` for contained content, and `bg-popover` for floating content. Dark
-surfaces become lighter as they rise above the canvas.
+Supporting Zinc shades are the Zinc scale of the Tailwind CSS palette, written
+as OKLCH values in the token file. Use `colors.canvas` for the workspace,
+`colors.background` for an editable working surface, `colors.card` for contained
+content, and `colors.popover` for floating content. Dark surfaces become lighter
+as they rise above the canvas.
 
-Use `bg-sidebar` for navigation, `bg-accent` for hover, and `bg-selection` with
-`text-selection-foreground` for persistent selection. Hover and selection have
-separate tokens so changing one does not erase the other. Primary hover and
-pressed fills mix 90% and 80% of `--primary` with black in OKLCH; their labels
-continue to use `--primary-foreground`.
+Use `colors.sidebar` for navigation, `colors.accent` for hover, and
+`colors.selection` with `colors.foreground` for persistent selection. Hover and
+selection have separate tokens so changing one does not erase the other. Primary
+hover and pressed fills mix 90% and 80% of `colors.primary` with black in OKLCH;
+their labels continue to use `colors.primaryForeground`.
 
-Use `border-border` for layout separation, `border-border-subtle` for quiet row
-separators, `border-input` for control edges, and `ring-ring` for keyboard focus.
+Use `colors.border` for layout separation, `colors.borderSubtle` for quiet row
+separators, `colors.input` for control edges, and `colors.ring` for keyboard focus.
 Inputs and focus indicators have stronger contrast than decorative dividers.
 Use the disabled surface/text pair instead of fading the entire button. Disabled
 controls are exempt from normal text-contrast requirements; keep their labels
 readable and preserve the native disabled state.
 
-The workbench's `.dark` class controls the theme; logo variants follow that class.
+The dark values are `darkTheme` in
+[`frontend/src/themes.ts`](frontend/src/themes.ts). The workbench does not apply
+it yet; applied to `<html>`, it switches every token, and the logo variant with
+them (`surface.logoOnLight` and `surface.logoOnDark`).
 Browser favicons use the transparent starfish icon, which reads on light and
 dark browser chrome without a per-scheme variant. The SQL editor shares the input,
 surface, selection, cursor, focus, and monospace font tokens.
@@ -128,35 +133,36 @@ working surface and the active line; they do not replace the Zinc interface pale
 ### Typography
 
 The workbench uses system sans-serif and monospace stacks without external font
-requests. Font smoothing is set once on the body. Apply `tabular-nums` to counts,
+requests. Font smoothing is set once on the body. Apply `text.tabular` to counts,
 timestamps, and timings; prose keeps the font's natural numerals. Use monospace
 for SQL, tool and parameter identifiers, and results. Keep normal tracking on
 monospace titles so identifiers retain their character spacing.
 
-| Utility | Size / line height | Use |
+The shared text styles are `text` in
+[`frontend/src/styles.ts`](frontend/src/styles.ts):
+
+| Style | Size / line height | Use |
 | --- | --- | --- |
-| `text-xs` | 12px / 1.5 | Compact badges and short metadata |
-| `text-caption` | 13px / 1.5 | Supporting captions |
-| `text-sm` | 14px / 1.5 | Dense controls, navigation, tables |
-| `text-base` | 16px / 1.5 | Descriptions and mobile input text |
-| `text-lg` | 18px / 1.4 | Small section titles |
-| `text-xl` | 20px / 1.3 | Section titles |
-| `text-2xl` | 24px / 1.25 | Large section titles |
-| `text-3xl` | 28px / 1.2 | Occasional display emphasis |
-| `text-page` | 24px / 1.25, weight 600, tracking −0.025em | Workbench page titles |
-| `text-section` | 18px / 1.4, weight 600 | Sections within a page |
-| `text-body` | 16px / 1.6 | Tool descriptions and explanatory copy |
-| `text-label` | 14px / 1.5, weight 500 | Field labels and table headings |
-| `text-code` | 14px / 1.6 | SQL and result values; pair with `font-mono` |
+| `text.xs` | 12px / 1.5 | Compact badges and short metadata |
+| `text.caption` | 13px / 1.5 | Supporting captions |
+| `text.sm` | 14px / 1.5 | Dense controls, navigation, tables |
+| `text.base` | 16px / 1.5 | Descriptions |
+| `text.control` | 16px below the `sm` breakpoint, 14px from it / 1.5 | Inputs |
+| `text.page` | 24px / 1.25, weight 600, tracking −0.02em | Workbench page titles |
+| `text.section` | 16px / 1.5, weight 600 | Sections within a page |
+| `text.body` | 16px / 1.6 | Tool descriptions and explanatory copy |
+| `text.label` | 14px / 1.5, weight 500 | Field labels and table headings |
+| `text.code` | 14px / 1.5 | SQL and result values; pair with `text.mono` |
 
 Sizes are expressed in rem so browser font preferences still apply. Keep inputs
-at `text-base` below the `sm` breakpoint; use `sm:text-sm` for desktop density.
-Use `max-w-prose text-pretty` on descriptions to keep reading columns near 65
+at 16px below the `sm` breakpoint (`text.control`), where a smaller input makes
+iOS zoom the page.
+Use `text.prose` with `text.pretty` on descriptions to keep reading columns near 65
 characters. Page headings balance their lines; long identifiers and connection
 values may wrap anywhere instead of escaping their container. Badges and timings
 stay on one line.
 
-Use `text-caption` for helper text, timestamps, and compact tool navigation.
+Use `text.caption` for helper text, timestamps, and compact tool navigation.
 Reserve 12px text for short badges, keyboard hints, and the collapsed source rail;
 do not reduce labels below that floor. Collapsed source names use up to two lines
 with a tooltip for the full value. Expanded source names and tool names wrap;
@@ -248,34 +254,35 @@ request. Discard late responses after the user navigates to another tool.
 
 ### Spacing and surfaces
 
-Spacing uses Tailwind's 4px base (`--spacing: 0.25rem`): 4–8px within controls,
+Spacing follows a 4px (0.25rem) step: 4–8px within controls,
 12–16px between related controls, 24px between content groups, and 32–48px around
 page content on desktop. On mobile, use 16px horizontal and 24px vertical page
 padding; desktop pages use 32px horizontal and 40px vertical padding. Keep page
-scrolling inside the main content pane and reserve its scrollbar gutter. Use the existing spacing utilities rather than per-component pixel
+scrolling inside the main content pane and reserve its scrollbar gutter. Write spacing in rem on that step rather than in per-component pixel
 values. Do not change the root font size to make the interface denser.
 
-`--radius` is the 8px control radius. It drives `rounded-sm` (4px), `rounded-md`
-(6px), `rounded-lg` (8px), `rounded-xl` (12px), and `rounded-2xl` (16px).
-Use small radii for navigation, 8px for controls, and 12–16px for larger panels.
+`radius.lg` is the 8px control radius, beside `radius.sm` (4px), `radius.md`
+(6px), and `radius.xl` (12px).
+Use small radii for navigation, 8px for controls, and 12px for larger panels.
 When rounded surfaces nest closely, subtract the padding from the outer radius
-for the inner radius. Fully rounded badges keep `rounded-full`.
+for the inner radius. Fully rounded badges keep `radius.full`.
 
-`shadow-xs` uses the control elevation token; `shadow-sm` uses a three-layer
-raised shadow; `shadow-md` and `shadow-lg` use the floating shadow. Dark-mode
+`elevation.control` is the control shadow, `elevation.raised` a three-layer
+raised shadow, and `elevation.floating` the floating shadow. Dark-mode
 elevations reduce to a quiet white ring. Keep actual borders on inputs and table
 dividers, and avoid stacking an elevation ring with a second heavy border.
 
 Source cards, parameter panels, and request lists use a 12px radius and
-`shadow-sm` without an additional border. Keep tool and parameter descriptions
+`elevation.raised` without an additional border. Keep tool and parameter descriptions
 flat inside source cards, separated by spacing and rules. Required labels are
 neutral metadata, not error badges. Dialogs use the floating shadow without a
 second outer border or inset highlight. Retain real borders for inputs and result
-grids. Fine section and list dividers use `--border-hairline` (1px, or 0.5px at
+grids. Fine section and list dividers use `size.hairline` (1px, or 0.5px at
 2× display density); keep input and focus outlines at their existing widths.
 
-Default transitions are 150ms with an ease-out curve. Name the properties that
-change, such as background color and box shadow; do not use `transition-all`.
+Default transitions are 150ms with an ease-out curve (`motion.duration` and
+`motion.ease`). Name the properties that change, such as background color and
+box shadow; do not transition `all`.
 
 Reserve red for destructive actions and errors, emerald for success, amber for
 warnings, and blue for informational states. These functional colors remain

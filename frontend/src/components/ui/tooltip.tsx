@@ -1,10 +1,53 @@
-"use client";
+import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip';
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
+import { colors, elevation, motion, radius, surface } from '../../tokens.stylex';
 
-import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
-
-import { cn } from "@/lib/utils";
-
-const TooltipCreateHandle = TooltipPrimitive.createHandle;
+const styles = stylex.create({
+  positioner: {
+    zIndex: 50,
+    width: 'var(--positioner-width)',
+    height: 'var(--positioner-height)',
+    maxWidth: 'var(--available-width)',
+  },
+  popup: {
+    position: 'relative',
+    display: 'flex',
+    width: 'var(--popup-width, auto)',
+    height: 'var(--popup-height, auto)',
+    borderWidth: '1px',
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.popover,
+    backgroundClip: surface.clip,
+    color: colors.foreground,
+    fontSize: '0.75rem',
+    lineHeight: 1.5,
+    textWrap: 'balance',
+    boxShadow: elevation.floating,
+    opacity: { default: null, ':is([data-starting-style], [data-ending-style])': 0 },
+    transformOrigin: 'var(--transform-origin)',
+    transitionProperty: 'opacity',
+    transitionTimingFunction: motion.ease,
+    transitionDuration: { default: motion.duration, ':is([data-instant])': '0s' },
+    '::before': {
+      content: '""',
+      position: 'absolute',
+      inset: 0,
+      borderRadius: `calc(${radius.md} - 1px)`,
+      boxShadow: surface.edge,
+      pointerEvents: 'none',
+    },
+  },
+  viewport: {
+    position: 'relative',
+    width: '100%',
+    height: '100%',
+    paddingInline: '0.5rem',
+    paddingBlock: '0.25rem',
+    overflow: 'clip',
+  },
+});
 
 const TooltipProvider = TooltipPrimitive.Provider;
 
@@ -15,38 +58,29 @@ function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
 }
 
 function TooltipPopup({
-  className,
-  align = "center",
+  sx,
+  align = 'center',
   sideOffset = 4,
-  side = "top",
+  side = 'top',
   children,
   ...props
-}: TooltipPrimitive.Popup.Props & {
-  align?: TooltipPrimitive.Positioner.Props["align"];
-  side?: TooltipPrimitive.Positioner.Props["side"];
-  sideOffset?: TooltipPrimitive.Positioner.Props["sideOffset"];
+}: Omit<TooltipPrimitive.Popup.Props, 'className' | 'style'> & {
+  align?: TooltipPrimitive.Positioner.Props['align'];
+  side?: TooltipPrimitive.Positioner.Props['side'];
+  sideOffset?: TooltipPrimitive.Positioner.Props['sideOffset'];
+  sx?: StyleXStyles;
 }) {
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
         align={align}
-        className="z-50 h-(--positioner-height) w-(--positioner-width) max-w-(--available-width)"
         data-slot="tooltip-positioner"
         side={side}
         sideOffset={sideOffset}
+        {...stylex.props(styles.positioner)}
       >
-        <TooltipPrimitive.Popup
-          className={cn(
-            "relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-md border bg-popover bg-clip-padding text-popover-foreground text-xs shadow-black/5 shadow-md transition-opacity duration-150 motion-reduce:transition-none before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-md)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0 dark:bg-clip-border dark:before:shadow-[0_-1px_--theme(--color-white/8%)]",
-            className,
-          )}
-          data-slot="tooltip-popup"
-          {...props}
-        >
-          <TooltipPrimitive.Viewport
-            className="relative size-full overflow-clip px-(--viewport-inline-padding) py-1 [--viewport-inline-padding:--spacing(2)] data-instant:transition-none **:data-current:data-ending-style:opacity-0 **:data-current:data-starting-style:opacity-0 **:data-previous:data-ending-style:opacity-0 **:data-previous:data-starting-style:opacity-0 **:data-current:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:truncate **:data-current:opacity-100 **:data-previous:opacity-100 **:data-current:transition-opacity **:data-previous:transition-opacity **:duration-150 motion-reduce:**:transition-none"
-            data-slot="tooltip-viewport"
-          >
+        <TooltipPrimitive.Popup data-slot="tooltip-popup" {...props} {...stylex.props(styles.popup, sx)}>
+          <TooltipPrimitive.Viewport data-slot="tooltip-viewport" {...stylex.props(styles.viewport)}>
             {children}
           </TooltipPrimitive.Viewport>
         </TooltipPrimitive.Popup>
@@ -55,11 +89,4 @@ function TooltipPopup({
   );
 }
 
-export {
-  TooltipCreateHandle,
-  TooltipProvider,
-  Tooltip,
-  TooltipTrigger,
-  TooltipPopup,
-  TooltipPopup as TooltipContent,
-};
+export { TooltipProvider, Tooltip, TooltipTrigger, TooltipPopup };

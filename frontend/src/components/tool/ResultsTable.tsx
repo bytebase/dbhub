@@ -1,10 +1,201 @@
+import * as stylex from '@stylexjs/stylex';
 import { useRef, useState, useMemo, useCallback, useId, useLayoutEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertCircle, CheckCircle2, ChevronDown, X } from 'lucide-react';
 import type { QueryResult } from '../../api/tools';
-import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Dialog, DialogTrigger, DialogPopup, DialogTitle, DialogDescription, DialogClose } from '../ui/dialog';
+import { a11y, card, focus, layout, text } from '../../styles';
+import { colors, font, media, radius, size } from '../../tokens.stylex';
+
+const styles = stylex.create({
+  root: { gap: '0.75rem' },
+  match: { backgroundColor: colors.selection, color: colors.foreground },
+
+  sqlToggle: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.375rem',
+    minHeight: size.target,
+    borderRadius: radius.sm,
+    color: { default: colors.mutedForeground, ':hover': colors.foreground },
+    touchAction: 'manipulation',
+  },
+  chevron: { width: '0.875rem', height: '0.875rem' },
+  chevronCollapsed: { rotate: '-90deg' },
+  sql: {
+    maxHeight: '10rem',
+    padding: '0.75rem',
+    overflow: 'auto',
+    borderWidth: '1px',
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    backgroundColor: colors.muted,
+  },
+  preformatted: { whiteSpace: 'pre-wrap' },
+
+  // No rows to show: the statement failed, or it returned none.
+  outcome: { gap: '1rem' },
+  outcomeMessage: { display: 'flex', alignItems: 'flex-start', gap: '0.75rem' },
+  outcomeIcon: { flexShrink: 0, width: '1.25rem', height: '1.25rem', marginTop: '0.125rem' },
+  failed: { color: colors.destructiveForeground },
+  completed: { color: colors.successForeground },
+  outcomeText: { gap: '0.5rem', minWidth: 0 },
+  outcomeMeta: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: '1rem' },
+  action: { minHeight: size.target },
+
+  toolbar: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: '0.75rem',
+  },
+  filter: { width: { default: '100%', [media.sm]: '16rem' } },
+  filterInput: {
+    width: '100%',
+    minHeight: size.target,
+    paddingInline: '0.75rem',
+    borderWidth: '1px',
+    borderColor: { default: colors.input, ':focus-visible': colors.ring },
+    borderRadius: radius.lg,
+    outlineStyle: { default: null, ':focus-visible': 'solid' },
+    outlineWidth: { default: null, ':focus-visible': '1px' },
+    outlineColor: { default: null, ':focus-visible': colors.ring },
+    outlineOffset: { default: null, ':focus-visible': 0 },
+    backgroundColor: colors.card,
+    color: colors.foreground,
+    '::placeholder': { color: colors.mutedForeground },
+  },
+  summary: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: '1rem',
+    rowGap: '0.25rem',
+    minHeight: size.target,
+  },
+  nowrap: { whiteSpace: 'nowrap' },
+
+  // The table is a grid, so the virtualized rows can be positioned absolutely
+  // and still share the header's column tracks.
+  scroller: {
+    maxHeight: 'min(28rem, 60dvh)',
+    overflow: 'auto',
+    borderWidth: '1px',
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    backgroundColor: colors.card,
+    isolation: 'isolate',
+  },
+  table: {
+    display: 'grid',
+    width: '100%',
+    borderCollapse: 'separate',
+    borderSpacing: 0,
+  },
+  head: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 20,
+    display: 'grid',
+    backgroundColor: colors.muted,
+  },
+  headRow: { display: 'grid', borderBottomWidth: size.hairline, borderColor: colors.border },
+  body: { position: 'relative', display: 'grid' },
+  row: {
+    position: 'absolute',
+    display: 'grid',
+    width: '100%',
+    borderBottomWidth: { default: size.hairline, ':last-child': 0 },
+    borderColor: colors.borderSubtle,
+    backgroundColor: { default: null, ':hover': colors.muted },
+  },
+  // The row-number column stays put while the columns scroll under it.
+  rowNumber: {
+    position: 'sticky',
+    insetInlineStart: 0,
+    zIndex: 10,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    minHeight: size.target,
+    paddingInline: '0.75rem',
+    borderInlineEndWidth: size.hairline,
+    borderColor: colors.border,
+    fontWeight: 400,
+  },
+  rowNumberHead: { backgroundColor: colors.muted },
+  rowNumberBody: {
+    backgroundColor: {
+      default: colors.card,
+      [stylex.when.ancestor(':hover')]: colors.muted,
+    },
+  },
+  divided: {
+    minWidth: 0,
+    borderInlineEndWidth: { default: size.hairline, ':last-child': 0 },
+    borderColor: colors.borderSubtle,
+  },
+  columnHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: size.target,
+    paddingInline: '0.75rem',
+    paddingBlock: '0.375rem',
+    fontFamily: font.sans,
+    textAlign: 'start',
+  },
+  numeric: { justifyContent: 'flex-end', textAlign: 'end' },
+  cell: {
+    display: 'block',
+    width: '100%',
+    minHeight: size.target,
+    paddingInline: '0.75rem',
+    paddingBlock: '0.375rem',
+    backgroundColor: { default: null, ':hover': colors.accent },
+    textAlign: 'start',
+    cursor: 'pointer',
+    touchAction: 'manipulation',
+  },
+  cellNumeric: { textAlign: 'end', fontVariantNumeric: 'tabular-nums' },
+  noMatch: { gap: '0.5rem', padding: '1.5rem', textAlign: 'center' },
+  clear: { alignSelf: 'center', minHeight: size.target },
+
+  dialog: { maxWidth: '42rem' },
+  dialogHeader: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: '1rem',
+    padding: '1rem',
+    borderBottomWidth: size.hairline,
+    borderColor: colors.border,
+  },
+  dialogHeading: { gap: '0.25rem', minWidth: 0 },
+  dialogTitle: { fontWeight: 600 },
+  dialogDescription: { color: 'inherit' },
+  dialogClose: { minWidth: '2.75rem', minHeight: size.target },
+  dialogValue: { maxHeight: '50dvh', padding: '1rem', overflow: 'auto' },
+  dialogFooter: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.75rem',
+    padding: '1rem',
+    borderTopWidth: size.hairline,
+    borderColor: colors.border,
+  },
+});
+
+// Values known only at render time: column tracks and virtual row positions.
+const dynamic = stylex.create({
+  minWidth: (minWidth: string) => ({ minWidth }),
+  columns: (gridTemplateColumns: string) => ({ gridTemplateColumns }),
+  height: (height: number) => ({ height }),
+  offset: (y: number) => ({ transform: `translateY(${y}px)` }),
+});
 
 interface ResultsTableProps {
   result: QueryResult | null;
@@ -35,7 +226,7 @@ function highlightText(text: string, searchTerm: string): React.ReactNode {
   while (index !== -1) {
     if (index > lastIndex) parts.push(text.substring(lastIndex, index));
     parts.push(
-      <mark key={index} className="bg-selection text-selection-foreground">
+      <mark key={index} {...stylex.props(styles.match)}>
         {text.substring(index, index + searchTerm.length)}
       </mark>
     );
@@ -112,42 +303,40 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const sqlToggle = executedSql ? (
     <button type="button" aria-expanded={sqlExpanded} aria-controls={sqlId}
       onClick={() => setSqlExpanded(expanded => !expanded)}
-      className="inline-flex min-h-9 items-center gap-1.5 rounded-sm text-caption text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11 touch-manipulation">
-      <ChevronDown aria-hidden="true" className={cn('size-3.5', !sqlExpanded && '-rotate-90')} />
+      {...stylex.props(styles.sqlToggle, text.caption, focus.ring)}>
+      <ChevronDown aria-hidden="true" {...stylex.props(styles.chevron, !sqlExpanded && styles.chevronCollapsed)} />
       {sqlExpanded ? 'Hide executed SQL' : 'View executed SQL'}
     </button>
   ) : null;
   const sqlPanel = executedSql ? (
     <pre id={sqlId} hidden={!sqlExpanded} aria-label="Executed SQL" tabIndex={0}
-      className="max-h-40 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-code whitespace-pre-wrap [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-ring">{executedSql}</pre>
+      {...stylex.props(styles.sql, styles.preformatted, text.code, text.mono, text.anywhere, focus.ring)}>{executedSql}</pre>
   ) : null;
 
   if (!result && !error) return null;
 
   if (error || !result || result.rows.length === 0) {
     return (
-      <div className="space-y-3">
-        <div className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6">
-          <div role={error ? 'alert' : 'status'} className="flex items-start gap-3">
-            {error ? <AlertCircle className="mt-0.5 size-5 shrink-0 text-destructive-foreground" aria-hidden="true" />
-              : <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-query-complete" aria-hidden="true" />}
-            <div className="min-w-0 space-y-2">
-              <h3 className="text-label">{error ? 'Query failed' : 'Query completed'}</h3>
-              <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {error || (result && result.rowCount > 0
-                  ? `${result.rowCount} row${result.rowCount === 1 ? '' : 's'} affected.`
-                  : 'No rows returned.')}
-              </p>
-              {error && <p className="text-caption text-muted-foreground">Review the statement and parameters before running it again.</p>}
-            </div>
+      <div {...stylex.props(card.base, card.padded, layout.stack, styles.outcome)}>
+        <div role={error ? 'alert' : 'status'} {...stylex.props(styles.outcomeMessage)}>
+          {error ? <AlertCircle {...stylex.props(styles.outcomeIcon, styles.failed)} aria-hidden="true" />
+            : <CheckCircle2 {...stylex.props(styles.outcomeIcon, styles.completed)} aria-hidden="true" />}
+          <div {...stylex.props(layout.stack, styles.outcomeText)}>
+            <h3 {...stylex.props(text.label)}>{error ? 'Query failed' : 'Query completed'}</h3>
+            <p {...stylex.props(text.sm, text.anywhere, styles.preformatted)}>
+              {error || (result && result.rowCount > 0
+                ? `${result.rowCount} row${result.rowCount === 1 ? '' : 's'} affected.`
+                : 'No rows returned.')}
+            </p>
+            {error && <p {...stylex.props(text.caption, text.muted)}>Review the statement and parameters before running it again.</p>}
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 text-caption tabular-nums text-muted-foreground">
-            {executionTimeMs !== undefined && <span>{formatExecutionTime(executionTimeMs)}</span>}
-            {sqlToggle}
-          </div>
-          {sqlPanel}
-          {error && <Button variant="outline" className="min-h-9 pointer-coarse:min-h-11" onClick={onEditQuery}>Edit query</Button>}
         </div>
+        <div {...stylex.props(styles.outcomeMeta, text.caption, text.tabular, text.muted)}>
+          {executionTimeMs !== undefined && <span>{formatExecutionTime(executionTimeMs)}</span>}
+          {sqlToggle}
+        </div>
+        {sqlPanel}
+        {error && <Button variant="outline" sx={[styles.action, layout.start]} onClick={onEditQuery}>Edit query</Button>}
       </div>
     );
   }
@@ -157,10 +346,10 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
 
   return (
     <Dialog onOpenChange={() => setCopyState('idle')}>
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="w-full sm:w-64">
-            <label htmlFor={filterId} className="sr-only">Filter results</label>
+      <div {...stylex.props(layout.stack, styles.root)}>
+        <div {...stylex.props(styles.toolbar)}>
+          <div {...stylex.props(styles.filter)}>
+            <label htmlFor={filterId} {...stylex.props(a11y.srOnly)}>Filter results</label>
             <input
               ref={filterRef}
               id={filterId}
@@ -171,12 +360,12 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
                 setSearchTerm(event.target.value);
                 parentRef.current?.scrollTo({ top: 0, left: 0 });
               }}
-              className="min-h-9 pointer-coarse:min-h-11 w-full rounded-lg border border-input bg-card px-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-ring sm:text-sm"
+              {...stylex.props(styles.filterInput, text.control)}
             />
           </div>
-          <div className="flex flex-wrap items-center min-h-9 gap-x-4 gap-y-1 pointer-coarse:min-h-11 text-caption tabular-nums text-muted-foreground">
+          <div {...stylex.props(styles.summary, text.caption, text.tabular, text.muted)}>
             <span role="status">{query ? `${filteredRows.length} of ${result.rowCount}` : result.rowCount} {result.rowCount === 1 ? 'row' : 'rows'}</span>
-            {executionTimeMs !== undefined && <span className="whitespace-nowrap">{formatExecutionTime(executionTimeMs)}</span>}
+            {executionTimeMs !== undefined && <span {...stylex.props(styles.nowrap)}>{formatExecutionTime(executionTimeMs)}</span>}
             {sqlToggle}
           </div>
         </div>
@@ -184,39 +373,38 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
         {sqlPanel}
 
         <div ref={parentRef} role="region" aria-label="Query results" tabIndex={0} aria-describedby={hintId}
-          className="isolate max-h-[min(28rem,60dvh)] overflow-auto rounded-lg border border-border bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          {...stylex.props(styles.scroller, focus.ring, focus.offset)}>
           <table aria-label="Query result data" aria-rowcount={filteredRows.length + 1} aria-colcount={columns.length + 1}
-            className="grid w-full border-separate border-spacing-0 font-mono text-code" style={{ minWidth }}>
-            <thead ref={headerRef} className="sticky top-0 z-20 grid bg-muted">
-              <tr className="grid border-b-[length:var(--border-hairline)] border-border" style={{ gridTemplateColumns }}>
-                <th scope="col" className="sticky start-0 z-10 flex min-h-9 pointer-coarse:min-h-11 items-center justify-end border-e-[length:var(--border-hairline)] border-border bg-muted px-3 text-caption font-normal text-muted-foreground"><span aria-hidden="true">#</span><span className="sr-only">Row</span></th>
+            {...stylex.props(styles.table, text.code, text.mono, dynamic.minWidth(minWidth))}>
+            <thead ref={headerRef} {...stylex.props(styles.head)}>
+              <tr {...stylex.props(styles.headRow, dynamic.columns(gridTemplateColumns))}>
+                <th scope="col" {...stylex.props(styles.rowNumber, styles.rowNumberHead, text.caption, text.muted)}><span aria-hidden="true">#</span><span {...stylex.props(a11y.srOnly)}>Row</span></th>
                 {columns.map((column, index) => (
                   <th key={index} scope="col" title={column.name}
-                    className={cn('flex min-h-9 pointer-coarse:min-h-11 min-w-0 items-center border-e-[length:var(--border-hairline)] border-border-subtle px-3 py-1.5 font-sans text-label last:border-e-0', column.numeric ? 'justify-end text-end' : 'text-start')}>
-                    <span className="truncate">{column.name}</span>
+                    {...stylex.props(styles.divided, styles.columnHeader, text.label, column.numeric && styles.numeric)}>
+                    <span {...stylex.props(text.truncate)}>{column.name}</span>
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="relative grid" style={{ height: rowVirtualizer.getTotalSize() }}>
+            <tbody {...stylex.props(styles.body, dynamic.height(rowVirtualizer.getTotalSize()))}>
               {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                 const row = filteredRows[virtualRow.index];
                 return (
                   <tr key={virtualRow.key} data-index={virtualRow.index} aria-rowindex={virtualRow.index + 2} ref={rowVirtualizer.measureElement}
-                    className="group absolute grid w-full border-b-[length:var(--border-hairline)] border-border-subtle hover:bg-muted last:border-b-0"
-                    style={{ gridTemplateColumns, transform: `translateY(${virtualRow.start - headerHeight}px)` }}>
-                    <th scope="row" className="sticky start-0 z-10 flex min-h-9 pointer-coarse:min-h-11 items-center justify-end border-e-[length:var(--border-hairline)] border-border bg-card px-3 text-caption font-normal tabular-nums text-muted-foreground group-hover:bg-muted">{row.index + 1}</th>
+                    {...stylex.props(stylex.defaultMarker(), styles.row, dynamic.columns(gridTemplateColumns), dynamic.offset(virtualRow.start - headerHeight))}>
+                    <th scope="row" {...stylex.props(styles.rowNumber, styles.rowNumberBody, text.caption, text.tabular, text.muted)}>{row.index + 1}</th>
                     {columns.map((column, cellIndex) => {
                       const cell = row.values[cellIndex];
-                      const text = formatValue(cell);
+                      const value = formatValue(cell);
                       return (
-                        <td key={cellIndex} className="min-w-0 border-e-[length:var(--border-hairline)] border-border-subtle last:border-e-0">
+                        <td key={cellIndex} {...stylex.props(styles.divided)}>
                           <DialogTrigger
                             render={<button type="button" />}
                             onClick={() => setSelectedCell({ column: column.name, row: row.index + 1, value: cell })}
                             title={`View ${column.name}, row ${row.index + 1}`}
-                            className={cn('block min-h-9 pointer-coarse:min-h-11 w-full cursor-pointer truncate px-3 py-1.5 touch-manipulation hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring', column.numeric ? 'text-end tabular-nums' : 'text-start', (cell === null || cell === '') && 'text-muted-foreground')}>
-                            {cell === '' ? <span className="text-caption">Empty string</span> : highlightText(text, query)}
+                            {...stylex.props(styles.cell, text.truncate, column.numeric && styles.cellNumeric, (cell === null || cell === '') && text.muted, focus.ring, focus.inset)}>
+                            {cell === '' ? <span {...stylex.props(text.caption)}>Empty string</span> : highlightText(value, query)}
                           </DialogTrigger>
                         </td>
                       );
@@ -227,29 +415,29 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
             </tbody>
           </table>
           {filteredRows.length === 0 && (
-            <div className="space-y-2 p-6 text-center">
-              <p className="text-label">No matching rows</p>
-              <p className="text-sm text-muted-foreground">Try a different search or clear the filter.</p>
-              <Button variant="outline" className="min-h-9 pointer-coarse:min-h-11" onClick={clearFilter}>Clear filter</Button>
+            <div {...stylex.props(layout.stack, styles.noMatch)}>
+              <p {...stylex.props(text.label)}>No matching rows</p>
+              <p {...stylex.props(text.sm, text.muted)}>Try a different search or clear the filter.</p>
+              <Button variant="outline" sx={styles.clear} onClick={clearFilter}>Clear filter</Button>
             </div>
           )}
         </div>
-        <p id={hintId} className="text-caption text-muted-foreground">Select a cell to view and copy its full value.</p>
+        <p id={hintId} {...stylex.props(text.caption, text.muted)}>Select a cell to view and copy its full value.</p>
       </div>
-      <DialogPopup showCloseButton={false} bottomStickOnMobile={false} className="max-w-2xl motion-reduce:transition-none">
-        <div className="flex items-start justify-between gap-4 border-b-[length:var(--border-hairline)] border-border p-4">
-          <div className="min-w-0 space-y-1">
-            <DialogTitle className="text-section">Cell value</DialogTitle>
-            <DialogDescription className="font-mono text-caption [overflow-wrap:anywhere]">Row {selectedCell?.row} · {selectedCell?.column}</DialogDescription>
+      <DialogPopup showCloseButton={false} bottomStickOnMobile={false} sx={styles.dialog}>
+        <div {...stylex.props(styles.dialogHeader)}>
+          <div {...stylex.props(layout.stack, styles.dialogHeading)}>
+            <DialogTitle sx={styles.dialogTitle}>Cell value</DialogTitle>
+            <DialogDescription sx={[text.mono, text.anywhere, styles.dialogDescription]}>Row {selectedCell?.row} · {selectedCell?.column}</DialogDescription>
           </div>
-          <DialogClose render={<Button variant="ghost" size="icon-xl" className="min-h-9 pointer-coarse:min-h-11 min-w-11" aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
+          <DialogClose render={<Button variant="ghost" size="icon-xl" sx={styles.dialogClose} aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
         </div>
-        <div tabIndex={0} role="region" aria-label="Full cell value" className="max-h-[50dvh] overflow-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-          <pre className="font-mono text-code whitespace-pre-wrap [overflow-wrap:anywhere]">{selectedCell?.value === '' ? 'Empty string (0 characters)' : selectedCell && formatValue(selectedCell.value, true)}</pre>
+        <div tabIndex={0} role="region" aria-label="Full cell value" {...stylex.props(styles.dialogValue, focus.ring, focus.inset)}>
+          <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{selectedCell?.value === '' ? 'Empty string (0 characters)' : selectedCell && formatValue(selectedCell.value, true)}</pre>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t-[length:var(--border-hairline)] border-border p-4">
-          <span role="status" className="text-caption text-muted-foreground">{copyState === 'copied' ? 'Copied to clipboard' : copyState === 'error' ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
-          <Button variant="outline" className="min-h-9 pointer-coarse:min-h-11" onClick={copyValue}>Copy value</Button>
+        <div {...stylex.props(styles.dialogFooter)}>
+          <span role="status" {...stylex.props(text.caption, text.muted)}>{copyState === 'copied' ? 'Copied to clipboard' : copyState === 'error' ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
+          <Button variant="outline" sx={styles.action} onClick={copyValue}>Copy value</Button>
         </div>
       </DialogPopup>
     </Dialog>
