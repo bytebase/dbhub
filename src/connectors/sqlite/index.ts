@@ -374,12 +374,18 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // The schema is the name of a database on the connection (main or attached)
-    const rows = this.queryAll<SQLiteTableNameRow>(`
+    // The schema is the name of a database on the connection (main or attached).
+    // Shadow tables are left out: a virtual table keeps its data in them (an
+    // FTS5 table `docs` has `docs_data`, `docs_idx` and three more).
+    const rows = this.queryAll<SQLiteTableNameRow>(
+      `
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
       WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+        AND name NOT IN (SELECT name FROM pragma_table_list WHERE schema = ? AND type = 'shadow')
       ORDER BY name
-    `);
+    `,
+      schema ?? "main"
+    );
 
     return rows.map((row) => row.name);
   }
