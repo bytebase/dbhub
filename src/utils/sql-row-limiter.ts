@@ -110,7 +110,7 @@ export class SQLRowLimiter {
    * rows to a table, file or variable and returns none, so a cap would only cut
    * what it writes. On SQL Server the INTO of an `INSERT INTO` or `MERGE INTO` is
    * not one: T-SQL lets those follow a SELECT without a semicolon. Digits before
-   * INTO are a number (`1.0INTO`) unless they end a name (`col1into`).
+   * INTO are a number (`1.0INTO`, `1e5INTO`) unless they end a name (`col1into`).
    *
    * After a dot, INTO is a column (`t. into`), unless the dot ends a number
    * (`1. INTO`) or a quoted name follows it (``t.`id` INTO``). Blanking would
@@ -118,7 +118,7 @@ export class SQLRowLimiter {
    */
   private static hasSelectInto(sql: string, dialect?: SqlConnectorType): boolean {
     const into =
-      /\(|\)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|(?<!(?<![\w$@#\u0080-\uFFFF])\d+)\.\s*)into(?![\w$\u0080-\uFFFF])/gi;
+      /\(|\)|(?:(?<=(?<![\w$@#.:?\u0080-\uFFFF])(?:\d+(?:\.\d*)?|\.\d+)e\d+)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|(?<!(?<![\w$@#\u0080-\uFFFF])\d+)\.\s*))into(?![\w$\u0080-\uFFFF])/gi;
     const chars = blankCommentsAndStrings(sql, dialect).split("");
     for (const { start } of quotedRanges(sql, dialect)) {
       chars[start] = '"';

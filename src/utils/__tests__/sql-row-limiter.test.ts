@@ -433,8 +433,9 @@ describe("SQLRowLimiter", () => {
       "SELECT o.[id] INTO #backup FROM #orders o",
       'SELECT o."id" INTO #backup FROM #orders o',
       "SELECT o. /* key */ [id]INTO #backup FROM #orders o",
-      "SELECT 1. INTO #ones FROM orders",
-      "SELECT o.[insert], o.merge INTO #backup FROM #orders o",
+      "SELECT n = 1. INTO #ones FROM orders",
+      "SELECT n = 1e5INTO #ones FROM orders",
+      "SELECT o.[insert], o.[merge] INTO #backup FROM #orders o",
     ])("leaves %j as written on SQL Server", (sql) => {
       expect(SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(sql, 100)).toEqual({ sql, probeApplied: false });
     });
@@ -444,6 +445,9 @@ describe("SQLRowLimiter", () => {
       "SELECT * INTO OUTFILE '/tmp/orders.csv' FROM orders",
       "SELECT COUNT(*) FROM orders INTO @n",
       "SELECT 1.0INTO OUTFILE '/tmp/one.csv'",
+      "SELECT 1e5INTO OUTFILE '/tmp/one.csv' FROM t",
+      "SELECT 1.5e5INTO OUTFILE '/tmp/one.csv' FROM t",
+      "SELECT .5e5INTO OUTFILE '/tmp/one.csv' FROM t",
       "SELECT * FROM merge INTO OUTFILE '/tmp/merge.csv'",
       "SELECT o.`id` INTO OUTFILE '/tmp/orders.csv' FROM orders o",
       'SELECT o."id" INTO OUTFILE \'/tmp/orders.csv\' FROM orders o',
@@ -470,6 +474,11 @@ describe("SQLRowLimiter", () => {
         SQLRowLimiter.applyMaxRowsForSQLServer("SELECT * FROM t MERGE INTO u USING s ON 1=1 WHEN MATCHED THEN DELETE;", 5)
       ).toBe("SELECT TOP 5 * FROM t MERGE INTO u USING s ON 1=1 WHEN MATCHED THEN DELETE;");
       for (const column of ["t.into", "t. into", "t1. into", '"t". into', "col1into", ":into"]) {
+        expect(SQLRowLimiter.applyMaxRows(`SELECT ${column} FROM t`, 5, "sqlite")).toBe(
+          `SELECT ${column} FROM t\nLIMIT 5`
+        );
+      }
+      for (const column of ["col1e5into", "t.1e5into", "@1e5into", ":1e5into", "?1e5into"]) {
         expect(SQLRowLimiter.applyMaxRows(`SELECT ${column} FROM t`, 5, "sqlite")).toBe(
           `SELECT ${column} FROM t\nLIMIT 5`
         );
