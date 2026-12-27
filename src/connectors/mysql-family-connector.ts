@@ -145,11 +145,13 @@ export abstract class MySQLFamilyConnector implements Connector {
     const probes: boolean[] = [];
     let processedSQL = sql;
     if (options.maxRows || sqlComment || statements.length < allStatements.length) {
+      // Each semicolon goes on its own line, or a statement that ends in a
+      // `--` or `#` comment would swallow it and the statement after it.
       processedSQL = statements.map((statement) => {
         const rewrite = SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id);
         probes.push(rewrite.probeApplied);
         return appendSqlComment(rewrite.sql, sqlComment);
-      }).join("; ");
+      }).join("\n;\n");
       if (sql.trimEnd().endsWith(";")) processedSQL += ";";
     }
 
