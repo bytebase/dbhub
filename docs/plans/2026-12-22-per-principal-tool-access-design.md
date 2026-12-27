@@ -276,12 +276,18 @@ that includes `search_path`, session settings and temporary tables. A
 read-only tool is refused the statements that set session state on every
 SQL engine. What it can still leave is what a query sets on its own: a user
 variable or `LAST_INSERT_ID(n)` on MySQL and MariaDB, and the seed of
-`random()` on PostgreSQL and DuckDB. None of these holds another caller's
-data.
+`random()` on PostgreSQL and DuckDB. A user variable holds whatever a query
+stored in it, a caller's parameter or a value from a row, so a later caller
+on the same connection can read another caller's data, also when both hold
+read-only tools.
 
 - Schema-qualify the names in a custom tool's SQL when another principal
   holds a writable tool on the same source, as `public.users` above.
-- Give a writer its own source when its session state must not reach others.
+- Keep user variables out of the queries of a shared source. Assigning one
+  in the statement that reads it does not help: MySQL and MariaDB leave the
+  order of evaluation undefined.
+- Give callers separate sources when the session state of one must not
+  reach another, read-only callers included.
 
 Each SQL engine's integration test checks this (`createSessionStateTests`),
 and [Access Control](../docs/config/access-control.mdx) lists what it found

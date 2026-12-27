@@ -54,7 +54,8 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       sessionState: [
         {
           state: 'the current database',
-          change: 'USE master',
+          // Not master: that is the database the suite connects to.
+          change: 'USE tempdb',
           read: 'SELECT DB_NAME() AS v',
           leftByWritableTool: false,
         },

@@ -250,11 +250,11 @@ A read-only tool is refused the statements that set session state: `SET`, `USE`,
 
 The table lists what DBHub's tests try on each engine. Expect a writable tool to leave any session state its engine has.
 
-What a read-only tool can leave holds no data of another caller. It matters to a statement that reads a user variable it did not assign, or that needs `random()` to be unpredictable.
+**A user variable can carry one caller's data to the next.** On MySQL and MariaDB it holds whatever a query stored in it, such as a value the caller supplied or one read from a row, and a later caller that is handed the same connection can read it. That is so when both callers' tools are read-only. A seed matters to a statement that needs `random()` to be unpredictable.
 
 - Schema-qualify the names in a custom tool's SQL when another principal holds a writable tool on the same source, as `public.users` above.
-- Assign every user variable a statement reads in that statement.
-- Give a writer its own source when its session state must not reach others.
+- Keep user variables out of the queries of a shared source. Assigning one in the statement that reads it does not help: [MySQL](https://dev.mysql.com/doc/refman/8.0/en/user-variables.html) and [MariaDB](https://mariadb.com/docs/server/reference/sql-structure/sql-language-structure/user-defined-variables) leave the order of evaluation undefined, so the read can still see the value the session held. For a value that belongs to one statement, use a custom tool's parameter or a CTE.
+- Give callers separate sources when the session state of one must not reach another, read-only callers included.
 
 **Any grant on a source can make DBHub log in to it.** A source whose settings stopped working [is tried again by each call](/docs/config/hot-reload#when-a-database-does-not-answer), and each try is a login attempt. Where repeated failures lock a database account, a principal that holds only `search_objects` can lock it for every caller.
 

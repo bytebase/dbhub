@@ -484,8 +484,17 @@ As built:
   refuse the `@row := @row + 1` numbering of older MySQL queries, and
   refusing `setseed()` a repeatable sample.
 - SQL Server's entries were written from the driver's behaviour (it sends
-  a statement through `sp_executesql`) and first run in CI: its 2019 image
-  does not start on an ARM host.
+  a statement through `sp_executesql`) and first ran in CI, where they
+  passed: its 2019 image does not start on an ARM host.
+
+Changed in review: the docs had said that what a read-only tool leaves
+holds no data of another caller. A user variable holds whatever a query
+stored in it, so it can. The docs now say so, advise against user
+variables on a shared source (assigning one in the statement that reads it
+is not enough, since the order of evaluation is undefined), and recommend
+separate sources for callers that need session isolation, read-only ones
+included. SQL Server's database case switches to `tempdb`: the suite
+connects to `master`, so `USE master` changed nothing.
 
 ### 15. Docs
 
