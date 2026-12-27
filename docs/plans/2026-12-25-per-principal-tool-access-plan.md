@@ -420,6 +420,14 @@ rule lists it, not the name the tool is exposed under
 builds the response, which is where the code is recorded. The principal's
 ID goes through the encoder too, though a valid ID passes unchanged.
 
+Changed in review: the values are percent-encoded whole (`percentEncode`),
+not through the tag's encoder, which drops control characters and cuts at
+64 characters. Two source IDs that differ only after their 64th character
+logged the same `source`, and the line is the record that outlives the
+trace. A call whose arguments fail the tool's input schema is answered by
+the SDK before any handler runs, so it writes no line and no trace entry;
+the docs say so.
+
 Test, in `http-auth.integration.test.ts`: run a failing statement that
 holds a sentinel string. The server's `logs` contain exactly one `access`
 line for the call, with the error code and without the sentinel. An

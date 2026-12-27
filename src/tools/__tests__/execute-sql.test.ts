@@ -266,19 +266,17 @@ describe('execute-sql tool', () => {
       expect(accessLines()).toEqual([expect.stringContaining('principal=alice source=test_source tool=execute_sql outcome=CONFIG_CHANGED ')]);
     });
 
-    // A line break is dropped and the rest percent-encoded, as in the statement tag.
-    it('encodes a source ID, which is free text, so the line stays one line of key=value pairs', async () => {
-      const handler = handlerFor(mockConnector, {
-        grantedTo: ['alice'],
-        source: { id: 'prod db\noutcome=ok principal=mallory' },
-      });
+    // Unlike the statement tag, the line keeps the whole value: nothing is dropped or cut.
+    it.each([
+      ['a line break and text that reads as fields', 'prod db\noutcome=ok principal=mallory', 'prod%20db%0Aoutcome%3Dok%20principal%3Dmallory'],
+      ['more than 64 characters, which another source shares', `${'a'.repeat(64)}_east`, `${'a'.repeat(64)}_east`],
+    ])('logs a source ID with %s whole, as one line of key=value pairs', async (_name, id, logged) => {
+      const handler = handlerFor(mockConnector, { grantedTo: ['alice'], source: { id } });
 
       await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
 
-      expect(accessLines()).toEqual([
-        expect.stringMatching(
-          /^access principal=alice source=prod%20dboutcome%3Dok%20principal%3Dmallory tool=execute_sql outcome=ok duration_ms=\d+$/
-        ),
+      expect(accessLines().map((line) => line.replace(/ duration_ms=\d+$/, ''))).toEqual([
+        `access principal=alice source=${logged} tool=execute_sql outcome=ok`,
       ]);
     });
 

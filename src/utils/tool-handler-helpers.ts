@@ -18,7 +18,7 @@ import { getClientIdentifier, getClientName, getPrincipalId } from "./client-ide
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
-import { buildSqlComment, encodeValue, removeSqlComment } from "./sql-comment.js";
+import { buildSqlComment, percentEncode, removeSqlComment } from "./sql-comment.js";
 
 /**
  * Request metadata for tracking
@@ -354,8 +354,10 @@ export async function runToolRequest<T>(
       errorMessage
     );
     if (principal !== undefined) {
+      // Whole values, unlike the statement tag: two source IDs can differ only
+      // after their 64th character, and this line is what outlives the trace.
       console.error(
-        `access principal=${encodeValue(principal)} source=${encodeValue(sourceId)} tool=${encodeValue(tool.name)} ` +
+        `access principal=${percentEncode(principal)} source=${percentEncode(sourceId)} tool=${percentEncode(tool.name)} ` +
           `outcome=${outcome} duration_ms=${Date.now() - startTime}`
       );
     }

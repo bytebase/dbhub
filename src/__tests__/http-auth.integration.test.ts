@@ -419,7 +419,6 @@ describe('HTTP with principals and an operator token', () => {
   });
 });
 
-// No operator token: the principals are the only credentials there are.
 describe('HTTP with principals: who made each call', () => {
   const OPERATOR = 'operator-token';
   let server: SpawnedHttpServer;
@@ -438,11 +437,15 @@ describe('HTTP with principals: who made each call', () => {
   /** The `access` lines the server has logged, and everything it has logged. */
   const accessLines = (): string[] => server.logs.join('').split('\n').filter((line) => line.startsWith('access '));
 
-  /** The request trace's entry for the one call whose statement holds `marker`, as the operator reads it. */
-  async function tracedCall(marker: string): Promise<any> {
+  /** The request trace, as the operator reads it. */
+  async function trace(): Promise<any[]> {
     const response = await fetch(`${server.baseUrl}/api/requests`, { headers: { Authorization: `Bearer ${OPERATOR}` } });
-    const { requests } = (await response.json()) as { requests: any[] };
-    const matching = requests.filter((request) => request.sql.includes(marker));
+    return ((await response.json()) as { requests: any[] }).requests;
+  }
+
+  /** The trace's entry for the one call whose statement holds `marker`. */
+  async function tracedCall(marker: string): Promise<any> {
+    const matching = (await trace()).filter((request) => request.sql.includes(marker));
     expect(matching).toHaveLength(1);
     return matching[0];
   }
@@ -460,6 +463,17 @@ describe('HTTP with principals: who made each call', () => {
     ]);
     expect(server.logs.join('')).not.toContain(marker);
     expect(await tracedCall(marker)).toMatchObject({ principal: 'alice', toolName: 'execute_sql', success: false });
+  });
+
+  // The SDK checks the arguments against the tool's schema and answers, before any handler runs.
+  it.each(ERAS)('records nothing for a call whose arguments the tool\'s schema rejects (%s)', async (era) => {
+    const before = { lines: accessLines().length, traced: (await trace()).length };
+
+    const answer = await callTool(server, era, 'alice-token', 'execute_sql', {});
+
+    expect(answer.message.result.isError).toBe(true);
+    expect(accessLines()).toHaveLength(before.lines);
+    expect(await trace()).toHaveLength(before.traced);
   });
 
   it('logs no line for the operator\'s call and names no principal in the trace', async () => {

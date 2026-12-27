@@ -17,18 +17,24 @@ const MAX_VALUE_LENGTH = 64;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
 
 /**
- * A value as the tag carries it: control characters dropped, cut to 64
- * characters, and every character outside RFC 3986's unreserved set
- * percent-encoded. In particular, encodeURIComponent alone leaves * and ' in
- * client-controlled text. What is left has no space, quote, `=` or line
- * break, so the access log line uses it for its values too.
+ * Percent-encodes every character outside RFC 3986's unreserved set, control
+ * characters included. encodeURIComponent alone leaves * and ' in the text.
+ * What is left has no space, quote, `=` or line break.
  */
-export function encodeValue(value: string): string {
-  const cleaned = value.replace(CONTROL_CHARACTERS, "").slice(0, MAX_VALUE_LENGTH);
-  // Truncation can split a surrogate pair, which encodeURIComponent rejects.
-  return encodeURIComponent(toUSVString(cleaned)).replace(/[!'()*]/g, (c) =>
+export function percentEncode(value: string): string {
+  // encodeURIComponent rejects half of a surrogate pair.
+  return encodeURIComponent(toUSVString(value)).replace(/[!'()*]/g, (c) =>
     `%${c.charCodeAt(0).toString(16).toUpperCase()}`
   );
+}
+
+/**
+ * A value as the tag carries it: control characters dropped, cut to 64
+ * characters, then percent-encoded. A tag travels with every statement and
+ * holds client-controlled text, so it is kept short.
+ */
+function encodeValue(value: string): string {
+  return percentEncode(value.replace(CONTROL_CHARACTERS, "").slice(0, MAX_VALUE_LENGTH));
 }
 
 /**

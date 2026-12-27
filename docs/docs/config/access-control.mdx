@@ -243,12 +243,12 @@ A Redis key name can itself be data, such as `session:<token>` or `user:<email>`
 
 ## Attribution
 
-A call by a principal is recorded under its ID in three places. The ID is the one DBHub matched the request's token to, not something the client says about itself.
+A call by a principal that reaches the tool it names is recorded under the principal's ID in three places. The ID is the one DBHub matched the request's token to, not something the client says about itself.
 
 | Where | What | Survives a restart |
 | --- | --- | --- |
 | [Request trace](/docs/workbench/request-trace) | A Principal column beside the client | No. It holds 100 requests per source in memory |
-| Server log | One line per call on stderr | Yes, wherever stderr is collected |
+| Server log | One line on stderr for each such call | Yes, wherever stderr is collected |
 | Database | A `principal` key in the [statement tag](/docs/config/query-attribution) | Yes, in the database's own views and logs |
 
 Calls made with an operator token, without authentication or over stdio have no principal, and nothing is added for them.
@@ -268,10 +268,14 @@ access principal=alice source=production tool=execute_sql outcome=ok duration_ms
 | `duration_ms` | How long the call took, in milliseconds |
 
 - The line never holds the SQL, the command, its arguments or an error message. Those can hold data, and stderr is often shipped elsewhere.
-- `source` and `tool` are percent-encoded and cut to 64 characters, as in the statement tag, so a value never contains a space or a line break.
-- A call to a tool the principal is not granted never runs, and writes no line.
+- `source` and `tool` are percent-encoded, so a value never contains a space or a line break. They are not shortened: the statement tag cuts a value to 64 characters, and the line keeps all of it, so two sources whose long IDs begin alike stay apart.
 
-**The statement tag** reaches PostgreSQL, MySQL, MariaDB, SQL Server and ClickHouse. Oracle, SQLite, DuckDB, MongoDB and Redis carry no `principal`, and some calls [are sent untagged](/docs/config/query-attribution#what-is-not-tagged). The log line is written for every engine and every call.
+**Two kinds of call are answered before they reach a tool**, and leave nothing in the request trace or the log. Neither sends anything to a database.
+
+- A call to a tool the principal is not granted. It is answered like a call to a tool that does not exist.
+- A call whose arguments do not fit the tool's input schema, such as `execute_sql` without `sql`.
+
+**The statement tag** reaches PostgreSQL, MySQL, MariaDB, SQL Server and ClickHouse. Oracle, SQLite, DuckDB, MongoDB and Redis carry no `principal`, and some calls [are sent untagged](/docs/config/query-attribution#what-is-not-tagged). The log line is written on every engine, for every call that reaches a tool.
 
 ## Reload
 
