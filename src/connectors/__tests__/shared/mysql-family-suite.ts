@@ -265,6 +265,41 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
+      it('should report every parameter of a routine with a long parameter list', async () => {
+        const names = Array.from({ length: 60 }, (_, i) => `customer_attribute_${i + 1}`);
+        await this.connector.executeSQL('DROP PROCEDURE IF EXISTS save_customer', {});
+        await this.connector.executeSQL(
+          `CREATE PROCEDURE save_customer(${names.map((name) => `IN ${name} INT`).join(', ')}) SELECT 1`,
+          {}
+        );
+        try {
+          const detail = await this.connector.getStoredProcedureDetail('save_customer', 'testdb');
+          expect(detail.parameter_list).toBe(names.map((name) => `${name} IN int`).join(', '));
+          expect(await this.connector.getStoredProcedureDetail('save_customer')).toEqual(detail);
+        } finally {
+          await this.connector.executeSQL('DROP PROCEDURE save_customer', {});
+        }
+      });
+
+      it('should not mix the parameters of a procedure and a function with the same name', async () => {
+        await this.connector.executeSQL('DROP PROCEDURE IF EXISTS net_price', {});
+        await this.connector.executeSQL('DROP FUNCTION IF EXISTS net_price', {});
+        await this.connector.executeSQL('CREATE PROCEDURE net_price(IN order_id INT, OUT total INT) SET total = 1', {});
+        await this.connector.executeSQL(
+          'CREATE FUNCTION net_price(gross INT) RETURNS INT DETERMINISTIC RETURN gross',
+          {}
+        );
+        try {
+          const detail = await this.connector.getStoredProcedureDetail('net_price', 'testdb');
+          expect(detail.parameter_list).toBe(
+            detail.procedure_type === 'procedure' ? 'order_id IN int, total OUT int' : 'gross IN int'
+          );
+        } finally {
+          await this.connector.executeSQL('DROP PROCEDURE net_price', {});
+          await this.connector.executeSQL('DROP FUNCTION net_price', {});
+        }
+      });
+
       it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
         const health = await this.connector.getHealthCheck!();
 

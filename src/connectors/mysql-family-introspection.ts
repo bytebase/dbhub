@@ -245,18 +245,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
         END AS procedure_type,
         LOWER(r.ROUTINE_TYPE) AS routine_type,
         r.ROUTINE_DEFINITION,
-        r.DTD_IDENTIFIER AS return_type,
-        (
-          SELECT GROUP_CONCAT(
-            CONCAT(p.PARAMETER_NAME, ' ', p.PARAMETER_MODE, ' ', p.DATA_TYPE)
-            ORDER BY p.ORDINAL_POSITION
-            SEPARATOR ', '
-          )
-          FROM INFORMATION_SCHEMA.PARAMETERS p
-          WHERE p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA
-          AND p.SPECIFIC_NAME = r.ROUTINE_NAME
-          AND p.PARAMETER_NAME IS NOT NULL
-        ) AS parameter_list
+        r.DTD_IDENTIFIER AS return_type
       FROM INFORMATION_SCHEMA.ROUTINES r
       ${schemaClause}
       AND r.ROUTINE_NAME = ?
@@ -270,6 +259,21 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
     }
 
     const procedure = rows[0];
+
+    // Joined here and not with GROUP_CONCAT, which MySQL cuts off at
+    // group_concat_max_len (1024 bytes by default) with only a warning.
+    const parameterRows = await query(
+      `
+      SELECT CONCAT(PARAMETER_NAME, ' ', PARAMETER_MODE, ' ', DATA_TYPE) AS parameter
+      FROM INFORMATION_SCHEMA.PARAMETERS
+      WHERE SPECIFIC_SCHEMA = ${schema ? "?" : "DATABASE()"}
+      AND SPECIFIC_NAME = ?
+      AND ROUTINE_TYPE = ?
+      AND PARAMETER_NAME IS NOT NULL
+      ORDER BY ORDINAL_POSITION
+    `,
+      [...queryParams, procedure.routine_type.toUpperCase()]
+    );
 
     // If ROUTINE_DEFINITION is NULL, try to get the procedure body from mysql.proc
     let definition = procedure.ROUTINE_DEFINITION;
@@ -336,7 +340,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
       procedure_name: procedure.procedure_name,
       procedure_type: procedure.procedure_type,
       language: "sql", // MySQL/MariaDB procedures are generally in SQL
-      parameter_list: procedure.parameter_list || "",
+      parameter_list: parameterRows.map((row) => row.parameter).join(", "),
       return_type: procedure.routine_type === "function" ? procedure.return_type : undefined,
       definition: definition || undefined,
     };
