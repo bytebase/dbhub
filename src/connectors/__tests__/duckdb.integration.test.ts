@@ -244,7 +244,9 @@ describe("DuckDB Connector Integration Tests", () => {
       const result = await c.executeSQL(
         `SELECT 0.1::FLOAT AS tenth, 19.99::FLOAT AS price, -1234.5678::FLOAT AS negative, 16777216::FLOAT AS whole,
            1e30::FLOAT AS large, 1e-45::FLOAT AS smallest, 'nan'::FLOAT AS nan, NULL::FLOAT AS missing,
-           [0.1::FLOAT, NULL] AS list, {'k': 0.7::FLOAT} AS struct, 0.1::FLOAT::DOUBLE AS wide`,
+           [0.1::FLOAT, NULL] AS list, {'k': 0.7::FLOAT} AS struct, 0.1::FLOAT::DOUBLE AS wide,
+           [0.1::FLOAT, NULL]::VARIANT AS variant_list,
+           {'f': 0.1::FLOAT, 'd': 0.1::FLOAT::DOUBLE, 'm': MAP {'k': 0.7::FLOAT}}::VARIANT AS variant_struct`,
         {}
       );
       expect(result.resultSets[0].rows).toEqual([
@@ -260,6 +262,8 @@ describe("DuckDB Connector Integration Tests", () => {
           list: [0.1, null],
           struct: { k: 0.7 },
           wide: 0.10000000149011612,
+          variant_list: [0.1, null],
+          variant_struct: { f: 0.1, d: 0.10000000149011612, m: [{ key: "k", value: 0.7 }] },
         },
       ]);
     });

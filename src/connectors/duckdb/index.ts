@@ -129,7 +129,7 @@ function toDuckDBValue(duckdb: DuckDBModule, value: unknown): DuckDBValue {
     : (value as DuckDBValue);
 }
 
-/** The shortest number that is stored as the same 32-bit float as `value`. */
+/** `value` rounded to the fewest digits that still read back as the same 32-bit float. */
 function shortestFloat(value: number): number {
   for (let digits = 1; digits < 9; digits++) {
     const shorter = Number(value.toPrecision(digits));
@@ -146,11 +146,15 @@ function shortestFloat(value: number): number {
  * micros}` fields, so it is written as DuckDB's own text (`1 day 02:00:00`)
  * instead. It widens a FLOAT to a 64-bit number, whose digits run on past the
  * ones stored: 0.1 reads 0.10000000149011612.
+ *
+ * A VARIANT is converted by the type recorded on it. The driver's own walk
+ * through one loses the element types and takes a FLOAT in it for a DOUBLE.
  */
 function readRows(duckdb: DuckDBModule, reader: DuckDBResultReader): unknown[][] {
   const convert: DuckDBValueConverter<unknown> = (value, type, converter) => {
     if (value instanceof duckdb.DuckDBBlobValue) return value.bytes;
     if (value instanceof duckdb.DuckDBIntervalValue) return value.toString();
+    if (value instanceof duckdb.DuckDBVariantValue && value.type) return converter(value.value, value.type, converter);
     const json = duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
     return type.typeId === duckdb.DuckDBTypeId.FLOAT && typeof json === "number" ? shortestFloat(json) : json;
   };
