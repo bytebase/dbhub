@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { parseSSHConfig, looksLikeSSHAlias, resolveSymlink, parseJumpHost, parseJumpHosts, resolveJumpHosts } from '../ssh-config-parser.js';
 import { mkdtempSync, writeFileSync, rmSync, symlinkSync, mkdirSync, realpathSync, unlinkSync } from 'fs';
 import { tmpdir, homedir, hostname, userInfo } from 'os';
@@ -86,6 +86,66 @@ Host myserver
 `);
 
       expect(result).toEqual({ host: '192.168.1.100', username: 'johndoe', port: 2222 });
+    });
+
+    it.each([
+      ['Hostname', (keyword: string) => (keyword === 'HostName' ? 'Hostname' : keyword)],
+      ['lower case', (keyword: string) => keyword.toLowerCase()],
+      ['upper case', (keyword: string) => keyword.toUpperCase()],
+    ])('should read keywords in any case: %s', (_, spell) => {
+      const missingPath = join(tempDir, 'id_missing');
+      const identityPath = join(tempDir, 'id_bastion.example.com');
+      writeFileSync(identityPath, 'fake-key');
+      const spelled = `
+Host bastion
+  HostName bastion.example.com
+  Port 2222
+  IdentityFile ${missingPath}
+  IdentityFile ${tempDir}/id_%k
+  HostKeyAlias bastion.example.com
+  ProxyJump jump.example.com
+
+Match host bastion.example.com
+  User ubuntu
+`.replace(/^( *)(\w+)/gm, (_line, indent: string, keyword: string) => indent + spell(keyword));
+
+      expect(parse('bastion', spelled)).toEqual({
+        host: 'bastion.example.com',
+        port: 2222,
+        username: 'ubuntu',
+        privateKey: realpathSync(identityPath),
+        privateKeyDiscovered: true,
+        proxyJump: 'jump.example.com',
+      });
+    });
+
+    it('should use the first value when stanzas spell a keyword differently', () => {
+      const result = parse('db', `
+Host db
+  hostname db.example.com
+  user deploy
+
+Host *
+  HostName fallback.example.com
+  User nobody
+`);
+
+      expect(result).toEqual({ host: 'db.example.com', username: 'deploy' });
+    });
+
+    it('should warn about a ProxyCommand in any case', () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        parse('db', `
+Host db
+  User deploy
+  proxycommand nc %h %p
+`);
+
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('ProxyCommand in SSH config is not supported'));
+      } finally {
+        log.mockRestore();
+      }
     });
 
     it('should use the first of several identity files and mark it as discovered', () => {

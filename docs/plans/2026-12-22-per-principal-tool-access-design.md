@@ -1,8 +1,12 @@
 # Per-principal tool access over HTTP
 
-**Proposed, 2026-12-22. Revised 2026-12-24, and 2026-12-25 for MongoDB and
-Redis sources.** Unscheduled. The new TOML sections below are design
-examples. Existing deployments need no changes.
+**Proposed, 2026-12-22. Revised 2026-12-24, 2026-12-25 for MongoDB and
+Redis sources, and 2026-12-26 for the config reload that shipped in 2.7.1.**
+Access control (the sections, authentication, grants and reload) is
+implemented and ships in the release after 2.7.2; it is documented in
+[Access Control](../docs/config/access-control.mdx), with
+[attribution](#attribution) and the session-state check. Existing
+deployments need no changes.
 
 ## Goal
 
@@ -268,17 +272,37 @@ key names.
 **Callers of one source share its connections.** DBHub does not reset a
 pooled session between calls. A principal whose tool can write can leave
 session state behind, and a later caller's tool runs under it. On PostgreSQL
-that includes `search_path`, session settings and temporary tables. A
-read-only tool cannot do this there: it refuses `SET` and `set_config`.
+that includes `search_path`, session settings and temporary tables; on
+MySQL, MariaDB and SQL Server it includes the database a `USE` switched to,
+so a later caller's unqualified names resolve in another database. A
+read-only tool is refused the statements that set session state on every
+SQL engine. What it can still leave is what a query sets on its own: a user
+variable or `LAST_INSERT_ID(n)` on MySQL and MariaDB, and the seed of
+`random()` on PostgreSQL and DuckDB. A user variable holds whatever a query
+stored in it, a caller's parameter or a value from a row, so a later caller
+on the same connection can read another caller's data, also when both hold
+read-only tools.
 
-- Schema-qualify the names in a custom tool's SQL when another principal
-  holds a writable tool on the same source, as `public.users` above.
-- Give a writer its own source when its session state must not reach others.
+- Qualify the names in a custom tool's SQL when another principal holds a
+  writable tool on the same source: with the schema, as `public.users`
+  above, and with the database where a `USE` can switch it.
+- Keep user variables out of the queries of a shared source. Assigning one
+  in the statement that reads it does not help: MySQL and MariaDB leave the
+  order of evaluation undefined.
+- Give callers separate sources when the session state of one must not
+  reach another, read-only callers included.
 
-This was established for PostgreSQL by reading the connector, not by a test.
-Each SQL engine needs the same check before release. Resetting sessions
-between callers is deferred. Redis is unaffected: no command on its read
+Each SQL engine's integration test checks this (`createSessionStateTests`),
+and [Access Control](../docs/config/access-control.mdx) lists what it found
+per engine. Resetting sessions between callers is deferred. Redis is unaffected: no command on its read
 list changes connection state.
+
+**Any grant on a source can make DBHub log in to it.** A source whose
+settings stopped working
+[is tried again by each call](2026-12-25-config-reload-design.md#a-source-that-cannot-connect),
+and each try is a login attempt. Where repeated failures lock a database
+account, a principal that holds only `search_objects` can lock it for every
+caller.
 
 ## HTTP and stdio behavior
 
@@ -356,14 +380,17 @@ so a connection name cannot carry a principal.
 
 ## Implementation
 
-1. Extend the [TOML loader](../../src/config/toml-loader.ts) and startup path
-   to retain principals, groups and grants. Build the [tool registry](../../src/tools/registry.ts)
-   first so validation sees the actual default and explicit tools. The
+1. Extend the [TOML loader](../../src/config/toml-loader.ts) to retain
+   principals, groups and grants, and hand them to
+   [`prepareConfig`](../../src/config/prepare.ts), which startup and reload
+   both go through. It builds the [tool registry](../../src/tools/registry.ts)
+   first, so validation sees the actual default and explicit tools. The
    registry already gives a command source `execute_command` and
    `search_objects` by default, so grants there need no engine-specific code.
-2. Expand groups once at load time. Store only the effective grants in
+2. Expand groups once, in preparation. Store only the effective grants in
    `Map<PrincipalId, Map<SourceId, Set<ToolName>>>`. Keep token lookup
-   separate.
+   separate. Both are a field of the one
+   [`Config`](../../src/config/live.ts) object, beside its sources and tools.
 3. In the [HTTP middleware](../../src/server.ts), resolve a bearer token to
    an operator or a named principal. Use timing-safe comparisons across the entire
    token set. Set the result on `req.auth`. The SDK's `toNodeHandler`
@@ -377,9 +404,14 @@ so a connection name cannot carry a principal.
    list and dispatch behavior. Never include inaccessible source details in
    generated descriptions or errors. A valid principal with no grants gets
    an empty list, even when the SDK would otherwise omit the tools capability.
+   Handlers are built once per configuration and shared by every caller, so
+   a handler reads its caller's principal from the request, never from the
+   registration that listed it.
 5. Omit `tools/list` cache hints for named principals. Preserve existing
    hints for other callers. Always authorize each call, even if the client
-   has a cached list.
+   has a cached list. A 2026-07-28 response has the cache fields either way:
+   with no hint the SDK sends `ttlMs: 0`, which tells the client to keep
+   nothing.
 6. Record the principal as [Attribution](#attribution) describes: a field on
    the trace entry and the `/api/requests` response, a key in
    `buildSqlComment`, and the log line from `runToolRequest`. Update
@@ -395,7 +427,12 @@ group expansion. Warn by ID when a principal has no grants.
   digits, underscores and hyphens, at most 64 characters, which is where the
   statement tag cuts a value. Reject empty tokens, duplicate tokens and
   collisions with operator tokens. Redact secrets in parser errors,
-  diagnostics and API responses.
+  diagnostics and API responses. A TOML syntax error quotes three lines of
+  the file, so only its first line is kept: what the parser expected, and
+  the row and column. A validation error names an entry by its place and
+  what is wrong by field and position, and quotes no value from the access
+  sections: one may be a credential written where a name belongs
+  (`members = ["${OLD_TOKEN}"]`). An ID that contains a token is rejected.
 - Reject a token that references an unset environment variable. The loader
   checks for unset variables only under `[[sources]]` today and leaves an
   unresolved placeholder in place. Without this check an unset `ALICE_TOKEN`
@@ -415,26 +452,44 @@ group expansion. Warn by ID when a principal has no grants.
 
 ### Hot reload
 
-Reload follows [validate, then swap](2026-12-25-config-reload-design.md),
-which ships first. A valid file goes live whole and an invalid one changes
+Reload is [prepare, then publish](2026-12-25-config-reload-design.md), which
+shipped in 2.7.1. A valid file goes live whole and an invalid one changes
 nothing, so grants are always checked against the tools of the same file.
 
-- **Validation** covers the access sections with the rest of the file. A
-  grant that names a missing source or tool rejects the reload.
-- **The swap** replaces the token lookup and the effective grants in the
-  same step as the tools. An edit to access sections alone touches no
-  connection.
-- **Each call checks its grant** twice: before it connects, and again in
-  the step where it takes its connection and tool settings. A call to a
-  tool that is not granted opens no connection. A revocation applies to
-  every call that has not yet passed the second check. A call past it
-  finishes.
+- **Prepare** builds the access rules with the rest of the file, after the
+  tool registry, as a field of the same configuration object. A grant that
+  names a missing source or tool rejects the reload.
+- **Publish** is the one assignment that makes the tools live, and the
+  token lookup and the effective grants go live with it. An edit to access
+  sections alone keeps every source and tool object. It touches no
+  connection, and refuses no call whose grant still stands.
+- **Each call checks its grant** where it checks that its tool and source
+  are still the live ones: before it connects, when a connect fails, and in
+  the step where it takes its connection. A call to a tool that is not
+  granted opens no connection. A revocation applies to every call that has
+  not yet taken its connection. A call past that finishes.
+- **A revoked call gets `CONFIG_CHANGED`**, the answer for a tool that a
+  reload removed. Its retry finds an unknown tool. The caller cannot tell a
+  revoked grant from a removed tool.
 
-Removing the last grant leaves named principals with zero access. Removing
-the last principal without an operator token keeps protected HTTP routes
-locked until a credential is added or the operator deliberately restarts
-without auth. Changing process-level tokens or environment variables
-requires a restart.
+Removing the last grant leaves named principals with zero access.
+
+**Authentication, once on, stays on until restart.** When the live
+configuration has access rules, the next one has them too, even from a file
+with no principal left. Its rules then hold nobody. Without an operator
+token the protected HTTP routes answer `401` until a credential is added or
+the operator deliberately restarts without auth. Preparation decides this
+from the live configuration, so publishing stays one assignment and there
+is no flag beside it.
+
+This also covers a file read half-written, which the reload design
+[defers](2026-12-25-config-reload-design.md#deferred). One cut off before
+its `[[principals]]` locks HTTP where it would otherwise open it. One cut
+off before a `[[tools]]` entry that sets `readonly` still grants the
+default, writable tool to whoever an earlier `[[iam]]` rule names. Replace
+the file by renaming a complete one over it.
+
+Changing process-level tokens or environment variables requires a restart.
 
 A source that changes engine under the same ID, such as PostgreSQL to
 MongoDB, changes its tools. A grant that still names the old tool fails
@@ -458,7 +513,10 @@ validation, and the reload is rejected whole.
 - Test rotation, last-credential removal, invalid reload, a source that
   changes engine and a reload racing a call. Check that an old grant cannot
   run replacement SQL, that revoked tokens stay revoked and that
-  access-only edits preserve pools. Verify omitted cache hints.
+  access-only edits preserve pools. Check that a call revoked while it
+  waits to connect gets the answer a removed tool gets, and that a file
+  with every principal removed leaves HTTP locked. Verify omitted cache
+  hints.
 - Check attribution. A named principal's call carries `principal` in the
   statement tag, the trace and one log line. The line holds no SQL, command
   or error text. Operator, unauthenticated and stdio calls produce the same

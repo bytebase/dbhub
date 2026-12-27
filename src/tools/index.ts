@@ -113,11 +113,24 @@ export function registerToolDefinitions(server: McpServer, definitions: ToolDefi
 }
 
 /**
- * Register every tool of the live configuration, with the definitions built
- * when it was prepared.
+ * Whether a tool is registered for a caller. It is asked with the source's id
+ * and the name the tool is configured under (`execute_sql`), not the name it
+ * is exposed under (`execute_sql_prod`).
  */
-export function registerTools(server: McpServer): RegisteredToolHandle[] {
-  return registerToolDefinitions(server, getLiveConfig().tools.definitions);
+export type ToolFilter = (sourceId: string, toolName: string) => boolean;
+
+const allowEveryTool: ToolFilter = () => true;
+
+/**
+ * Register the tools of the live configuration that `allows` lets through,
+ * every one of them by default, with the definitions built when the
+ * configuration was prepared.
+ */
+export function registerTools(server: McpServer, allows: ToolFilter = allowEveryTool): RegisteredToolHandle[] {
+  const definitions = getLiveConfig().tools.definitions.filter((definition) =>
+    allows(definition.sourceId, definition.tool.name)
+  );
+  return registerToolDefinitions(server, definitions);
 }
 
 function buildBuiltinToolDefinition(

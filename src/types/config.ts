@@ -181,9 +181,58 @@ export type UnvalidatedToolConfig = Pick<CustomToolConfig, "name" | "source"> &
   Partial<Omit<CustomToolConfig, "name" | "source">>;
 
 /**
+ * A `[[principals]]` entry: a person, AI agent or service that authenticates
+ * to DBHub over HTTP with its own bearer token.
+ */
+export interface PrincipalConfig {
+  id: string;
+  token: string;
+  description?: string;
+}
+
+/** A `[[groups]]` entry: a flat list of principal ids. */
+export interface GroupConfig {
+  id: string;
+  members: string[];
+}
+
+/**
+ * An `[[iam]]` entry: the listed principals and groups (`group:<id>`) may
+ * call the listed tools of one source.
+ */
+export interface IamRuleConfig {
+  source: string;
+  tools: string[];
+  members: string[];
+}
+
+/** The access sections of a file that has principals, checked by the loader. */
+export interface AccessConfig {
+  principals: PrincipalConfig[];
+  groups: GroupConfig[];
+  iam: IamRuleConfig[];
+}
+
+/**
  * Complete TOML configuration file structure
  */
 export interface TomlConfig {
   sources: SourceConfig[];
   tools?: ToolConfig[];
+  principals?: PrincipalConfig[];
+  groups?: GroupConfig[];
+  iam?: IamRuleConfig[];
+}
+
+/**
+ * What a configuration is prepared from: the sections of the file, and the
+ * operator tokens, which come from the command line or the environment.
+ */
+export interface ConfigInput {
+  sources: SourceConfig[];
+  tools?: ToolConfig[];
+  /** Absent when the file has no principal. */
+  access?: AccessConfig;
+  /** A principal's token must not be one of these. */
+  operatorTokens?: string[];
 }

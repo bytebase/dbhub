@@ -172,6 +172,10 @@ function decodeWrapper(key: string, wrapper: Record<string, unknown>, path: stri
     if (typeof value === "string") return new Date(value);
     return new Date(Number(typeof value === "number" ? value : (value as { $numberLong: string }).$numberLong));
   }
+  // useBigInt64 below reads a part beyond 2^31 as a bigint, which Timestamp refuses.
+  if (key === "$timestamp") {
+    return new BSON.Timestamp(value as { t: number; i: number });
+  }
   try {
     // Canonical decoding keeps each number's type ($numberInt stays an Int32,
     // $numberDouble a Double). useBigInt64 keeps every digit of a $numberLong,
@@ -241,6 +245,13 @@ function replaceInt64s(value: unknown): unknown {
   }
   if (Array.isArray(value)) {
     return value.map(replaceInt64s);
+  }
+  // A stored reference is an ordinary document that bson reads into a class.
+  // Any of its values can hold an Int64, so write the document out again, in
+  // the order bson does: $db goes before the fields a caller added.
+  if (value instanceof BSON.DBRef) {
+    const { collection, oid, db, fields } = value;
+    return replaceInt64s({ $ref: collection, $id: oid, ...(db ? { $db: db } : {}), ...fields });
   }
   if (isPlainObject(value)) {
     const replaced: Record<string, unknown> = {};

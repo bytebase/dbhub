@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { saveAndAwaitReload } from './config-file-reload.js';
 
 /** The two protocol eras one stdio server serves, by the revision a client opens with. */
 export type StdioEra = '2025-11-25' | '2026-07-28';
@@ -34,9 +35,6 @@ export interface SpawnedStdioServer {
   /** Close the connection, which ends the server, and remove its directory */
   stop(): Promise<void>;
 }
-
-const RELOADED = 'Configuration reloaded:';
-const REJECTED = 'Config reload failed, nothing changed:';
 
 /**
  * Start DBHub's stdio transport as a child process on a TOML configuration
@@ -108,8 +106,6 @@ export async function spawnStdioServer(options: {
     throw new Error(`stdio server did not start: ${(error as Error).message}. Logs:\n${logs.join('')}`);
   }
 
-  const count = (marker: string): number => logs.join('').split(marker).length - 1;
-
   return {
     client,
     dir,
@@ -132,17 +128,7 @@ export async function spawnStdioServer(options: {
       }
     },
     save: (toml) => fs.writeFileSync(configPath, toml),
-    reload: async (toml) => {
-      const before = { reloaded: count(RELOADED), rejected: count(REJECTED) };
-      fs.writeFileSync(configPath, toml);
-      // The watcher waits 500 ms for the file to go quiet before it reloads.
-      for (let i = 0; i < 200; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        if (count(RELOADED) > before.reloaded) return 'reloaded';
-        if (count(REJECTED) > before.rejected) return 'rejected';
-      }
-      throw new Error(`The server did not reload its configuration. Logs:\n${logs.join('')}`);
-    },
+    reload: (toml) => saveAndAwaitReload(configPath, toml, logs),
     stop,
   };
 }

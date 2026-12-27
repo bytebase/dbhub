@@ -10,15 +10,15 @@ import {
   type SQLResultSet,
 } from "../connectors/interface.js";
 import { ConnectorManager } from "../connectors/manager.js";
-import { isLiveTool, type Source } from "../config/live.js";
+import { isLiveGrant, isLiveTool, type Source } from "../config/live.js";
 import type { ToolConfig } from "../types/config.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
-import { getClientIdentifier, getClientName } from "./client-identifier.js";
+import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
-import { buildSqlComment, removeSqlComment } from "./sql-comment.js";
+import { buildSqlComment, percentEncode, removeSqlComment } from "./sql-comment.js";
 
 /**
  * Request metadata for tracking
@@ -103,6 +103,7 @@ export function trackToolRequest(
     sql: metadata.sql,
     durationMs: Date.now() - startTime,
     client: getClientIdentifier(extra),
+    principal: getPrincipalId(extra),
     success,
     error,
   });
@@ -110,21 +111,16 @@ export function trackToolRequest(
 
 /**
  * If `error` is a recognized connection/access failure for the source, return
- * a classified tool error response; otherwise return null so the caller falls
- * back to its generic error handling.
+ * its message and code; otherwise return null so the caller falls back to its
+ * generic error handling.
  */
 function tryClassifyConnectionError(
   error: unknown,
   source: Source,
   stage: FailureStage
-): ReturnType<typeof createToolErrorResponse> | null {
+): { message: string; code: string } | null {
   const { id, type } = source.config;
-  if (!type) return null;
-  const classified = classifyConnectionError(error, type, id, stage);
-  if (!classified) return null;
-  return createToolErrorResponse(classified.message, classified.code, {
-    source_id: id,
-  });
+  return type ? classifyConnectionError(error, type, id, stage) : null;
 }
 
 /**
@@ -244,6 +240,18 @@ export interface ToolAttribution {
  * that hands the body its connector, which is where a call is cleared to
  * proceed. A reload after that does not recall the call.
  *
+ * A call by a named principal is checked against its grant in the same
+ * places, and refused with the same error: a tool the caller lost reads
+ * exactly like a tool a reload removed. A principal is only ever handed a
+ * tool it is granted, so the refusal means a reload revoked it meanwhile.
+ *
+ * Such a call is also attributed to the principal, whose ID DBHub verified:
+ * in the statement tag, in the request trace, and in one line on stderr when
+ * the call ends. That line holds the principal, the source, the tool as
+ * `[[iam]]` names it, the outcome (`ok` or the error code) and the duration,
+ * and nothing of the request or of an error message: those can hold data,
+ * and stderr is often shipped elsewhere.
+ *
  * The body gets `connect` rather than a connector so it can validate its input
  * before a (possibly lazy) connection is opened. It returns the response data
  * on success and throws on failure: a ToolError for a failure it diagnosed
@@ -261,18 +269,20 @@ export async function runToolRequest<T>(
   const startTime = Date.now();
   const { name, source, tool } = request.binding;
   const sourceId = source.config.id;
+  const principal = getPrincipalId(request.extra);
   const attribution: ToolAttribution = {
     toolName: name,
-    sqlComment: buildSqlComment({ action: name, client: getClientName(request.extra) }),
+    sqlComment: buildSqlComment({ action: name, client: getClientName(request.extra), principal }),
   };
-  let success = true;
+  // "ok", or the code of the error the call is answered with.
+  let outcome = "ok";
   let errorMessage: string | undefined;
   // "running" from the moment the body holds a connector: a connection lost
   // after that can be lost after the database did what it was sent.
   let stage: FailureStage = "connecting";
 
   const assertUnchanged = (): void => {
-    if (!isLiveTool(source, tool)) {
+    if (!isLiveTool(source, tool) || (principal !== undefined && !isLiveGrant(principal, source, tool))) {
       throw new ToolError(
         `Tool '${name}' or its source '${sourceId}' was changed by a configuration reload before this call ran, ` +
           "so it was not run. Retry the call.",
@@ -309,10 +319,10 @@ export async function runToolRequest<T>(
   } catch (thrown) {
     // Drivers echo the SQL they were sent, tag included.
     const error = withoutSqlComment(thrown, attribution.sqlComment);
-    success = false;
     errorMessage = (error as Error).message;
 
     if (error instanceof ToolError) {
+      outcome = error.code;
       return createToolErrorResponse(error.message, error.code);
     }
 
@@ -323,12 +333,16 @@ export async function runToolRequest<T>(
     // A connection/access failure is not a problem with the request itself —
     // classify and return it cleanly, ahead of any tool-specific shaping.
     const classified = tryClassifyConnectionError(error, source, stage);
-    if (classified) return classified;
+    if (classified) {
+      outcome = classified.code;
+      return createToolErrorResponse(classified.message, classified.code, { source_id: sourceId });
+    }
 
     const described = request.describeError?.(error) ?? {
       message: (error as Error).message,
       code: "EXECUTION_ERROR",
     };
+    outcome = described.code;
     errorMessage = described.tracked ?? errorMessage;
     return createToolErrorResponse(described.message, described.code);
   } finally {
@@ -336,8 +350,16 @@ export async function runToolRequest<T>(
       { sourceId, toolName: name, sql: request.sql },
       startTime,
       request.extra,
-      success,
+      outcome === "ok",
       errorMessage
     );
+    if (principal !== undefined) {
+      // Whole values, unlike the statement tag: two source IDs can differ only
+      // after their 64th character, and this line is what outlives the trace.
+      console.error(
+        `access principal=${percentEncode(principal)} source=${percentEncode(sourceId)} tool=${percentEncode(tool.name)} ` +
+          `outcome=${outcome} duration_ms=${Date.now() - startTime}`
+      );
+    }
   }
 }

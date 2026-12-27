@@ -173,6 +173,10 @@ export default function RequestView() {
   // Get unique source IDs from requests
   const sourceIds = [...new Set(requests.map((r) => r.sourceId))].sort();
 
+  // Shown only when access control is in use. Decided over every request, so
+  // the table keeps its columns when the source filter changes.
+  const showPrincipal = requests.some((r) => r.principal !== undefined);
+
   // Filter requests based on selected source
   const filteredRequests = selectedSource
     ? requests.filter((r) => r.sourceId === selectedSource)
@@ -248,6 +252,11 @@ export default function RequestView() {
                   <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
                     Result
                   </th>
+                  {showPrincipal && (
+                    <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
+                      Principal
+                    </th>
+                  )}
                   <th className="px-4 py-3 text-start text-label text-muted-foreground whitespace-nowrap">
                     Client
                   </th>
@@ -281,6 +290,14 @@ export default function RequestView() {
                         <span className="text-caption tabular-nums whitespace-nowrap text-muted-foreground">{request.durationMs}&nbsp;ms</span>
                       </div>
                     </td>
+                    {showPrincipal && (
+                      <td className="px-4 py-2 font-mono text-caption text-foreground">
+                        {/* An ID can be 64 characters long. */}
+                        <span title={request.principal} className="block max-w-40 truncate">
+                          {request.principal}
+                        </span>
+                      </td>
+                    )}
                     <td title={request.client} className="px-4 py-2 text-caption text-muted-foreground whitespace-nowrap">
                       {parseUserAgent(request.client)}
                     </td>

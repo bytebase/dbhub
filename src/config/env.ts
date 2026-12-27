@@ -791,6 +791,8 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
 export async function resolveSourceConfigs(): Promise<{
   sources: SourceConfig[];
   tools?: import("../types/config.js").ToolConfig[];
+  /** The file's access sections, when it has principals. A DSN has none. */
+  access?: import("../types/config.js").AccessConfig;
   source: string;
   configPath?: string;
 } | null> {

@@ -52,3 +52,15 @@ export function getClientName(ctx: any): string | undefined {
   const token = userAgent?.trim().split(/[\s/]/)[0];
   return token ? token : undefined;
 }
+
+/**
+ * The named principal a call is made by, or undefined for every other caller:
+ * an operator token, an HTTP server with authentication off, and stdio. The
+ * HTTP middleware verified the principal's token and put its ID here; the
+ * client cannot set it. Tool definitions are shared by every request, so this
+ * is the only place a handler can learn its caller.
+ */
+export function getPrincipalId(ctx: any): string | undefined {
+  const id = ctx?.http?.authInfo?.clientId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}

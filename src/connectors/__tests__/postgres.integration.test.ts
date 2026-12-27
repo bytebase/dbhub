@@ -9,7 +9,7 @@ import { setApplicationVersion } from '../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../interface.js';
 import { requestStore } from '../../requests/index.js';
 import { runToolRequest } from '../../utils/tool-handler-helpers.js';
-import { startConfig } from '../../__fixtures__/helpers.js';
+import { liveToolHandler, startConfig } from '../../__fixtures__/helpers.js';
 import { bindTool } from '../../tools/__tests__/helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
@@ -37,6 +37,22 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
           nullDate: 'NULL::date',
         },
       },
+      sessionState: [
+        {
+          state: 'the search path',
+          change: 'SET search_path TO test_schema',
+          read: "SELECT current_setting('search_path') AS v",
+          changed: 'test_schema',
+          leftByWritableTool: true,
+        },
+        {
+          state: 'a temporary table',
+          change: 'CREATE TEMP TABLE dbhub_session_probe (id int)',
+          read: "SELECT to_regclass('pg_temp.dbhub_session_probe') IS NOT NULL AS v",
+          changed: 'true',
+          leftByWritableTool: true,
+        },
+      ],
     };
     super(config);
   }
@@ -178,6 +194,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
   postgresTest.registerLifecycle();
 
   postgresTest.createCommonTests();
+  postgresTest.createRandomSeedTest();
   postgresTest.createSSLTests();
 
   it('connects directly through ConnectorManager without an SSH tunnel', async () => {
@@ -290,6 +307,52 @@ describe('PostgreSQL Connector Integration Tests', () => {
   });
 
   describe('PostgreSQL-specific Features', () => {
+    it('should report the row count of a partitioned table from its partitions', async () => {
+      // Autovacuum analyzes the partitions but never the partitioned table itself
+      await postgresTest.connector.executeSQL(`
+        CREATE TABLE measurements (id integer, taken_on date) PARTITION BY RANGE (taken_on);
+        CREATE TABLE measurements_2024 PARTITION OF measurements FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+        CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+        INSERT INTO measurements SELECT g, DATE '2024-06-01' FROM generate_series(1, 20) g;
+        INSERT INTO measurements SELECT g, DATE '2025-06-01' FROM generate_series(1, 10) g;
+        ANALYZE measurements_2024;
+        ANALYZE measurements_2025;
+      `, {});
+      const manager = new ConnectorManager();
+      try {
+        await startConfig(manager, { sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
+        const response = await liveToolHandler('pg', 'search_objects')(
+          { object_type: 'table', pattern: 'measurements%', detail_level: 'summary' },
+          null
+        );
+        const results = JSON.parse(response.content[0].text).data.results;
+
+        expect(results.map((r: { name: string; row_count: number | null }) => [r.name, r.row_count])).toEqual([
+          ['measurements', 30],
+          ['measurements_2024', 20],
+          ['measurements_2025', 10],
+        ]);
+      } finally {
+        await manager.disconnect();
+        await postgresTest.connector.executeSQL('DROP TABLE measurements', {});
+      }
+    });
+
+    it('should leave the temporary schemas of other sessions out of getSchemas', async () => {
+      // The session's pg_temp_N / pg_toast_temp_N stay in pg_namespace after it ends
+      const other = new PostgresConnector();
+      await other.connect(postgresTest.connectionString);
+      try {
+        await other.executeSQL('CREATE TEMP TABLE scratch (id integer)', {});
+      } finally {
+        await other.disconnect();
+      }
+
+      const schemas = await postgresTest.connector.getSchemas();
+      expect(schemas).toEqual(expect.arrayContaining(['public', 'test_schema']));
+      expect(schemas.filter((name) => name.startsWith('pg_'))).toEqual([]);
+    });
+
     it('should execute multiple statements with transaction support', async () => {
       const result = await postgresTest.connector.executeSQL(`
         INSERT INTO users (name, email, age) VALUES ('Multi User 1', 'multi1@example.com', 30);

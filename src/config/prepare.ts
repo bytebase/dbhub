@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/server";
-import type { SourceConfig, TomlConfig } from "../types/config.js";
+import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "./toml-loader.js";
 import type { Config, Source } from "./live.js";
 import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
@@ -8,6 +8,7 @@ import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "../utils/duck
 import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { buildToolDefinitions, type ToolDefinition } from "../tools/index.js";
+import { NO_PRINCIPALS, buildAccessState, type AccessState } from "../access/grants.js";
 
 /**
  * Build a complete configuration from a file, without connecting to anything
@@ -23,8 +24,12 @@ import { buildToolDefinitions, type ToolDefinition } from "../tools/index.js";
  * once, here, and everything after tells changed from unchanged by identity.
  * Tool definitions are always built again, because a built-in tool's name
  * depends on how many sources the file has.
+ *
+ * The access rules are built here too, against the registry of the same
+ * file, so a rule is never checked against the tools of another one, and
+ * publishing the configuration publishes them with its tools.
  */
-export function prepareConfig(file: TomlConfig, live?: Config): Config {
+export function prepareConfig(file: ConfigInput, live?: Config): Config {
   prepareSources(file.sources);
 
   const sources = new Map<string, Source>();
@@ -35,10 +40,28 @@ export function prepareConfig(file: TomlConfig, live?: Config): Config {
 
   const tools = new ToolRegistry(file, live?.tools);
   const config: Config = { sources, tools };
+  const access = prepareAccess(file, tools, live);
+  if (access) {
+    config.access = access;
+  }
   const definitions = buildToolDefinitions(config);
   assertRegistrable(definitions);
   tools.definitions = definitions;
   return config;
+}
+
+/**
+ * The access rules of a file. One with no principal has none, unless the
+ * live configuration has them: then it gets rules with nobody in them, and
+ * HTTP authentication stays on. Access, once present, stays present until
+ * restart, so a file saved without its principals, or read while half
+ * written, locks HTTP where it would otherwise open it to everyone.
+ */
+function prepareAccess(file: ConfigInput, tools: ToolRegistry, live?: Config): AccessState | undefined {
+  if (file.access) {
+    return buildAccessState(file.access, tools, file.operatorTokens ?? []);
+  }
+  return live?.access ? NO_PRINCIPALS : undefined;
 }
 
 /**

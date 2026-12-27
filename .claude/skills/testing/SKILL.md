@@ -47,7 +47,8 @@ This means the naming convention matters — integration tests MUST have `integr
 **Unit tests** (`*.test.ts` without `integration` in the name; no Docker needed):
 - `src/utils/__tests__/` — Utility function tests (SQL parsing and classification, access policy, row limiting, DSN obfuscation, SafeURL, SQLite DSNs, SSH config and tunnel, identifier quoting, parameter mapping, result columns, query timeouts, config watcher, auth token, cross-origin, AWS RDS signer, …)
 - `src/tools/__tests__/` — Tool handler tests (execute-sql, search-objects, explain-sql, health-check, custom-tool-handler, registry, builtin-tools)
-- `src/config/__tests__/` — Configuration tests (env parsing, TOML loading)
+- `src/config/__tests__/` — Configuration tests (env parsing, TOML loading, the access sections in `toml-loader-access.test.ts`, reload in `reload.test.ts`)
+- `src/access/__tests__/` — Effective grants: group expansion, and rules checked against the tools a source has
 - `src/connectors/__tests__/` — Connector unit tests (dsn-parser, manager, oracle, clickhouse (against a fake HTTP server), per-connector timeout / auth / pool behaviour, read-only transaction strategy)
 - `src/requests/__tests__/` — Request store tests
 - `src/__tests__/` — Connector loading and `plugin-consistency.test.ts` (plugin / bundle / registry manifests stay in step with `package.json`)
@@ -68,6 +69,8 @@ Run without Docker (in-memory SQLite or no database):
 - `src/connectors/__tests__/multi-sqlite-sources.integration.test.ts`
 - `src/__tests__/json-rpc-integration.test.ts`
 - `src/__tests__/http-bind-host.integration.test.ts`
+- `src/__tests__/http-auth.integration.test.ts` (which routes ask for a token, and what a principal's token reaches, in both protocol eras and across reloads; its MongoDB and Redis sources are `lazy`, so nothing connects)
+- `src/tools/__tests__/register-tools.integration.test.ts`
 - `src/api/__tests__/sources.integration.test.ts`
 - `src/api/__tests__/requests.integration.test.ts`
 - `src/config/__tests__/ssh-config-integration.test.ts`
@@ -79,7 +82,7 @@ Run without Docker (in-memory SQLite or no database):
 Database connector integration tests extend `IntegrationTestBase<TContainer>` from `src/connectors/__tests__/shared/integration-test-base.ts`. This abstract class provides:
 
 - **Lifecycle**: `registerLifecycle()` registers the `beforeAll` (container start, 120s timeout → connect → setup test data) and `afterAll` (cleanup) hooks
-- **Shared test suites**: `createCommonTests()` runs all of `createConnectionTests()`, `createSchemaTests()`, `createTableTests()`, `createSQLExecutionTests()`, `createStoredProcedureTests()`, `createCommentTests()`, `createErrorHandlingTests()`, `createMaxRowsTests()` and `createReadonlyBackstopTests()`; `createSSLTests()` is opt-in for engines whose container can report session encryption (`expectSessionEncryption` hook)
+- **Shared test suites**: `createCommonTests()` runs all of `createConnectionTests()`, `createSchemaTests()`, `createTableTests()`, `createSQLExecutionTests()`, `createStoredProcedureTests()`, `createCommentTests()`, `createErrorHandlingTests()`, `createMaxRowsTests()`, `createReadonlyBackstopTests()` and `createSessionStateTests()` (what a call leaves on a pooled session for the next one, per the engine's `sessionState` entries); `createSSLTests()` is opt-in for engines whose container can report session encryption (`expectSessionEncryption` hook)
 - **Dialect hooks**: `DatabaseTestConfig` flags gate the tests an engine cannot run; `userLimitedSQL(n)` is overridden where the row limit is not `LIMIT` (SQL Server `TOP`, Oracle `FETCH FIRST`)
 - **`withConnector(config, fn)`**: connects a second connector with the given `ConnectorConfig`, runs `fn`, and always disconnects — use it instead of a hand-written connect / try / finally
 - **Standard test data**: `users` table (id, name, email, age) + `orders` table (id, user_id, amount) + `test_schema.products`
@@ -97,7 +100,7 @@ Behaviour that belongs to the database engine rather than to a connector branch 
 
 - `src/tools/__tests__/helpers.ts` — `createMockConnector()`, `bindTool()`, `parseToolResponse()`, `describeRequestTracking()` for tool handler tests. Error-envelope shaping lives in `runToolRequest` and is tested once, in `execute-sql.test.ts`.
 - `src/api/__tests__/test-server.ts` — `startApiServer(routes)` serves API handlers on an ephemeral port.
-- `src/__tests__/spawn-http-server.ts` — `spawnHttpServer(bindHost?)` starts the real server as a child process in an isolated working directory.
+- `src/__tests__/spawn-http-server.ts` — `spawnHttpServer({ bindHost?, dsn?, config?, env?, args? })` starts the real server over HTTP as a child process in an isolated working directory. With `config` (TOML text) the server runs on that file, and `reload(toml)` saves a new one and waits for the server to act on it.
 - `src/__tests__/spawn-stdio-server.ts` — `spawnStdioServer({ toml, era, subscribe? })` starts the real server over stdio on a TOML file, connected to an MCP client in either protocol era; `reload(toml)` saves a new file and waits for the server to act on it.
 
 ### Test Fixtures
@@ -107,6 +110,7 @@ Located in `src/__fixtures__/`:
 - `toml/multi-sqlite.toml` — Three in-memory SQLite databases (database_a, database_b, database_c)
 - `toml/readonly-maxrows.toml` — Sources with readonly/max_rows tool configurations
 - `toml/tunneled-credentials.toml` — A lazy (never connected) PostgreSQL source with a database password and SSH tunnel credentials, for asserting what the sources API exposes and withholds
+- `access-examples.ts` — The access-control examples of the documentation (`ACCESS_EXAMPLES`), with the environment each reads; the loader and grant tests load them, so an example that stops loading fails a test
 
 Usage:
 ```typescript

@@ -217,3 +217,61 @@ describe('OracleConnector thick mode', () => {
     expect(createPool).not.toHaveBeenCalled();
   });
 });
+
+describe('OracleConnector.getTableIndexes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // The catalog rows for
+  //   CREATE TABLE users (id NUMBER PRIMARY KEY, name VARCHAR2(100), email VARCHAR2(100), age NUMBER,
+  //                       score NUMBER GENERATED ALWAYS AS (age * 2) VIRTUAL);
+  //   CREATE INDEX idx_users_lower_email ON users (LOWER(email));
+  //   CREATE INDEX idx_users_age_name ON users (age, name DESC);
+  //   CREATE INDEX idx_users_score ON users (score);
+  // Function-based and DESC keys sit on hidden SYS_NC columns in ALL_IND_COLUMNS,
+  // with the key itself in ALL_IND_EXPRESSIONS.COLUMN_EXPRESSION. A key on a
+  // user-defined virtual column has an expression row as well, but its column
+  // is user-generated (ALL_TAB_COLS.USER_GENERATED = 'YES').
+  const catalog = [
+    { INDEX_NAME: 'IDX_USERS_AGE_NAME', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'AGE', COLUMN_EXPRESSION: null, USER_GENERATED: 'YES' },
+    { INDEX_NAME: 'IDX_USERS_AGE_NAME', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'SYS_NC00006$', COLUMN_EXPRESSION: '"NAME"', USER_GENERATED: 'NO' },
+    { INDEX_NAME: 'IDX_USERS_LOWER_EMAIL', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'SYS_NC00005$', COLUMN_EXPRESSION: 'LOWER("EMAIL")', USER_GENERATED: 'NO' },
+    { INDEX_NAME: 'IDX_USERS_SCORE', UNIQUENESS: 'NONUNIQUE', IS_PRIMARY: 0, COLUMN_NAME: 'SCORE', COLUMN_EXPRESSION: '"AGE"*2', USER_GENERATED: 'YES' },
+    { INDEX_NAME: 'SYS_C008201', UNIQUENESS: 'UNIQUE', IS_PRIMARY: 1, COLUMN_NAME: 'ID', COLUMN_EXPRESSION: null, USER_GENERATED: 'YES' },
+  ];
+
+  // Answers with the columns the statement selects, as the server would. The
+  // expression only comes through when the statement keeps it to columns that
+  // Oracle generated.
+  function project(sql: string) {
+    const list = /SELECT\s+([\s\S]*?)\s+FROM\s/i.exec(sql)![1];
+    const names = list.split(',').map((item) => item.trim().split(/[\s.]+/).pop()!.toUpperCase());
+    const generatedOnly = /user_generated\s*=\s*'NO'/i.test(sql);
+    return catalog.map((row) => {
+      const visible = { ...row, COLUMN_EXPRESSION: generatedOnly && row.USER_GENERATED !== 'NO' ? null : row.COLUMN_EXPRESSION };
+      return Object.fromEntries(names.map((name) => [name, visible[name as keyof typeof visible]]));
+    });
+  }
+
+  it('names function-based and DESC keys by what they index, and virtual-column keys by the column', async () => {
+    const connection = {
+      execute: vi.fn(async (sql: string) => ({ rows: /all_ind_columns/i.test(sql) ? project(sql) : [] })),
+      close: vi.fn(async () => {}),
+    };
+    const pool = { getConnection: vi.fn(async () => connection), close: vi.fn(async () => {}) };
+    vi.spyOn(oracledb, 'createPool').mockImplementation((async () => pool) as unknown as typeof oracledb.createPool);
+
+    const connector = new OracleConnector();
+    await connector.connect('oracle://app:secret@db/FREEPDB1');
+    const indexes = await connector.getTableIndexes('users');
+    await connector.disconnect();
+
+    expect(indexes).toEqual([
+      { index_name: 'IDX_USERS_AGE_NAME', column_names: ['AGE', 'NAME'], is_unique: false, is_primary: false },
+      { index_name: 'IDX_USERS_LOWER_EMAIL', column_names: ['LOWER("EMAIL")'], is_unique: false, is_primary: false },
+      { index_name: 'IDX_USERS_SCORE', column_names: ['SCORE'], is_unique: false, is_primary: false },
+      { index_name: 'SYS_C008201', column_names: ['ID'], is_unique: true, is_primary: true },
+    ]);
+  });
+});

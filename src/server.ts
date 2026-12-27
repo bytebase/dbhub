@@ -1,4 +1,4 @@
-import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { McpServer, createMcpHandler, type McpRequestContext } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import express from "express";
@@ -11,7 +11,8 @@ import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
 import { prepareConfig } from "./config/prepare.js";
 import { reloadConfig } from "./config/reload.js";
-import { setPublishHook } from "./config/live.js";
+import { getLiveConfig, setPublishHook } from "./config/live.js";
+import { describeAccess, digestToken, isGranted } from "./access/grants.js";
 import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
 import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
@@ -20,7 +21,7 @@ import { generateStartupTable, buildSourceDisplayInfo } from "./utils/startup-ta
 import { getToolsForSource } from "./utils/tool-metadata.js";
 import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
-import { validateAuthToken } from "./utils/auth-token.js";
+import { authStartupLine, bearerAuth, operatorsOnly } from "./utils/auth-token.js";
 import { configureHttpKeepAlive } from "./utils/http-keep-alive.js";
 import { setApplicationVersion } from "./utils/app-identity.js";
 import { fatalErrorText } from "./utils/error-text.js";
@@ -140,11 +141,25 @@ See documentation for more details on configuring database connections.
       console.error(`Oracle Thick mode enabled (${oracleThick.source}); requires Oracle Instant Client`);
     }
 
+    // Bearer token auth for the HTTP transport (issue #66). Configuring a
+    // token is itself the opt-in — an empty list (the default) leaves
+    // today's unauthenticated behavior unchanged. These are operator tokens:
+    // each has every tool. Only meaningful for http, but they are resolved
+    // for every transport, and before the configuration is prepared, because
+    // a principal's token in the file must not be one of them.
+    const { tokens: authTokens, source: authTokenSource } = resolveAuthTokens();
+
     // Build everything this configuration would serve before connecting to
-    // anything, so one that cannot register its tools fails here. Then make it
-    // the live configuration and connect - works uniformly for all modes
-    // (demo, single DSN, multi-source TOML).
-    const config = prepareConfig({ sources, tools: sourceConfigsData.tools });
+    // anything, so one that cannot register its tools, or whose access rules
+    // name a tool its source does not have, fails here. Then make it the live
+    // configuration and connect - works uniformly for all modes (demo, single
+    // DSN, multi-source TOML).
+    const config = prepareConfig({
+      sources,
+      tools: sourceConfigsData.tools,
+      access: sourceConfigsData.access,
+      operatorTokens: authTokens,
+    });
     try {
       await connectorManager.start(config);
     } catch {
@@ -163,22 +178,32 @@ See documentation for more details on configuring database connections.
     // TOOLS_LIST_CACHE_TTL_MS). Stdio replaces the tools registered on the
     // server it keeps: see the publish hook below.
     const stopConfigWatcher = sourceConfigsData.configPath
-      ? startConfigWatcher(sourceConfigsData.configPath, () => reloadConfig(connectorManager))
+      ? startConfigWatcher(sourceConfigsData.configPath, () => reloadConfig(connectorManager, authTokens))
       : null;
 
     // Create MCP server factory function (used per HTTP request and per stdio connection)
-    // Note: a configuration must be live before this is called
-    const createServer = (): { server: McpServer; tools: RegisteredToolHandle[] } => {
+    // Note: a configuration must be live before this is called.
+    const createServer = (ctx: McpRequestContext): { server: McpServer; tools: RegisteredToolHandle[] } => {
+      // Who the server is built for. The HTTP middleware sets `authInfo` for a
+      // named principal and for nobody else, so an operator token, a server
+      // with authentication off and stdio all have none.
+      const principal = ctx.authInfo?.clientId;
       const server = new McpServer(
         {
           name: SERVER_NAME,
           version: SERVER_VERSION,
         },
         {
-          // `private` keeps caching client-side (no shared/proxy caches).
-          cacheHints: {
-            "tools/list": { ttlMs: TOOLS_LIST_CACHE_TTL_MS, cacheScope: "private" },
-          },
+          // What registering a tool declares. Declared here for a principal
+          // with no grant, whose tools/list is then an empty list; without it
+          // the SDK answers that it does not know the method.
+          capabilities: { tools: { listChanged: true } },
+          // `private` keeps caching client-side (no shared/proxy caches). A
+          // principal's list is its own and follows its grants, so it gets no
+          // hint to keep one (the SDK then sends a TTL of 0).
+          ...(principal === undefined
+            ? { cacheHints: { "tools/list": { ttlMs: TOOLS_LIST_CACHE_TTL_MS, cacheScope: "private" as const } } }
+            : {}),
           // A reload removes and registers every tool of a stdio server in one
           // step, and each of those would send a notice. One is enough.
           debouncedNotificationMethods: ["notifications/tools/list_changed"],
@@ -187,7 +212,18 @@ See documentation for more details on configuring database connections.
 
       // Register the live configuration's tools (both built-in and custom),
       // with the definitions built when it was prepared
-      return { server, tools: registerTools(server) };
+      if (principal === undefined) {
+        return { server, tools: registerTools(server) };
+      }
+      // A principal gets the tools it is granted in the configuration that is
+      // live now, and nothing if that configuration no longer has it. A tool
+      // it lacks is not registered, so calling one is answered as a made-up
+      // name is.
+      const { access } = getLiveConfig();
+      return {
+        server,
+        tools: registerTools(server, (sourceId, toolName) => isGranted(access, principal, sourceId, toolName)),
+      };
     };
 
     // Resolve transport type (for MCP server)
@@ -205,12 +241,6 @@ See documentation for more details on configuring database connections.
       transportData.type === "http"
         ? buildAllowedHosts(resolveAllowedHosts().hosts, host ?? undefined, getSelfHosts())
         : new Set<string>();
-
-    // Bearer token auth for the HTTP transport (issue #66). Configuring a
-    // token is itself the opt-in — an empty list (the default) leaves
-    // today's unauthenticated behavior unchanged. Only meaningful for http,
-    // but resolving it is cheap enough not to gate on transport type.
-    const { tokens: authTokens, source: authTokenSource } = resolveAuthTokens();
 
     // Print ASCII art banner with version and slogan
     // Collect active modes
@@ -237,6 +267,18 @@ See documentation for more details on configuring database connections.
       isDemo
     );
     console.error(generateStartupTable(sourceDisplayInfos));
+
+    // Who may call what over HTTP, when the file names principals.
+    if (config.access) {
+      for (const line of describeAccess(config.access)) {
+        console.error(line);
+      }
+      if (transportData.type !== "http") {
+        console.error(
+          "Access control: grants restrict HTTP callers only. This stdio server serves every tool to its client."
+        );
+      }
+    }
 
     // Clean up config watcher when the process is exiting (covers both transports)
     process.on("exit", () => { stopConfigWatcher?.(); });
@@ -292,24 +334,12 @@ See documentation for more details on configuring database connections.
 
       // Bearer token auth (issue #66): rejects requests missing a valid
       // `Authorization: Bearer <token>` header when --auth-token/DBHUB_AUTH_TOKEN
-      // is configured; a no-op when it isn't.
-      app.use((req, res, next) => {
-        const result = validateAuthToken(req.headers.authorization, authTokens);
-        if (!result.ok) {
-          res.header('WWW-Authenticate', 'Bearer');
-          return res.status(result.status).json({ error: 'Unauthorized', message: result.message });
-        }
-        next();
-      });
-
-      // Serve static frontend files
-      const frontendPath = path.join(__dirname, "public");
-      app.use(express.static(frontendPath));
-
-      // Data sources API endpoints
-      app.get("/api/sources", listSources);
-      app.get("/api/sources/:sourceId", getSource);
-      app.get("/api/requests", listRequests);
+      // is configured or the configuration names principals. The access rules
+      // are read from the live configuration on every request, so a token that
+      // a reload rotated or removed stops working with that reload. Past this
+      // line a request carries who it is from (`req.auth`, for a principal)
+      // and no Authorization header: see bearerAuth.
+      app.use(bearerAuth(authTokens.map(digestToken), () => getLiveConfig().access));
 
       // Main MCP endpoint. createMcpHandler serves both protocol eras from
       // the same factory: 2026-07-28 requests natively (stateless by design —
@@ -318,7 +348,7 @@ See documentation for more details on configuring database connections.
       // the same per-request idiom DBHub hand-wired before. It also validates
       // the 2026-07-28 standard headers (Mcp-Method / Mcp-Name) against the
       // body on the modern path.
-      const mcpHandler = createMcpHandler(() => createServer().server, {
+      const mcpHandler = createMcpHandler((ctx) => createServer(ctx).server, {
         maxSubscriptions: MAX_HTTP_SUBSCRIPTIONS,
         onerror: logMcpError("handler"),
       });
@@ -329,6 +359,20 @@ See documentation for more details on configuring database connections.
       app.all("/mcp", (req, res) => {
         void mcpNodeHandler(req, res, req.body);
       });
+
+      // Everything from here on is the Workbench and its API, which show every
+      // source's settings and every caller's requests. A named principal has
+      // the MCP endpoint above and nothing else.
+      app.use(operatorsOnly);
+
+      // Serve static frontend files
+      const frontendPath = path.join(__dirname, "public");
+      app.use(express.static(frontendPath));
+
+      // Data sources API endpoints
+      app.get("/api/sources", listSources);
+      app.get("/api/sources/:sourceId", getSource);
+      app.get("/api/requests", listRequests);
 
       // SPA fallback - serve index.html for all non-API routes (production only)
       // In development, the frontend is served by Vite dev server
@@ -375,11 +419,7 @@ See documentation for more details on configuring database connections.
         }
 
         // Surface whether bearer token auth is enforced (issue #66).
-        if (authTokens.length > 0) {
-          console.error(`Auth: bearer token required (${authTokens.length} token(s) configured via ${authTokenSource})`);
-        } else {
-          console.error('Auth: disabled (set --auth-token or DBHUB_AUTH_TOKEN to require a bearer token)');
-        }
+        console.error(authStartupLine(authTokens.length, authTokenSource, config.access?.summary.principals));
 
         // In development mode, suggest using the Vite dev server for hot reloading.
         // Vite serves from localhost; use the same hostname for the backend hint so
@@ -403,8 +443,8 @@ See documentation for more details on configuring database connections.
       // last one built is the one serving the connection.
       let serving: { server: McpServer; tools: RegisteredToolHandle[] } | undefined;
       const stdioHandle = serveStdio(
-        () => {
-          const built = createServer();
+        (ctx) => {
+          const built = createServer(ctx);
           serving = built;
           // Deprecated in the SDK, but the only source of the client name for a
           // 2025-era stdio client (it identifies itself once, in `initialize`).

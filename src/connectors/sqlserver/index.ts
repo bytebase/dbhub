@@ -42,6 +42,26 @@ import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain
 const NAME_TYPE = sql.NVarChar;
 
 /**
+ * Schemas every database has that hold no user objects: the catalog views
+ * (sys, INFORMATION_SCHEMA) and one per fixed database role. getSchemas
+ * leaves them out, as the other connectors leave out pg_catalog or
+ * performance_schema. guest is kept: users can create objects in it.
+ */
+const SYSTEM_SCHEMAS = new Set([
+  "sys",
+  "INFORMATION_SCHEMA",
+  "db_owner",
+  "db_accessadmin",
+  "db_securityadmin",
+  "db_ddladmin",
+  "db_backupoperator",
+  "db_datareader",
+  "db_datawriter",
+  "db_denydatareader",
+  "db_denydatawriter",
+]);
+
+/**
  * SQL Server DSN parser
  * Expected format: mssql://username:password@host:port/database
  */
@@ -298,7 +318,9 @@ export class SQLServerConnector implements Connector {
           ORDER BY SCHEMA_NAME
       `);
 
-      return result.recordset.map((row: { SCHEMA_NAME: any }) => row.SCHEMA_NAME);
+      return result.recordset
+        .map((row: { SCHEMA_NAME: string }) => row.SCHEMA_NAME)
+        .filter((name: string) => !SYSTEM_SCHEMAS.has(name));
     } catch (error) {
       throw new Error(`Failed to get schemas: ${(error as Error).message}`);
     }

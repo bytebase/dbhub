@@ -31,6 +31,7 @@ Only a change to a source's own settings touches its connection.
 | Edit | Connection | Takes effect |
 | --- | --- | --- |
 | `max_rows`, a custom tool's SQL or parameters, a tool added or removed | Kept | Next call |
+| A principal, group or `[[iam]]` rule added, changed or removed | Kept | Next request |
 | A tool's `readonly` | Kept, except as noted below | Next call |
 | Any setting under `[[sources]]` | Closed, and a new one opened | Next call |
 | A source added | Opened | Next call |
@@ -59,7 +60,7 @@ With one source, the built-in tools are named `execute_sql` and `search_objects`
 
 ## When the New File Is Wrong
 
-A file DBHub cannot load changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, and a custom tool the server cannot register.
+A file DBHub cannot load changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, a custom tool the server cannot register, and an [access rule](/docs/config/access-control) that names a source, tool, principal or group the file does not have.
 
 ```
 Detected change in /etc/dbhub/dbhub.toml, reloading configuration...
@@ -110,6 +111,18 @@ A call runs under the tool and the source it was sent to, or it does not run.
 
 Any edit to the call's tool or source refuses it, even a changed `max_rows`. DBHub checked the call's arguments against the tool as it was, and running them under other settings could change what the call does.
 
+## Access Rules
+
+The [`[[principals]]`, `[[groups]]` and `[[iam]]` sections](/docs/config/access-control) go live with the rest of the file, or not at all. Grants are always checked against the tools of the same file.
+
+- An edit to these sections alone closes no connection and refuses no call whose grant still stands. DBHub logs an `Access control:` line after `Configuration reloaded:`, so you can see that it took effect.
+- A rotated or removed token stops working with the reload. The next request that presents it gets `401`.
+- A revoked grant applies from the next call. The principal's tool list no longer has the tool, and calling it answers as an unknown tool.
+- A call that was waiting to connect when its grant was revoked is refused with `CONFIG_CHANGED`, the same answer as for a tool the reload removed. A call that already has its connection finishes.
+- A source that changes engine under the same id, such as PostgreSQL to MongoDB, changes its tools. A rule that still names the old tool rejects the reload.
+
+**Authentication, once on, stays on until restart.** A reload that leaves the file with no principal does not open the HTTP server to everyone. If no [operator token](/docs/config/command-line#param-auth-token) is set, every HTTP request gets `401` until a principal is written back or DBHub is restarted.
+
 ## What Clients See
 
 **stdio.** When a reload is published, the server replaces its registered tools. The tool list is current, a removed tool is unknown, and DBHub checks arguments against the new schemas. It then sends one `notifications/tools/list_changed`. A 2025-11-25 client gets the notice unasked. A 2026-07-28 client gets it only on a subscription it opened. Whether your editor or chat client shows the new tools without a restart depends on whether it acts on the notice.
@@ -122,4 +135,4 @@ On either transport, a 2026-07-28 client may reuse a tool list it fetched for up
 
 Editors and deployment tools often write a new file and rename it over the old one. DBHub follows the path, not the file it first opened, so it picks up a rename over the file and an edit to the target of a symlink.
 
-Prefer a rename to writing the file in place. A file read half-written can be valid TOML that ends before its `[[tools]]` sections. A source with no `[[tools]]` gets its default tools, which are writable, until the rest of the file arrives.
+Prefer a rename to writing the file in place. A file read half-written can be valid TOML that ends before its `[[tools]]` sections. A source with no `[[tools]]` gets its default tools, which are writable, until the rest of the file arrives. With [access rules](/docs/config/access-control), an `[[iam]]` rule earlier in the file then grants that writable default to its members. A file cut off before its `[[principals]]` locks HTTP, as described under [Access Rules](#access-rules).
