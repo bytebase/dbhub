@@ -888,6 +888,21 @@
   }
 }
 
+/* The README's static charts, reused on docs pages too narrow for the landing-page grid. */
+.dbhub-comparison-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 16px 32px;
+  margin: 1.5rem 0;
+}
+
+.dbhub-comparison-charts img {
+  width: 100%;
+  max-width: 380px;
+  height: auto;
+  margin: 0;
+}
+
 .dbhub-community {
   margin: 0 0 80px;
 }

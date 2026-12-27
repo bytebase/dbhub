@@ -23,6 +23,15 @@ Enable [`explain_sql`](/docs/tools/explain-sql) to inspect query plans or [`heal
 
 For a recurring task like a weekly report, define a [custom tool](/docs/tools/custom-tools) with parameters. You can [expose just that tool](/docs/tools/overview#tool-configuration) for the source.
 
+## DBHub vs. MCP Toolbox
+
+<div className="not-prose dbhub-comparison-charts">
+  <img src="/images/comparison-tokens-light.svg" alt="DBHub uses 93% fewer tool-definition tokens (261 vs. 3,901 for MCP Toolbox)." className="block dark:hidden" width={380} height={204} noZoom />
+  <img src="/images/comparison-tokens-dark.svg" alt="DBHub uses 93% fewer tool-definition tokens (261 vs. 3,901 for MCP Toolbox)." className="hidden dark:block" width={380} height={204} noZoom />
+  <img src="/images/comparison-downloads-light.svg" alt="DBHub had 2,260,826 npm downloads vs. 224,782 for MCP Toolbox in the 30 days ending Dec 20, 2026." className="block dark:hidden" width={380} height={204} noZoom />
+  <img src="/images/comparison-downloads-dark.svg" alt="DBHub had 2,260,826 npm downloads vs. 224,782 for MCP Toolbox in the 30 days ending Dec 20, 2026." className="hidden dark:block" width={380} height={204} noZoom />
+</div>
+
 ## Access and guardrails
 
 Use [stdio](/docs/config/command-line#param-transport) when a client starts DBHub locally. In HTTP mode, clients connect to `/mcp`. Open the [Workbench](/docs/workbench/overview) at `/` to run tools and inspect request traces in your browser.

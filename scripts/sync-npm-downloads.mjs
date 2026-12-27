@@ -38,7 +38,13 @@ function replaceOnce(text, pattern, replacement) {
   return text.replace(pattern, replacement);
 }
 
-export async function updateComparison(readme, home, period = downloadWindow(), request = fetch) {
+export async function updateComparison(
+  readme,
+  home,
+  intro,
+  period = downloadWindow(),
+  request = fetch
+) {
   const dbhub = await getDownloads("@bytebase/dbhub", period, request);
   const toolbox = await getDownloads("@toolbox-sdk/server", period, request);
   const { start, end } = period;
@@ -80,22 +86,37 @@ export async function updateComparison(readme, home, period = downloadWindow(), 
       new RegExp(`(<img src="${path}-light\\.svg" [^>]*alt=")[^"]*"`, "g"),
       `$1${chart.title}"`
     );
+    // The introduction shows the same SVGs, one per theme.
+    for (const theme of ["light", "dark"]) {
+      intro = replaceOnce(
+        intro,
+        new RegExp(`(<img src="/images/comparison-${metric}-${theme}\\.svg" alt=")[^"]*"`, "g"),
+        `$1${chart.title}"`
+      );
+    }
   }
   const component = `<Comparison start="${start}" end="${end}" dbhub={${dbhub}} toolbox={${toolbox}} />`;
   return {
     images,
     readme,
     home: replaceOnce(home, /<Comparison\s+[^>]*\/>/g, component),
+    intro,
   };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const readme = new URL("../README.md", import.meta.url);
   const home = new URL("../docs/index.mdx", import.meta.url);
-  const updated = await updateComparison(readFileSync(readme, "utf8"), readFileSync(home, "utf8"));
+  const intro = new URL("../docs/docs/introduction.mdx", import.meta.url);
+  const updated = await updateComparison(
+    readFileSync(readme, "utf8"),
+    readFileSync(home, "utf8"),
+    readFileSync(intro, "utf8")
+  );
   for (const [path, svg] of Object.entries(updated.images)) {
     writeFileSync(new URL(`../${path}`, import.meta.url), svg);
   }
   writeFileSync(readme, updated.readme);
   writeFileSync(home, updated.home);
+  writeFileSync(intro, updated.intro);
 }

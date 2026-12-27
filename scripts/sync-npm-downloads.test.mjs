@@ -6,6 +6,7 @@ import { downloadWindow, updateComparison } from "./sync-npm-downloads.mjs";
 const period = { start: "2026-11-21", end: "2026-12-20" };
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 const home = readFileSync(new URL("../docs/index.mdx", import.meta.url), "utf8");
+const intro = readFileSync(new URL("../docs/docs/introduction.mdx", import.meta.url), "utf8");
 
 function mockNpm(url) {
   const pkg = url.split("/").slice(-2).join("/");
@@ -25,15 +26,17 @@ test("the 30-day window rolls over on the 22nd UTC across years and leap days", 
   });
 });
 
-test("both surfaces use the same counts, dates and packages, even if Toolbox leads", async () => {
-  const updated = await updateComparison(readme, home, period, mockNpm);
-  // The monthly refresh should only change chart alt text in the README.
+test("every surface uses the same counts, dates and packages, even if Toolbox leads", async () => {
+  const updated = await updateComparison(readme, home, intro, period, mockNpm);
+  // The monthly refresh should only change chart alt text in the README and the introduction.
   const withoutAlt = (text) => text.replace(/alt="[^"]*"/g, "");
   assert.equal(withoutAlt(updated.readme), withoutAlt(readme));
-  assert.match(
-    updated.readme,
-    /alt="DBHub had 1,234 npm downloads vs. 5,678 for MCP Toolbox in the 30 days ending Dec 20, 2026\."/
-  );
+  assert.equal(withoutAlt(updated.intro), withoutAlt(intro));
+  const downloadsAlt =
+    /alt="DBHub had 1,234 npm downloads vs. 5,678 for MCP Toolbox in the 30 days ending Dec 20, 2026\."/g;
+  assert.equal(updated.readme.match(downloadsAlt)?.length, 1);
+  // The introduction has one image per theme.
+  assert.equal(updated.intro.match(downloadsAlt)?.length, 2);
   for (const theme of ["light", "dark"]) {
     const svg = updated.images[`docs/images/comparison-downloads-${theme}.svg`];
     assert.match(svg, />1,234<\/text>/);
@@ -46,10 +49,13 @@ test("both surfaces use the same counts, dates and packages, even if Toolbox lea
       '<Comparison start="2026-11-21" end="2026-12-20" dbhub={1234} toolbox={5678} />'
     )
   );
-  assert.deepEqual(await updateComparison(updated.readme, updated.home, period, mockNpm), updated);
+  assert.deepEqual(
+    await updateComparison(updated.readme, updated.home, updated.intro, period, mockNpm),
+    updated
+  );
 });
 
-test("the README and all four SVGs match the landing page snapshot", async () => {
+test("the README, the introduction and all four SVGs match the landing page snapshot", async () => {
   const [, start, end, dbhub, toolbox] = home.match(
     /<Comparison start="([\d-]+)" end="([\d-]+)" dbhub=\{(\d+)\} toolbox=\{(\d+)\}/
   );
@@ -62,11 +68,13 @@ test("the README and all four SVGs match the landing page snapshot", async () =>
       downloads: Number(pkg === "@bytebase/dbhub" ? dbhub : toolbox),
     });
   };
-  const expected = await updateComparison(readme, home, { start, end }, request);
+  const expected = await updateComparison(readme, home, intro, { start, end }, request);
   assert.equal(readme, expected.readme);
+  assert.equal(intro, expected.intro);
   assert.equal(Object.keys(expected.images).length, 4);
   for (const [path, svg] of Object.entries(expected.images)) {
     assert.ok(readme.includes(path), `Missing ${path} in README`);
+    assert.ok(intro.includes(path.replace(/^docs/, "")), `Missing ${path} in the introduction`);
     assert.equal(
       readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
       svg,
@@ -76,7 +84,7 @@ test("the README and all four SVGs match the landing page snapshot", async () =>
 });
 
 test("the download headline and segments follow the ratio", async () => {
-  const updated = await updateComparison(readme, home, period, async (url) => {
+  const updated = await updateComparison(readme, home, intro, period, async (url) => {
     const data = await mockNpm(url).json();
     data.downloads = url.endsWith("/dbhub") ? 1240 : 100;
     return Response.json(data);
@@ -89,7 +97,7 @@ test("the download headline and segments follow the ratio", async () => {
 
 test("rejects failed, incomplete, or mismatched npm responses", async () => {
   await assert.rejects(
-    updateComparison(readme, home, period, () => new Response(null, { status: 503 })),
+    updateComparison(readme, home, intro, period, () => new Response(null, { status: 503 })),
     /503/
   );
   for (const invalid of [
@@ -103,11 +111,18 @@ test("rejects failed, incomplete, or mismatched npm responses", async () => {
       if (url.endsWith("/dbhub")) return response;
       return Response.json({ ...(await response.json()), ...invalid });
     };
-    await assert.rejects(updateComparison(readme, home, period, request), /Unexpected npm data/);
+    await assert.rejects(
+      updateComparison(readme, home, intro, period, request),
+      /Unexpected npm data/
+    );
   }
 });
 
 test("refuses to overwrite missing or ambiguous comparison blocks", async () => {
-  await assert.rejects(updateComparison("", home, period, mockNpm), /exactly one/);
-  await assert.rejects(updateComparison(readme, home + home, period, mockNpm), /exactly one/);
+  await assert.rejects(updateComparison("", home, intro, period, mockNpm), /exactly one/);
+  await assert.rejects(
+    updateComparison(readme, home + home, intro, period, mockNpm),
+    /exactly one/
+  );
+  await assert.rejects(updateComparison(readme, home, "", period, mockNpm), /exactly one/);
 });
