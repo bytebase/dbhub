@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { Connector, ConnectorConfig } from '../../interface.js';
+import { ConnectorManager } from '../../manager.js';
+import { liveToolHandler, startConfig } from '../../../__fixtures__/helpers.js';
 import { bigIntReplacer } from '../../../utils/response-formatter.js';
 
 export interface DatabaseTestConfig {
@@ -22,7 +24,44 @@ export interface DatabaseTestConfig {
   readonlyWriteError?: RegExp;
   /** What createValueFormatTests reads back on this engine. */
   valueFormat: ValueFormatConfig;
+  /**
+   * The session state createSessionStateTests tries on this engine: what a
+   * statement of one call can change for the calls after it. Every engine
+   * lists what it has, so that none is left unexamined.
+   */
+  sessionState: SessionStateCase[];
 }
+
+/**
+ * One piece of session state. The tools of a source share its connections,
+ * and DBHub does not reset a connection between calls, so what a call leaves
+ * on a session is there for whichever caller is handed it next.
+ */
+export interface SessionStateCase {
+  /** What the statement changes, as the test names it: "the search path". */
+  state: string;
+  /** A statement that changes it for the rest of the session. */
+  change: string;
+  /** Selects the state as `v`. The same statement must read the same value until the state changes. */
+  read: string;
+  /**
+   * Whether a later call sees the change a writable tool made. Neither answer
+   * is a fault: the test pins what the engine and its driver do, and
+   * docs/docs/config/access-control.mdx lists it.
+   */
+  leftByWritableTool: boolean;
+  /**
+   * Set where a read-only tool can make the change too, with how. The test
+   * then requires that, so closing the gap fails it until the entry is removed.
+   */
+  knownGap?: string;
+}
+
+/**
+ * More than any connector's pool holds, so that reads sent together are spread
+ * over every connection the pool has, the one that ran the change included.
+ */
+const CONCURRENT_READS = 16;
 
 /** The kinds of value the value-format contract covers. */
 export type ValueKind =
@@ -246,6 +285,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createErrorHandlingTests();
     this.createMaxRowsTests();
     this.createReadonlyBackstopTests();
+    this.createSessionStateTests();
   }
 
   createConnectionTests(): void {
@@ -633,6 +673,110 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
           await connector.executeSQL("DELETE FROM users WHERE email = 'rw@example.com'", {});
         });
       });
+    });
+  }
+
+  /**
+   * What one call to `execute_sql` can leave on a session for the next call,
+   * through the tool itself: its read-only check, then the connector. The
+   * source is opened as one that a writable tool shares, which is where the
+   * tool's own check and the engine's transaction are all there is.
+   *
+   * A read-only tool must leave nothing. What a writable tool leaves is
+   * recorded per engine in `leftByWritableTool`.
+   */
+  createSessionStateTests(): void {
+    describe('Session state between calls to one source', () => {
+      for (const { state, change, read, leftByWritableTool, knownGap } of this.config.sessionState) {
+        const readOnlyName =
+          knownGap === undefined
+            ? `a read-only tool cannot change ${state} for a later call`
+            : `known gap: a read-only tool can change ${state} for a later call (${knownGap})`;
+
+        it(readOnlyName, async () => {
+          await this.withExecuteSql(true, async (call) => {
+            const [before] = await this.readState(call, read, 1);
+            // Refused, or run and undone: either way nothing may be left.
+            await call(change);
+            const after = await this.readState(call, read, CONCURRENT_READS);
+
+            if (knownGap === undefined) {
+              expect(after).toEqual(after.map(() => before));
+            } else {
+              const left = after.some((value) => value !== before);
+              expect(left, `${state} is no longer left behind: remove its knownGap`).toBe(true);
+            }
+          });
+        });
+
+        it(`a writable tool's change to ${state} ${leftByWritableTool ? 'is' : 'is not'} there for a later call`, async () => {
+          await this.withExecuteSql(false, async (call) => {
+            const [before] = await this.readState(call, read, 1);
+            expect(await call(change)).toMatchObject({ success: true });
+            const after = await this.readState(call, read, CONCURRENT_READS);
+
+            expect(after.some((value) => value !== before)).toBe(leftByWritableTool);
+          });
+        });
+      }
+    });
+  }
+
+  /**
+   * The seed of random() is session state too, on the engines that have
+   * setseed(), but it cannot be read back, so it is not a SessionStateCase.
+   * Two draws that each follow the same seed are equal when the seed reached
+   * the later call. A read-only tool may call setseed(): refusing it would
+   * refuse a repeatable sample (`SELECT setseed(0.5); SELECT ... ORDER BY
+   * random()`), which is a read.
+   */
+  createRandomSeedTest(): void {
+    describe('Session state between calls to one source', () => {
+      it('known gap: a read-only tool can seed random() for a later call', async () => {
+        await this.withExecuteSql(true, async (call) => {
+          const draws: string[] = [];
+          for (let i = 0; i < 2; i++) {
+            expect(await call('SELECT setseed(0.5)')).toMatchObject({ success: true });
+            // One call at a time, so the pool hands back the session that was seeded.
+            draws.push(...(await this.readState(call, 'SELECT random() AS v', 1)));
+          }
+          expect(draws[0], 'the seed is no longer left behind: this is no longer a gap').toBe(draws[1]);
+        });
+      });
+    });
+  }
+
+  /**
+   * Runs `fn` with this database as a source whose one tool is `execute_sql`,
+   * read-only or not. `call` is that tool's handler and returns its envelope.
+   * Only the TOML loader marks a source whose tools are all read-only, so
+   * SQLite and DuckDB open the database writable here, as they do for a
+   * source that a writable tool shares.
+   */
+  private async withExecuteSql<T>(
+    readonly: boolean,
+    fn: (call: (sql: string) => Promise<any>) => Promise<T>
+  ): Promise<T> {
+    const source = 'session_state';
+    const manager = new ConnectorManager();
+    try {
+      await startConfig(manager, {
+        sources: [{ id: source, type: this.connector.id, dsn: this.connectionString }],
+        tools: [{ name: 'execute_sql', source, readonly }],
+      });
+      const handler = liveToolHandler(source, 'execute_sql');
+      return await fn(async (sql) => JSON.parse((await handler({ sql }, {})).content[0].text));
+    } finally {
+      await manager.disconnect();
+    }
+  }
+
+  /** What `read` selects as `v`, from `count` calls made at once, as text. */
+  private async readState(call: (sql: string) => Promise<any>, read: string, count: number): Promise<string[]> {
+    const answers = await Promise.all(Array.from({ length: count }, () => call(read)));
+    return answers.map((answer) => {
+      expect(answer, read).toMatchObject({ success: true });
+      return String(rowValue(answer.data.statements[0].rows[0], 'v'));
     });
   }
 

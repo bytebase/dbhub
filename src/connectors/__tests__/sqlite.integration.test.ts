@@ -55,6 +55,20 @@ class SQLiteIntegrationTest extends IntegrationTestBase<SQLiteTestContainer> {
           nullDate: null,
         },
       },
+      sessionState: [
+        {
+          state: "a pragma",
+          change: "PRAGMA foreign_keys = ON",
+          read: "SELECT foreign_keys AS v FROM pragma_foreign_keys",
+          leftByWritableTool: true,
+        },
+        {
+          state: "a temporary table",
+          change: "CREATE TEMP TABLE dbhub_session_probe (id INTEGER)",
+          read: "SELECT count(*) AS v FROM sqlite_temp_master WHERE name = 'dbhub_session_probe'",
+          leftByWritableTool: true,
+        },
+      ],
     };
     super(config);
   }

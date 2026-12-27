@@ -234,9 +234,26 @@ Two sources on one server separate principals only when they use different login
 
 A Redis key name can itself be data, such as `session:<token>` or `user:<email>`. Treat `search_objects` on a Redis source as a grant to read key names.
 
-**Callers of one source share its connections.** DBHub does not reset a pooled session between calls. A principal whose tool can write can leave session state behind, such as a changed `search_path` on PostgreSQL, and a later caller's tool runs under it.
+**Callers of one source share its connections.** DBHub does not reset a session between calls, so what one call leaves on a session is there for the caller that is handed it next.
+
+A read-only tool is refused the statements that set session state: `SET`, `USE`, `ALTER SESSION`, a pragma assignment, `CREATE TEMPORARY TABLE`. What it can leave is what a query can set on its own.
+
+| Engine | A writable tool can leave | A read-only tool can leave |
+| --- | --- | --- |
+| PostgreSQL | The search path and other settings, temporary tables | The seed of `random()`, with `setseed()` |
+| MySQL, MariaDB | The default database, session variables, user variables | User variables, with `SELECT @v := 1`, and the value of `LAST_INSERT_ID()` |
+| SQL Server | The context info. The database, `SET` options and temporary tables of a call end with it | Nothing found |
+| Oracle | The current schema and other session parameters | Nothing found |
+| DuckDB | Settings, variables, temporary tables | The seed of `random()`, with `setseed()` |
+| SQLite | Pragmas, temporary tables | Nothing found |
+| ClickHouse | Nothing. Each statement is a request of its own, with no session | Nothing |
+
+The table lists what DBHub's tests try on each engine. Expect a writable tool to leave any session state its engine has.
+
+What a read-only tool can leave holds no data of another caller. It matters to a statement that reads a user variable it did not assign, or that needs `random()` to be unpredictable.
 
 - Schema-qualify the names in a custom tool's SQL when another principal holds a writable tool on the same source, as `public.users` above.
+- Assign every user variable a statement reads in that statement.
 - Give a writer its own source when its session state must not reach others.
 
 **Any grant on a source can make DBHub log in to it.** A source whose settings stopped working [is tried again by each call](/docs/config/hot-reload#when-a-database-does-not-answer), and each try is a login attempt. Where repeated failures lock a database account, a principal that holds only `search_objects` can lock it for every caller.

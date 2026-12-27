@@ -57,6 +57,26 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
           nullDate: "NULL::DATE",
         },
       },
+      sessionState: [
+        {
+          state: "a setting",
+          change: "SET default_null_order = 'NULLS_FIRST'",
+          read: "SELECT current_setting('default_null_order') AS v",
+          leftByWritableTool: true,
+        },
+        {
+          state: "a variable",
+          change: "SET VARIABLE dbhub_session_probe = 42",
+          read: "SELECT getvariable('dbhub_session_probe') AS v",
+          leftByWritableTool: true,
+        },
+        {
+          state: "a temporary table",
+          change: "CREATE TEMP TABLE dbhub_session_probe (id INTEGER)",
+          read: "SELECT count(*) AS v FROM duckdb_tables() WHERE table_name = 'dbhub_session_probe'",
+          leftByWritableTool: true,
+        },
+      ],
     };
     super(config);
   }
@@ -111,6 +131,7 @@ const duckdbTest = new DuckDBIntegrationTest();
 describe("DuckDB Connector Integration Tests", () => {
   duckdbTest.registerLifecycle();
   duckdbTest.createCommonTests();
+  duckdbTest.createRandomSeedTest();
   // No createOffsetCountLimitTests: DuckDB has no MySQL-style `LIMIT offset, count`.
 
   describe("DuckDB-specific features", () => {

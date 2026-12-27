@@ -61,6 +61,15 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
           instant: "the time of day in the column's timezone, without the offset",
         },
       },
+      // No session: each statement is its own HTTP request.
+      sessionState: [
+        {
+          state: 'a setting',
+          change: 'SET max_threads = 1',
+          read: "SELECT getSetting('max_threads') AS v",
+          leftByWritableTool: false,
+        },
+      ],
     };
     super(config);
   }
@@ -210,6 +219,7 @@ describe('ClickHouse Connector Integration Tests', () => {
   clickhouseTest.createErrorHandlingTests();
   clickhouseTest.createMaxRowsTests();
   clickhouseTest.createReadonlyBackstopTests();
+  clickhouseTest.createSessionStateTests();
 
   describe('SQL Execution', () => {
     it('should execute INSERT and SELECT, reporting the rows written', async () => {

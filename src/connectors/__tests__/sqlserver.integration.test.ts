@@ -48,6 +48,35 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
           time: 'an ISO 8601 instant on 1970-01-01',
         },
       },
+      // The driver sends a statement through sp_executesql, a scope of its
+      // own: the database, SET options and temporary tables of that scope end
+      // with it. Context info is the documented exception and stays.
+      sessionState: [
+        {
+          state: 'the current database',
+          change: 'USE master',
+          read: 'SELECT DB_NAME() AS v',
+          leftByWritableTool: false,
+        },
+        {
+          state: 'a session option',
+          change: 'SET LANGUAGE Deutsch',
+          read: 'SELECT @@LANGUAGE AS v',
+          leftByWritableTool: false,
+        },
+        {
+          state: 'a temporary table',
+          change: 'CREATE TABLE #dbhub_session_probe (id INT)',
+          read: "SELECT CASE WHEN OBJECT_ID('tempdb..#dbhub_session_probe') IS NULL THEN 0 ELSE 1 END AS v",
+          leftByWritableTool: false,
+        },
+        {
+          state: 'the context info',
+          change: 'SET CONTEXT_INFO 0x6462687562',
+          read: 'SELECT CASE WHEN CONTEXT_INFO() IS NULL THEN 0 ELSE 1 END AS v',
+          leftByWritableTool: true,
+        },
+      ],
       // No readonlyWriteError: SQL Server has no READ ONLY transaction, so a
       // read-only write succeeds inside a transaction that is rolled back.
     };
