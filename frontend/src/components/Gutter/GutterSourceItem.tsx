@@ -10,6 +10,9 @@ import { colors, radius, size } from '../../tokens.stylex';
 const styles = stylex.create({
   item: {
     display: 'flex',
+    // The list is a flex column that scrolls. Without this an item gives up
+    // height before the list overflows, and the name is what it gives up.
+    flexShrink: 0,
     alignItems: 'center',
     width: '100%',
     borderRadius: radius.md,
