@@ -52,6 +52,15 @@ function parseJsonArrayColumn(value: string): unknown[] {
   return parseJsonArray(pg.types.getTypeParser(TEXT_ARRAY_OID, "text")(value));
 }
 
+// pg-types reads numeric[] elements with parseFloat, which drops digits past
+// float precision and trailing zeros. A scalar numeric is left as text, so its
+// array keeps the same text elements.
+const NUMERIC_ARRAY_OID: number = 1231;
+
+function parseNumericArrayColumn(value: string): TextArray {
+  return pg.types.getTypeParser(TEXT_ARRAY_OID, "text")(value);
+}
+
 /**
  * Type parser configuration for the connection pool. Scoped to DBHub's pool
  * via `PoolConfig.types` rather than mutating the process-wide `pg.types`
@@ -64,6 +73,7 @@ export const postgresTypeParsers: pg.CustomTypesConfig = {
       if (VERBATIM_DATE_TIME_OIDS.has(oid)) return passthrough;
       if (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) return parseJsonColumn;
       if (oid === 199 || oid === 3807) return parseJsonArrayColumn; // json[], jsonb[]
+      if (oid === NUMERIC_ARRAY_OID) return parseNumericArrayColumn;
     }
     return pg.types.getTypeParser(oid, format);
   },
