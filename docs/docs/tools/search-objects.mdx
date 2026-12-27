@@ -262,7 +262,7 @@ A collection has no declared columns, so DBHub reads them from a random sample o
 
 - Each distinct field path becomes a column, written with dots (`customer.address.city`) and followed to four levels. An object at the fourth level is reported without its own fields.
 - `type` lists the BSON types seen, by the names of MongoDB's `$type` operator: `string`, `objectId | null`, `int | double`.
-- An array is reported as `array<...>` with its element types. Fields of the objects inside it are reported under the array's path (`items.sku`), never one per index.
+- An array is reported as `array<...>` with its element types, and an array of arrays as `array<array<...>>`. Fields of the objects inside it are reported under the array's path (`items.sku`), never one per index.
 - `nullable` is true when a sampled document lacks the field or holds null there.
 
 Fields that only appear in documents outside the sample are missing, so treat the list as a guide to the collection's shape. A response that lists fields says so in a `note`.
