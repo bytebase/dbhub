@@ -93,7 +93,7 @@ interface SidebarProps {
 export default function Sidebar({ sources, isLoading }: SidebarProps) {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
   const currentSource = sources.find((s) => s.id === sourceId);
-  const tools = currentSource?.tools.filter((tool) => tool.name !== 'search_objects') ?? [];
+  const tools = currentSource?.tools ?? [];
   const item = [styles.item, text.sm, transition.colors, focus.ring, focus.inset];
 
   return (

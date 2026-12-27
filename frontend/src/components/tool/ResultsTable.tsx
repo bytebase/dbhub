@@ -203,6 +203,7 @@ interface ResultsTableProps {
   onEditQuery: () => void;
   executedSql?: string;
   executionTimeMs?: number;
+  executedLabel?: string;
 }
 
 const ROW_HEIGHT = 36;
@@ -237,7 +238,7 @@ function highlightText(text: string, searchTerm: string): React.ReactNode {
   return parts;
 }
 
-export function ResultsTable({ result, error, onEditQuery, executedSql, executionTimeMs }: ResultsTableProps) {
+export function ResultsTable({ result, error, onEditQuery, executedSql, executionTimeMs, executedLabel = 'executed SQL' }: ResultsTableProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLTableSectionElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -305,11 +306,11 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
       onClick={() => setSqlExpanded(expanded => !expanded)}
       {...stylex.props(styles.sqlToggle, text.caption, focus.ring)}>
       <ChevronDown aria-hidden="true" {...stylex.props(styles.chevron, !sqlExpanded && styles.chevronCollapsed)} />
-      {sqlExpanded ? 'Hide executed SQL' : 'View executed SQL'}
+      {sqlExpanded ? `Hide ${executedLabel}` : `View ${executedLabel}`}
     </button>
   ) : null;
   const sqlPanel = executedSql ? (
-    <pre id={sqlId} hidden={!sqlExpanded} aria-label="Executed SQL" tabIndex={0}
+    <pre id={sqlId} hidden={!sqlExpanded} aria-label={executedLabel} tabIndex={0}
       {...stylex.props(styles.sql, styles.preformatted, text.code, text.mono, text.anywhere, focus.ring)}>{executedSql}</pre>
   ) : null;
 
@@ -364,13 +365,17 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
             />
           </div>
           <div {...stylex.props(styles.summary, text.caption, text.tabular, text.muted)}>
-            <span role="status">{query ? `${filteredRows.length} of ${result.rowCount}` : result.rowCount} {result.rowCount === 1 ? 'row' : 'rows'}</span>
+            <span role="status">
+              {query ? `${filteredRows.length} of ${result.rowCount}` : result.rowCount} {result.rowCount === 1 ? 'row' : 'rows'}
+              {result.truncated ? ' (truncated)' : ''}
+            </span>
             {executionTimeMs !== undefined && <span {...stylex.props(styles.nowrap)}>{formatExecutionTime(executionTimeMs)}</span>}
             {sqlToggle}
           </div>
         </div>
 
         {sqlPanel}
+        {result.note && <p {...stylex.props(text.caption, text.muted, text.prose, text.pretty)}>{result.note}</p>}
 
         <div ref={parentRef} role="region" aria-label="Query results" tabIndex={0} aria-describedby={hintId}
           {...stylex.props(styles.scroller, focus.ring, focus.offset)}>
