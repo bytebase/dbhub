@@ -167,9 +167,14 @@ const selectIntoPattern = /\bselect\b[\s\S]+(?<![a-z_$@#])into\b/i;
 const sqliteReadOnlyArgPragmas = new Set([
   "table_info",
   "table_xinfo",
+  "table_list",
   "index_info",
+  "index_xinfo",
   "index_list",
   "foreign_key_list",
+  "foreign_key_check",
+  "integrity_check",
+  "quick_check",
 ]);
 
 /** SQLite no-argument pragmas that mutate database, WAL, or statistics state. */

@@ -215,6 +215,17 @@ describe("isReadOnlySQL", () => {
       expect(isReadOnlySQL("PRAGMA index_list(users)", "sqlite")).toBe(true);
       expect(isReadOnlySQL("PRAGMA foreign_key_list(orders)", "sqlite")).toBe(true);
     });
+
+    it.each([
+      "PRAGMA table_list(users)",
+      "PRAGMA index_xinfo(idx_users_name)",
+      "PRAGMA foreign_key_check(orders)",
+      "PRAGMA main.foreign_key_check(orders)",
+      "PRAGMA integrity_check(10)",
+      "PRAGMA quick_check(users)",
+    ])("should allow %s, which only reads whatever its argument", (sql) => {
+      expect(isReadOnlySQL(sql, "sqlite")).toBe(true);
+    });
   });
 
   describe("escape-hatch function bypass prevention (issue #377)", () => {
