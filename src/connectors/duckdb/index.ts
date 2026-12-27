@@ -129,18 +129,30 @@ function toDuckDBValue(duckdb: DuckDBModule, value: unknown): DuckDBValue {
     : (value as DuckDBValue);
 }
 
+/** The shortest number that is stored as the same 32-bit float as `value`. */
+function shortestFloat(value: number): number {
+  for (let digits = 1; digits < 9; digits++) {
+    const shorter = Number(value.toPrecision(digits));
+    if (Math.fround(shorter) === value) return shorter;
+  }
+  return Number(value.toPrecision(9)); // Nine digits always identify one float
+}
+
 /**
- * The rows `reader` has read, as the driver's JSON values except for a BLOB
- * and an INTERVAL, nested ones included. The driver renders a BLOB's bytes as
- * text, so they are kept for the response serializer to write as hex, as on
- * every other engine. It renders an INTERVAL as its `{months, days, micros}`
- * fields, so it is written as DuckDB's own text (`1 day 02:00:00`) instead.
+ * The rows `reader` has read, as the driver's JSON values except for a BLOB,
+ * an INTERVAL and a FLOAT, nested ones included. The driver renders a BLOB's
+ * bytes as text, so they are kept for the response serializer to write as hex,
+ * as on every other engine. It renders an INTERVAL as its `{months, days,
+ * micros}` fields, so it is written as DuckDB's own text (`1 day 02:00:00`)
+ * instead. It widens a FLOAT to a 64-bit number, whose digits run on past the
+ * ones stored: 0.1 reads 0.10000000149011612.
  */
 function readRows(duckdb: DuckDBModule, reader: DuckDBResultReader): unknown[][] {
   const convert: DuckDBValueConverter<unknown> = (value, type, converter) => {
     if (value instanceof duckdb.DuckDBBlobValue) return value.bytes;
     if (value instanceof duckdb.DuckDBIntervalValue) return value.toString();
-    return duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
+    const json = duckdb.JsonDuckDBValueConverter(value, type, converter as DuckDBValueConverter<Json>);
+    return type.typeId === duckdb.DuckDBTypeId.FLOAT && typeof json === "number" ? shortestFloat(json) : json;
   };
   return reader.convertRows(convert);
 }
