@@ -125,6 +125,19 @@ describe("Custom Tool Handler", () => {
       expect(executeSQL).toHaveBeenCalledWith(statement, expect.objectContaining({ readonly: true }), [7]);
     });
 
+    it.each(["mysql", "mariadb"] as const)("explains ambiguous quoting in a %s template", async (type) => {
+      const connector = createMockConnector(type, tool.source);
+      const statement = String.raw`SELECT * FROM users WHERE id = ? AND name = 'O\'Brien'`;
+      const handler = createCustomToolHandler(bindTool(connector, { ...tool, statement }));
+      const parsed = parseToolResponse(await handler({ id: 7 }, {}));
+      expect(parsed.code).toBe("READONLY_VIOLATION");
+      expect(parsed.error).toContain("Tool 'get_user'");
+      expect(parsed.error).toContain("ambiguous across SQL modes");
+      expect(parsed.error).toContain("double embedded single quotes ('')");
+      expect(parsed.error).not.toContain("Brien");
+      expect(connector.executeSQL).not.toHaveBeenCalled();
+    });
+
     it("passes the tool's name, statement tag and limits to the connector", async () => {
       const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
       const response = await run(executeSQL);

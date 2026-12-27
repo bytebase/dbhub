@@ -342,6 +342,21 @@ describe('execute-sql tool', () => {
       expect(postgres.executeSQL).not.toHaveBeenCalled();
     });
 
+    it.each(['mysql', 'mariadb'] as const)('explains ambiguous %s quoting without echoing SQL', async (type) => {
+      const connector = createMockConnector(type);
+      const handler = handlerFor(connector);
+      for (const sql of [String.raw`SELECT 'O\'Brien'`, String.raw`SELECT "a\"b"`]) {
+        const { parsed } = await execute(sql, handler);
+        expect(parsed.code).toBe('READONLY_VIOLATION');
+        expect(parsed.error).toContain('ambiguous across SQL modes');
+        expect(parsed.error).toContain("double embedded single quotes ('')");
+        expect(parsed.error).not.toContain(sql);
+      }
+      const { parsed } = await execute('SELECT (', handler);
+      expect(parsed.error).not.toContain('ambiguous');
+      expect(connector.executeSQL).not.toHaveBeenCalled();
+    });
+
     it('rejects oversized MySQL SQL before dispatch', async () => {
       const mysql = createMockConnector('mysql', 'mysql_source');
       const { parsed } = await execute("SELECT 1" + " ".repeat(102400), handlerFor(mysql));

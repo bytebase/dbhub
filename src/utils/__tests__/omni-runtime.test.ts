@@ -80,6 +80,7 @@ function bridge(body: string) {
 
 describe("Omni lifecycle", () => {
   it("explains how to build missing assets in a source checkout", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const load = vi.fn(() => {
       throw new Error("missing");
     });
@@ -87,28 +88,38 @@ describe("Omni lifecycle", () => {
     expect(() => runtime.prepare()).toThrow("pnpm build:omni");
     expect(() => runtime.prepare()).toThrow(OmniError);
     expect(load).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it("keeps a recovered Go failure local to the call", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const { runtime } = bridge('return "analysisError";');
-    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow(OmniError);
+    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow(
+      "MySQL/MariaDB SQL analysis failed. No SQL was executed."
+    );
     expect(runtime.inspect("mysql", "SELECT (")).toBeNull();
+    expect(log).not.toHaveBeenCalled();
   });
 
   it.each([
     'throw new RangeError("private");',
     'return "{}";',
     'return JSON.stringify({form:"select", target:"delete", analyze:true, into:false, calls:[]});',
-    "go.exit(1);",
+    "go.exit(1); go.exit(1);",
   ])("retires on %s and allows configuration preparation", (body) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const { runtime, load } = bridge(body);
-    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow("SQL analysis failed");
+    expect(() => runtime.inspect("mysql", "SELECT 'secret'")).toThrow("restart DBHub");
     expect(() => runtime.prepare()).not.toThrow();
-    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow(OmniError);
+    expect(() => runtime.inspect("mariadb", "SELECT 1")).toThrow("restart DBHub");
     expect(load).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("restart DBHub"));
+    expect(log.mock.calls.flat().join(" ")).not.toMatch(/private|secret/);
   });
 
   it("contains a failing resume and cancels all outstanding timers", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.useFakeTimers();
     const { runtime } = bridge(
       'setTimeout(() => {throw new Error("resume");},1); setTimeout(() => {},100);'
@@ -116,6 +127,8 @@ describe("Omni lifecycle", () => {
     expect(runtime.inspect("mysql", "SELECT (")).toBeNull();
     vi.advanceTimersByTime(1);
     expect(vi.getTimerCount()).toBe(0);
-    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow(OmniError);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(() => runtime.inspect("mysql", "SELECT 1")).toThrow("restart DBHub");
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });

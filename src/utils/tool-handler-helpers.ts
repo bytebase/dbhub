@@ -17,7 +17,7 @@ import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
 import { OmniError } from "./omni-runtime.js";
-import { isOmniDialect } from "./mysql-sql.js";
+import { isOmniDialect, mysqlDenialReason } from "./mysql-sql.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
 import { buildSqlComment, percentEncode, removeSqlComment } from "./sql-comment.js";
@@ -74,7 +74,7 @@ export function createReadonlyViolationMessage(
   statement?: string
 ): string {
   const prefix = `Tool '${toolName}' cannot execute in readonly mode for source '${sourceId}'.`;
-  if (isOmniDialect(connectorType)) return prefix + " The SQL is not a supported read or could not be parsed.";
+  if (isOmniDialect(connectorType)) return `${prefix} ${mysqlDenialReason(statement, connectorType)}`;
   const unparsed = statement === undefined ? null : unparsedSQLReason(statement, connectorType);
   if (unparsed) {
     return `${prefix} Its statement could not be parsed as PostgreSQL, so it was not run: ${unparsed}`;

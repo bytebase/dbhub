@@ -149,8 +149,9 @@ still apply.
   and fail that call with `EXECUTION_ERROR`. Any exception escaping the
   WASM call (including a host-stack `RangeError`), malformed reply, failed
   timer resume or unexpected exit sets one permanent failure flag.
-  Fail subsequent calls requiring Omni until restart. Never rebuild on
-  demand. Existing hints can outlive the instance. Newly built hints
+  Log the failure once on stderr without SQL or exception details. Tell
+  callers an operator must restart DBHub, including on subsequent calls
+  requiring Omni. Never rebuild on demand. Existing hints can outlive the instance. Newly built hints
   default to `readOnlyHint: false` on failure.
 
 ## Distribution and checks

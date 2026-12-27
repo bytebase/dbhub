@@ -51,7 +51,11 @@ A statement goes through two layers.
 | TiDB (`mysql://`) | Transaction that is always rolled back (TiDB rejects `READ ONLY` transactions) | DDL |
 | Apache Doris (`mysql://`) | None. Doris does not run queries inside a transaction; DBHub logs a warning when it connects | Everything |
 
-For MySQL and MariaDB, the whole SQL batch must fit in 100 KiB of UTF-8, including on stdio. HTTP also limits the whole JSON body to 100 KiB. The parser allows 128 active nesting levels. Different SQL constructs consume different numbers of levels. Keep queries shallow and use doubled quotes inside strings when backslash escapes depend on the session mode. TiDB and Doris use the MySQL grammar, so some vendor-specific reads can be rejected.
+For MySQL and MariaDB, the whole SQL batch must fit in 100 KiB of UTF-8, including on stdio. HTTP also limits the whole JSON body to 100 KiB. The parser allows 128 active nesting levels. Different SQL constructs consume different numbers of levels. TiDB and Doris use the MySQL grammar, so some vendor-specific reads can be rejected.
+
+If DBHub reports ambiguous quoting, use single-quoted strings and double embedded single quotes. For example, write `'O''Brien'` instead of `'O\'Brien'`, and `'a"b'` instead of `"a\"b"`. These forms work across SQL modes.
+
+Some valid reads are unsupported, including `EXPLAIN FOR CONNECTION 5`, `EXPLAIN TABLE t`, `SELECT * FROM (VALUES ROW(1)) v` and `IN (TABLE u)`. DBHub also rejects a line starting with the word `DELIMITER`, even as an unquoted alias. Use a different alias or keep it on the same line as `AS`.
 
 For query timings in `execute_sql` or a custom tool, use `EXPLAIN ANALYZE SELECT …` on MySQL or `ANALYZE [FORMAT=JSON] SELECT …` on MariaDB. The target must pass the same read-only checks on its own. Plain `EXPLAIN` can describe a write without running it. The separate `explain_sql` tool never executes the target.
 

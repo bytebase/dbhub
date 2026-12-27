@@ -45,15 +45,28 @@ function classifyFacts(facts: OmniFacts, dialect: OmniDialect): StatementClass {
   return target === "read" || target === "dml" ? "read" : "unknown";
 }
 
+function unambiguousReading(sql: string, dialect: OmniDialect): string | undefined {
+  const readings = stripCommentsAndStringsVariants(sql, dialect);
+  return readings.length === 1 ? readings[0] : undefined;
+}
+
+// Only explain a denial. Recheck quoting with the scanner without invoking WASM again.
+export function mysqlDenialReason(sql: string | undefined, dialect: OmniDialect): string {
+  if (sql !== undefined && unambiguousReading(sql, dialect) === undefined) {
+    return "Quoting is ambiguous across SQL modes. Use single-quoted strings and double embedded single quotes ('') instead of using backslash escapes.";
+  }
+  return "The SQL is not a supported read or could not be parsed.";
+}
+
 // Both drivers send the whole batch. Only classify the pieces that the
 // connector can split consistently under every supported session mode.
 export function classifyMySQL(sql: string, dialect: OmniDialect, single = false): StatementClass {
   if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES || sql.includes("\0")) return "unknown";
-  const readings = stripCommentsAndStringsVariants(sql, dialect);
+  const reading = unambiguousReading(sql, dialect);
+  if (reading === undefined) return "unknown";
   // The scanner strips safe modifier comments but preserves executable
   // ones. Reject them before dropping comment-only pieces.
-  if (readings.length !== 1 || /\/\*m?!|(?:^|;)\s*delimiter\b/im.test(readings[0]))
-    return "unknown";
+  if (/\/\*m?!|(?:^|;)\s*delimiter\b/im.test(reading)) return "unknown";
   const { statements, consistentSplit } = prepareSqlBatch(sql, dialect);
   if (!consistentSplit || !statements.length || (single && statements.length !== 1))
     return "unknown";

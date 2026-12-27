@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { readOnlyRules } from "../utils/read-only-rules.js";
-import { isOmniDialect } from "../utils/mysql-sql.js";
+import { isOmniDialect, mysqlDenialReason } from "../utils/mysql-sql.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 import type { ExecuteSqlToolConfig } from "../types/config.js";
 import {
@@ -51,7 +51,10 @@ export function createExecuteSqlToolHandler(binding: ToolBinding<ExecuteSqlToolC
           // SQL the parser cannot read is refused too; say so, or a typo reads
           // as a blocked write.
           if (isOmniDialect(dialect)) {
-            throw new ToolError("Read-only mode is enabled. The SQL is not a supported read or could not be parsed.", "READONLY_VIOLATION");
+            throw new ToolError(
+              `Read-only mode is enabled. ${mysqlDenialReason(sql, dialect)}`,
+              "READONLY_VIOLATION"
+            );
           }
           const unparsed = unparsedSQLReason(sql, dialect);
           throw new ToolError(

@@ -56,6 +56,9 @@ export class OmniError extends Error {
   }
 }
 
+const retiredMessage =
+  "MySQL/MariaDB SQL analysis failed. An operator must restart DBHub to restore read-only queries.";
+
 // A trap can leave the Go runtime midway through a call. Never resume or
 // rebuild that instance, even when a timer fires outside the request.
 export class OmniRuntime {
@@ -67,10 +70,13 @@ export class OmniRuntime {
   constructor(private readonly assets = loadAssets) {}
 
   private retire = () => {
+    if (this.failed) return;
     this.failed = true;
     this.callback = undefined;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
+    // Startup already reports load failures. Never log SQL or raw runtime errors.
+    if (this.initialized) console.error(retiredMessage);
   };
 
   private schedule = (resume: () => void, delay: number) => {
@@ -156,6 +162,7 @@ export class OmniRuntime {
         this.retire();
       }
     }
+    if (this.failed) throw new OmniError(retiredMessage + " No SQL was executed.");
     throw new OmniError("MySQL/MariaDB SQL analysis failed. No SQL was executed.");
   }
 }
