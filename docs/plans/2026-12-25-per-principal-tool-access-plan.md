@@ -466,11 +466,54 @@ An engine where a read-only call can leave state behind goes in a
 `knownGaps` entry, as value formats do, and is fixed or documented before
 release.
 
+As built:
+
+- The calls go through the real `execute_sql` handler of a source started
+  by a `ConnectorManager`, not through the connector: the tool's own check
+  is what refuses `SET` on most engines, and the engine's read-only
+  transaction would let it through.
+- No `pool_max_connections = 1`: MariaDB, SQL Server and Oracle have no
+  such option. The state is read by 16 calls sent at once, more than any
+  pool holds, so one of them is handed the session that ran the change.
+- Each entry gives `changed` (what the read returns on a changed session),
+  `leftByWritableTool`, and a `knownGap` where a read-only tool can make
+  the change too. The tests compare the values read, so a failure shows
+  them.
+- Found: on MySQL and MariaDB a read-only tool can assign a user variable
+  (`SELECT @v := 1`) and set `LAST_INSERT_ID(n)`. On PostgreSQL and DuckDB
+  it can call `setseed()`, which has its own test because a seed cannot be
+  read back. All four are documented, not refused: refusing `:=` would
+  refuse the `@row := @row + 1` numbering of older MySQL queries, and
+  refusing `setseed()` a repeatable sample.
+- SQL Server's entries were written from the driver's behaviour (it sends
+  a statement through `sp_executesql`) and first ran in CI: its 2019 image
+  does not start on an ARM host. One prediction was wrong, see below.
+
+Changed in review: the docs had said that what a read-only tool leaves
+holds no data of another caller. A user variable holds whatever a query
+stored in it, so it can. The docs now say so, advise against user
+variables on a shared source (assigning one in the statement that reads it
+is not enough, since the order of evaluation is undefined), and recommend
+separate sources for callers that need session isolation, read-only ones
+included. SQL Server's database case switches to `tempdb`: the suite
+connects to `master`, so `USE master` changed nothing. With `USE tempdb`
+the case failed in CI: a `USE` does outlast the call (`sp_executesql` sent
+as an RPC keeps the database, unlike its `SET` options and temporary
+tables). The entry is now `leftByWritableTool: true`, the docs row lists
+the database, and the advice says to qualify names with the database on
+MySQL, MariaDB and SQL Server. The assertions had compared booleans, which
+hid what was read; each entry now gives the `changed` value and the tests
+compare values. Run locally against `azure-sql-edge`, which starts on ARM,
+by swapping the image name for the run.
+
 ### 15. Docs
 
 A table in `access-control.mdx`: per SQL engine, what a writable tool
 leaves for the next caller. Correct the design's PostgreSQL-only sentence
 with what the tests found.
+
+As built, the table has a third column for what a read-only tool can
+leave, since the tests found some.
 
 ## By hand, before merging PR 2
 

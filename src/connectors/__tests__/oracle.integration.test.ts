@@ -56,6 +56,22 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
           instant: 'an ISO 8601 instant in UTC, without the stored offset',
         },
       },
+      sessionState: [
+        {
+          state: 'the current schema',
+          change: 'ALTER SESSION SET CURRENT_SCHEMA = SYSTEM',
+          read: "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS v FROM dual",
+          changed: 'SYSTEM',
+          leftByWritableTool: true,
+        },
+        {
+          state: 'a session parameter',
+          change: "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY'",
+          read: "SELECT value AS v FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT'",
+          changed: 'YYYY',
+          leftByWritableTool: true,
+        },
+      ],
     };
     super(config);
   }

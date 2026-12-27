@@ -4,9 +4,9 @@
 Redis sources, and 2026-12-26 for the config reload that shipped in 2.7.1.**
 Access control (the sections, authentication, grants and reload) is
 implemented and ships in the release after 2.7.2; it is documented in
-[Access Control](../docs/config/access-control.mdx). [Attribution](#attribution)
-and the session-state check are not built yet. Existing deployments need no
-changes.
+[Access Control](../docs/config/access-control.mdx), with
+[attribution](#attribution) and the session-state check. Existing
+deployments need no changes.
 
 ## Goal
 
@@ -272,16 +272,29 @@ key names.
 **Callers of one source share its connections.** DBHub does not reset a
 pooled session between calls. A principal whose tool can write can leave
 session state behind, and a later caller's tool runs under it. On PostgreSQL
-that includes `search_path`, session settings and temporary tables. A
-read-only tool cannot do this there: it refuses `SET` and `set_config`.
+that includes `search_path`, session settings and temporary tables; on
+MySQL, MariaDB and SQL Server it includes the database a `USE` switched to,
+so a later caller's unqualified names resolve in another database. A
+read-only tool is refused the statements that set session state on every
+SQL engine. What it can still leave is what a query sets on its own: a user
+variable or `LAST_INSERT_ID(n)` on MySQL and MariaDB, and the seed of
+`random()` on PostgreSQL and DuckDB. A user variable holds whatever a query
+stored in it, a caller's parameter or a value from a row, so a later caller
+on the same connection can read another caller's data, also when both hold
+read-only tools.
 
-- Schema-qualify the names in a custom tool's SQL when another principal
-  holds a writable tool on the same source, as `public.users` above.
-- Give a writer its own source when its session state must not reach others.
+- Qualify the names in a custom tool's SQL when another principal holds a
+  writable tool on the same source: with the schema, as `public.users`
+  above, and with the database where a `USE` can switch it.
+- Keep user variables out of the queries of a shared source. Assigning one
+  in the statement that reads it does not help: MySQL and MariaDB leave the
+  order of evaluation undefined.
+- Give callers separate sources when the session state of one must not
+  reach another, read-only callers included.
 
-This was established for PostgreSQL by reading the connector, not by a test.
-Each SQL engine needs the same check before release. Resetting sessions
-between callers is deferred. Redis is unaffected: no command on its read
+Each SQL engine's integration test checks this (`createSessionStateTests`),
+and [Access Control](../docs/config/access-control.mdx) lists what it found
+per engine. Resetting sessions between callers is deferred. Redis is unaffected: no command on its read
 list changes connection state.
 
 **Any grant on a source can make DBHub log in to it.** A source whose

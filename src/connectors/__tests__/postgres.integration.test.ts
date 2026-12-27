@@ -35,6 +35,22 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
           nullDate: 'NULL::date',
         },
       },
+      sessionState: [
+        {
+          state: 'the search path',
+          change: 'SET search_path TO test_schema',
+          read: "SELECT current_setting('search_path') AS v",
+          changed: 'test_schema',
+          leftByWritableTool: true,
+        },
+        {
+          state: 'a temporary table',
+          change: 'CREATE TEMP TABLE dbhub_session_probe (id int)',
+          read: "SELECT to_regclass('pg_temp.dbhub_session_probe') IS NOT NULL AS v",
+          changed: 'true',
+          leftByWritableTool: true,
+        },
+      ],
     };
     super(config);
   }
@@ -176,6 +192,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
   postgresTest.registerLifecycle();
 
   postgresTest.createCommonTests();
+  postgresTest.createRandomSeedTest();
   postgresTest.createSSLTests();
 
   it('connects directly through ConnectorManager without an SSH tunnel', async () => {

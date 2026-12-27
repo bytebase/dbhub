@@ -94,6 +94,41 @@ export abstract class MySQLFamilyIntegrationTest<
           timestampMicros: 'an ISO 8601 instant with milliseconds only',
         },
       },
+      sessionState: [
+        {
+          state: 'the default database',
+          change: 'USE information_schema',
+          read: 'SELECT DATABASE() AS v',
+          changed: 'information_schema',
+          leftByWritableTool: true,
+        },
+        {
+          state: 'a session variable',
+          change: 'SET SESSION group_concat_max_len = 4',
+          read: 'SELECT @@SESSION.group_concat_max_len AS v',
+          changed: '4',
+          leftByWritableTool: true,
+        },
+        // A SELECT can assign these two, and a READ ONLY transaction lets it.
+        // Refusing `:=` would also refuse the `@row := @row + 1` numbering
+        // that queries written for servers without window functions rely on.
+        {
+          state: 'a user variable',
+          change: 'SELECT @dbhub_session_probe := 42',
+          read: 'SELECT @dbhub_session_probe AS v',
+          changed: '42',
+          leftByWritableTool: true,
+          knownGap: 'a SELECT can assign one with :=',
+        },
+        {
+          state: 'the value of LAST_INSERT_ID()',
+          change: 'SELECT LAST_INSERT_ID(42)',
+          read: 'SELECT LAST_INSERT_ID() AS v',
+          changed: '42',
+          leftByWritableTool: true,
+          knownGap: 'LAST_INSERT_ID(n) sets it from a SELECT',
+        },
+      ],
     });
   }
 
