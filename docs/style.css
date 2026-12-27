@@ -1001,6 +1001,11 @@
   background: var(--home-surface);
 }
 
+/* An odd number of cards: the last one takes the whole row, not half of it. */
+.dbhub-use-case:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .dbhub-use-case-art {
   display: flex;
   align-items: center;

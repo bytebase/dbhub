@@ -38,6 +38,7 @@ DBHub is a minimal MCP server that connects agents and applications to multiple 
 - Explore schemas and debug queries from your editor.
 - Expose a parameterized report as a [custom tool](https://dbhub.ai/docs/tools/custom-tools) without granting arbitrary SQL access.
 - Troubleshoot production issues with read-only queries, row limits, and timeouts.
+- Share one HTTP server with your team. Each person, AI agent, and service gets its own token and [only the tools you grant it](https://dbhub.ai/docs/config/access-control).
 
 > For read-only access, use a least-privilege database account. [Read-only mode](https://dbhub.ai/docs/config/read-only-mode) adds a guardrail and cannot replace database permissions.
 

@@ -27,6 +27,8 @@ For a recurring task like a weekly report, define a [custom tool](/docs/tools/cu
 
 Use [stdio](/docs/config/command-line#param-transport) when a client starts DBHub locally. In HTTP mode, clients connect to `/mcp`. Open the [Workbench](/docs/workbench/overview) at `/` to run tools and inspect request traces in your browser.
 
+To share one HTTP server, require a bearer token with [`--auth-token`](/docs/config/command-line#param-auth-token). When callers need different tools, give each person, AI agent, and service its own token with [access control](/docs/config/access-control).
+
 Configure [SSH tunnels](/docs/config/toml#ssh-tunnel-options), [TLS](/docs/config/toml#sslmode), and [query timeouts](/docs/config/toml#query_timeout) per connection. Set [row limits](/docs/config/toml#max_rows) and [read-only mode](/docs/config/read-only-mode) on `execute_sql`.
 
 <Note>
