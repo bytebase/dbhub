@@ -41,10 +41,11 @@ jobs:
           add-paths: |
             README.md
             docs/index.mdx
+            docs/docs/introduction.mdx
             docs/images/comparison-*.svg
           commit-message: "docs: refresh monthly npm download comparison"
           title: "docs: refresh monthly npm download comparison"
           body: |
-            Refreshes the README charts and landing page with the same 30-day npm totals
-            ending on the 20th. The landing page links to both npm API responses.
+            Refreshes the README charts, the introduction and the landing page with the same
+            30-day npm totals ending on the 20th. The landing page links to both npm API responses.
             The token benchmark is unchanged.
