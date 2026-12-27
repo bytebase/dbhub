@@ -1,3 +1,4 @@
+import { classifyMySQL, isOmniDialect } from "./mysql-sql.js";
 import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
 import { SqlConnectorType } from "../connectors/interface.js";
 import { readOnlyRules, sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
@@ -88,18 +89,6 @@ const blockedCallPatterns = Object.fromEntries(
     return [type, calls.length ? new RegExp(`\\b(?:${calls.join("|")})`, "i") : null];
   })
 ) as Record<SqlConnectorType, RegExp | null>;
-
-/**
- * Whether stripped MySQL or MariaDB SQL still holds an executable comment, which
- * a read-only tool may not send. Whether a server runs `/*!` or `/*M!` depends on
- * its kind and version, so the text reads two ways: a quote inside one can hide
- * statements (`/*!999999 ' *\/; DROP TABLE t -- '`), and its marks can part a
- * function name from its `(`. No single reading is safe to check. The harmless
- * ones are already stripped (see selectModifierComment in sql-parser.ts).
- */
-function hasExecutableComment(stripped: string, connectorType: SqlConnectorType | string): boolean {
-  return (connectorType === "mysql" || connectorType === "mariadb") && /\/\*m?!/i.test(stripped);
-}
 
 /**
  * Whether SQL calls a function its engine's rules refuse to a read-only tool,
@@ -271,7 +260,7 @@ function statementExecutedByExplain(afterExplain: string): string | null {
 }
 
 /**
- * Check if a SQL query is read-only. PostgreSQL uses its native AST parser.
+ * PostgreSQL, MySQL and MariaDB use their respective AST parsers.
  * Other dialects use the following keyword checks:
  * 1. Strips comments and string literals before analyzing.
  * 2. Verifies the first keyword is in the allow-list.
@@ -279,6 +268,7 @@ function statementExecutedByExplain(afterExplain: string): string | null {
  * 4. For EXPLAIN statements, rejects EXPLAIN ANALYZE with DML.
  */
 export function isReadOnlySQL(sql: string, connectorType: SqlConnectorType | string): boolean {
+  if (isOmniDialect(connectorType)) return classifyMySQL(sql, connectorType) === "read";
   if (connectorType === "postgres") return classifyPostgresSQL(sql) === "read";
   if (connectorType === "duckdb") return isReadOnlyDuckdbSQL(sql);
   return checkReadOnlyKeywords(sql, connectorType);
@@ -296,7 +286,6 @@ function checkReadOnlyKeywords(sql: string, connectorType: SqlConnectorType | st
   }
   return stripCommentsAndStringsVariants(sql, connectorType as SqlConnectorType).every(
     (cleaned) =>
-      !hasExecutableComment(cleaned, connectorType) &&
       checkReadOnly(cleaned.trim().toLowerCase(), connectorType as SqlConnectorType)
   );
 }

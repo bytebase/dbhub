@@ -37,6 +37,7 @@ describe("isReadOnlySQL", () => {
 
     it.each<Case>([
       ["SHOW", "sqlite", "SHOW TABLES"],
+      ["an unquoted reserved CTE name", "mysql", "WITH replace AS (SELECT 1) SELECT * FROM replace"],
       ["standalone ANALYZE (updates statistics)", "mysql", "ANALYZE"],
       ["SHOWPLAN (not a real T-SQL statement)", "sqlserver", "SHOWPLAN SELECT * FROM users"],
       ["bare SET SHOWPLAN_XML (session-scoped, handled via EXPLAIN)", "sqlserver", "SET SHOWPLAN_XML ON"],
@@ -53,8 +54,7 @@ describe("isReadOnlySQL", () => {
     );
 
     it.each<Case>([
-      ["a CTE named 'replace'", "mysql", "WITH replace AS (SELECT 1) SELECT * FROM replace"],
-      // MySQL's mutating pattern knows REPLACE INTO; a REPLACE() call must not match it.
+      ["a CTE named 'replace'", "mysql", "WITH `replace` AS (SELECT 1) SELECT * FROM `replace`"],
       ["REPLACE() inside a WITH CTE", "mysql", "WITH cte AS (SELECT REPLACE(name, 'a', 'b') AS cleaned FROM users) SELECT * FROM cte"],
     ])("allows %s (%s)", allows);
   });

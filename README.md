@@ -140,11 +140,17 @@ The old server only ran read-only queries. With `--dsn` alone, DBHub's `execute_
 
 ## Development
 
-Requires Node.js >= 22.5.0 (DBHub uses the built-in `node:sqlite` module).
+Use Node.js >= 22.5.0 and pnpm. Unit tests can run without Go or Docker. On the first run without Go, DBHub downloads the [MySQL and MariaDB parser](omni/README.md) built by CI, verifies its checksum and caches it. Integration tests require Docker.
 
 ```bash
 # Install dependencies
 pnpm install
+
+# Run unit tests
+pnpm test:unit
+
+# Include integration tests with Docker running
+pnpm test
 
 # Run in development mode
 pnpm dev
@@ -152,6 +158,8 @@ pnpm dev
 # Build and run for production
 pnpm build && pnpm start --transport stdio --dsn "postgres://user:password@localhost:5432/dbname"
 ```
+
+If you start development with a MySQL or MariaDB source before running tests or a build, run `pnpm build:omni` once.
 
 See [Testing](.claude/skills/testing/SKILL.md) and [Debug](https://dbhub.ai/docs/config/debug).
 

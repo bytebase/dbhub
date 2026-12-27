@@ -87,6 +87,9 @@ importers:
       cross-env:
         specifier: ^7.0.3
         version: 7.0.3
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       openapi-typescript:
         specifier: ^7.10.1
         version: 7.10.1(typescript@5.8.3)

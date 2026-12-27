@@ -50,13 +50,15 @@ npm install -g @bytebase/dbhub@latest --omit=optional && npm install -g pg mysql
 
 - `pg` — PostgreSQL
 - `mssql` — SQL Server
-- `mysql2` — MySQL
+- `mysql2` — MySQL, TiDB and Apache Doris
 - `mariadb` — MariaDB
 - `oracledb` — Oracle
 - `@clickhouse/client` — ClickHouse
 - `@duckdb/node-api` — DuckDB
 - `mongodb` — MongoDB
 - `@redis/client` — Redis
+
+DBHub includes the MySQL and MariaDB WebAssembly parser even with `--omit=optional`. The parser loads only when you configure a MySQL or MariaDB source. You only need to install the drivers you use. Go is not required.
 
 SQLite and demo mode use Node's built-in `node:sqlite` module. If an optional driver or one of its dependencies is missing, DBHub logs a warning and skips only that connector.
 

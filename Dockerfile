@@ -1,3 +1,14 @@
+# BuildKit can export just this parser for source tests without a host Go install.
+FROM node:22-alpine AS omni-builder
+COPY --from=golang:1.27.5-alpine /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+WORKDIR /omni
+COPY omni/*.go omni/go.mod omni/go.sum omni/build.mjs ./
+RUN node build.mjs
+
+FROM scratch AS omni-assets
+COPY --from=omni-builder /omni/build/ /
+
 # ============================================================================
 # Builder Stage: Build application and prepare dependencies
 # ============================================================================
@@ -22,9 +33,10 @@ RUN pnpm install
 
 # Copy source code
 COPY . .
+COPY --from=omni-assets / ./omni/build/
 
 # Build the application
-# This runs: generate API types → build backend (tsup) → build frontend (vite)
+# This builds the Omni parser, API types, backend and frontend.
 RUN pnpm run build
 
 # Deploy production dependencies to a clean directory
@@ -34,6 +46,8 @@ RUN pnpm run build
 # This creates a more efficient node_modules structure
 # by copying only what's needed from the pnpm store to /prod/dbhub
 RUN pnpm deploy --filter=dbhub --prod --legacy /prod/dbhub
+
+RUN node scripts/smoke-test-omni.mjs /prod/dbhub/dist/index.js
 
 # ============================================================================
 # Production Stage: Minimal runtime image

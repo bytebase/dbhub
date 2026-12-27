@@ -2,7 +2,7 @@ import type { SqlConnectorType } from "../connectors/interface.js";
 
 /**
  * What a read-only tool may run, per engine: the one place the classifiers
- * (allowed-keywords.ts, postgres-sql.ts) and the connectors' own checks read.
+ * (allowed-keywords.ts, postgres-sql.ts, mysql-sql.ts) and the connectors' own checks read.
  *
  * Every field is required for every engine, so adding an engine means deciding
  * each of them; an empty list says the engine has nothing of that kind. The
@@ -228,7 +228,7 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     statementWords: NO_STATEMENT_WORDS,
   },
   mariadb: {
-    keywords: ["select", "with", "explain", "show", "describe", "desc"],
+    keywords: ["select", "with", "explain", "show", "describe", "desc", "analyze"],
     functions: mysqlFamilyFunctions,
     packages: [],
     patterns: [],

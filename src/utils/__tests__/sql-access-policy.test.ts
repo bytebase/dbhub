@@ -184,25 +184,22 @@ describe("classifyStatement with no space after the leading keyword", () => {
 });
 
 describe("classifySQL with backslash-escaped quotes", () => {
+  // The AST uses the default session mode. When modes disagree about
+  // executable text, reject before parsing instead of guessing a class.
   it.each([
-    ["mysql", String.raw`SELECT '\' , '; DROP TABLE t; SELECT ''`, "ddl"],
-    ["mariadb", String.raw`SELECT '\' , '; DROP TABLE t; SELECT ''`, "ddl"],
-    ["mysql", String.raw`SELECT '\' , '; SELECT LOAD_FILE('/etc/passwd'); SELECT ''`, "admin"],
-    [
-      "mysql",
-      String.raw`SELECT '\' , '; SET SESSION transaction_read_only = 0; COMMIT; SELECT ''`,
-      "unknown",
-    ],
-    // NO_BACKSLASH_ESCAPES reading
-    ["mysql", String.raw`SELECT '\'; DROP TABLE t; SELECT ''`, "ddl"],
-    // ANSI_QUOTES reading
-    ["mariadb", String.raw`SELECT 1 AS "\" , '\' , '; DROP TABLE t; SELECT 1 AS "a"`, "ddl"],
-  ] as const)("%s: %s is %s", (dialect, sql, expected) => {
-    expect(classifySQL(sql, dialect)).toBe(expected);
+    ["mysql", String.raw`SELECT '\' , '; DROP TABLE t; SELECT ''`],
+    ["mariadb", String.raw`SELECT '\' , '; DROP TABLE t; SELECT ''`],
+    ["mysql", String.raw`SELECT '\' , '; SELECT LOAD_FILE('/etc/passwd'); SELECT ''`],
+    ["mysql", String.raw`SELECT '\' , '; SET SESSION transaction_read_only = 0; COMMIT; SELECT ''`],
+    ["mysql", String.raw`SELECT '\'; DROP TABLE t; SELECT ''`],
+    ["mariadb", String.raw`SELECT 1 AS "\" , '\' , '; DROP TABLE t; SELECT 1 AS "a"`],
+    ["mysql", String.raw`SELECT 'it\'s' AS a, 'C:\\Users\\me' AS p, "say \"hi\"" AS q`],
+  ] as const)("%s: %s is ambiguous", (dialect, sql) => {
+    expect(classifySQL(sql, dialect)).toBe("unknown");
+    expect(sqlVerdict(policyFromReadonly(true), sql, dialect)).toBe("deny");
   });
 
   it.each([
-    ["mysql", String.raw`SELECT 'it\'s' AS a, 'C:\\Users\\me' AS p, "say \"hi\"" AS q`],
     ["mysql", String.raw`SELECT '\\' AS a, '' AS b, X'41', N'abc'`],
     ["mariadb", String.raw`SELECT 'it''s' AS a, 'C:\Users\me' AS p`],
   ] as const)("%s: %s stays read", (dialect, sql) => {

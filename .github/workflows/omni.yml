@@ -1,0 +1,79 @@
+name: Verify the bundled Omni parser
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "omni/**"
+      - ".github/workflows/omni.yml"
+  pull_request:
+    paths:
+      - "omni/**"
+      - ".github/workflows/omni.yml"
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: omni
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: omni/go.mod
+          cache-dependency-path: omni/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.5.0"
+      - run: go test -v ./...
+      - if: github.event_name == 'schedule'
+        run: go test -fuzz=FuzzAnalyze -fuzztime=60s
+      - run: node build.mjs && sh verify.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: sh verify.sh
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+        working-directory: .
+      - run: node prebuilt.mjs && node --test prebuilt.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omni-assets
+          path: omni/build/omni-*.zip
+          if-no-files-found: error
+
+  # Actions artifacts expire and require sign-in. Use one public prerelease
+  # with immutable, content-addressed files so older checkouts keep working.
+  publish:
+    needs: verify
+    if: github.repository == 'bytebase/dbhub' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: omni-assets
+      - name: Upload the verified archive for unit tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive=$(echo omni-*.zip)
+          test "$archive" = "omni-$(sha256sum "$archive" | cut -d' ' -f1).zip"
+          if ! gh release view omni-assets >/dev/null 2>&1; then
+            gh release create omni-assets --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Omni unit test assets" --notes "Verified WASM archives for DBHub source checkouts."
+          fi
+          if ! gh release view omni-assets --json assets --jq '.assets[].name' | grep -Fxq "$archive"; then
+            gh release upload omni-assets "$archive"
+          fi

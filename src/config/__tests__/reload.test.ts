@@ -9,6 +9,7 @@ import { getLiveConfig, type Source } from "../live.js";
 import { prepareConfig } from "../prepare.js";
 import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
+import { omni, OmniError } from "../../utils/omni-runtime.js";
 import { NO_PRINCIPALS } from "../../access/grants.js";
 
 /**
@@ -155,6 +156,22 @@ describe("configuration reload", () => {
     await manager.disconnect();
     vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("loads the first MySQL source on reload and can revoke access after parser failure", async () => {
+    const app = source("app", "db", "lazy = true").replace("postgres://", "mysql://") + report("app", "readonly = true");
+    const check = vi.spyOn(omni, "prepare");
+    await startWith(source("other", "db", "lazy = true"));
+    expect(check).not.toHaveBeenCalled();
+    reloadTo(app + principal("alice") + grant("app", ["report"], ["alice"]));
+    expect(check).toHaveBeenCalled();
+    const hint = () => getLiveConfig().tools.definitions.find((d) => d.name === "report")?.config.annotations?.readOnlyHint;
+    expect(hint()).toBe(true);
+    vi.spyOn(omni, "inspect").mockImplementation(() => { throw new OmniError("unavailable"); });
+    const handler = liveToolHandler("app", "report");
+    reloadTo(app + principal("alice"));
+    expect(hint()).toBe(false);
+    expect(await call(handler, {}, as("alice"))).toMatchObject(CONFIG_CHANGED("report", "app"));
   });
 
   describe("a file that is rejected", () => {

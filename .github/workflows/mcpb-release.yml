@@ -84,6 +84,13 @@ jobs:
           rm -rf /tmp/package
           echo "npm version: $(npm --version)"
 
+      - name: Set up Go for the bundled parser
+        if: env.SHOULD_PUBLISH == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: omni/go.mod
+          cache-dependency-path: omni/go.sum
+
       - name: Install dependencies
         if: env.SHOULD_PUBLISH == 'true'
         run: pnpm install --frozen-lockfile

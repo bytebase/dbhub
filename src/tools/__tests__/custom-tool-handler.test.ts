@@ -116,6 +116,15 @@ describe("Custom Tool Handler", () => {
         {}
       );
 
+    it.each(["mysql", "mariadb"] as const)("classifies the %s template and binds without interpolation", async (type) => {
+      const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+      const connector = createMockConnector(type, tool.source, { executeSQL });
+      const statement = "SELECT * FROM users WHERE id = ?";
+      const handler = createCustomToolHandler(bindTool(connector, { ...tool, statement }));
+      expect((await handler({ id: 7 }, {})).isError).toBeFalsy();
+      expect(executeSQL).toHaveBeenCalledWith(statement, expect.objectContaining({ readonly: true }), [7]);
+    });
+
     it("passes the tool's name, statement tag and limits to the connector", async () => {
       const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
       const response = await run(executeSQL);

@@ -10,6 +10,7 @@ import { isSqlConnectorType } from "../connectors/interface.js";
 import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
 import { getLiveConfig, type Config, type Source } from "../config/live.js";
 import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
+import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool-handler.js";
 import type { CustomToolConfig, ToolConfig } from "../types/config.js";
@@ -164,7 +165,13 @@ function buildCustomToolDefinition(source: Source, toolConfig: CustomToolConfig)
 
   // Annotations reflect what the statement actually does, not the tool's
   // readonly config: a SELECT-backed custom tool is read-only regardless.
-  const isReadOnly = classifySQL(toolConfig.statement, dbType) === "read";
+  let isReadOnly = false;
+  try {
+    isReadOnly = classifySQL(toolConfig.statement, dbType) === "read";
+  } catch (error) {
+    // Hints must not prevent an access-only reload after runtime failure.
+    if (!(error instanceof OmniError)) throw error;
+  }
 
   return {
     name: toolConfig.name,

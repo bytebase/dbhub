@@ -64,6 +64,7 @@ To ship a different policy — multiple sources, custom tools, a baked-in DSN so
 
 ```bash
 git clone https://github.com/bytebase/dbhub.git && cd dbhub
+# The build uses local Go or Docker for the bundled parser
 pnpm install
 # Edit mcpb/dbhub.toml (tool policy) and mcpb/manifest.json (user settings)
 pnpm run build:mcpb   # produces dist-mcpb/dbhub-<version>.mcpb

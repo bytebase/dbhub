@@ -1,0 +1,174 @@
+package main
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+
+	ma "github.com/bytebase/omni/mariadb/ast"
+	maria "github.com/bytebase/omni/mariadb/parser"
+	my "github.com/bytebase/omni/mysql/ast"
+	mysql "github.com/bytebase/omni/mysql/parser"
+)
+
+const maxSQL = 100 * 1024
+const maxReply = 512 * 1024
+
+// Only facts cross the bridge. The function restrictions and the decision
+// about an executing plan live in DBHub's TypeScript policy.
+type facts struct {
+	Form    string   `json:"form"`
+	Target  string   `json:"target"`
+	Analyze bool     `json:"analyze"`
+	Into    bool     `json:"into"`
+	Calls   []string `json:"calls"`
+}
+
+// Reviewed nodes below a read or a plan. The artifact tests snapshot every
+// field of these types in both dialects. Unrecognized children fail closed.
+const readNodes = `
+ SelectStmt ShowStmt ExplainStmt InsertStmt UpdateStmt DeleteStmt
+ CommonTableExpr BinaryExpr UnaryExpr FuncCallExpr JSONValueOptions JSONValueResponse
+ SubqueryExpr CaseExpr CaseWhen BetweenExpr InExpr LikeExpr IsExpr ExistsExpr
+ CastExpr ExtractExpr PositionExpr ColumnRef TableRef IndexHint IntLit FloatLit
+ StringLit BoolLit NullLit HexLit BitLit TemporalLit Assignment OrderByItem
+ Limit JoinClause OnCondition UsingCondition ResTarget WindowDef WindowFrame
+ WindowFrameBound IntoClause ForUpdate VariableRef UserSpec ParenExpr StarExpr
+ ParamMarkerExpr IntervalExpr KeywordArg WeightStringExpr CollateExpr MatchExpr
+ ConvertExpr DefaultExpr RowExpr MemberOfExpr JsonTableExpr JsonTableColumn
+ SystemTime ForPortionOf PreviousValueForExpr NextValueForExpr DataType
+`
+
+var reviewed = func() map[string]bool {
+	m := map[string]bool{}
+	for _, name := range strings.Fields(readNodes) {
+		m[name] = true
+	}
+	return m
+}()
+
+// A set operation has its own SelectStmt. Check its leading primary without
+// unwrapping parentheses, which would admit a different top-level form.
+func form(node any) string {
+	switch s := node.(type) {
+	case *my.SelectStmt:
+		for s.Left != nil {
+			s = s.Left
+		}
+		if s.ParenSource != nil || s.TableSource != nil || s.ValuesSource != nil {
+			return "unknown"
+		}
+		return "select"
+	case *ma.SelectStmt:
+		for s.Left != nil {
+			s = s.Left
+		}
+		if s.ParenSource != nil || s.ValuesSource != nil {
+			return "unknown"
+		}
+		return "select"
+	case *my.ShowStmt, *ma.ShowStmt:
+		return "show"
+	case *my.ExplainStmt, *ma.ExplainStmt:
+		return "plan"
+	case *my.InsertStmt, *ma.InsertStmt:
+		return "insert"
+	case *my.UpdateStmt, *ma.UpdateStmt:
+		return "update"
+	case *my.DeleteStmt, *ma.DeleteStmt:
+		return "delete"
+	case *my.GrantStmt, *ma.GrantStmt, *my.GrantRoleStmt, *ma.GrantRoleStmt:
+		return "grant"
+	case *my.RevokeStmt, *ma.RevokeStmt, *my.RevokeRoleStmt, *ma.RevokeRoleStmt:
+		return "revoke"
+	case nil:
+		return "unknown"
+	}
+	name := reflect.TypeOf(node).Elem().Name()
+	for _, verb := range []string{"Create", "Alter", "Drop", "Truncate", "Rename"} {
+		if strings.HasPrefix(name, verb) && strings.HasSuffix(name, "Stmt") {
+			return strings.ToLower(verb)
+		}
+	}
+	return "unknown"
+}
+
+// Use Inspect to enumerate only immediate children. A long left-deep sum
+// or WHERE chain must not consume the host stack.
+func collect[N any](root N, inspect func(N, func(N) bool)) facts {
+	f := facts{Form: form(root), Calls: []string{}}
+	switch plan := any(root).(type) {
+	case *my.ExplainStmt:
+		f.Analyze, f.Target = plan.Analyze, form(plan.Stmt)
+	case *ma.ExplainStmt:
+		f.Analyze, f.Target = plan.Analyze, form(plan.Stmt)
+	}
+	if f.Form != "select" && f.Form != "show" && f.Form != "plan" {
+		return f
+	}
+	stack := []N{root}
+	var first bool
+	child := func(n N) bool {
+		if first {
+			first = false
+			return true
+		}
+		stack = append(stack, n)
+		return false
+	}
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		n := stack[last]
+		stack = stack[:last]
+		if !reviewed[reflect.TypeOf(n).Elem().Name()] {
+			f.Form = "unknown"
+			return f
+		}
+		switch v := any(n).(type) {
+		case *my.SelectStmt:
+			f.Into = f.Into || v.Into != nil
+		case *ma.SelectStmt:
+			f.Into = f.Into || v.Into != nil
+		case *my.FuncCallExpr:
+			f.Calls = append(f.Calls, strings.ToLower(v.Name))
+		case *ma.FuncCallExpr:
+			f.Calls = append(f.Calls, strings.ToLower(v.Name))
+		case *my.InsertStmt, *ma.InsertStmt, *my.DeleteStmt, *ma.DeleteStmt, *my.UpdateStmt, *ma.UpdateStmt:
+			if f.Form != "plan" {
+				f.Form = "unknown"
+				return f
+			}
+		}
+		first = true
+		inspect(n, child)
+	}
+	return f
+}
+
+func analyze(dialect, sql string) string {
+	if len(sql) > maxSQL {
+		return "parseError"
+	}
+	var f facts
+	switch dialect {
+	case "mysql":
+		list, err := mysql.Parse(sql)
+		if err != nil || list == nil || len(list.Items) != 1 {
+			return "parseError"
+		}
+		f = collect(list.Items[0], my.Inspect)
+	case "mariadb":
+		list, err := maria.Parse(sql)
+		if err != nil || list == nil || len(list.Items) != 1 {
+			return "parseError"
+		}
+		f = collect(list.Items[0], ma.Inspect)
+	default:
+		return "parseError"
+	}
+	data, err := json.Marshal(f)
+	if err != nil || len(data) > maxReply {
+		return "analysisError"
+	}
+	return string(data)
+}

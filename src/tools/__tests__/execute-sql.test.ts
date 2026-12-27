@@ -342,6 +342,13 @@ describe('execute-sql tool', () => {
       expect(postgres.executeSQL).not.toHaveBeenCalled();
     });
 
+    it('rejects oversized MySQL SQL before dispatch', async () => {
+      const mysql = createMockConnector('mysql', 'mysql_source');
+      const { parsed } = await execute("SELECT 1" + " ".repeat(102400), handlerFor(mysql));
+      expect(parsed.code).toBe("INVALID_INPUT");
+      expect(mysql.executeSQL).not.toHaveBeenCalled();
+    });
+
     it('should not let a quote inside a MySQL # comment hide a write', async () => {
       const mysql = createMockConnector('mysql', 'mysql_source');
 
