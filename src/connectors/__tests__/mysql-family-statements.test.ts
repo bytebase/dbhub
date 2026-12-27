@@ -43,7 +43,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
 
   it('tags each statement of a batch', async () => {
     expect(await sentFor('INSERT INTO t VALUES (1); SELECT 2;', { sqlComment })).toBe(
-      `INSERT INTO t VALUES (1)${tag}\n;\nSELECT 2${tag};`
+      `INSERT INTO t VALUES (1)${tag}; SELECT 2${tag};`
     );
   });
 
@@ -98,7 +98,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   it('tags a batch that every sql_mode splits the same way', async () => {
     const batch = `SELECT 'it''s', "a;b" -- one; two\n; SELECT \`x;y\` /* ; */ FROM t # three\n`;
     expect(await sentFor(batch, { sqlComment })).toBe(
-      `SELECT 'it''s', "a;b" -- one; two${tag}\n;\nSELECT \`x;y\` /* ; */ FROM t # three${tag}`
+      `SELECT 'it''s', "a;b" -- one; two${tag}; SELECT \`x;y\` /* ; */ FROM t # three${tag}`
     );
   });
 
