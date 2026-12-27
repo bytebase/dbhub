@@ -71,7 +71,12 @@ function isDocument(value: unknown): value is Record<string, unknown> {
   return bsonTypeName(value) === "object";
 }
 
-/** A document's fields. bson reads a stored reference ({$ref, $id, ...}) into a DBRef, but it is an ordinary document. */
+/**
+ * A document's fields. bson reads a stored reference ({$ref, $id, ...}) into a
+ * DBRef, but it is an ordinary document. A $ref with one dot in it is split
+ * while decoding, so it also lists a $db that the document does not have:
+ * nothing here can tell that from a $db that was stored.
+ */
 function fieldsOf(document: Record<string, unknown>): [string, unknown][] {
   return Object.entries(document instanceof DBRef ? document.toJSON() : document);
 }
