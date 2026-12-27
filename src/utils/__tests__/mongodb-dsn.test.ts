@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildMongodbDSN,
   isMongodbDsn,
-  mongodbConnectTimeouts,
   mongodbDsnDatabase,
   mongodbHostLabel,
   obfuscateMongodbDsn,
@@ -58,27 +57,6 @@ describe("MongoDB connection strings", () => {
     expect(() => parseMongodbDsn("mongodb://host:port/db")).toThrow(/port/);
     // An unencoded / and @ in the password
     expect(() => parseMongodbDsn("mongodb://u:pa/ss@host/db")).toThrow(/percent-encode/);
-  });
-
-  // What connect() sets the driver's own limits to. A connect the driver
-  // never ends leaves a client nothing can close, one for each retry.
-  describe("the driver's limits on a connect", () => {
-    const DEFAULT_MS = 30_000;
-    const BOTH = { serverSelectionTimeoutMS: DEFAULT_MS, connectTimeoutMS: DEFAULT_MS };
-
-    it.each<[string, string, number | undefined, Record<string, number>]>([
-      ["leaves the driver's defaults alone", "", undefined, {}],
-      ["replaces a limit that is turned off", "serverSelectionTimeoutMS=0&connectTimeoutMS=0", undefined, BOTH],
-      ["replaces a longer limit", "serverSelectionTimeoutMS=60000&connectTimeoutMS=30001", undefined, BOTH],
-      ["keeps a shorter limit", "serverSelectionTimeoutMS=5000&connectTimeoutMS=30000", undefined, {}],
-      ["judges each limit on its own", "serverSelectionTimeoutMS=5000&connectTimeoutMS=0", undefined, { connectTimeoutMS: DEFAULT_MS }],
-      ["reads option names in any case", "serverselectiontimeoutms=0&CONNECTTIMEOUTMS=0", undefined, BOTH],
-      ["replaces a repeated option when any of them is off", "connectTimeoutMS=5000&connectTimeoutMS=0", undefined, { connectTimeoutMS: DEFAULT_MS }],
-      ["leaves a value that is not a number to the driver", "connectTimeoutMS=soon", undefined, {}],
-      ["sets both to connection_timeout", "serverSelectionTimeoutMS=0&connectTimeoutMS=500", 2000, { serverSelectionTimeoutMS: 2000, connectTimeoutMS: 2000 }],
-    ])("%s", (_name, query, connectionTimeoutMs, expected) => {
-      expect(mongodbConnectTimeouts(query, connectionTimeoutMs, DEFAULT_MS)).toEqual(expected);
-    });
   });
 
   describe("redaction", () => {

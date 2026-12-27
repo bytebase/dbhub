@@ -18,7 +18,7 @@ import {
   settleWatchingRejections,
   stillOpen,
 } from './shared/connect-stall.js';
-import { settle } from './shared/query-timeout-helpers.js';
+import { settle, waitFor } from './shared/query-timeout-helpers.js';
 
 // The time a source without a connection_timeout gets, which is 30 s: too long
 // to wait out here. Only a connector reads this export; connectWithinLimit
@@ -236,14 +236,21 @@ describe('a MongoDB server that answers the handshake and never the ping', () =>
   }, 30_000);
 });
 
-// Without a connection_timeout the connection string's own limits apply, and
-// it can turn them off. The driver then never gave up, and the manager's limit
+// Without a connection_timeout the connection string's own limits apply. It
+// can turn them off: the driver then never gave up, and the manager's limit
 // could not close the client, which is not the connector's until it has
-// connected: every retry left another one trying.
-describe("a MongoDB connection string that turns the driver's limits off", () => {
-  it('ends each connect at the default, and leaves no connection open after two failed attempts', async () => {
+// connected. It can also give server selection less time than a socket: the
+// client then closed with a handshake still under way, which kept its socket
+// for the rest of the longer limit. Either way every retry left one behind.
+describe("a MongoDB connection string that sets the driver's limits", () => {
+  it.each([
+    ['turns them off', 'serverSelectionTimeoutMS=0&connectTimeoutMS=0'],
+    // The driver decodes the names. Read undecoded, neither was seen.
+    ['turns them off, the names percent-encoded', 'serverSelectionTimeout%4DS=0&connectTimeout%4DS=0'],
+    ['gives server selection less time than a socket', 'serverSelectionTimeoutMS=200'],
+  ])('that %s: each connect ends in time, and two failed attempts leave no connection open', async (_name, options) => {
     const server = await listen((socket) => socket.resume());
-    const dsn = `mongodb://127.0.0.1:${server.port}/db?directConnection=true&serverSelectionTimeoutMS=0&connectTimeoutMS=0`;
+    const dsn = `mongodb://127.0.0.1:${server.port}/db?directConnection=true&${options}`;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const { error, elapsedMs } = await settle(connectWithinLimit(new MongoDBConnector(), dsn, undefined, {}));
@@ -254,7 +261,9 @@ describe("a MongoDB connection string that turns the driver's limits off", () =>
         expect(classifyConnectionError(error, 'mongodb', 'stall')?.code).toBe('SOURCE_UNREACHABLE');
       }
 
-      await clientClosedConnections(server);
+      // Closed with the connect that failed, not when a socket's own, longer
+      // limit runs out: that would be most of a second from now.
+      expect(await waitFor(async () => server.open() === 0, 500)).toBe(true);
       expect(server.opened(), "the driver's sockets to the server").toBeGreaterThan(0);
       expect(server.open(), 'connections the failed connects left open').toBe(0);
     } finally {

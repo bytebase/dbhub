@@ -39,12 +39,7 @@ import {
   isCursorCommand,
   MongoWriteError,
 } from "../../utils/mongodb-command-policy.js";
-import {
-  isMongodbDsn,
-  mongodbConnectTimeouts,
-  parseMongodbDsn,
-  type ParsedMongodbDsn,
-} from "../../utils/mongodb-dsn.js";
+import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
 import { decodeCommand, serializeDocument } from "./extended-json.js";
 import { inferFields } from "./field-sample.js";
 import {
@@ -106,6 +101,41 @@ class MongoDBDSNParser implements DSNParser {
   }
 }
 
+/**
+ * The client for `dsn`, with the driver's two limits on a connect set:
+ * server selection, and each socket's connect and handshake.
+ *
+ * `connectionTimeoutMs`, the source's `connection_timeout`, sets both.
+ * Without one the connection string decides, within `defaultMs`: it can turn
+ * a limit off (`0`) or set it longer, and the driver then never gives up.
+ * Nothing else can end that connect, since the client is not the connector's
+ * until it has connected, so each retry left another one trying.
+ *
+ * A socket's limit is also kept within server selection's. When selection
+ * gives up first, closing the client leaves a handshake under way to run out
+ * its own time: a socket per retry, each for as long as the longer limit.
+ */
+export function createMongoClient(
+  dsn: string,
+  connectionTimeoutMs: number | undefined,
+  defaultMs: number
+): MongoClient {
+  const options = {
+    appName: getApplicationName(),
+    // Int64 as bigint: the driver's default turns it into a JavaScript
+    // number and rounds anything beyond 2^53.
+    useBigInt64: true,
+  };
+  // What the driver makes of the connection string, by its own reading: the
+  // option names percent-decoded, `0.5` taken for 0. Building a client opens
+  // nothing.
+  const fromDsn = new MongoClient(dsn, options).options;
+  const within = (ms: number, limitMs: number): number => (ms === 0 || ms > limitMs ? limitMs : ms);
+  const serverSelectionTimeoutMS = connectionTimeoutMs ?? within(fromDsn.serverSelectionTimeoutMS, defaultMs);
+  const connectTimeoutMS = connectionTimeoutMs ?? within(fromDsn.connectTimeoutMS, serverSelectionTimeoutMS);
+  return new MongoClient(dsn, { ...options, serverSelectionTimeoutMS, connectTimeoutMS });
+}
+
 export class MongoDBConnector implements CommandConnector {
   id = "mongodb" as const;
   name = "MongoDB";
@@ -134,15 +164,7 @@ export class MongoDBConnector implements CommandConnector {
       config?.connectionTimeoutSeconds !== undefined ? config.connectionTimeoutSeconds * 1000 : undefined;
     const defaultTimeoutMs = DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
 
-    const client = new MongoClient(dsn, {
-      appName: getApplicationName(),
-      // Int64 as bigint: the driver's default turns it into a JavaScript
-      // number and rounds anything beyond 2^53.
-      useBigInt64: true,
-      // Server selection and each socket's connect, which the connection
-      // string can otherwise leave without a limit.
-      ...mongodbConnectTimeouts(parsed.query, timeoutMs, defaultTimeoutMs),
-    });
+    const client = createMongoClient(dsn, timeoutMs, defaultTimeoutMs);
     // The driver times server selection and each socket's connect, and puts
     // no timer on a command: a deployment that answered the handshake and not
     // the ping held connect() for good, with the client (its monitor still

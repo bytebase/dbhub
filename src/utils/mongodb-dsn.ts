@@ -129,46 +129,6 @@ export function parseMongodbDsn(dsn: string): ParsedMongodbDsn {
   return parsed;
 }
 
-/** The driver's two limits on a connect, by the names its options and the connection string use. */
-const CONNECT_TIMEOUT_OPTIONS = ["serverSelectionTimeoutMS", "connectTimeoutMS"] as const;
-type ConnectTimeouts = Partial<Record<(typeof CONNECT_TIMEOUT_OPTIONS)[number], number>>;
-
-/**
- * What to set the driver's limits on a connect to, for a connection string
- * with the options `query`. `connectionTimeoutMs` is the source's
- * `connection_timeout`, which sets both. Without one the connection string
- * decides, up to `defaultMs`: a limit it turns off (`0`) or sets longer is
- * replaced by `defaultMs`, and a shorter one, or none, is left to the driver.
- *
- * A connect the driver never ends cannot be ended from outside either: the
- * client is not the connector's until it has connected, so each retry would
- * leave another one trying.
- */
-export function mongodbConnectTimeouts(
-  query: string,
-  connectionTimeoutMs: number | undefined,
-  defaultMs: number
-): ConnectTimeouts {
-  const timeouts: ConnectTimeouts = {};
-  for (const option of CONNECT_TIMEOUT_OPTIONS) {
-    if (connectionTimeoutMs !== undefined) {
-      timeouts[option] = connectionTimeoutMs;
-      continue;
-    }
-    // Option names are case-insensitive. Any occurrence counts: which one
-    // the driver takes of a repeated option is its own business.
-    const unlimited = query.split("&").some((pair) => {
-      const [name, value] = pair.split("=");
-      const ms = Number(decodeLoosely(value ?? ""));
-      return name.toLowerCase() === option.toLowerCase() && (ms === 0 || ms > defaultMs);
-    });
-    if (unlimited) {
-      timeouts[option] = defaultMs;
-    }
-  }
-  return timeouts;
-}
-
 /** The database a connection string names, or undefined (also when it cannot be read). */
 export function mongodbDsnDatabase(dsn: string): string | undefined {
   try {
