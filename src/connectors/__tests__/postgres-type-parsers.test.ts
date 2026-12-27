@@ -10,6 +10,8 @@ const OID_INT4 = 23;
 const OID_TIMESTAMP_ARRAY = 1115;
 const OID_INTERVAL = 1186;
 const OID_INTERVAL_ARRAY = 1187;
+const OID_NUMERIC = 1700;
+const OID_NUMERIC_ARRAY = 1231;
 
 // Regression test for https://github.com/bytebase/dbhub/issues/416:
 // `timestamp without time zone` and `date` values were parsed into JavaScript
@@ -55,6 +57,15 @@ describe('PostgreSQL type parsers', () => {
     ['jsonb[]', 3807, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
     ['a 2D jsonb[]', 3807, '{{1,2},{9007199254740993,4}}', [[1, 2], ['9007199254740993', 4]]],
   ])('keeps large integers inside %s exact', (_type, oid, text, expected) => {
+    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
+  });
+
+  // pg-types parses numeric[] elements with parseFloat, while a scalar numeric stays text
+  it.each([
+    ['numeric', OID_NUMERIC, '12345678901234567890.12', '12345678901234567890.12'],
+    ['numeric[]', OID_NUMERIC_ARRAY, '{12345678901234567890.12,0.10,NULL,NaN}', ['12345678901234567890.12', '0.10', null, 'NaN']],
+    ['a 2D numeric[]', OID_NUMERIC_ARRAY, '{{1.0,2.50},{3,4}}', [['1.0', '2.50'], ['3', '4']]],
+  ])('keeps every digit of %s', (_type, oid, text, expected) => {
     expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
   });
 

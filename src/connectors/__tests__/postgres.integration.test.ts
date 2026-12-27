@@ -444,6 +444,18 @@ describe('PostgreSQL Connector Integration Tests', () => {
       ]);
     });
 
+    it('should keep every digit of numeric[] elements, as of a scalar numeric', async () => {
+      const result = await postgresTest.connector.executeSQL(
+        `SELECT
+           12345678901234567890.12::numeric AS amount,
+           ARRAY[12345678901234567890.12, 0.10, NULL]::numeric[] AS amounts`,
+        {}
+      );
+      expect(result.resultSets[0].rows).toEqual([
+        { amount: '12345678901234567890.12', amounts: ['12345678901234567890.12', '0.10', null] },
+      ]);
+    });
+
     it('should name the type of array, enum and other user-defined columns', async () => {
       const { connector } = postgresTest;
       await connector.executeSQL(`
