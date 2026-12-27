@@ -1,0 +1,144 @@
+---
+title: "DBHub 2.8.0 adds access control"
+searchable: false
+date: "2026-12-27"
+featured: true
+description: "DBHub 2.8.0 gives each person, AI agent and service its own token and its own tools on one HTTP server. Why we built it nine months after calling it out of scope."
+mode: "center"
+hideFooterPagination: true
+contextual:
+  options: []
+---
+
+*December 27, 2026*
+
+On March 12, @jankogasic asked on [our roadmap thread](https://github.com/bytebase/dbhub/issues/146#issuecomment-4047301188) whether one DBHub instance could serve several users, each with their own permissions. We said it couldn't, and suggested running an instance per user. Three weeks later @hadican asked for much the same in [issue #66](https://github.com/bytebase/dbhub/issues/66#issuecomment-4170041114). We replied: "supporting that is probably out of the current DBHub scope."
+
+Two people asked, and we turned both down.
+
+Nine months after the first question, **DBHub 2.8.0 adds access control**. Each person, AI agent and service gets its own token on one HTTP server, and sees only the tools it is granted.
+
+## What changed the answer
+
+In March we gave [three reasons](https://github.com/bytebase/dbhub/issues/146#issuecomment-4047510440) it was hard. MCP has no identity layer of its own. A request to DBHub carried no user. And DBHub mapped sources to connections, not users to permissions.
+
+The first two went away in August, when 1.2.0 added [`--auth-token`](/docs/config/command-line#param-auth-token). A bearer token rides on the HTTP request, below MCP, and one token per caller is an identity.
+
+The third was the wrong way to look at it. DBHub didn't need to map users to database permissions. It already registers its tools per source, so a permission can be one source and one tool. It also builds an MCP server for every HTTP request, which lets it register a different list of tools for each caller.
+
+## Why build it when a gateway already checks logins
+
+For most of the year our answer was to put a gateway in front. @Moongazer [did that](https://github.com/bytebase/dbhub/issues/146#issuecomment-7547612316) with a self-hosted OAuth gateway, reported that it works, and suggested we keep DBHub slim and leave security to the gateway. We had said the same ourselves.
+
+But a gateway only decides who gets in. Past it, everyone reaches every tool of every source. A contractor who needs one database's schema also gets `execute_sql` on production.
+
+Keep the gateway if you need OAuth or single sign-on. DBHub's tokens are static secrets, and this release doesn't change that. If every caller may use every tool, `--auth-token` is still enough.
+
+## Three sections in the TOML file
+
+A caller is a **principal**. A group is a list of principals. An `[[iam]]` rule says which members may call which tools of one source.
+
+```toml dbhub.toml
+[[principals]]
+id = "alice"
+token = "${ALICE_TOKEN}"
+
+[[principals]]
+id = "claude-code"
+token = "${CLAUDE_TOKEN}"
+
+[[principals]]
+id = "weekly-report"
+token = "${REPORT_TOKEN}"
+
+[[groups]]
+id = "engineering"
+members = ["alice", "claude-code"]
+
+[[iam]]
+source = "production"
+tools = ["search_objects"]
+members = ["group:engineering"]
+
+[[iam]]
+source = "production"
+tools = ["execute_sql"]
+members = ["alice"]
+
+[[iam]]
+source = "production"
+tools = ["weekly_signups"]
+members = ["weekly-report"]
+```
+
+Alice and the coding assistant can inspect the schema. Only Alice can query. The reporting service can run `weekly_signups`, a [custom tool](/docs/tools/custom-tools) with one fixed statement, and nothing else.
+
+The `[[sources]]` and `[[tools]]` sections are left out here. The docs have [the whole file](/docs/config/access-control#a-team-and-a-scheduled-report).
+
+There are no wildcards, no deny rules and no conditions. DBHub allows a call when a rule names its source, its tool and the caller.
+
+## 45 tokens for a scheduled report
+
+DBHub doesn't register a tool for a principal that isn't granted it. The tool isn't in `tools/list`, and a call to it gets the answer a made-up name gets.
+
+So a grant also shortens what the model reads. We ran that file on a PostgreSQL source and counted each caller's tool definitions with the [same method as our November benchmark](/blog/database-mcp-server-token-benchmark-2026): each tool's name, description and input schema, tokenized with `cl100k_base`.
+
+| Caller | Tools | Definition tokens |
+| --- | ---: | ---: |
+| Operator token | 3 | 329 |
+| `alice` | 2 | 287 |
+| `claude-code` | 1 | 201 |
+| `weekly-report` | 1 | 45 |
+
+Everything the reporting service knows about DBHub fits in 45 tokens. These are exact counts for one tokenizer, not Claude token counts.
+
+## What a grant doesn't do
+
+A grant decides which tools a caller reaches. What a tool does stays the same for everyone.
+
+- **Settings stay on tools.** Every caller of a tool gets the same `readonly` and `max_rows`. A reader and a writer need two sources with two database logins.
+- **There are no table or row permissions.** `execute_sql` runs whatever the source's database login may run. Limit the login in the database.
+- **Callers of one source share its connections.** DBHub doesn't reset a session between calls. On MySQL and MariaDB, the next caller can read a user variable the last one set, even when both tools are read-only.
+
+The last one is easy to miss. We ran it on every SQL engine and wrote down [what each one leaves behind](/docs/config/access-control#shared-connections).
+
+## Who ran this
+
+DBHub records every call that reaches a tool under the principal's ID. It takes the ID from the token, so a client can't claim another one.
+
+It writes one line to stderr when the call ends:
+
+```text
+access principal=alice source=production tool=execute_sql outcome=ok duration_ms=42
+```
+
+The line never holds the SQL or an error message. A call to a tool the principal lacks never reaches a tool, so it leaves no line.
+
+On PostgreSQL, MySQL, MariaDB, SQL Server and ClickHouse the statement carries the ID too, so it shows up in the database's own views and logs:
+
+```sql
+/*action='execute_sql',application='dbhub',client='claude-code',principal='alice'*/
+```
+
+[Attribution](/docs/config/access-control#attribution) has the details.
+
+## Try it
+
+```bash
+export ALICE_TOKEN="$(openssl rand -base64 32)"
+npx -y @bytebase/dbhub@2.8.0 --transport http --config ./dbhub.toml
+```
+
+```bash
+claude mcp add --transport http dbhub http://localhost:8080/mcp \
+  --header "Authorization: Bearer $ALICE_TOKEN"
+```
+
+Four things to know before you rely on it:
+
+- **Defining a principal turns HTTP authentication on.** Without `--auth-token` as well, nobody has full access and nobody can open the [Workbench](/docs/workbench/overview).
+- **Operator tokens keep full access.** A token in `--auth-token` reaches every tool, whatever the rules say. Retire the shared one once the individual tokens are out.
+- **stdio is not restricted.** A stdio server serves every tool to the client that started it.
+- **Upgrade every instance first.** An older DBHub ignores the three sections. Without an operator token it serves every tool to everyone from the same file. See [Upgrade and Rollback](/docs/config/access-control#upgrade-and-rollback).
+
+If there's a permission you still can't express, [tell us what you'd use it for](https://github.com/bytebase/dbhub/issues/146).

@@ -64,6 +64,7 @@
         "searchable": true,
         "pages": [
           "blog",
+          "blog/dbhub-2-8-0",
           "blog/dbhub-2-7-0",
           "blog/dbhub-2-6-0",
           "blog/dbhub-2-4-0",
