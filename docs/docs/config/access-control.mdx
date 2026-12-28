@@ -345,3 +345,7 @@ A DBHub version from before access control ignores `[[principals]]`, `[[groups]]
 1. Upgrade every instance before relying on the new sections. Keep your existing access controls in place while you do.
 2. Load the new configuration. Check that a request with no token gets `401` and that each principal lists only its tools. Then hand out the individual tokens and retire the shared one.
 3. Before rolling back, restrict traffic and restore a configuration the older version can enforce: an operator token, or separate deployments for callers that need different access. Never roll back the binary alone.
+
+## When a File Is Not Enough
+
+Access control works when one person or team decides who gets what. If people need to request access, approve changes or keep a history for an auditor, see [DBHub or Bytebase?](/docs/introduction#dbhub-or-bytebase).
