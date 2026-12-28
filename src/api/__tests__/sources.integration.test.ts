@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { FIXTURES, loadFixtureConfig, startConfig } from '../../__fixtures__/helpers.js';
+import { FIXTURES, loadFixtureConfig } from '../../__fixtures__/helpers.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 import { listSources, getSource } from '../sources.js';
 import type { components } from '../openapi.js';
@@ -80,9 +80,12 @@ describe('Data Sources API Integration Tests', () => {
     const { sources: sqliteSources, tools } = loadFixtureConfig(FIXTURES.READONLY_MAXROWS);
     const sources = [...sqliteSources, ...loadFixtureConfig(FIXTURES.TUNNELED_CREDENTIALS).sources];
     manager = new ConnectorManager();
-    await startConfig(manager, { sources, tools });
+    await manager.start({ sources, tools });
 
-    server = await startApiServer({ '/api/sources': listSources, '/api/sources/:sourceId': getSource });
+    server = await startApiServer({
+      '/api/sources': (_req, res) => listSources(manager.config, res),
+      '/api/sources/:sourceId': (req, res) => getSource(manager.config, req.params.sourceId, res),
+    });
   }, 30000);
 
   afterAll(async () => {

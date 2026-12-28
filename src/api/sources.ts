@@ -1,6 +1,5 @@
-import { Request, Response } from "express";
-import { ConnectorManager } from "../connectors/manager.js";
-import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
+import type { Response } from "express";
+import type { Config } from "../config/live.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
 import { getToolsForSource } from "../utils/tool-metadata.js";
 import type { SourceConfig } from "../types/config.js";
@@ -14,15 +13,7 @@ type ErrorResponse = components["schemas"]["Error"];
  * Transform a SourceConfig into an API DataSource response
  * Excludes sensitive fields like passwords and SSH credentials
  */
-function transformSourceConfig(source: SourceConfig): DataSource {
-  // Determine type from explicit config or infer from DSN
-  if (!source.type && source.dsn) {
-    const inferredType = getDatabaseTypeFromDSN(source.dsn);
-    if (inferredType) {
-      source.type = inferredType;
-    }
-  }
-
+function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): DataSource {
   if (!source.type) {
     throw new Error(`Source ${source.id} is missing required type field`);
   }
@@ -75,23 +66,16 @@ function transformSourceConfig(source: SourceConfig): DataSource {
   }
 
   // Add tools for this source
-  return { ...dataSource, tools: getToolsForSource(source.id) };
+  return { ...dataSource, tools: getToolsForSource(source.id, config) };
 }
 
 /**
  * GET /api/sources
  * List all data sources
  */
-export function listSources(req: Request, res: Response): void {
+export function listSources(config: Config, res: Response): void {
   try {
-    const sourceConfigs = ConnectorManager.getAllSourceConfigs();
-
-    // Transform configs to API response format
-    const sources: DataSource[] = sourceConfigs.map((config) => {
-      return transformSourceConfig(config);
-    });
-
-    res.json(sources);
+    res.json(Array.from(config.sources.values(), (source) => transformSourceConfig(source.config, config)));
   } catch (error) {
     console.error("Error listing sources:", error);
     const errorResponse: ErrorResponse = {
@@ -105,12 +89,9 @@ export function listSources(req: Request, res: Response): void {
  * GET /api/sources/:sourceId
  * Get a specific data source by ID
  */
-export function getSource(req: Request, res: Response): void {
+export function getSource(config: Config, sourceId: string, res: Response): void {
   try {
-    const sourceId = req.params.sourceId;
-
-    // Get source config - will be null if source doesn't exist
-    const sourceConfig = ConnectorManager.getSourceConfig(sourceId);
+    const sourceConfig = config.sources.get(sourceId)?.config;
     if (!sourceConfig) {
       const errorResponse: ErrorResponse = {
         error: "Source not found",
@@ -121,10 +102,10 @@ export function getSource(req: Request, res: Response): void {
     }
 
     // Transform and return
-    const dataSource = transformSourceConfig(sourceConfig);
+    const dataSource = transformSourceConfig(sourceConfig, config);
     res.json(dataSource);
   } catch (error) {
-    console.error(`Error getting source ${req.params.sourceId}:`, error);
+    console.error(`Error getting source ${sourceId}:`, error);
     const errorResponse: ErrorResponse = {
       error: error instanceof Error ? error.message : "Internal server error",
     };

@@ -9,7 +9,7 @@ import { setApplicationVersion } from '../../utils/app-identity.js';
 import type { Connector, ExecuteOptions } from '../interface.js';
 import { requestStore } from '../../requests/index.js';
 import { runToolRequest } from '../../utils/tool-handler-helpers.js';
-import { liveToolHandler, startConfig } from '../../__fixtures__/helpers.js';
+import { liveToolHandler } from '../../__fixtures__/helpers.js';
 import { bindTool } from '../../tools/__tests__/helpers.js';
 
 class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlContainer> {
@@ -200,7 +200,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
   it('connects directly through ConnectorManager without an SSH tunnel', async () => {
     const manager = new ConnectorManager();
     try {
-      await startConfig(manager, { sources: [{ id: 'test', type: 'postgres', dsn: postgresTest.connectionString }] });
+      await manager.start({ sources: [{ id: 'test', type: 'postgres', dsn: postgresTest.connectionString }] });
       const result = await manager.getConnector().executeSQL('SELECT 1 AS test', {});
       expect(result.resultSets[0].rows).toEqual([{ test: 1 }]);
     } finally {
@@ -320,8 +320,8 @@ describe('PostgreSQL Connector Integration Tests', () => {
       `, {});
       const manager = new ConnectorManager();
       try {
-        await startConfig(manager, { sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
-        const response = await liveToolHandler('pg', 'search_objects')(
+        await manager.start({ sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
+        const response = await liveToolHandler(manager, 'pg', 'search_objects')(
           { object_type: 'table', pattern: 'measurements%', detail_level: 'summary' },
           null
         );

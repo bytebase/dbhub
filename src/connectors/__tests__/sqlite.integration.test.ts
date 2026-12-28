@@ -7,7 +7,6 @@ import {
   type DatabaseTestConfig,
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
-import { startConfig } from "../../__fixtures__/helpers.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -1114,7 +1113,7 @@ describe("SQLite Connector Integration Tests", () => {
 
         try {
           await expect(
-            startConfig(manager, {
+            manager.start({
               sources: [{ id: "shop", type: "sqlite", dsn: `sqlite://${dbPath}`, tools_read_only: true }],
             })
           ).rejects.toThrow("the file does not exist");

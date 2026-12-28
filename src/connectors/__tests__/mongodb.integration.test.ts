@@ -5,7 +5,7 @@ import { ConnectorManager } from "../manager.js";
 import { MongoDBConnector } from "../mongodb/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { prepareConfig } from "../../config/prepare.js";
-import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import { getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
 import { MONGODB_COMMAND_CLASSES } from "../../utils/mongodb-command-policy.js";
@@ -44,10 +44,10 @@ describe("MongoDB connector", () => {
 
   const parse = (response: any) => JSON.parse(response.content[0].text);
   const run = async (sourceId: string, command: Record<string, unknown>, database?: string) =>
-    parse(await liveToolHandler(sourceId, "execute_command")({ command, ...(database ? { database } : {}) }, null));
+    parse(await liveToolHandler(manager, sourceId, "execute_command")({ command, ...(database ? { database } : {}) }, null));
   const search = async (sourceId: string, args: Record<string, unknown>) =>
     parse(
-      await liveToolHandler(sourceId, "search_objects")(
+      await liveToolHandler(manager, sourceId, "search_objects")(
         { pattern: "%", detail_level: "names", limit: 100, ...args },
         null
       )
@@ -89,7 +89,7 @@ describe("MongoDB connector", () => {
     await shop.createCollection("open_orders", { viewOn: "orders", pipeline: [{ $match: { status: "open" } }] });
 
     manager = new ConnectorManager();
-    await startConfig(manager, { sources: sources(), tools });
+    await manager.start({ sources: sources(), tools });
   }, 180_000);
 
   afterAll(async () => {
@@ -104,7 +104,7 @@ describe("MongoDB connector", () => {
 
   describe("tool list", () => {
     it("gives a MongoDB source execute_command and search_objects by default", () => {
-      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "rw") });
+      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "rw") }, manager);
       expect(getToolsForSource("rw", defaults).map((tool) => tool.name)).toEqual([
         "execute_command_rw",
         "search_objects_rw",
@@ -112,7 +112,7 @@ describe("MongoDB connector", () => {
     });
 
     it("describes the command shapes and the read-only and max_rows settings", () => {
-      const [rw] = getToolsForSource("rw");
+      const [rw] = getToolsForSource("rw", manager.config);
       expect(rw.description).toContain('"updates": [{"q"');
       expect(rw.description).toContain("limited to 3 documents");
       expect(rw.max_rows).toBe(3);
@@ -120,7 +120,7 @@ describe("MongoDB connector", () => {
         expect.objectContaining({ name: "command", type: "object", required: true }),
         expect.objectContaining({ name: "database", type: "string", required: false }),
       ]);
-      const [ro] = getToolsForSource("ro");
+      const [ro] = getToolsForSource("ro", manager.config);
       expect(ro.description).toContain("[READ-ONLY MODE]");
       expect(ro.readonly).toBe(true);
     });
@@ -781,15 +781,15 @@ describe("MongoDB connector", () => {
   });
 
   describe("health_check", () => {
-    const health = async () => parse(await liveToolHandler("ro", "health_check")({}, null));
+    const health = async () => parse(await liveToolHandler(manager, "ro", "health_check")({}, null));
 
     it("is listed for the source that enables it", () => {
-      expect(getToolsForSource("ro").map((tool) => tool.name)).toEqual([
+      expect(getToolsForSource("ro", manager.config).map((tool) => tool.name)).toEqual([
         "execute_command_ro",
         "search_objects_ro",
         "health_check_ro",
       ]);
-      expect(getToolsForSource("rw").map((tool) => tool.name)).not.toContain("health_check_rw");
+      expect(getToolsForSource("rw", manager.config).map((tool) => tool.name)).not.toContain("health_check_rw");
     });
 
     it("reports connections and the WiredTiger cache from serverStatus", async () => {

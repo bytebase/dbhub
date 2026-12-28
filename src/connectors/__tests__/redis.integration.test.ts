@@ -7,7 +7,7 @@ import { ConnectorManager } from "../manager.js";
 import { RedisConnector } from "../redis/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { prepareConfig } from "../../config/prepare.js";
-import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import { getExecuteCommandMetadata, getToolsForSource } from "../../utils/tool-metadata.js";
 import { requestStore } from "../../requests/index.js";
 import { REDIS_READ_COMMANDS } from "../../utils/redis-command-policy.js";
@@ -65,10 +65,10 @@ describe("Redis connector", () => {
 
   const parse = (response: any) => JSON.parse(response.content[0].text);
   const run = async (sourceId: string, command: unknown[]) =>
-    parse(await liveToolHandler(sourceId, "execute_command")({ command }, null));
+    parse(await liveToolHandler(manager, sourceId, "execute_command")({ command }, null));
   const search = async (sourceId: string, args: Record<string, unknown>) =>
     parse(
-      await liveToolHandler(sourceId, "search_objects")(
+      await liveToolHandler(manager, sourceId, "search_objects")(
         { pattern: "%", detail_level: "names", limit: 100, ...args },
         null
       )
@@ -130,7 +130,7 @@ describe("Redis connector", () => {
     await send("SELECT", "0");
 
     manager = new ConnectorManager();
-    await startConfig(manager, { sources: sources(), tools });
+    await manager.start({ sources: sources(), tools });
   }, 180_000);
 
   afterAll(async () => {
@@ -145,7 +145,7 @@ describe("Redis connector", () => {
 
   describe("tool list", () => {
     it("gives a Redis source execute_command and search_objects by default", () => {
-      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "cache") });
+      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "cache") }, manager);
       expect(getToolsForSource("cache", defaults).map((tool) => tool.name)).toEqual([
         "execute_command_cache",
         "search_objects_cache",
@@ -153,14 +153,14 @@ describe("Redis connector", () => {
     });
 
     it.each(["cache", "ro", "rw"])("advertises execute_command on '%s' as read-only, whatever readonly says", (id) => {
-      const { annotations, description } = getExecuteCommandMetadata(id);
+      const { annotations, description } = getExecuteCommandMetadata(id, manager.config);
       expect(annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
       expect(description).toContain("[READ-ONLY MODE]");
-      expect(getToolsForSource(id).find((tool) => tool.name === `execute_command_${id}`)?.readonly).toBe(true);
+      expect(getToolsForSource(id, manager.config).find((tool) => tool.name === `execute_command_${id}`)?.readonly).toBe(true);
     });
 
     it("takes the command as a list, and says which commands max_rows trims", () => {
-      const [capped] = getToolsForSource("capped");
+      const [capped] = getToolsForSource("capped", manager.config);
       expect(capped.parameters).toEqual([expect.objectContaining({ name: "command", type: "array", required: true })]);
       expect(capped.description).toContain("limited to 2 elements or fields");
       expect(capped.description).toContain("never KEYS");

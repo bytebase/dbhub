@@ -1,7 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { ConnectorManager } from "../../connectors/manager.js";
-import { startConfig } from "../../__fixtures__/helpers.js";
-import { getLiveConfig } from "../../config/live.js";
 import { registerTools, type ToolFilter } from "../index.js";
 
 // Import SQLite connector to ensure it's registered
@@ -16,7 +14,7 @@ describe("registerTools", () => {
 
   beforeAll(async () => {
     manager = new ConnectorManager();
-    await startConfig(manager, {
+    await manager.start({
       sources: [
         { id: "a", type: "sqlite", database: ":memory:" },
         { id: "b", type: "sqlite", database: ":memory:" },
@@ -43,6 +41,7 @@ describe("registerTools", () => {
           return { name };
         },
       } as any,
+      manager.config,
       allows
     );
     return { names, handles };
@@ -54,7 +53,7 @@ describe("registerTools", () => {
     const { names, handles } = register();
 
     expect(names).toEqual(EVERY_TOOL);
-    expect(names).toEqual(getLiveConfig().tools.definitions.map((definition) => definition.name));
+    expect(names).toEqual(manager.config.tools.definitions.map((definition) => definition.name));
     expect(handles).toEqual(EVERY_TOOL.map((name) => ({ name })));
   });
 

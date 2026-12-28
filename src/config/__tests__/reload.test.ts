@@ -5,8 +5,7 @@ import path from "node:path";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { ConnectorRegistry } from "../../connectors/interface.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
-import { getLiveConfig, type Source } from "../live.js";
-import { prepareConfig } from "../prepare.js";
+import type { Source } from "../live.js";
 import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
 import { omni, OmniError } from "../../utils/omni-runtime.js";
@@ -113,9 +112,7 @@ describe("configuration reload", () => {
   async function startWith(toml: string, operatorTokens: string[] = []): Promise<void> {
     fs.writeFileSync(configPath, toml);
     const file = loadTomlConfig()!;
-    await manager.start(
-      prepareConfig({ sources: file.sources, tools: file.tools, access: file.access, operatorTokens })
-    );
+    await manager.start({ ...file, operatorTokens });
   }
 
   /** Save the file and reload it, as the watcher does once the file is quiet. */
@@ -124,8 +121,8 @@ describe("configuration reload", () => {
     reloadConfig(manager, operatorTokens);
   }
 
-  const liveSource = (id: string): Source => getLiveConfig().sources.get(id)!;
-  const servedToolNames = (): string[] => getLiveConfig().tools.definitions.map((definition) => definition.name);
+  const liveSource = (id: string): Source => manager.config.sources.get(id)!;
+  const servedToolNames = (): string[] => manager.config.tools.definitions.map((definition) => definition.name);
   const logged = (message: string): boolean => errorSpy.mock.calls.some(([first]) => first === message);
   const timesLogged = (message: string): number => errorSpy.mock.calls.filter(([first]) => first === message).length;
 
@@ -138,7 +135,7 @@ describe("configuration reload", () => {
     const response = await handler(args, extra);
     return { isError: response.isError === true, ...JSON.parse(response.content[0].text) };
   };
-  const query = (sourceId: string) => call(liveToolHandler(sourceId, "execute_sql"), { sql: "SELECT 1" });
+  const query = (sourceId: string) => call(liveToolHandler(manager, sourceId, "execute_sql"), { sql: "SELECT 1" });
   const answeredBy = (result: any): string => result.data.statements[0].rows[0].answered_by;
 
   beforeEach(() => {
@@ -158,6 +155,48 @@ describe("configuration reload", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("keeps handlers and publication hooks with their own manager, even for the same source id", async () => {
+    await startWith(source("app", "first", "lazy = true"));
+    const handler = liveToolHandler(manager, "app", "execute_sql");
+    const published = vi.fn();
+    manager.onPublish = published;
+
+    const other = new ConnectorManager();
+    try {
+      fs.writeFileSync(configPath, source("app", "second"));
+      await other.start(loadTomlConfig()!);
+      expect(published).not.toHaveBeenCalled();
+      expect(answeredBy(await call(handler, { sql: "SELECT 1" }))).toBe("postgres://u:p@first/app");
+      expect(other.getConnector("app")).toBe(instances[0]);
+    } finally {
+      await other.disconnect();
+    }
+
+    expect(answeredBy(await query("app"))).toBe("postgres://u:p@first/app");
+    expect(instances[1].disconnect).not.toHaveBeenCalled();
+    reloadTo(source("app", "third"));
+    expect(published).toHaveBeenCalledWith(manager.config);
+  });
+
+  it("closes a lazy connection that finishes while another source is shutting down", async () => {
+    next.holdClose = true;
+    await startWith(source("app", "db", "lazy = true") + source("logs", "db"));
+    next.holdConnect = true;
+    const waiting = query("app");
+    await vi.waitFor(() => expect(instances).toHaveLength(2));
+
+    const closing = manager.disconnect();
+    expect(manager.getSourceIds()).toEqual([]);
+    expect(() => reloadTo(source("app", "new"))).toThrow("Cannot reload without a live configuration");
+    instances[1].finishConnect();
+    expect(await waiting).toMatchObject(CONFIG_CHANGED("execute_sql_app", "app"));
+    expect(instances[1].executeSQL).not.toHaveBeenCalled();
+    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
+    instances[0].finishClose();
+    await closing;
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it("loads the first MySQL source on reload and can revoke access after parser failure", async () => {
     const app = source("app", "db", "lazy = true").replace("postgres://", "mysql://") + report("app", "readonly = true");
     const check = vi.spyOn(omni, "prepare");
@@ -165,10 +204,10 @@ describe("configuration reload", () => {
     expect(check).not.toHaveBeenCalled();
     reloadTo(app + principal("alice") + grant("app", ["report"], ["alice"]));
     expect(check).toHaveBeenCalled();
-    const hint = () => getLiveConfig().tools.definitions.find((d) => d.name === "report")?.config.annotations?.readOnlyHint;
+    const hint = () => manager.config.tools.definitions.find((d) => d.name === "report")?.config.annotations?.readOnlyHint;
     expect(hint()).toBe(true);
     vi.spyOn(omni, "inspect").mockImplementation(() => { throw new OmniError("unavailable"); });
-    const handler = liveToolHandler("app", "report");
+    const handler = liveToolHandler(manager, "app", "report");
     reloadTo(app + principal("alice"));
     expect(hint()).toBe(false);
     expect(await call(handler, {}, as("alice"))).toMatchObject(CONFIG_CHANGED("report", "app"));
@@ -190,13 +229,13 @@ describe("configuration reload", () => {
       ],
     ])("%s: the same sources, connections and tools are served", async (_reason, toml, message) => {
       await startWith(source("app", "db") + source("logs", "db"));
-      const before = getLiveConfig();
+      const before = manager.config;
       const connections = [...before.sources.values()].map((entry) => entry.connection);
 
       expect(() => reloadTo(toml)).toThrow(message);
 
-      expect(getLiveConfig()).toBe(before);
-      expect([...getLiveConfig().sources.values()].map((entry) => entry.connection)).toEqual(connections);
+      expect(manager.config).toBe(before);
+      expect([...manager.config.sources.values()].map((entry) => entry.connection)).toEqual(connections);
       expect(instances).toHaveLength(2);
       expect(instances.every((instance) => instance.disconnect.mock.calls.length === 0)).toBe(true);
       expect((await query("app")).success).toBe(true);
@@ -204,11 +243,11 @@ describe("configuration reload", () => {
 
     it("is gone: the reload fails and nothing changes", async () => {
       await startWith(source("app", "db"));
-      const before = getLiveConfig();
+      const before = manager.config;
       fs.rmSync(configPath);
 
       expect(() => reloadConfig(manager)).toThrow("not found");
-      expect(getLiveConfig()).toBe(before);
+      expect(manager.config).toBe(before);
       expect(instances[0].disconnect).not.toHaveBeenCalled();
     });
   });
@@ -218,7 +257,7 @@ describe("configuration reload", () => {
       const sources = source("app", "db") + source("logs", "db");
       await startWith(sources + tool("execute_sql", "app", "readonly = true"));
       const [app, logs] = [liveSource("app"), liveSource("logs")];
-      const tools = getLiveConfig().tools;
+      const tools = manager.config.tools;
       const logsSearch = tools.getEnabledToolConfigs("logs").find((config) => config.name === "search_objects");
       const appExecute = tools.getEnabledToolConfigs("app")[0];
 
@@ -231,7 +270,7 @@ describe("configuration reload", () => {
       expect(logged("Configuration reloaded: 0 sources added, 0 changed, 0 removed.")).toBe(true);
       expect(servedToolNames()).toEqual(["execute_sql_app", "report", "execute_sql_logs", "search_objects_logs"]);
       // A tool the edit left alone is the same object; an edited one is new.
-      const reloaded = getLiveConfig().tools;
+      const reloaded = manager.config.tools;
       expect(reloaded.getEnabledToolConfigs("logs")).toContain(logsSearch);
       expect(reloaded.getEnabledToolConfigs("app")[0]).not.toBe(appExecute);
     });
@@ -323,7 +362,7 @@ describe("configuration reload", () => {
     it("renames the built-in tools when one source becomes two, and keeps the first one's connection", async () => {
       await startWith(source("app", "db"));
       const app = liveSource("app");
-      const bareHandler = liveToolHandler("app", "execute_sql");
+      const bareHandler = liveToolHandler(manager, "app", "execute_sql");
       expect(servedToolNames()).toEqual(["execute_sql", "search_objects"]);
 
       reloadTo(source("app", "db") + source("logs", "db"));
@@ -531,7 +570,7 @@ describe("configuration reload", () => {
     it("refuses a call to a removed tool on a lazy source without opening a connection", async () => {
       const app = source("app", "db", 'lazy = true\ninit_script = "CREATE TABLE t (id int)"');
       await startWith(app + tool("execute_sql", "app") + report("app"));
-      const removed = liveToolHandler("app", "report");
+      const removed = liveToolHandler(manager, "app", "report");
 
       reloadTo(app + tool("execute_sql", "app"));
       const refusedCall = await call(removed, {});
@@ -547,7 +586,7 @@ describe("configuration reload", () => {
 
     it("refuses a call to a tool of a removed source", async () => {
       await startWith(source("app", "db") + source("logs", "db"));
-      const removed = liveToolHandler("logs", "execute_sql");
+      const removed = liveToolHandler(manager, "logs", "execute_sql");
 
       reloadTo(source("app", "db"));
 
@@ -559,7 +598,7 @@ describe("configuration reload", () => {
       const app = source("app", "db", "lazy = true");
       await startWith(app + tool("execute_sql", "app", "readonly = true"));
       next.holdConnect = true;
-      const waiting = call(liveToolHandler("app", "execute_sql"), { sql: "DELETE FROM t" });
+      const waiting = call(liveToolHandler(manager, "app", "execute_sql"), { sql: "DELETE FROM t" });
       await vi.waitFor(() => expect(instances).toHaveLength(1));
 
       reloadTo(app + tool("execute_sql", "app", "readonly = false"));
@@ -570,7 +609,7 @@ describe("configuration reload", () => {
       expect(instances[0].executeSQL).not.toHaveBeenCalled();
 
       // The source was not edited: the retry uses the connection the first call opened.
-      const retry = await call(liveToolHandler("app", "execute_sql"), { sql: "DELETE FROM t" });
+      const retry = await call(liveToolHandler(manager, "app", "execute_sql"), { sql: "DELETE FROM t" });
       expect(retry.success).toBe(true);
       expect(instances).toHaveLength(1);
       expect(instances[0].executeSQL).toHaveBeenCalledWith("DELETE FROM t", expect.objectContaining({ readonly: false }));
@@ -628,7 +667,7 @@ describe("configuration reload", () => {
     // and the new default used in its place, with nothing to say so.
     it("refuses a call sent to a custom tool before an edit that adds a parameter with a default", async () => {
       await startWith(source("app", "db") + report("app"));
-      const before = liveToolHandler("app", "report");
+      const before = liveToolHandler(manager, "app", "report");
 
       reloadTo(
         source("app", "db") +
@@ -643,7 +682,7 @@ describe("configuration reload", () => {
       expect(await call(before, { limit: 500 })).toMatchObject({ isError: true, code: "CONFIG_CHANGED" });
       expect(instances[0].executeSQL).not.toHaveBeenCalled();
 
-      const retry = await call(liveToolHandler("app", "report"), { limit: 500 });
+      const retry = await call(liveToolHandler(manager, "app", "report"), { limit: 500 });
       expect(retry.success).toBe(true);
       expect(instances[0].executeSQL).toHaveBeenCalledWith("SELECT * FROM t LIMIT $1", expect.any(Object), [500]);
     });
@@ -652,13 +691,13 @@ describe("configuration reload", () => {
   describe("access rules", () => {
     const ALICE_MAY_QUERY = principal("alice") + grant("app", ["execute_sql"], ["alice"]);
     const queryAs = (principalId: string, sourceId = "app") =>
-      call(liveToolHandler(sourceId, "execute_sql"), { sql: "SELECT 1" }, as(principalId));
+      call(liveToolHandler(manager, sourceId, "execute_sql"), { sql: "SELECT 1" }, as(principalId));
 
     it("go live with an edit to them alone, which keeps every source, tool and connection", async () => {
       const sources = source("app", "db", "lazy = true") + source("logs", "db");
       await startWith(sources + ALICE_MAY_QUERY);
       const [app, logs] = [liveSource("app"), liveSource("logs")];
-      const toolsBefore = ["app", "logs"].flatMap((id) => getLiveConfig().tools.getEnabledToolConfigs(id));
+      const toolsBefore = ["app", "logs"].flatMap((id) => manager.config.tools.getEnabledToolConfigs(id));
       next.holdConnect = true;
       const waiting = queryAs("alice");
       await vi.waitFor(() => expect(instances).toHaveLength(2));
@@ -668,13 +707,13 @@ describe("configuration reload", () => {
 
       expect(liveSource("app")).toBe(app);
       expect(liveSource("logs")).toBe(logs);
-      const toolsAfter = ["app", "logs"].flatMap((id) => getLiveConfig().tools.getEnabledToolConfigs(id));
+      const toolsAfter = ["app", "logs"].flatMap((id) => manager.config.tools.getEnabledToolConfigs(id));
       expect(toolsAfter).toHaveLength(toolsBefore.length);
       toolsAfter.forEach((config, index) => expect(config).toBe(toolsBefore[index]));
       expect(instances.every((instance) => instance.disconnect.mock.calls.length === 0)).toBe(true);
       // A call that was waiting to connect across the edit runs: its grant still stands.
       expect(answeredBy(await waiting)).toContain("@db/app");
-      expect(getLiveConfig().access!.summary).toMatchObject({ principals: 2, rules: 2 });
+      expect(manager.config.access!.summary).toMatchObject({ principals: 2, rules: 2 });
       // Nothing else would show that the edit took effect.
       expect(logged("Configuration reloaded: 0 sources added, 0 changed, 0 removed.")).toBe(true);
       expect(logged("Access control: 2 principals, 0 groups, 2 grants")).toBe(true);
@@ -682,11 +721,11 @@ describe("configuration reload", () => {
 
     it("are absent from a configuration that never had a principal, before and after a reload", async () => {
       await startWith(source("app", "db"));
-      expect(getLiveConfig().access).toBeUndefined();
+      expect(manager.config.access).toBeUndefined();
 
       reloadTo(source("app", "db") + report("app"));
 
-      expect(getLiveConfig().access).toBeUndefined();
+      expect(manager.config.access).toBeUndefined();
       expect(errorSpy.mock.calls.some(([first]) => String(first).startsWith("Access control:"))).toBe(false);
     });
 
@@ -708,25 +747,25 @@ describe("configuration reload", () => {
       ],
     ])("change nothing when the file has %s", async (_name, access, message) => {
       await startWith(source("app", "db") + ALICE_MAY_QUERY, ["the-operator-token"]);
-      const before = getLiveConfig();
+      const before = manager.config;
 
       expect(() => reloadTo(source("app", "db") + access, ["the-operator-token"])).toThrow(message);
 
-      expect(getLiveConfig()).toBe(before);
-      expect(getLiveConfig().access).toBe(before.access);
+      expect(manager.config).toBe(before);
+      expect(manager.config.access).toBe(before.access);
       expect(instances[0].disconnect).not.toHaveBeenCalled();
       expect((await queryAs("alice")).success).toBe(true);
     });
 
     it("reject a file whole when a source changes engine and a rule still names its old tool", async () => {
       await startWith(source("app", "db", "lazy = true") + ALICE_MAY_QUERY);
-      const before = getLiveConfig();
+      const before = manager.config;
 
       expect(() =>
         reloadTo(`[[sources]]\nid = "app"\ndsn = "mongodb://u:p@db:27017/app"\nlazy = true\n` + ALICE_MAY_QUERY)
       ).toThrow(`[[iam]] entry 1: tool 1 is not a tool of source 'app'. Its tools are execute_command, search_objects.`);
 
-      expect(getLiveConfig()).toBe(before);
+      expect(manager.config).toBe(before);
       expect(servedToolNames()).toEqual(["execute_sql", "search_objects"]);
     });
 
@@ -736,7 +775,7 @@ describe("configuration reload", () => {
       reloadTo(source("app", "db"));
 
       // HTTP asks for a token as long as this is present, and no token is accepted.
-      expect(getLiveConfig().access).toBe(NO_PRINCIPALS);
+      expect(manager.config.access).toBe(NO_PRINCIPALS);
       expect(
         logged(
           "Access control: the configuration has no principal left. HTTP authentication stays on until DBHub is restarted."
@@ -747,11 +786,11 @@ describe("configuration reload", () => {
       // Not for one reload only.
       const withLogs = source("app", "db") + source("logs", "db", "lazy = true");
       reloadTo(withLogs);
-      expect(getLiveConfig().access).toBe(NO_PRINCIPALS);
+      expect(manager.config.access).toBe(NO_PRINCIPALS);
 
       // Principals written back are served again.
       reloadTo(withLogs + ALICE_MAY_QUERY);
-      expect(getLiveConfig().access!.summary.principals).toBe(1);
+      expect(manager.config.access!.summary.principals).toBe(1);
       expect((await queryAs("alice")).success).toBe(true);
     });
 
@@ -833,7 +872,7 @@ describe("configuration reload", () => {
       const app = source("app", "db", "lazy = true");
       await startWith(app + report("app") + principal("alice") + grant("app", ["report"], ["alice"]));
       next.holdConnect = true;
-      const waiting = call(liveToolHandler("app", "report"), {}, as("alice"));
+      const waiting = call(liveToolHandler(manager, "app", "report"), {}, as("alice"));
       await vi.waitFor(() => expect(instances).toHaveLength(1));
 
       // One edit: the tool now deletes, and it is Bob's, not Alice's.
@@ -848,10 +887,10 @@ describe("configuration reload", () => {
 
       expect(await waiting).toMatchObject(CONFIG_CHANGED("report", "app"));
       // Nor through the tool as it is now, which the server no longer lists for her.
-      expect(await call(liveToolHandler("app", "report"), {}, as("alice"))).toMatchObject(CONFIG_CHANGED("report", "app"));
+      expect(await call(liveToolHandler(manager, "app", "report"), {}, as("alice"))).toMatchObject(CONFIG_CHANGED("report", "app"));
       expect(instances[0].executeSQL).not.toHaveBeenCalled();
 
-      expect((await call(liveToolHandler("app", "report"), {}, as("bob"))).success).toBe(true);
+      expect((await call(liveToolHandler(manager, "app", "report"), {}, as("bob"))).success).toBe(true);
       expect(instances[0].executeSQL).toHaveBeenCalledTimes(1);
       expect(instances[0].executeSQL.mock.calls[0][0]).toBe("DELETE FROM audit_log");
     });

@@ -1,6 +1,4 @@
 import type { ConnectorManager } from "../connectors/manager.js";
-import { getLiveConfig } from "./live.js";
-import { prepareConfig } from "./prepare.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { describeAccess } from "../access/grants.js";
 
@@ -22,15 +20,12 @@ export function reloadConfig(connectorManager: ConnectorManager, operatorTokens:
   if (!file) {
     throw new Error("the TOML configuration file could not be found");
   }
-  const next = prepareConfig(
-    { sources: file.sources, tools: file.tools, access: file.access, operatorTokens },
-    getLiveConfig()
-  );
-  connectorManager.publishConfig(next);
+  connectorManager.reload({ ...file, operatorTokens });
 
   // Publishing reports the sources it replaced. An edit to the access
   // sections alone replaces none, so this is what shows that it took effect.
-  for (const line of next.access ? describeAccess(next.access) : []) {
+  const { access } = connectorManager.config;
+  for (const line of access ? describeAccess(access) : []) {
     console.error(line);
   }
 }

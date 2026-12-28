@@ -3,8 +3,6 @@ import { ConnectorManager, type Source } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
 import { SSHTunnel } from "../../utils/ssh-tunnel.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
-import { getLiveConfig } from "../../config/live.js";
-import { reloadConfigTo, startConfig } from "../../__fixtures__/helpers.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { homedir } from "os";
 import { join } from "path";
@@ -28,12 +26,12 @@ vi.mock("../../utils/ssh-config-parser.js", () => ({
 
 /** Publish `sources` as the first configuration, as startup does: the eager ones are connected. */
 async function start(manager: ConnectorManager, sources: SourceConfig[]): Promise<void> {
-  await startConfig(manager, { sources });
+  await manager.start({ sources });
 }
 
 /** Reload to `sources`, as an edit of the configuration file does. */
 function reload(manager: ConnectorManager, sources: SourceConfig[], tools?: ToolConfig[]): void {
-  reloadConfigTo(manager, { sources, tools });
+  manager.reload({ sources, tools });
 }
 
 /** A postgres source behind an SSH host; override to vary the SSH fields. */
@@ -890,8 +888,8 @@ describe("ConnectorManager sources across a reload", () => {
 
   it("serves the new tool names at once, while a removed source is still closing", async () => {
     const tools: ToolConfig[] = [{ name: "execute_sql", source: "a" }];
-    await startConfig(manager, { sources: [srcA, srcB], tools });
-    const servedToolNames = (): string[] => getLiveConfig().tools.definitions.map((definition) => definition.name);
+    await manager.start({ sources: [srcA, srcB], tools });
+    const servedToolNames = (): string[] => manager.config.tools.definitions.map((definition) => definition.name);
     expect(servedToolNames()).toEqual(["execute_sql_a", "execute_sql_b", "search_objects_b"]);
     instances[1].disconnect.mockReturnValue(new Promise<void>(() => {}));
 

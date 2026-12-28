@@ -3,8 +3,6 @@ import { createHealthCheckToolHandler } from "../health-check.js";
 import type { Connector, HealthCheckResult } from "../../connectors/interface.js";
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from "./helpers.js";
 
-vi.mock("../../connectors/manager.js");
-
 describe("health-check tool", () => {
   // A handler bound to `connector`, exposed under `name`
   const handlerFor = (connector: Connector, name?: string) =>

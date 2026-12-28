@@ -9,9 +9,7 @@ import { fileURLToPath } from "url";
 
 import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
-import { prepareConfig } from "./config/prepare.js";
 import { reloadConfig } from "./config/reload.js";
-import { getLiveConfig, setPublishHook } from "./config/live.js";
 import { describeAccess, digestToken, isGranted } from "./access/grants.js";
 import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
 import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
@@ -149,25 +147,20 @@ See documentation for more details on configuring database connections.
     // a principal's token in the file must not be one of them.
     const { tokens: authTokens, source: authTokenSource } = resolveAuthTokens();
 
-    // Build everything this configuration would serve before connecting to
-    // anything, so one that cannot register its tools, or whose access rules
-    // name a tool its source does not have, fails here. Then make it the live
-    // configuration and connect - works uniformly for all modes (demo, single
-    // DSN, multi-source TOML).
-    const config = prepareConfig({
-      sources,
-      tools: sourceConfigsData.tools,
-      access: sourceConfigsData.access,
-      operatorTokens: authTokens,
-    });
     try {
-      await connectorManager.start(config);
-    } catch {
-      // The manager has logged which source could not connect, what its
-      // database said, and that startup stops. Printing the error again here
-      // would repeat it, with the driver's stack.
+      await connectorManager.start({
+        sources,
+        tools: sourceConfigsData.tools,
+        access: sourceConfigsData.access,
+        operatorTokens: authTokens,
+      });
+    } catch (error) {
+      // Preparation failed before publication. Let the startup error handler
+      // report it. A failed connect after publication was already logged.
+      if (!connectorManager.configIfLive) throw error;
       process.exit(1);
     }
+    const config = connectorManager.config;
 
     // Start watching TOML config file for hot reload, only when it is what this
     // server started from: `--demo` wins over `--config`, and watching the file
@@ -212,17 +205,17 @@ See documentation for more details on configuring database connections.
 
       // Register the live configuration's tools (both built-in and custom),
       // with the definitions built when it was prepared
+      const live = connectorManager.config;
       if (principal === undefined) {
-        return { server, tools: registerTools(server) };
+        return { server, tools: registerTools(server, live) };
       }
       // A principal gets the tools it is granted in the configuration that is
       // live now, and nothing if that configuration no longer has it. A tool
       // it lacks is not registered, so calling one is answered as a made-up
       // name is.
-      const { access } = getLiveConfig();
       return {
         server,
-        tools: registerTools(server, (sourceId, toolName) => isGranted(access, principal, sourceId, toolName)),
+        tools: registerTools(server, live, (sourceId, toolName) => isGranted(live.access, principal, sourceId, toolName)),
       };
     };
 
@@ -263,7 +256,7 @@ See documentation for more details on configuring database connections.
     // Print sources and tools table
     const sourceDisplayInfos = buildSourceDisplayInfo(
       sources,
-      (sourceId) => getToolsForSource(sourceId).map((t) => t.readonly ? `🔒 ${t.name}` : t.name),
+      (sourceId) => getToolsForSource(sourceId, config).map((t) => t.readonly ? `🔒 ${t.name}` : t.name),
       isDemo
     );
     console.error(generateStartupTable(sourceDisplayInfos));
@@ -339,7 +332,7 @@ See documentation for more details on configuring database connections.
       // a reload rotated or removed stops working with that reload. Past this
       // line a request carries who it is from (`req.auth`, for a principal)
       // and no Authorization header: see bearerAuth.
-      app.use(bearerAuth(authTokens.map(digestToken), () => getLiveConfig().access));
+      app.use(bearerAuth(authTokens.map(digestToken), () => connectorManager.config.access));
 
       // Main MCP endpoint. createMcpHandler serves both protocol eras from
       // the same factory: 2026-07-28 requests natively (stateless by design —
@@ -370,8 +363,8 @@ See documentation for more details on configuring database connections.
       app.use(express.static(frontendPath));
 
       // Data sources API endpoints
-      app.get("/api/sources", listSources);
-      app.get("/api/sources/:sourceId", getSource);
+      app.get("/api/sources", (_req, res) => listSources(connectorManager.config, res));
+      app.get("/api/sources/:sourceId", (req, res) => getSource(connectorManager.config, req.params.sourceId, res));
       app.get("/api/requests", listRequests);
 
       // SPA fallback - serve index.html for all non-API routes (production only)
@@ -458,13 +451,13 @@ See documentation for more details on configuring database connections.
       // a configuration is published: afterwards tools/list is current, a
       // removed tool is unknown, and arguments are validated against the new
       // schemas. The SDK follows with one notifications/tools/list_changed.
-      setPublishHook(() => {
+      connectorManager.onPublish = (live) => {
         if (!serving) return;
         for (const tool of serving.tools) {
           tool.remove();
         }
-        serving.tools = registerTools(serving.server);
-      });
+        serving.tools = registerTools(serving.server, live);
+      };
       console.error("MCP server running on stdio");
 
       let isShuttingDown = false;
@@ -472,6 +465,7 @@ See documentation for more details on configuring database connections.
         if (isShuttingDown) return;
         isShuttingDown = true;
         console.error("Shutting down...");
+        stopConfigWatcher?.();
         await stdioHandle.close();
         await connectorManager.disconnect();
         process.exit(0);
