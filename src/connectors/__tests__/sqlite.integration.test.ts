@@ -925,6 +925,21 @@ describe("SQLite Connector Integration Tests", () => {
       });
     });
 
+    it("should name repeated columns the same with and without maxRows", async () => {
+      const queries: [sql: string, parameters?: any[]][] = [
+        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id"],
+        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id LIMIT ?", [3n]],
+        ["SELECT id, id FROM users UNION ALL VALUES (98, 98), (99, 99)"],
+      ];
+      for (const [sql, parameters] of queries) {
+        const all = await sqliteTest.connector.executeSQL(sql, {}, parameters);
+        const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 1 }, parameters);
+        expect(Object.keys(all.resultSets[0].rows[0])).toEqual(["id", "id_1"]);
+        expect(capped.resultSets[0].rows).toEqual(all.resultSets[0].rows.slice(0, 1));
+        expect(capped.resultSets[0].truncated).toBe(true);
+      }
+    });
+
     it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {
       const all = await sqliteTest.connector.executeSQL('SELECT name FROM users ORDER BY name', {});
       const skipped = all.resultSets[0].rows.length - 1;

@@ -215,7 +215,11 @@ export class SQLiteConnector implements Connector {
     return false;
   }
 
-  private readRows(statement: StatementSync, parameters: any[]): Record<string, unknown>[] {
+  private readRows(
+    statement: StatementSync,
+    parameters: any[],
+    asWritten: StatementSync = statement
+  ): Record<string, unknown>[] {
     const positional = statement as unknown as {
       columns?: () => { name: string }[];
       setReturnArrays?: (enabled: boolean) => void;
@@ -226,7 +230,9 @@ export class SQLiteConnector implements Connector {
     ) {
       return statement.all(...parameters);
     }
-    const names = positional.columns().map((column) => column.name);
+    const names = (asWritten as unknown as Required<typeof positional>)
+      .columns()
+      .map((column) => column.name);
     positional.setReturnArrays(true);
     return objectRows(names, statement.all(...parameters) as unknown as unknown[][]);
   }
@@ -626,13 +632,19 @@ export class SQLiteConnector implements Connector {
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
-        const { sql: processedStatement, probeApplied } =
+        const { sql: processedStatement, probeApplied, wrapped } =
           SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
         // all() runs every kind of statement and returns the rows of the ones
         // that have any, so whether a statement is a query is never guessed
-        // from its text.
-        const rows = this.readRows(this.prepare(processedStatement), statementParameters);
+        // from its text. When the limit wrapped it in a subquery, the column
+        // names come from the statement as written: SQLite renames a repeated
+        // column of a subquery itself (`id:1`).
+        const rows = this.readRows(
+          this.prepare(processedStatement),
+          statementParameters,
+          wrapped ? this.prepare(statement) : undefined
+        );
 
         // A statement that returned no rows reports the rows it changed.
         // changes() alone cannot say: it is connection-level and keeps the count

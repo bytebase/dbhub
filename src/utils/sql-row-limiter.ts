@@ -19,6 +19,11 @@ import { hasMutatingKeyword } from "./allowed-keywords.js";
 export interface MaxRowsRewrite {
   sql: string;
   probeApplied: boolean;
+  /**
+   * Set by applyMaxRowsWithTruncationProbe when the statement was put in a
+   * subquery, where a server can rename its columns.
+   */
+  wrapped?: true;
 }
 
 /** Position and value of a clause found at parenthesis depth 0. */
@@ -147,11 +152,11 @@ export class SQLRowLimiter {
     maxRows: number,
     limit: TopLevelClause | null,
     dialect?: SqlConnectorType
-  ): string {
+  ): Pick<MaxRowsRewrite, "sql" | "wrapped"> {
     if (limit !== null && limit.value !== null) {
       // Replace only the count, preserving any offset and nested limits.
       const effectiveLimit = Math.min(limit.value, maxRows);
-      return `${sql.slice(0, limit.index)}${effectiveLimit}${sql.slice(limit.index + limit.length)}`;
+      return { sql: `${sql.slice(0, limit.index)}${effectiveLimit}${sql.slice(limit.index + limit.length)}` };
     }
 
     // MySQL and MariaDB reject a LIMIT after the locking clause.
@@ -163,7 +168,7 @@ export class SQLRowLimiter {
         const before = blankCommentsAndStrings(sql, dialect).slice(0, lock.index);
         const opener = /(\/\*M?!(?:\d{5,6})?)(?:(?!\*\/)[^])*$/i.exec(before)?.[1];
         const clause = opener ? `*/ LIMIT ${maxRows} ${opener} ` : `LIMIT ${maxRows} `;
-        return `${sql.slice(0, lock.index)}${clause}${sql.slice(lock.index)}`;
+        return { sql: `${sql.slice(0, lock.index)}${clause}${sql.slice(lock.index)}` };
       }
     }
 
@@ -173,8 +178,8 @@ export class SQLRowLimiter {
     return limit === null &&
       !(dialect === "sqlite" && this.endsInValues(sql)) &&
       !(dialect === "postgres" && this.postgresRejectsAppendedLimit(sql, appended))
-      ? appended
-      : `SELECT * FROM (${body}\n) AS subq LIMIT ${maxRows}${semicolon}`;
+      ? { sql: appended }
+      : { sql: `SELECT * FROM (${body}\n) AS subq LIMIT ${maxRows}${semicolon}`, wrapped: true };
   }
 
   /**
@@ -599,7 +604,7 @@ export class SQLRowLimiter {
       return sql;
     }
 
-    return this.applyLimitToQuery(sql, maxRows, this.findTopLevelLimit(sql, dialect), dialect);
+    return this.applyLimitToQuery(sql, maxRows, this.findTopLevelLimit(sql, dialect), dialect).sql;
   }
 
   /**
@@ -709,7 +714,7 @@ export class SQLRowLimiter {
     if (limit !== null && limit.value !== null && limit.value <= maxRows) {
       return { sql, probeApplied: false };
     }
-    return { sql: this.applyLimitToQuery(sql, maxRows + 1, limit, dialect), probeApplied: true };
+    return { ...this.applyLimitToQuery(sql, maxRows + 1, limit, dialect), probeApplied: true };
   }
 
   /**

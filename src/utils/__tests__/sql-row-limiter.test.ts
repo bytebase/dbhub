@@ -14,8 +14,11 @@ import type { SqlConnectorType } from "../../connectors/interface.js";
  */
 type CapAndProbeCase = [name: string, sql: string, capped: string, probed: string | null];
 
-const probeResult = (sql: string, probed: string | null) =>
-  probed === null ? { sql, probeApplied: false } : { sql: probed, probeApplied: true };
+const probeResult = (sql: string, probed: string | null) => {
+  if (probed === null) return { sql, probeApplied: false };
+  const wrapped = probed.includes(") AS subq LIMIT ");
+  return { sql: probed, probeApplied: true, ...(wrapped && { wrapped }) };
+};
 
 describe("SQLRowLimiter", () => {
   describe("LIMIT detection - edge cases with comments and strings", () => {
@@ -791,6 +794,7 @@ describe("SQLRowLimiter", () => {
       expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, dialect)).toEqual({
         sql: `SELECT * FROM (${sql}\n) AS subq LIMIT 101`,
         probeApplied: true,
+        wrapped: true,
       });
     });
 
@@ -830,6 +834,7 @@ describe("SQLRowLimiter", () => {
       expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 100, "postgres")).toEqual({
         sql: `SELECT * FROM (${sql}\n) AS subq LIMIT 101`,
         probeApplied: true,
+        wrapped: true,
       });
     });
 
