@@ -1,21 +1,22 @@
 # Rely on Omni for statement splitting and more engines
 
-**Closed 2026-12-28.** No stage is left to build.
+**Resumed 2026-12-28.** The [goal](#goal) stands, and what is missing in
+Omni is fixed in Omni. The plan, its order and the open gaps are tracked in
+[#707](https://github.com/bytebase/dbhub/issues/707). This document records
+what was built and measured.
 
-- **MySQL and MariaDB** use Omni for the read-only check and for statement
-  boundaries (Stage 1, merged 2026-12-27 in
-  [#702](https://github.com/bytebase/dbhub/pull/702)).
-- **SQL Server** stays on DBHub's scanner (Stage 2, skipped 2026-12-27).
-- **Oracle and ClickHouse** stay on it too (Stage 3, measured 2026-12-27,
-  not built): see [With Omni as it is](#stage-3-with-omni-as-it-is).
-- **PostgreSQL** stays on `libpg-query`: see
-  [PostgreSQL](#postgresql-not-moved).
-- **SQLite and DuckDB** wait for a grammar in Omni.
+| Engine | Today | Next |
+| --- | --- | --- |
+| MySQL, MariaDB | Omni, with DBHub's scanner as a guard (Stage 1, merged 2026-12-27 in [#702](https://github.com/bytebase/dbhub/pull/702)) | Fix what Omni rejects, then drop the guards |
+| PostgreSQL | `libpg-query`, and the scanner for splitting | Move to Omni: see [PostgreSQL](#postgresql) |
+| Oracle | Scanner | Move once Omni reads its [missing syntax](#stage-3-with-omni-as-it-is) |
+| SQL Server | Scanner | Move once Omni's [split and nesting limit](#with-omni-as-it-is) are fixed |
+| ClickHouse | Scanner | Move once Omni reads its [missing syntax](#stage-3-with-omni-as-it-is) |
+| SQLite, DuckDB | Scanner | [Their own engines' parsers](#sqlite-and-duckdb), not Omni |
 
-DBHub's `sql-parser.ts` stays. The other engines run on it, and on MySQL
-and MariaDB it confirms Omni's boundaries. This widens the
-[Omni design](2026-12-27-omni-wasm-design.md), which limited Omni to
-read-only classification on MySQL and MariaDB and said it "rewrites no SQL".
+This widens the [Omni design](2026-12-27-omni-wasm-design.md), which limited
+Omni to read-only classification on MySQL and MariaDB and said it "rewrites
+no SQL".
 
 ## Goal
 
@@ -23,33 +24,39 @@ Read SQL text with Omni wherever Omni has a grammar, so DBHub stops
 maintaining a second scanner and splitter. DBHub keeps the policy: what a
 read-only tool may run, the restricted functions, `max_rows`.
 
-**Omni is taken as it is** at the pinned commit (decided 2026-12-27). No
-stage waits for a fix in Omni. Where Omni reads text differently from the
-database, DBHub guards against it, with a test and a comment that names
-the Omni issue, as Stage 1 does for
+**Gaps are fixed in Omni** (decided 2026-12-28). A read that Omni cannot
+parse is refused on a read-only tool, so an engine moves only after Omni
+reads the valid queries we know it rejects. For one day, from 2026-12-27,
+the rule was to take Omni as it is and guard against its faults in DBHub.
+The stages below that were skipped were judged under that rule.
+
+The guards Stage 1 added for
 [omni#2431](https://github.com/bytebase/omni/issues/2431),
 [omni#2437](https://github.com/bytebase/omni/issues/2437) and
-[omni#2438](https://github.com/bytebase/omni/issues/2438). This replaces
-the first rule here, which was to fix Omni and add no workaround. A guard
-costs a second reading of the text, and DBHub's scanner stays as the
-fallback, so a stage is worth building only when it still gains something
-with its guards in place.
+[omni#2438](https://github.com/bytebase/omni/issues/2438) stay until each
+issue is fixed and the pinned commit moves.
+
+**The read-only rules stay in DBHub.** Omni's own `ValidateQuery` checks the
+kind of statement, not the functions it calls. It allows some attacks of the
+read-only matrix: 19 of 54 on Oracle, 13 of 39 on ClickHouse, 12 of 61 on
+MySQL, 10 of 51 on MariaDB and 5 of 74 on SQL Server. DBHub applies its
+rules to facts read from Omni's AST, as it does for MySQL.
 
 The database is the reference. Check a disputed text against a server, not
-against another parser: see [PostgreSQL](#postgresql-not-moved) for why.
+against another parser: see [PostgreSQL](#postgresql) for why.
 
 ## Order
 
-1. **MySQL and MariaDB: split by byte span.** Omni is already loaded for
-   them. No new grammar, no new policy.
-2. **SQL Server.** Skipped. See
-   [With Omni as it is](#with-omni-as-it-is).
-3. **Oracle, then ClickHouse.** Not built. Their statement boundaries
-   already agree with DBHub's, so the gain would have been in
-   classification. See [With Omni as it is](#stage-3-with-omni-as-it-is).
+1. **MySQL and MariaDB.** Splitting is [built](#stage-1-mysql-and-mariadb-split-by-span).
+   Next is `SELECT SCHEMA()`, which Omni's MySQL parser rejects, so a
+   read-only tool refuses it in 2.9.0.
+2. **PostgreSQL.** Omni's parser has no known gap that blocks it.
+3. **Oracle.**
+4. **SQL Server.**
+5. **ClickHouse.**
+6. **Row limits**, for the engines above.
 
-[PostgreSQL](#postgresql-not-moved) keeps `libpg-query`. SQLite and DuckDB
-keep today's scanner until Omni has a grammar for them.
+DuckDB, then SQLite, move to their own parsers separately.
 
 ## What changes for users
 
@@ -65,8 +72,8 @@ keep today's scanner until Omni has a grammar for them.
 - **`max_rows` covers what a `CALL` returns.** No `LIMIT` reaches a
   procedure's own statements, so each of its results is cut to `max_rows`
   after the server sends it. Before, they came back whole.
-- **Install size** does not change, since no later engine was added. See
-  [Size](#size) for what each would have cost.
+- **Install size** has not changed yet. See [Size](#size) for what each
+  engine adds.
 
 ## Stage 1: MySQL and MariaDB split by span
 
@@ -246,17 +253,18 @@ SELECT 1`, `IS DISTINCT FROM` (SQL Server 2022 syntax), a byte order mark
 inside the text, and `CREATE VIEW v AS SELECT 1; SELECT 2`, where the
 server takes the rest of the batch for the view.
 
-The split has one fault, omni#2433. The 2019 image runs on an ARM host
-under emulation.
+On these texts the split has one fault, omni#2433. A second one was found
+later: see [Wider comparison](#wider-comparison). The 2019 image runs on an
+ARM host under emulation.
 
 ### With Omni as it is
 
-**Decided 2026-12-27: not built.** The one gain below does not pay for a
-patched build of Omni, a megabyte more to download and a new way to stop
-the parser. SQL Server keeps today's splitting and read-only rules.
+**Decided 2026-12-27: not built with Omni as it was.** The one gain below
+does not pay for a patched build of Omni, a megabyte more to download and a
+new way to stop the parser. Until Omni changes, SQL Server keeps today's splitting and read-only rules.
 
-Two things in the pinned Omni would have to be guarded before its T-SQL
-parser could run in DBHub.
+Two things in the pinned Omni have to be fixed, or guarded, before its T-SQL
+parser can run in DBHub.
 
 **The nesting limit is a constant.** Each grammar stops at 10,000 nested
 constructs, and the adapter lowers that to 128, because Go's calls use the
@@ -274,12 +282,18 @@ fresh process:
 
 A `RangeError` retires the runtime until DBHub restarts, so an 18 KB query
 would end SQL analysis for every MySQL, MariaDB and SQL Server source. The
-guard is to build with the constant lowered: `go build -overlay` replaces
-`mssql/parser/depth.go` with a copy whose limit is 128, made at build time
-from the pinned module and refused when the line is not found exactly
-once. [`verify.sh`](../../omni/verify.sh) already builds with an overlay
-for its own limit. A scan that counts nesting before the parse is the
-alternative, and has to know every construct that nests.
+guard is to build with the constant lowered, from a patched copy of the
+pinned module (a `replace` in `go.mod`). `go build -overlay` cannot do it:
+Go 1.27.5 refuses to replace a file in its module cache. A scan that counts
+nesting before the parse is the alternative, and has to know every
+construct that nests.
+
+A limit of 128 is too low for T-SQL. A parenthesis counts about twice and a
+scalar subquery three times, so what SQL Server accepts (1,015, 504 `BEGIN`
+blocks, 168 subqueries) needs 2,034. At 2,500 all of it parses, and 9,000
+nested subqueries, parentheses, derived tables or `BEGIN` blocks get an
+error instead of overflowing on Node 24. Filed as
+[omni#2439](https://github.com/bytebase/omni/issues/2439).
 
 **omni#2433.** A segment is used only when it parses alone as exactly one
 statement, and a segment marked empty only when it holds no SQL. That
@@ -336,19 +350,23 @@ Free 23.26, ClickHouse 25.8). They are not a sample of what callers send.
 | Oracle | 70 | 5 | 2, and `seq.NEXTVAL` on purpose |
 | ClickHouse | 81 | 6 | 1, and 4 on purpose |
 
-What Omni rejects and the servers run:
+What Omni rejects and the servers run, narrowed down on 2026-12-28:
 
-- **Oracle:** `LISTAGG(... ON OVERFLOW TRUNCATE ...)`, `IGNORE NULLS` with
-  a `WINDOW` clause, `CAST(MULTISET(...) AS type)`,
-  `XMLATTRIBUTES(x AS "name")`, `TO_NUMBER(... DEFAULT 0 ON CONVERSION
-  ERROR)`.
-- **ClickHouse:** `* REPLACE (...)` with `COLUMNS(...) APPLY (...)`, a
-  lambda as a select item, `count(*) FILTER (WHERE ...)`, `PASTE JOIN`,
-  `number DIV 2`, and a call of the function `format`.
+- **Oracle** ([omni#2440](https://github.com/bytebase/omni/issues/2440)):
+  `LISTAGG(... ON OVERFLOW ...)`, `IGNORE NULLS` and `RESPECT NULLS`
+  anywhere, `CAST(MULTISET(...) AS type)`, `AS` inside `XMLATTRIBUTES`,
+  `XMLFOREST` and `XMLCOLATTVAL`, and `DEFAULT ... ON CONVERSION ERROR` with
+  `VALIDATE_CONVERSION`.
+- **ClickHouse** ([omni#2441](https://github.com/bytebase/omni/issues/2441)):
+  `left`, `array`, `format` or `window` after a comma in the select list
+  (`SELECT id, left(name, 3) FROM t`), `FILTER (WHERE ...)`, `DIV` and
+  `MOD`, `PASTE JOIN`, `APPLY`, `EXCEPT` or `REPLACE` after `COLUMNS(...)`,
+  and a lambda in parentheses. A bare lambda as a select item, one of the
+  six, is read by the server and then fails (`BAD_ARGUMENTS`).
 
-So Omni cannot be the check. It could only be asked first, with today's
-keyword rules deciding whatever it does not read, and then it removes no
-code and adds a module: 9.59 MB for Oracle, 2.39 MB compressed, larger
+So Omni cannot be the check until it reads these. As it is, it could only
+be asked first, with today's keyword rules deciding whatever it does not
+read, and then it removes no code and adds a module: 9.59 MB for Oracle, 2.39 MB compressed, larger
 than everything shipped today, and 3.57 MB for ClickHouse. Statement
 boundaries already agree on both engines. Behind the check, Oracle runs
 read-only calls in a `READ ONLY` transaction and ClickHouse under
@@ -394,13 +412,16 @@ adapter is larger.
 
 The 2.9.0 npm tarball is 3.12 MB. All five would add about
 2.7 MB. One module per engine, loaded when a source needs it, keeps
-startup memory down and does not reduce the download. None was added.
+startup memory down and does not reduce the download. None is added yet.
+
+PostgreSQL adds 2.95 MB to the shared module (0.60 MB compressed), and
+`libpg-query`'s 1.72 MB (0.34 MB compressed) goes.
 
 ## Checks
 
 | When | Required |
 | --- | --- |
-| Before each stage | Every known difference between Omni and the engine guarded in DBHub, each with a test that names the Omni issue. The nesting limit lowered and checked by `verify.sh` for the engine's grammar. |
+| Before each stage | Every known difference between Omni and the engine fixed in Omni, or guarded in DBHub with a test that names the Omni issue. The nesting limit lowered and checked by `verify.sh` for the engine's grammar. |
 | Stage 1 pull request | [`mysql-family-statements.test.ts`](../../src/connectors/__tests__/mysql-family-statements.test.ts) asserting the bytes sent. Every text where the two splitters differed. Both SQL modes. The read-only matrix unchanged. |
 | Each later stage | The read-only matrix for that engine through the compiled adapter. The comparison re-run with every difference checked on a server. Package size against the baseline. |
 | Release | Load and parse from packed npm, Docker and the MCP Bundle with `--omit=optional`. |
@@ -416,19 +437,52 @@ test images.
 
 This is a corpus, not a proof. No WASM timing was taken.
 
-## PostgreSQL: not moved
+### Wider comparison
 
-Kept on `libpg-query`, which is built from PostgreSQL's own parser. Moving
-would add about 1.2 MB to the package and three known faults in Omni's
-split to guard, for no gain to users. What was found:
+Run 2026-12-28 on SQL that ships with each engine, at the same Omni commit.
+The servers judged what Omni rejected, except Oracle's views, which are
+valid by definition.
+
+| Engine | Texts | What Omni gets wrong |
+| --- | ---: | --- |
+| Oracle 23, queries of its own views | 8,487 | Rejects 169, of which 156 use `CAST(MULTISET(...))`. Two causes are new: `FROM (VALUES ...)` and `XMLEXISTS(... PASSING BY REF ...)`. The view-only `WITH READ ONLY` is not counted. |
+| SQL Server 2019, its system modules | 2,095 | The server parses 82 of the 681 it rejects. Most of the 82 call internal functions. The rest include `FROM ((SELECT ...) UNION ALL (SELECT ...)) d`, `FROM ::fn()` and cursor options in another order. |
+| MySQL 8.0, examples in its help tables | 1,046 | `SCHEMA()`, and `INTO` after a parenthesized query |
+| MariaDB 11.1, the same | 2,429 | `CYCLE ... RESTRICT`, and two DDL forms |
+| ClickHouse 25.8, examples of its functions | 991 | `INSERT INTO t (*)` |
+
+SQL Server also showed a second split fault. A procedure or trigger body
+without `BEGIN ... END` runs to the end of the batch, and Omni reads only its
+first statement as the body: `CREATE PROCEDURE p AS SELECT 1; SELECT 2` comes
+back as two statements.
+
+## PostgreSQL
+
+Next to move. `libpg-query` is built from PostgreSQL's own parser, and Omni
+matches it on what DBHub asks.
+
+Compared 2026-12-28 on 59,073 statements: PostgreSQL 18.7's regression
+scripts and Omni's grammar cases. DBHub's policy was applied to both trees.
+
+- They accept the same texts except four: an empty one, and three with a
+  malformed parameter such as `$1a`, which Omni rejects.
+- Of the texts both accept, they never disagree on whether one is a read,
+  whether it returns rows, or how many `?` operators it has.
+- About 20 of the 12,000 syntax errors are worded differently.
+
+The three `Split` faults in the table below need not hold it up, since
+`Parse` gives the boundaries and reads the texts right. Both take the lines
+after `COPY ... FROM stdin;` for data, as psql does, where the server reads
+more statements. A read-only tool refuses `COPY`, so this matters for
+writable batches only, and the move has to handle it.
 
 `postgres-sql.ts` uses `libpg-query` for six things: read-only
 classification, the row limiter's `isPostgresSelect`, the parameter
 mapper's count of `?` operators, syntax error text, `explain_sql`
 validation, and the load check. All six would move.
 
-On the corpus, Omni's PostgreSQL parser and `libpg-query` 18.2.4 both
-accept 1,260 texts and agree on root statements, called functions, `INTO`
+On DBHub's own test texts, Omni's PostgreSQL parser and `libpg-query` 18.2.4
+both accept 1,260 texts and agree on root statements, called functions, `INTO`
 and locking for all of them. Both reject 5,198, with the same error
 position wherever the message is the same.
 
@@ -448,15 +502,32 @@ adjacent string constants where the server sees one. No statement was
 found where that reading is a valid read, so today these are refused.
 That was not proven for every text.
 
-PostgreSQL would add 2.95 MB to the module (0.60 MB compressed) and remove
-`libpg-query`'s 1.72 MB (0.34 MB compressed).
+## Row limits
 
-## Not planned
+Omni can rewrite a query to add a limit. On MySQL 8.0, MariaDB 11.1 and
+Oracle 23, no rewrite tried caused an error the original query did not have
+(758, 1,142 and 1,343 queries). The rewriters are in Omni's `analysis`
+packages, and importing one adds 7 to 19 MB of WebAssembly per engine, so
+they need a package of their own first. On SQL Server, `TOP ... PERCENT` and
+`TOP ... WITH TIES` can return extra rows
+([omni#2429](https://github.com/bytebase/omni/issues/2429)). On PostgreSQL,
+`FETCH FIRST n ROWS WITH TIES` is left as it is.
 
-- **Row limiting from the AST.** The other engines still need today's
-  limiter, so this would add a second one.
-- **Deleting `sql-parser.ts`**, while any engine uses it.
+## SQLite and DuckDB
 
-What would reopen this: a SQLite or DuckDB grammar in Omni (DuckDB already
-asks its own parser for the statement type), or fixes for the
-[issues above](#goal), which would let DBHub drop its guards.
+They need no grammar in Omni. DBHub ships both engines, and each can report
+how it reads a statement. Checked 2026-12-28 with SQLite 3.53.1 on Node 24.18
+and DuckDB 2.0.1.
+
+- **DuckDB.** `extractStatements` splits, and `json_serialize_sql` returns the
+  parse tree with the files and functions a query uses. It does not serialize
+  `EXPLAIN` or `PIVOT`.
+- **SQLite.** Preparing a text compiles its first statement, and `sourceSQL`
+  shows where that ends. Reading rows with `iterate` and stopping replaces the
+  added `LIMIT` (Node 22.13). `setAuthorizer` reports each action and function
+  before anything runs (Node 24.10). It reports nothing for `VACUUM`, so
+  today's read-only settings stay.
+
+`sql-parser.ts` can go when no engine uses it, and when placing the
+attribution comment, checking custom tool parameters and the `sql_mode` check
+have a replacement.
