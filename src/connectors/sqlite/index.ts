@@ -632,18 +632,18 @@ export class SQLiteConnector implements Connector {
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
-        const { sql: processedStatement, probeApplied } =
+        const { sql: processedStatement, probeApplied, wrapped } =
           SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
 
         // all() runs every kind of statement and returns the rows of the ones
         // that have any, so whether a statement is a query is never guessed
-        // from its text. The column names come from the statement as written:
-        // the limit can wrap it in a subquery, where SQLite renames a repeated
-        // column itself (`id:1`).
+        // from its text. When the limit wrapped it in a subquery, the column
+        // names come from the statement as written: SQLite renames a repeated
+        // column of a subquery itself (`id:1`).
         const rows = this.readRows(
           this.prepare(processedStatement),
           statementParameters,
-          processedStatement === statement ? undefined : this.prepare(statement)
+          wrapped ? this.prepare(statement) : undefined
         );
 
         // A statement that returned no rows reports the rows it changed.
