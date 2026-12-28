@@ -94,6 +94,11 @@ describe('search_database_objects tool', () => {
       expect(parsed.data.truncated).toBe(false);
     });
 
+    it('should return only the schema named by the schema filter', async () => {
+      const { parsed } = await search({ object_type: 'schema', schema: 'private', detail_level: 'summary' });
+      expect(parsed.data.results).toEqual([{ name: 'private', table_count: 2 }]);
+    });
+
     it('should return summary with table counts', async () => {
       vi.mocked(mockConnector.getTables).mockResolvedValue(['users', 'orders']);
 
