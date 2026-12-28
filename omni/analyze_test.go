@@ -46,8 +46,58 @@ func TestAnalyze(t *testing.T) {
 	}
 }
 
+// A query that opens with a parenthesis is read by what is inside it.
+func TestAnalyzeParentheses(t *testing.T) {
+	type want struct {
+		form  string
+		into  bool
+		calls string
+	}
+	cases := map[string]want{
+		"(SELECT 1)":                                     {"select", false, ""},
+		"(((SELECT 1)))":                                 {"select", false, ""},
+		"(SELECT 1) UNION (SELECT 2) ORDER BY 1":         {"select", false, ""},
+		"((SELECT 1) UNION (SELECT 2)) LIMIT 1":          {"select", false, ""},
+		"(WITH c AS (SELECT 1) SELECT * FROM c)":         {"select", false, ""},
+		"WITH c AS (SELECT 1) (SELECT * FROM c)":         {"select", false, ""},
+		"(SELECT 1 INTO @a)":                             {"select", true, ""},
+		"(SELECT 1) INTO @a":                             {"", false, ""},
+		"(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/x'":  {"", false, ""},
+		"(SELECT f(1)) UNION (SELECT G(2)) ORDER BY h()": {"select", false, "f g h"},
+		"(VALUES ROW(1))":                                {"", false, ""},
+		"((TABLE t))":                                    {"", false, ""},
+		"(TABLE t) UNION (SELECT 1)":                     {"", false, ""},
+		"(SELECT 1) UNION (TABLE t)":                     {"", false, ""},
+		"(SELECT 1) UNION (VALUES ROW(1))":               {"", false, ""},
+		"(DELETE FROM t)":                                {"", false, ""},
+		"(SELECT 1) DELETE FROM t":                       {"", false, ""},
+		"(SHOW TABLES)":                                  {"", false, ""},
+	}
+	for _, d := range []string{"mysql", "mariadb"} {
+		for q, w := range cases {
+			var f facts
+			if out := analyze(d, q); out != "parseError" {
+				if err := json.Unmarshal([]byte(out), &f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if w.form == "" {
+				// Refused: the parser rejects it, or its INTO does.
+				if f.Form == "select" && !f.Into {
+					t.Errorf("%s accepted %q", d, q)
+				}
+				continue
+			}
+			sort.Strings(f.Calls)
+			if f.Form != w.form || f.Into != w.into || strings.Join(f.Calls, " ") != w.calls {
+				t.Errorf("%s %q: %+v", d, q, f)
+			}
+		}
+	}
+}
+
 func FuzzAnalyze(f *testing.F) {
-	for _, sql := range []string{"SELECT 1", "SELECT ?", "SELECT (", "SELECT 1; SELECT 2", "WITH c AS (SELECT 1) SELECT * FROM c", "EXPLAIN DELETE FROM t", "ANALYZE SELECT 1"} {
+	for _, sql := range []string{"SELECT 1", "SELECT ?", "SELECT (", "SELECT 1; SELECT 2", "WITH c AS (SELECT 1) SELECT * FROM c", "EXPLAIN DELETE FROM t", "ANALYZE SELECT 1", "((SELECT 1) UNION (SELECT 2)) LIMIT 1"} {
 		f.Add(sql)
 	}
 	f.Fuzz(func(t *testing.T, sql string) {

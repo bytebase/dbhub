@@ -91,16 +91,17 @@ These are grammar rejection rates on fixtures. Production impact is unknown.
 
 ## Read-only allowlist
 
-This table defines the allowed forms. Check `ParenSource`, `ValuesSource`
-and MySQL's `TableSource` on the leading query, following the left branch
-of set operations. A `SelectStmt` alone is insufficient. Apply the existing
+This table defines the allowed forms. Check `ValuesSource` and MySQL's
+`TableSource` on the leading query, following the left branch of set
+operations and going into parentheses (`ParenSource`). A `SelectStmt` alone
+is insufficient. Apply the existing
 [function restrictions](../../src/utils/read-only-rules.ts) everywhere,
 including qualified and quoted names, CTEs, subqueries, plan targets and
 both arms of set operations. Reject unknown nodes or incomplete facts.
 
 | Form | Rule |
 | --- | --- |
-| `SELECT` and `WITH … SELECT` | Allow only reviewed query forms without `INTO`. Reject file output and variable targets. Keep top-level `(SELECT …)`, `TABLE` and `VALUES` denied even when represented by `SelectStmt`. |
+| `SELECT` and `WITH … SELECT` | Allow only reviewed query forms without `INTO`. Reject file output and variable targets. Allow one that opens with a parenthesis by the query inside it (changed 2026-12-28; the first version denied it). Keep top-level `TABLE` and `VALUES` denied, in parentheses too, even when represented by `SelectStmt`. |
 | `SHOW` | Allow reviewed forms subject to the same expression checks. |
 | Non-executing `DESCRIBE`, `DESC` and `EXPLAIN` | Allow a supported plan, including a plain plan of a write, subject to the function restrictions. |
 | Executing plan | Apply the target's full classification, including `INTO` and restricted calls. Only a `read` target passes. A missing or unsupported target is `unknown`. |
@@ -112,12 +113,13 @@ The [read-only matrix](../../src/utils/__tests__/read-only-matrix.test.ts) cover
 | MySQL `EXPLAIN ANALYZE SELECT 1` | Allow as `read`. |
 | MariaDB `ANALYZE SELECT 1` | Allow as `read`. This adds MariaDB's native timing syntax. Both the pinned parser and MariaDB 10.11.19 reject `EXPLAIN ANALYZE SELECT 1`. Do not rewrite it. |
 | MariaDB `ANALYZE FORMAT=JSON SELECT 1` | Allow as `read`. The output format leaves the target's class unchanged. |
-| MariaDB `ANALYZE (SELECT 1)` | Deny. The target has `ParenSource` and is denied on its own. |
+| MariaDB `ANALYZE (SELECT 1)` | Allow as `read`, as its target is on its own. |
 | MariaDB `ANALYZE VALUES (1)` | Deny. The target has `ValuesSource` and is denied on its own. |
 | MySQL `EXPLAIN ANALYZE UPDATE t SET a = 1` or MariaDB `ANALYZE UPDATE t SET a = 1` | Deny as `dml`. Plain `EXPLAIN UPDATE t SET a = 1` remains allowed. |
 | MySQL `EXPLAIN ANALYZE SELECT 1 INTO @a` or MariaDB `ANALYZE SELECT GET_LOCK('x', 1)` | Deny just as for the underlying query. |
 | `ANALYZE TABLE t` | Deny table maintenance on both dialects. |
-| `WITH c AS (SELECT 1) (SELECT * FROM c)` | Deny the parenthesized leading query on both dialects. This intentionally tightens today's policy. |
+| `(SELECT 1) UNION (SELECT 2)` and `WITH c AS (SELECT 1) (SELECT * FROM c)` | Allow as `read` on both dialects. |
+| `(SELECT 1) INTO OUTFILE '/tmp/x'`, `(TABLE t)` and `(SELECT 1) UNION (SELECT LOAD_FILE('x'))` | Deny on both dialects, as without the parentheses. |
 
 Preserve [tested classes](../../src/utils/__tests__/sql-access-policy.test.ts)
 for known DML, DDL and admin operations, including restricted calls.

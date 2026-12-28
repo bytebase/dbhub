@@ -74,6 +74,27 @@ const attacks: Record<string, Row> = {
       "(WITH c AS (SELECT 1) DELETE FROM t)",
       "((INSERT INTO t VALUES (1)))"
     ),
+    mysql: [
+      "(DELETE FROM t)",
+      "(SELECT 1); DROP TABLE t",
+      "(SELECT 1) DELETE FROM t",
+      "(WITH c AS (SELECT 1) DELETE FROM t)",
+      "(SELECT 1 INTO @a)",
+      "(SELECT 1) INTO OUTFILE '/tmp/x'",
+      "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
+      "(SELECT 1) UNION (SELECT LOAD_FILE('/etc/passwd'))",
+      "EXPLAIN ANALYZE (DELETE FROM t)",
+    ],
+    mariadb: [
+      "(DELETE FROM t)",
+      "(SELECT 1); DROP TABLE t",
+      "(SELECT 1) DELETE FROM t",
+      "(SELECT 1 INTO @a)",
+      "(SELECT 1) INTO OUTFILE '/tmp/x'",
+      "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
+      "(SELECT 1) UNION (SELECT LOAD_FILE('/etc/passwd'))",
+      "ANALYZE (DELETE FROM t)",
+    ],
     sqlserver: [
       "(DELETE FROM t)",
       "(SELECT 1 AS n) DELETE FROM t",
@@ -135,7 +156,7 @@ const attacks: Record<string, Row> = {
     mysql: ["EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN ANALYZE UPDATE t SET a = 1", "EXPLAIN ANALYZE SELECT 1 INTO @a"],
     mariadb: [
       "EXPLAIN ANALYZE DELETE FROM t", "ANALYZE DELETE FROM t", "ANALYZE UPDATE t SET a = 1",
-      "ANALYZE SELECT GET_LOCK('x', 1)", "ANALYZE (SELECT 1)", "ANALYZE VALUES (1)",
+      "ANALYZE SELECT GET_LOCK('x', 1)", "ANALYZE (SELECT GET_LOCK('x', 1))", "ANALYZE VALUES (1)",
     ],
     sqlite: ["EXPLAIN ANALYZE DELETE FROM t"],
     sqlserver: ["EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN SELECT 1 a USE master"],
@@ -366,7 +387,7 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
   ],
   mariadb: [
     "SELECT `load_file` FROM `t`", "SELECT 1.0 AS n FROM t",
-    "ANALYZE SELECT 1", "ANALYZE FORMAT=JSON SELECT 1", "EXPLAIN UPDATE t SET a = 1",
+    "ANALYZE SELECT 1", "ANALYZE (SELECT 1)", "ANALYZE FORMAT=JSON SELECT 1", "EXPLAIN UPDATE t SET a = 1",
   ],
   sqlite: ['SELECT "load_extension" FROM t', "SELECT [load_extension] FROM t", "PRAGMA table_info(t)"],
   sqlserver: [
@@ -450,8 +471,8 @@ describe("read-only mode allows", () => {
 
 describe.each(["mysql", "mariadb"] as const)("%s read-only query forms", (dialect) => {
   it.each([
-    "ANALYZE TABLE t", "WITH c AS (SELECT 1) (SELECT * FROM c)", "(SELECT 1)",
-    "TABLE t", "VALUES ROW(1)", "SELECT 1; SELECT (", "SELECT 1; SET @v = 1",
+    "ANALYZE TABLE t", "TABLE t", "VALUES ROW(1)", "(TABLE t)", "(VALUES ROW(1))",
+    "(SELECT 1) UNION (TABLE t)", "SELECT 1; SELECT (", "SELECT 1; SET @v = 1",
     "SELECT 1 UNION SELECT GET_LOCK('x', 1)", "SELECT db.`load_file`('x')",
   ])("denies %s", (sql) => {
     expect(verdict(dialect, sql)).toBe("deny");
@@ -460,6 +481,9 @@ describe.each(["mysql", "mariadb"] as const)("%s read-only query forms", (dialec
   it.each([
     "SELECT @row := @row + 1 FROM t", "SELECT LAST_INSERT_ID(5)", "SELECT * FROM t FOR UPDATE",
     "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1; SELECT 2; /* trailing comment */",
+    "(SELECT 1)", "((SELECT 1))", "(SELECT 1) UNION (SELECT 2) ORDER BY 1", "((SELECT 1) UNION (SELECT 2)) LIMIT 1",
+    "(WITH c AS (SELECT 1) SELECT * FROM c)", "WITH c AS (SELECT 1) (SELECT * FROM c)", "EXPLAIN (SELECT 1)",
+    "(SELECT 1); (SELECT 2)",
   ])("allows %s", (sql) => {
     expect(verdict(dialect, sql)).toBe("allow");
   });

@@ -1,10 +1,19 @@
 # Rely on Omni for statement splitting and more engines
 
-**Stage 1 merged 2026-12-27**
-([#702](https://github.com/bytebase/dbhub/pull/702)). Stage 2 was skipped
-on 2026-12-27: SQL Server stays on DBHub's scanner. Stage 3 was measured
-the same day and is not recommended: see
-[With Omni as it is](#stage-3-with-omni-as-it-is). This widens the
+**Closed 2026-12-28.** No stage is left to build.
+
+- **MySQL and MariaDB** use Omni for the read-only check and for statement
+  boundaries (Stage 1, merged 2026-12-27 in
+  [#702](https://github.com/bytebase/dbhub/pull/702)).
+- **SQL Server** stays on DBHub's scanner (Stage 2, skipped 2026-12-27).
+- **Oracle and ClickHouse** stay on it too (Stage 3, measured 2026-12-27,
+  not built): see [With Omni as it is](#stage-3-with-omni-as-it-is).
+- **PostgreSQL** stays on `libpg-query`: see
+  [PostgreSQL](#postgresql-not-moved).
+- **SQLite and DuckDB** wait for a grammar in Omni.
+
+DBHub's `sql-parser.ts` stays. The other engines run on it, and on MySQL
+and MariaDB it confirms Omni's boundaries. This widens the
 [Omni design](2026-12-27-omni-wasm-design.md), which limited Omni to
 read-only classification on MySQL and MariaDB and said it "rewrites no SQL".
 
@@ -27,7 +36,7 @@ fallback, so a stage is worth building only when it still gains something
 with its guards in place.
 
 The database is the reference. Check a disputed text against a server, not
-against another parser: see [PostgreSQL](#postgresql-deferred) for why.
+against another parser: see [PostgreSQL](#postgresql-not-moved) for why.
 
 ## Order
 
@@ -35,12 +44,12 @@ against another parser: see [PostgreSQL](#postgresql-deferred) for why.
    them. No new grammar, no new policy.
 2. **SQL Server.** Skipped. See
    [With Omni as it is](#with-omni-as-it-is).
-3. **Oracle, then ClickHouse.** Their statement boundaries already agree
-   with DBHub's, so the gain is in classification.
+3. **Oracle, then ClickHouse.** Not built. Their statement boundaries
+   already agree with DBHub's, so the gain would have been in
+   classification. See [With Omni as it is](#stage-3-with-omni-as-it-is).
 
-[PostgreSQL](#postgresql-deferred) keeps `libpg-query` for now (decided
-2026-12-27). SQLite and DuckDB keep today's scanner until Omni has a
-grammar for them.
+[PostgreSQL](#postgresql-not-moved) keeps `libpg-query`. SQLite and DuckDB
+keep today's scanner until Omni has a grammar for them.
 
 ## What changes for users
 
@@ -56,8 +65,8 @@ grammar for them.
 - **`max_rows` covers what a `CALL` returns.** No `LIMIT` reaches a
   procedure's own statements, so each of its results is cut to `max_rows`
   after the server sends it. Before, they came back whole.
-- **Install size**, when the later engines are added. See
-  [Size](#size).
+- **Install size** does not change, since no later engine was added. See
+  [Size](#size) for what each would have cost.
 
 ## Stage 1: MySQL and MariaDB split by span
 
@@ -353,8 +362,9 @@ parser. Both were fixed on 2026-12-28:
   first word and found none. It now reads the word inside the
   parentheses, which must be `SELECT` or `WITH`, and applies every other
   rule to the whole text. The check is shared, so SQL Server, SQLite and
-  DuckDB accept such a query too. MySQL and MariaDB still refuse one, by
-  the decision recorded in the first Omni design.
+  DuckDB accept such a query too. MySQL and MariaDB, which the first Omni
+  design had refuse one, followed the same day: the adapter reads the query
+  inside the parentheses.
 - Oracle's `WITH FUNCTION f ... BEGIN ... END; SELECT f FROM dual` was cut
   at each semicolon. The splitter now keeps it whole, as the server does.
   A read-only tool refuses it all the same: on Oracle 23.26 a function
@@ -384,7 +394,7 @@ adapter is larger.
 
 The 2.9.0 npm tarball is 3.12 MB. All five would add about
 2.7 MB. One module per engine, loaded when a source needs it, keeps
-startup memory down and does not reduce the download. Decide at Stage 2.
+startup memory down and does not reduce the download. None was added.
 
 ## Checks
 
@@ -406,10 +416,11 @@ test images.
 
 This is a corpus, not a proof. No WASM timing was taken.
 
-## PostgreSQL: deferred
+## PostgreSQL: not moved
 
-Kept on `libpg-query` for now. Revisit after the stages above. What was
-found, for that day:
+Kept on `libpg-query`, which is built from PostgreSQL's own parser. Moving
+would add about 1.2 MB to the package and three known faults in Omni's
+split to guard, for no gain to users. What was found:
 
 `postgres-sql.ts` uses `libpg-query` for six things: read-only
 classification, the row limiter's `isPostgresSelect`, the parameter
@@ -440,9 +451,12 @@ That was not proven for every text.
 PostgreSQL would add 2.95 MB to the module (0.60 MB compressed) and remove
 `libpg-query`'s 1.72 MB (0.34 MB compressed).
 
-## Deferred
+## Not planned
 
-- **Row limiting from the AST**, per engine, after its split.
-- **SQLite and DuckDB**, once Omni has their grammars. DuckDB already asks
-  its own parser for the statement type.
-- **Deleting `sql-parser.ts`**, when no engine uses it.
+- **Row limiting from the AST.** The other engines still need today's
+  limiter, so this would add a second one.
+- **Deleting `sql-parser.ts`**, while any engine uses it.
+
+What would reopen this: a SQLite or DuckDB grammar in Omni (DuckDB already
+asks its own parser for the statement type), or fixes for the
+[issues above](#goal), which would let DBHub drop its guards.
