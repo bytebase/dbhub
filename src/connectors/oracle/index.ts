@@ -924,12 +924,17 @@ export class OracleConnector implements Connector {
         const { sql: processedSQL, probeApplied } =
           SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(statement, options.maxRows);
 
+        // A query the cap could not be written into (a locking read, or one
+        // that declares PL/SQL) is cut as it is fetched instead, with the same
+        // extra row to tell a cut result from a whole one.
+        const fetchCap = options.maxRows && !probeApplied ? options.maxRows + 1 : undefined;
         const result = await connection.execute<Record<string, unknown>>(
           processedSQL,
           OracleConnector.bindsFor(statement, parameters ?? []),
           {
             outFormat: oracledb.OUT_FORMAT_OBJECT,
             fetchTypeHandler: OracleConnector.fetchTypeHandler,
+            ...(fetchCap ? { maxRows: fetchCap } : {}),
           }
         );
 
@@ -939,7 +944,7 @@ export class OracleConnector implements Connector {
           rows,
           rowCount: result.rows ? rows.length : result.rowsAffected ?? 0,
         };
-        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, true);
         resultSets.push(resultSet);
       }
 

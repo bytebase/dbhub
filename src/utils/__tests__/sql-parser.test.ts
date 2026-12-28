@@ -6,6 +6,7 @@ import {
   splitSQLStatements,
   splitSQLStatementVariants,
   blankCommentsAndStrings,
+  declaresOraclePlsql,
   dropCommentOnlyStatements,
   readBatchEveryWay,
 } from "../sql-parser.js";
@@ -620,6 +621,64 @@ describe('splitSQLStatements for Oracle', () => {
       "SELECT q'[begin; end;]' AS s, 'end' AS e FROM dual",
       'SELECT 2 FROM dual',
     ]);
+  });
+
+  describe('a query that declares PL/SQL in its WITH clause', () => {
+    const fn = 'WITH FUNCTION f(n NUMBER) RETURN NUMBER IS BEGIN RETURN n + 1; END;';
+
+    it('is one statement, up to the semicolon that ends the query', () => {
+      expect(split(`${fn} SELECT f(1) FROM dual`)).toEqual([`${fn} SELECT f(1) FROM dual`]);
+      expect(split(`${fn} SELECT f(1) FROM dual; SELECT 2 FROM dual;`)).toEqual([
+        `${fn} SELECT f(1) FROM dual`,
+        'SELECT 2 FROM dual',
+      ]);
+      expect(split(`SELECT 1 FROM dual;\n${fn}\nSELECT f(1) FROM dual\n/\nSELECT 2 FROM dual`)).toEqual([
+        'SELECT 1 FROM dual',
+        `${fn}\nSELECT f(1) FROM dual`,
+        'SELECT 2 FROM dual',
+      ]);
+    });
+
+    it('keeps several declarations, a procedure, a nested subprogram and a CTE after them', () => {
+      const sql = [
+        'WITH',
+        '  PROCEDURE p(n IN OUT NUMBER) IS BEGIN n := n + 1; END;',
+        '  FUNCTION f RETURN NUMBER IS',
+        '    x NUMBER := 0;',
+        '    FUNCTION g RETURN NUMBER IS BEGIN RETURN CASE WHEN x = 0 THEN 1 ELSE 2 END; END;',
+        '  BEGIN',
+        '    IF x = 0 THEN p(x); END IF;',
+        '    RETURN g;',
+        '  END;',
+        '  c AS (SELECT f AS v FROM dual)',
+        'SELECT v, CASE WHEN v = 1 THEN 1 END AS w FROM c',
+      ].join('\n');
+      expect(split(`${sql};\nSELECT 2 FROM dual`)).toEqual([sql, 'SELECT 2 FROM dual']);
+    });
+
+    it('reads a quoted subprogram name, and a comment before it', () => {
+      const quoted = 'WITH FUNCTION "as" RETURN NUMBER IS BEGIN RETURN 1; END; SELECT "as" FROM dual';
+      expect(split(quoted)).toEqual([quoted]);
+      const commented = 'WITH FUNCTION /* as ( */ f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual';
+      expect(split(commented)).toEqual([commented]);
+    });
+
+    it('leaves a CTE named function or procedure to end at its first semicolon', () => {
+      expect(split('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function; SELECT 2 FROM dual')).toEqual([
+        'WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function',
+        'SELECT 2 FROM dual',
+      ]);
+      expect(split('WITH procedure (a) AS (SELECT 1 FROM dual) SELECT a FROM procedure; SELECT 2 FROM dual')).toEqual([
+        'WITH procedure (a) AS (SELECT 1 FROM dual) SELECT a FROM procedure',
+        'SELECT 2 FROM dual',
+      ]);
+    });
+
+    it('is told from its text alone', () => {
+      expect(declaresOraclePlsql(`  -- note\n${fn} SELECT f(1) FROM dual`)).toBe(true);
+      expect(declaresOraclePlsql('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function')).toBe(false);
+      expect(declaresOraclePlsql("SELECT 'WITH FUNCTION f' FROM dual")).toBe(false);
+    });
   });
 
   it('drops SQL*Plus slash terminator lines', () => {

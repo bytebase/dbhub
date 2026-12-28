@@ -530,6 +530,19 @@ describe("SQLRowLimiter", () => {
       // ... but not one that only mentions it inside a string or subquery.
       expect(SQLRowLimiter.applyMaxRowsForOracle("SELECT 'for update' AS s FROM dual", 10)).toContain("FETCH FIRST 10");
     });
+
+    it("leaves a query that declares PL/SQL as written, since Oracle refuses it in an inline view", () => {
+      const sql = "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM t";
+      expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 10)).toBe(sql);
+      expect(SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(sql, 10)).toEqual({
+        sql,
+        probeApplied: false,
+      });
+      // ... but not a CTE that is only named `function`.
+      expect(
+        SQLRowLimiter.applyMaxRowsForOracle("WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function", 10)
+      ).toContain("FETCH FIRST 10");
+    });
   });
 
   describe("applyMaxRowsForSQLServer and applyMaxRowsForSQLServerWithTruncationProbe", () => {

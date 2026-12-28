@@ -826,6 +826,36 @@ const ORACLE_PLSQL_BODY =
 const ORACLE_PLSQL_UNIT =
   /^create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:package(?:\s+body)?|type\s+body)\b/i;
 
+const ORACLE_WITH_SUBPROGRAM = /with\s+(?:function|procedure)\b/iy;
+const ORACLE_SPACE_AND_COMMENTS = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+
+/**
+ * Whether the Oracle statement at `at` opens with PL/SQL declared in its WITH
+ * clause: `WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM
+ * dual`. A query can also name a CTE `function` or `procedure`. What follows
+ * that name is `AS` or a column list, and what follows the keyword of a
+ * declaration is the subprogram's name, which is read from `sql`: a quoted one
+ * is blank in `blanked`.
+ */
+function declaresOraclePlsqlAt(sql: string, blanked: string, at: number): boolean {
+  ORACLE_WITH_SUBPROGRAM.lastIndex = at;
+  const keyword = ORACLE_WITH_SUBPROGRAM.exec(blanked);
+  if (!keyword) return false;
+  ORACLE_SPACE_AND_COMMENTS.lastIndex = at + keyword[0].length;
+  ORACLE_SPACE_AND_COMMENTS.exec(sql);
+  return /^(?!as\b|\()["\p{L}]/iu.test(sql.slice(ORACLE_SPACE_AND_COMMENTS.lastIndex));
+}
+
+/**
+ * Whether an Oracle statement opens with PL/SQL declared in its WITH clause
+ * (see declaresOraclePlsqlAt). Such a query cannot be wrapped in an inline
+ * view (ORA-32034), and what its subprograms do cannot be told from its text.
+ */
+export function declaresOraclePlsql(sql: string): boolean {
+  const blanked = blankCommentsAndStrings(sql, "oracle");
+  return declaresOraclePlsqlAt(sql, blanked, blanked.length - blanked.trimStart().length);
+}
+
 /**
  * Split a batch into the statements Oracle executes one per round trip.
  *
@@ -837,6 +867,10 @@ const ORACLE_PLSQL_UNIT =
  * neutral), or at a SQL*Plus `/` line, which is dropped either way. The
  * scan runs on the comment/string-blanked text so nothing inside a
  * literal or comment counts.
+ *
+ * A query that declares PL/SQL in its WITH clause is both: its functions and
+ * procedures each end like a block, and the query after the last of them ends
+ * like plain SQL.
  *
  * Reached through splitSQLStatements, so the read-only check classifies exactly
  * the statements the connector sends: a boundary only one of them saw would let
@@ -869,7 +903,8 @@ function splitOracleStatements(sql: string): string[] {
 
     const rest = blanked.slice(i);
     const isUnit = ORACLE_PLSQL_UNIT.test(rest);
-    if (!isUnit && !ORACLE_PLSQL_BODY.test(rest)) {
+    const declares = declaresOraclePlsqlAt(sql, blanked, i);
+    if (!isUnit && !declares && !ORACLE_PLSQL_BODY.test(rest)) {
       plainEnd.lastIndex = i;
       const m = plainEnd.exec(blanked);
       const end = m?.index ?? blanked.length;
@@ -883,11 +918,25 @@ function splitOracleStatements(sql: string): string[] {
     let depth = isUnit ? 1 : 0;
     let opened = isUnit;
     let end = blanked.length;
+    let next: number | undefined;
     token.lastIndex = i;
     let m: RegExpExecArray | null;
     while ((m = token.exec(blanked)) !== null) {
       if (m[0] === ";") {
         if (opened && depth === 0) {
+          if (declares) {
+            // Another declaration follows, or the body of this one after a
+            // subprogram nested in it. Anything else is the query.
+            if (/^\s*(?:function|procedure|begin)\b/i.test(blanked.slice(m.index + 1))) {
+              opened = false;
+              continue;
+            }
+            plainEnd.lastIndex = m.index + 1;
+            const close = plainEnd.exec(blanked);
+            end = close?.index ?? blanked.length;
+            next = end + (close?.[0] === ";" ? 1 : 0);
+            break;
+          }
           end = m.index + 1;
           break;
         }
@@ -906,7 +955,7 @@ function splitOracleStatements(sql: string): string[] {
       }
     }
     push(start, end);
-    i = end;
+    i = next ?? end;
   }
   return statements;
 }

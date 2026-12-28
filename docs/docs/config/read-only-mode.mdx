@@ -44,7 +44,7 @@ A statement goes through two layers.
 | PostgreSQL | `BEGIN READ ONLY` transaction | — |
 | MySQL / MariaDB | Session set `READ ONLY` around a `START TRANSACTION READ ONLY` | — |
 | SQL Server | Transaction that is always rolled back (SQL Server has no read-only transaction mode) | — |
-| Oracle | `SET TRANSACTION READ ONLY` transaction | DDL |
+| Oracle | `SET TRANSACTION READ ONLY` transaction | DDL, and PL/SQL declared in a query (`WITH FUNCTION`) |
 | SQLite | `PRAGMA query_only = ON` | — |
 | ClickHouse | `readonly = 1` setting on the request | — |
 | DuckDB | `BEGIN TRANSACTION READ ONLY`, plus the statement type DuckDB's parser reports (only `SELECT` and `EXPLAIN` run). When every tool on the source is read-only (in-memory sources included), the database is also opened (or attached) `READ_ONLY` and the configuration is locked; a source that reaches no remote database additionally loses filesystem and network access (`enable_external_access = false`) | File reads (`read_csv`, `FROM 'file.csv'`) on a source shared with a writable tool, or on a remote source |
@@ -62,6 +62,8 @@ For query timings in `execute_sql` or a custom tool, use `EXPLAIN ANALYZE SELECT
 On MySQL and MariaDB, [executable comments](https://dev.mysql.com/doc/refman/8.0/en/comments.html) (`/*! ... */`, `/*M! ... */`) are rejected, since whether the server runs their contents depends on its version. The exception is a comment holding only `SELECT` modifiers such as `SQL_NO_CACHE` or `STRAIGHT_JOIN`. Optimizer hints (`/*+ ... */`) are unaffected.
 
 On SQL Server, statements that would end the transaction or that rolling it back does not undo are rejected before it opens: `COMMIT`/`ROLLBACK`, dynamic SQL such as `EXEC`, pass-through data sources such as `OPENQUERY`, `NEXT VALUE FOR`, and session or server commands such as `USE` and `DBCC`. T-SQL needs no `;` between statements, so these are looked for anywhere in the text.
+
+On Oracle, a query that declares PL/SQL in its `WITH` clause (`WITH FUNCTION f ... SELECT f FROM dual`) is rejected. Such a function can run in an autonomous transaction, which writes and commits inside a `READ ONLY` transaction. A common table expression named `function` or `procedure` is rejected with it, so give it another name.
 
 On DuckDB sources that need external access, a view or macro can read files while DuckDB prepares a query. Before preparation, DBHub checks read-only SQL against user-defined view and macro names across all attached catalogs. A matching identifier is rejected even if it refers to a different object, such as a column with the same name. Local sources with external access disabled can use views and macros under DuckDB's own restrictions.
 
