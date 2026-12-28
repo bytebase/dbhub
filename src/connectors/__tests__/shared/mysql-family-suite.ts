@@ -636,8 +636,8 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
-      // Omni ends a body at a column named `end`, and reads the body's next
-      // statement as one of the batch. A LIMIT added to it was stored, and the
+      // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
+      // the body's next statement as one of the batch. A LIMIT added to it was stored, and the
       // routine returned that many rows from then on.
       it('adds no row limit to a routine whose body names a column `end`', async () => {
         const define = `CREATE PROCEDURE batch_end_probe() BEGIN SELECT 1 AS end; SELECT n FROM ${THREE} ORDER BY n; END`;
@@ -659,8 +659,8 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
-      // Omni reads a scalar IF() inside CASE as the start of a body, and the
-      // two statements as one piece. A read-only tool still runs them.
+      // Omni reads a scalar IF() inside CASE as the start of a body
+      // (bytebase/omni#2438), and the two statements as one piece. A read-only tool still runs them.
       it('runs two reads that Omni takes for one piece, read-only', async () => {
         const sql = `SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END AS a; SELECT n FROM ${THREE} ORDER BY n`;
         expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');

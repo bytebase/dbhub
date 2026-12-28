@@ -74,10 +74,10 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
   for (const statement of batch.statements) {
     let next = classifyEach([statement.text], dialect);
     // Omni's split can leave two statements in one piece: it takes a scalar
-    // IF() inside CASE, or a column named `begin` (bytebase/omni#2431), for
-    // the start of a body. The parser reads no single statement there, and
-    // the pieces the scanner cuts it into are read one by one, as every batch
-    // was before the split came from Omni.
+    // IF() inside CASE (bytebase/omni#2438), or a column named `begin`
+    // (bytebase/omni#2431), for the start of a body. The parser reads no
+    // single statement there, and the pieces the scanner cuts it into are
+    // read one by one, as every batch was before the split came from Omni.
     if (next === "unknown" && !statement.single && !single) {
       next = classifyEach(dropCommentOnlyStatements(splitSQLStatements(statement.text, dialect), dialect), dialect);
     }

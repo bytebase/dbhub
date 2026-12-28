@@ -157,9 +157,9 @@ export abstract class MySQLFamilyConnector implements Connector {
       ? options.sqlComment
       : undefined;
     // A batch that defines a routine gets no LIMIT anywhere. Omni ends a
-    // body at a column named `end`, so what follows in the body reads as a
-    // statement of its own, and a LIMIT added there is stored with the
-    // routine. Rows of such a batch are capped below.
+    // body at a column named `end` (bytebase/omni#2437), so what follows in
+    // the body reads as a statement of its own, and a LIMIT added there is
+    // stored with the routine. Rows of such a batch are capped below.
     const limitable = !statements.some((statement) => definesRoutine(statement.text, dialect));
     const probes: boolean[] = [];
     const processedSQL = statements.map((statement, i) => {

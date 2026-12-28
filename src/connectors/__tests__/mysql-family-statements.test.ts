@@ -161,8 +161,8 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
   });
 
-  // Omni ends a body at a column named `end`, and reads what follows in the
-  // body as statements of the batch. With a LIMIT on one of them the servers
+  // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
+  // what follows in the body as statements of the batch. With a LIMIT on one of them the servers
   // stored it, and every later call of the routine returned that many rows
   // (MySQL 8.0.42, MariaDB 10.11.20). So where a batch defines a routine, no
   // statement of it gets one.

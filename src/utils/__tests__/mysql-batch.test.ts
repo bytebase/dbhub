@@ -85,8 +85,8 @@ describe.each(dialects)("readMySQLBatch on %s", (dialect) => {
   });
 
   // Omni takes a bare `begin` used as a name, with more of the statement
-  // after it (bytebase/omni#2431), and a scalar IF() inside CASE for the
-  // start of a body. Both servers run two statements (MySQL 8.0.42, MariaDB
+  // after it (bytebase/omni#2431), and a scalar IF() inside CASE
+  // (bytebase/omni#2438), for the start of a body. Both servers run two statements (MySQL 8.0.42, MariaDB
   // 10.11.20). The connector caps their rows itself. Remove this when Omni
   // reads them as two.
   const missedBoundary = [
@@ -113,8 +113,9 @@ describe.each(dialects)("readMySQLBatch on %s", (dialect) => {
     expect(classifySQL(sql.replace("SELECT 2", "SELECT SLEEP(1) INTO @a"), dialect)).toBe("unknown");
   });
 
-  // Omni also ends a body at a column named `end`. The statement that
-  // creates the routine is then cut short, and no piece of it is a read.
+  // Omni also ends a body at a column named `end` (bytebase/omni#2437). The
+  // statement that creates the routine is then cut short, and no piece of it
+  // is a read.
   it.each([
     "CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT 2; END",
     "SELECT 1; CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; DELETE FROM t; END",
