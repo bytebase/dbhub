@@ -84,18 +84,53 @@ describe.each(dialects)("readMySQLBatch on %s", (dialect) => {
     expect(read(`SELECT 1; SELECT '${"x".repeat(256 * 1024)}'`, dialect)).toBeUndefined();
   });
 
-  // bytebase/omni#2431: a bare `begin` used as a name, with more of the
-  // statement after it, is read as the start of a body. Both servers run two
-  // statements (MySQL 8.0.42, MariaDB 11.1.6). The connector caps their rows
-  // itself and a read-only tool refuses the call. Remove this when Omni reads
-  // them as two.
-  it.each([
+  // Omni takes a bare `begin` used as a name, with more of the statement
+  // after it (bytebase/omni#2431), and a scalar IF() inside CASE for the
+  // start of a body. Both servers run two statements (MySQL 8.0.42, MariaDB
+  // 10.11.20). The connector caps their rows itself. Remove this when Omni
+  // reads them as two.
+  const missedBoundary = [
     "SELECT 1 AS begin, 2 AS b; SELECT 2",
-    "CREATE TEMPORARY TABLE t1 (begin int); SELECT 2",
     "SELECT begin.x FROM (SELECT 1 AS x) begin; SELECT 2",
-  ])("known gap: reads the two statements of %j as one", (sql) => {
-    expect(read(sql, dialect)).toEqual([`${sql}+`, ""]);
-    expect(classifySQL(sql, dialect)).toBe("unknown");
+    "SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END; SELECT 2",
+    "SELECT CASE WHEN 1 THEN 2 ELSE IF(1,2,3) END AS x; SELECT 2; -- done",
+  ];
+  it.each([...missedBoundary, "CREATE TEMPORARY TABLE t1 (begin int); SELECT 2"])(
+    "known gap: reads the two statements of %j as one",
+    (sql) => {
+      expect(read(sql, dialect)).toEqual([`${sql}+`, ""]);
+    }
+  );
+
+  // The parser reads no single statement in such a piece, so the read-only
+  // check reads the pieces the scanner cuts it into, one statement each.
+  it.each(missedBoundary)("classifies the two statements of %j, which Omni reads as one piece", (sql) => {
+    expect(classifySQL(sql, dialect)).toBe("read");
+    expect(classifyStatement(sql, dialect)).toBe("unknown");
+    expect(classifySQL(sql.replace("SELECT 2", "DELETE FROM t"), dialect)).toBe("dml");
+    expect(classifySQL(sql.replace("SELECT 2", "SELECT 2; DROP TABLE t"), dialect)).toBe("ddl");
+    expect(classifySQL(sql.replace("SELECT 2", "SELECT ("), dialect)).toBe("unknown");
+    expect(classifySQL(sql.replace("SELECT 2", "SELECT SLEEP(1) INTO @a"), dialect)).toBe("unknown");
+  });
+
+  // Omni also ends a body at a column named `end`. The statement that
+  // creates the routine is then cut short, and no piece of it is a read.
+  it.each([
+    "CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT 2; END",
+    "SELECT 1; CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; DELETE FROM t; END",
+  ])("does not take the body of %j for reads", (sql) => {
+    expect(classifySQL(sql, dialect)).not.toBe("read");
+  });
+
+  // 39,034 empty pieces after a statement of four characters made a reply
+  // one byte over the adapter's limit. That is no reply to the runtime, which
+  // gave the parser up for good, and every later read-only call was refused.
+  it("answers a batch with more pieces than a reply holds, and stays usable", () => {
+    for (const n of [39033, 39034, 39035, 60000]) {
+      const sql = "xxxx" + ";".repeat(n);
+      expect(readMySQLBatch(sql, dialect)?.statements.length ?? 0, `${n} delimiters`).toBe(n > 39033 ? 0 : 1);
+    }
+    expect(classifySQL("SELECT 1", dialect)).toBe("read");
   });
 
   it("classifies a body as the statement that creates it", () => {

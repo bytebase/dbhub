@@ -66,6 +66,43 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+// A reply one byte past the limit is not a reply to the caller, which stops
+// using the parser for good. Empty segments are the shortest way to a long
+// reply, and a statement ahead of them moves its length a byte or two at a time.
+func TestSplitReplyLimit(t *testing.T) {
+	longest := 0
+	for lead := 0; lead < 32; lead++ {
+		// The most delimiters that still get a reply, found by halving.
+		low, high := 0, maxReply/8
+		for low < high {
+			n := (low + high + 1) / 2
+			if split("mysql", strings.Repeat("x", lead)+strings.Repeat(";", n)) == "tooLarge" {
+				high = n - 1
+			} else {
+				low = n
+			}
+		}
+		for _, n := range []int{low, low + 1} {
+			sql := strings.Repeat("x", lead) + strings.Repeat(";", n)
+			for _, d := range []string{"mysql", "mariadb"} {
+				reply := split(d, sql)
+				if len(reply) > maxReply {
+					t.Fatalf("%s: a reply of %d bytes for a statement of %d and %d delimiters", d, len(reply), lead, n)
+				}
+				if (reply == "tooLarge") != (n > low) {
+					t.Fatalf("%s: a statement of %d and %d delimiters: tooLarge is %v", d, lead, n, reply == "tooLarge")
+				}
+				if reply != "tooLarge" && len(reply) > longest {
+					longest = len(reply)
+				}
+			}
+		}
+	}
+	if longest != maxReply {
+		t.Fatalf("the longest reply is %d bytes: no input reached the limit of %d", longest, maxReply)
+	}
+}
+
 func FuzzSplit(f *testing.F) {
 	for _, sql := range []string{"SELECT 1; SELECT 2", "SELECT 'é;😀';", "CREATE PROCEDURE p() BEGIN SELECT 1; END", "DELIMITER $$\nSELECT 1$$", "/*! ;", "';"} {
 		f.Add(sql)
@@ -76,8 +113,16 @@ func FuzzSplit(f *testing.F) {
 		}
 		length := len(utf16.Encode([]rune(sql)))
 		for _, d := range []string{"mysql", "mariadb"} {
+			reply := split(d, sql)
+			if len(reply) > maxReply {
+				t.Fatalf("a reply of %d bytes", len(reply))
+			}
+			// A text within the size limit can still hold more segments than a reply does.
+			if reply == "tooLarge" {
+				continue
+			}
 			var numbers []int
-			if err := json.Unmarshal([]byte(split(d, sql)), &numbers); err != nil || len(numbers)%3 != 0 {
+			if err := json.Unmarshal([]byte(reply), &numbers); err != nil || len(numbers)%3 != 0 {
 				t.Fatal("invalid response")
 			}
 			last := 0

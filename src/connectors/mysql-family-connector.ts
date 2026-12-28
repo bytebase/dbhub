@@ -18,7 +18,7 @@ import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
-import { appendSqlComment, canTag } from "../utils/sql-comment.js";
+import { appendSqlComment, canTag, definesRoutine } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
@@ -156,10 +156,15 @@ export abstract class MySQLFamilyConnector implements Connector {
     const sqlComment = options.sqlComment && statements.every((statement) => canTag(statement.text, dialect))
       ? options.sqlComment
       : undefined;
+    // A batch that defines a routine gets no LIMIT anywhere. Omni ends a
+    // body at a column named `end`, so what follows in the body reads as a
+    // statement of its own, and a LIMIT added there is stored with the
+    // routine. Rows of such a batch are capped below.
+    const limitable = !statements.some((statement) => definesRoutine(statement.text, dialect));
     const probes: boolean[] = [];
     const processedSQL = statements.map((statement, i) => {
       // A LIMIT belongs to one statement. Rows of anything else are capped below.
-      const rewrite = statement.single
+      const rewrite = limitable && statement.single
         ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement.text, options.maxRows, dialect)
         : { sql: statement.text, probeApplied: true };
       probes.push(rewrite.probeApplied);

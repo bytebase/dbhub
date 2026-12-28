@@ -2,7 +2,7 @@ import { omni, type OmniDialect, type OmniFacts } from "./omni-runtime.js";
 import { stricterClass, type StatementClass } from "./statement-class.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { readMySQLBatch } from "./mysql-batch.js";
-import { stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 export const MAX_MYSQL_BYTES = 100 * 1024;
 
@@ -72,12 +72,28 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
 
   let result: StatementClass = "read";
   for (const statement of batch.statements) {
-    // One parsed statement per piece: a piece the parser reads as two is refused.
-    const facts = omni.inspect(dialect, statement.text);
-    if (!facts) return "unknown";
-    const next = classifyFacts(facts, dialect);
+    let next = classifyEach([statement.text], dialect);
+    // Omni's split can leave two statements in one piece: it takes a scalar
+    // IF() inside CASE, or a column named `begin` (bytebase/omni#2431), for
+    // the start of a body. The parser reads no single statement there, and
+    // the pieces the scanner cuts it into are read one by one, as every batch
+    // was before the split came from Omni.
+    if (next === "unknown" && !statement.single && !single) {
+      next = classifyEach(dropCommentOnlyStatements(splitSQLStatements(statement.text, dialect), dialect), dialect);
+    }
     if (next === "unknown") return next;
     result = stricterClass(result, next);
+  }
+  return result;
+}
+
+/** The strictest class among the texts, each of which the parser must read as one statement. */
+function classifyEach(texts: string[], dialect: OmniDialect): StatementClass {
+  let result: StatementClass = texts.length ? "read" : "unknown";
+  for (const text of texts) {
+    const facts = omni.inspect(dialect, text);
+    if (!facts) return "unknown";
+    result = stricterClass(result, classifyFacts(facts, dialect));
   }
   return result;
 }

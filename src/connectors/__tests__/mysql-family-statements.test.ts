@@ -161,10 +161,36 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
   });
 
-  it('limits the statements around a body', async () => {
-    const body = 'CREATE PROCEDURE p() BEGIN SELECT * FROM t; END';
-    expect(await sentFor(`SELECT * FROM t; ${body}; SELECT * FROM u`, { maxRows: 5 })).toBe(
-      `SELECT * FROM t\nLIMIT 6; ${body}; SELECT * FROM u\nLIMIT 6`
+  // Omni ends a body at a column named `end`, and reads what follows in the
+  // body as statements of the batch. With a LIMIT on one of them the servers
+  // stored it, and every later call of the routine returned that many rows
+  // (MySQL 8.0.42, MariaDB 10.11.20). So where a batch defines a routine, no
+  // statement of it gets one.
+  it.each([
+    'CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT * FROM t; END',
+    'CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; SELECT * FROM u; END;',
+    'CREATE FUNCTION f() RETURNS INT BEGIN DECLARE end INT; SELECT COUNT(*) INTO end FROM t; RETURN end; END',
+    'CREATE DEFINER=CURRENT_USER() TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN SET @end = (SELECT 1 AS end); INSERT INTO u SELECT * FROM t; END',
+    'ALTER EVENT e DO BEGIN SELECT 1 AS end; INSERT INTO u SELECT * FROM t; END',
+    'SELECT * FROM t; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END; SELECT * FROM u',
+  ])('adds no row limit to a batch that defines a routine: %j', async (sql) => {
+    expect(await sentFor(sql, { maxRows: 5 })).toBe(sql);
+    expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
+  });
+
+  it('caps the rows of a batch that defines a routine', async () => {
+    const connector = new RecordingConnector();
+    connector.results = [[[1], [2], [3]], { affectedRows: 0 }, [[4], [5], [6]]];
+    connector.fields = [[{ name: 'n' }], undefined, [{ name: 'n' }]];
+    const sql = 'SELECT n FROM t; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END; SELECT n FROM u';
+    const { resultSets } = await connector.run(sql, { maxRows: 2 });
+    expect(resultSets.map((set) => [set.rows.length, set.truncated])).toEqual([[2, true], [0, undefined], [2, true]]);
+  });
+
+  // A view holds one SELECT and no statements of its own.
+  it('still limits the statements beside a view', async () => {
+    expect(await sentFor('CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v', { maxRows: 5, sqlComment })).toBe(
+      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v\nLIMIT 6'
     );
   });
 

@@ -68,7 +68,8 @@ func split(dialect, sql string) string {
 		} else {
 			reply = append(reply, ",0"...)
 		}
-		if len(reply) > maxReply {
+		// The closing bracket is still to come, and counts.
+		if len(reply)+1 > maxReply {
 			return "tooLarge"
 		}
 	}

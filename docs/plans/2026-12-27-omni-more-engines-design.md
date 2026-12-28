@@ -102,12 +102,31 @@ statements. The connector and the read-only check both call it.
   an empty statement. A segment never holds its own terminator, so the
   connector now knows the difference.
 
-Known regression until omni#2431 is fixed: a read-only tool refuses
-`SELECT 1 AS begin, 2 AS b; SELECT 2`, because Omni reads it as one
-segment and the parser finds two statements in it. It needs a bare `begin`
-used as a name with more of the statement after it, in a batch of two or
-more. A writable tool runs it with its rows capped in the connector.
-`mysql-batch.test.ts` holds it as a known gap.
+Where Omni's `Split` is wrong, found so far:
+
+- **A boundary missed.** A bare `begin` used as a name with more of the
+  statement after it (omni#2431), and a scalar `IF()` inside `CASE`
+  (`SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END; SELECT 2`), are taken
+  for the start of a body, so two statements come back as one segment.
+  The parser reads no single statement in it. The read-only check then
+  reads the pieces DBHub's scanner cuts the segment into, one parsed
+  statement each, which is how every batch was read before this stage.
+  The connector adds no `LIMIT` there and caps the rows itself.
+- **A body ended early.** A column, alias or variable named `end` closes
+  the body, so the rest of it comes back as statements of the batch. With
+  `max_rows` one of them got a `LIMIT`, and the server stored it in the
+  routine. A batch that creates or alters a procedure, function, trigger
+  or event (`definesRoutine`) now gets no `LIMIT` on any statement, and
+  its rows are capped in the connector. It never got the tag.
+
+Both are held by tests in `mysql-batch.test.ts`,
+`mysql-family-statements.test.ts` and the "statements of a batch"
+integration cases. The `IF()` and `end` cases have no issue in Omni yet.
+
+The reply to `splitSQL` counts its closing bracket against the 512 KiB
+limit. Without that, 39,034 empty pieces after a four-character statement
+made a reply one byte too long, the runtime took it for a broken adapter
+and gave the parser up until restart.
 
 Still open:
 
