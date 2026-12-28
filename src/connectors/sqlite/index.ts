@@ -123,6 +123,11 @@ interface SQLiteTableInfo {
   pk: number;
 }
 
+interface SQLiteTableListRow {
+  name: string;
+  type: "table" | "view" | "shadow" | "virtual";
+}
+
 interface SQLiteTableNameRow {
   name: string;
 }
@@ -376,18 +381,18 @@ export class SQLiteConnector implements Connector {
 
     // The schema is the name of a database on the connection (main or attached).
     // Shadow tables are left out: a virtual table keeps its data in them (an
-    // FTS5 table `docs` has `docs_data`, `docs_idx` and three more).
-    const rows = this.queryAll<SQLiteTableNameRow>(
-      `
-      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
-        AND name NOT IN (SELECT name FROM pragma_table_list WHERE schema = ? AND type = 'shadow')
-      ORDER BY name
-    `,
-      schema ?? "main"
+    // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
+    // is filtered here because its table-valued form, pragma_table_list,
+    // compares the schema as text and can be hidden by a table of that name.
+    const rows = this.queryAll<SQLiteTableListRow>(
+      `PRAGMA ${this.schemaPrefix(schema ?? "main")}table_list`
     );
 
-    return rows.map((row) => row.name);
+    return rows
+      .filter((row) => row.type === "table" || row.type === "virtual")
+      .map((row) => row.name)
+      .filter((name) => !/^sqlite_/i.test(name))
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   }
 
   async getViews(schema?: string): Promise<string[]> {

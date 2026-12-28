@@ -436,24 +436,28 @@ describe("SQLite Connector Integration Tests", () => {
     it("should leave the shadow tables of a virtual table out of the table list", async () => {
       await sqliteTest.connector.executeSQL(
         `
-        ATTACH DATABASE ':memory:' AS search;
+        ATTACH DATABASE ':memory:' AS Search;
         CREATE TABLE search.notes_data (id INTEGER PRIMARY KEY);
         CREATE VIRTUAL TABLE search.areas USING rtree(id, min_x, max_x);
         CREATE VIRTUAL TABLE notes USING fts5(title, body);
         CREATE TABLE notes_archive (id INTEGER PRIMARY KEY);
+        CREATE TABLE pragma_table_list (id INTEGER PRIMARY KEY);
         `,
         {}
       );
 
       try {
         const tables = await sqliteTest.connector.getTables();
+        expect(tables).toContain("pragma_table_list");
         expect(tables.filter((table) => table.startsWith("notes"))).toEqual(["notes", "notes_archive"]);
         expect(await sqliteTest.connector.getTables("main")).toEqual(tables);
         // An ordinary table that has the name of another database's shadow table
+        expect(await sqliteTest.connector.getTables("Search")).toEqual(["areas", "notes_data"]);
+        // SQLite does not tell the case of a database name apart
         expect(await sqliteTest.connector.getTables("search")).toEqual(["areas", "notes_data"]);
       } finally {
         await sqliteTest.connector.executeSQL(
-          "DETACH DATABASE search; DROP TABLE notes_archive; DROP TABLE notes",
+          "DETACH DATABASE search; DROP TABLE pragma_table_list; DROP TABLE notes_archive; DROP TABLE notes",
           {}
         );
       }
