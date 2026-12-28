@@ -706,6 +706,17 @@ describe('splitSQLStatements for Oracle', () => {
       expect(split(`${withColumns}; SELECT 2 FROM dual`)).toEqual([withColumns, 'SELECT 2 FROM dual']);
     });
 
+    it('reads the name after END with it, a routine named function included', () => {
+      const named = 'WITH FUNCTION function RETURN NUMBER IS\nBEGIN RETURN 1; END function;\nSELECT function FROM dual';
+      expect(split(`${named};\nSELECT 2 FROM dual;`)).toEqual([named, 'SELECT 2 FROM dual']);
+    });
+
+    it('reads a default that holds AS as part of the heading', () => {
+      const withDefault =
+        'WITH FUNCTION f(d NUMBER DEFAULT CAST(1 AS NUMBER)) RETURN NUMBER IS BEGIN RETURN d; END; SELECT f FROM dual';
+      expect(split(`${withDefault}; SELECT 2 FROM dual`)).toEqual([withDefault, 'SELECT 2 FROM dual']);
+    });
+
     it('is told from its text alone', () => {
       expect(declaresOraclePlsql(`  -- note\n${fn} SELECT f(1) FROM dual`)).toBe(true);
       expect(declaresOraclePlsql('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function')).toBe(false);
@@ -727,6 +738,21 @@ describe('splitSQLStatements for Oracle', () => {
       ['a trigger with AS and IS before its DECLARE', 'CREATE TRIGGER trg BEFORE INSERT ON t REFERENCING NEW AS n FOR EACH ROW WHEN (n.id IS NULL) DECLARE v NUMBER; BEGIN v := 1; END;'],
       ['a compound trigger with a procedure of its own', 'CREATE TRIGGER trg FOR INSERT ON t COMPOUND TRIGGER g NUMBER; PROCEDURE p IS BEGIN NULL; END; BEFORE STATEMENT IS BEGIN p; END BEFORE STATEMENT; AFTER EACH ROW IS BEGIN NULL; END AFTER EACH ROW; END trg;'],
       ['names that hold a keyword', 'BEGIN v_end$ := 1; end$x := case#1; begin名 := 2; IF a THEN NULL; END IF; FOR i IN 1..2 LOOP NULL; END LOOP; END;'],
+      // FUNCTION and PROCEDURE where no declaration can start
+      ['a package that names its callers', 'CREATE OR REPLACE PACKAGE p ACCESSIBLE BY (PROCEDURE caller) IS\n  PROCEDURE a;\nEND p;'],
+      ['a routine that names its callers', 'CREATE FUNCTION f(x NUMBER) RETURN NUMBER ACCESSIBLE BY (FUNCTION g, PROCEDURE h) IS BEGIN RETURN x; END f;'],
+      ['a CTE named function in a block', 'DECLARE n NUMBER; BEGIN WITH function AS (SELECT 1 n FROM dual) SELECT n INTO n FROM function; END;'],
+      ['a column named function in a cursor', 'DECLARE CURSOR c IS SELECT 1 AS function FROM dual WHERE dummy IS NOT NULL; n NUMBER; BEGIN NULL; END;'],
+      ['a column named procedure in a loop', 'BEGIN FOR r IN (SELECT 1 AS procedure FROM dual WHERE dummy IS NOT NULL) LOOP NULL; END LOOP; END;'],
+      // IS and AS inside a heading's parentheses
+      ['a declaration whose default holds AS', 'CREATE OR REPLACE PACKAGE pk AS\n  PROCEDURE p(x NUMBER DEFAULT CAST(NULL AS NUMBER));\n  FUNCTION f(s VARCHAR2 DEFAULT CASE WHEN 1 IS NULL THEN \'a\' END) RETURN NUMBER;\nEND pk;'],
+      ['a definition whose default holds AS', 'CREATE FUNCTION f(x NUMBER DEFAULT CAST(1 AS NUMBER)) RETURN NUMBER IS BEGIN RETURN x; END;'],
+      // A name after END
+      ['a routine named function', 'CREATE PACKAGE BODY pk AS FUNCTION function RETURN NUMBER IS BEGIN RETURN 1; END function; PROCEDURE procedure IS BEGIN NULL; END procedure; END pk;'],
+      ['a package body with statements of its own', 'CREATE PACKAGE BODY pk AS\n  g NUMBER;\n  FUNCTION later RETURN NUMBER;\n  /* a; it has an END and a BEGIN */\n  PROCEDURE a IS BEGIN g := later; END a;\n  FUNCTION later RETURN NUMBER IS BEGIN RETURN 2; END;\nBEGIN\n  g := 5;\nEND pk;'],
+      ['a compound trigger whose section declares a procedure', 'CREATE TRIGGER trg FOR INSERT ON t COMPOUND TRIGGER\n  BEFORE EACH ROW IS v NUMBER; PROCEDURE q IS BEGIN v := 1; END; BEGIN q; END BEFORE EACH ROW;\nEND trg;'],
+      ['a routine written in another language', "CREATE FUNCTION j RETURN NUMBER AS LANGUAGE JAVA NAME 'X.y() return int';"],
+      ['conditional compilation', 'BEGIN $IF 1 = 1 $THEN NULL; $ELSE NULL; $END END;'],
     ])('with %s', (_what, block) => {
       expect(split(`${block} ${after}`)).toEqual([block, after]);
     });
