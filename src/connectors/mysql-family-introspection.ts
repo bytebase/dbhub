@@ -238,6 +238,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
     const rows = await query(
       `
       SELECT 
+        r.ROUTINE_SCHEMA AS routine_schema,
         r.ROUTINE_NAME AS procedure_name,
         CASE 
           WHEN r.ROUTINE_TYPE = 'PROCEDURE' THEN 'procedure'
@@ -245,18 +246,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
         END AS procedure_type,
         LOWER(r.ROUTINE_TYPE) AS routine_type,
         r.ROUTINE_DEFINITION,
-        r.DTD_IDENTIFIER AS return_type,
-        (
-          SELECT GROUP_CONCAT(
-            CONCAT(p.PARAMETER_NAME, ' ', p.PARAMETER_MODE, ' ', p.DATA_TYPE)
-            ORDER BY p.ORDINAL_POSITION
-            SEPARATOR ', '
-          )
-          FROM INFORMATION_SCHEMA.PARAMETERS p
-          WHERE p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA
-          AND p.SPECIFIC_NAME = r.ROUTINE_NAME
-          AND p.PARAMETER_NAME IS NOT NULL
-        ) AS parameter_list
+        r.DTD_IDENTIFIER AS return_type
       FROM INFORMATION_SCHEMA.ROUTINES r
       ${schemaClause}
       AND r.ROUTINE_NAME = ?
@@ -270,15 +260,31 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
     }
 
     const procedure = rows[0];
+    // The queries below can run on other pooled connections, where DATABASE()
+    // may be another one, so they all use the schema the routine was found in.
+    const routineSchema = procedure.routine_schema;
+
+    // Joined here and not with GROUP_CONCAT, which MySQL cuts off at
+    // group_concat_max_len (1024 bytes by default) with only a warning.
+    const parameterRows = await query(
+      `
+      SELECT CONCAT(PARAMETER_NAME, ' ', PARAMETER_MODE, ' ', DATA_TYPE) AS parameter
+      FROM INFORMATION_SCHEMA.PARAMETERS
+      WHERE SPECIFIC_SCHEMA = ?
+      AND SPECIFIC_NAME = ?
+      AND ROUTINE_TYPE = ?
+      AND PARAMETER_NAME IS NOT NULL
+      ORDER BY ORDINAL_POSITION
+    `,
+      [routineSchema, procedureName, procedure.routine_type.toUpperCase()]
+    );
 
     // If ROUTINE_DEFINITION is NULL, try to get the procedure body from mysql.proc
     let definition = procedure.ROUTINE_DEFINITION;
 
     try {
-      const schemaValue = schema || (await getCurrentSchema(query));
-
       // For full definition - different approaches based on type
-      const quotedSchema = quoteIdentifier(schemaValue, "mysql");
+      const quotedSchema = quoteIdentifier(routineSchema, "mysql");
       const quotedProcName = quoteIdentifier(procedureName, "mysql");
       if (procedure.procedure_type === "procedure") {
         // Try to get the definition from SHOW CREATE PROCEDURE
@@ -316,7 +322,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
           FROM INFORMATION_SCHEMA.ROUTINES
           WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ?
         `,
-          [schemaValue, procedureName]
+          [routineSchema, procedureName]
         );
 
         if (bodyRows && bodyRows.length > 0) {
@@ -336,7 +342,7 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
       procedure_name: procedure.procedure_name,
       procedure_type: procedure.procedure_type,
       language: "sql", // MySQL/MariaDB procedures are generally in SQL
-      parameter_list: procedure.parameter_list || "",
+      parameter_list: parameterRows.map((row) => row.parameter).join(", "),
       return_type: procedure.routine_type === "function" ? procedure.return_type : undefined,
       definition: definition || undefined,
     };
@@ -344,12 +350,6 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
     console.error("Error getting stored procedure detail:", error);
     throw error;
   }
-}
-
-/** Current schema (database) name, for the SHOW CREATE fallbacks above. */
-async function getCurrentSchema(query: MySQLFamilyQuery): Promise<string> {
-  const rows = await query("SELECT DATABASE() AS DB");
-  return rows[0].DB;
 }
 
 /**
