@@ -96,6 +96,8 @@ const attacks: Record<string, Row> = {
       "WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; SELECT f FROM dual",
       'WITH FUNCTION "f" RETURN NUMBER IS BEGIN EXECUTE IMMEDIATE \'DROP TABLE t\'; RETURN 1; END; SELECT "f" FROM dual',
       "SELECT /*+ WITH_PLSQL */ * FROM (WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual)",
+      "WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual",
+      "WITH FUNCTION f RETURN NUMBER IS BEGIN CASE WHEN 1=1 THEN RETURN 1; ELSE RETURN 0; END CASE; END; SELECT f FROM dual",
     ],
     clickhouse: none("a query declares no routine"),
     duckdb: none("a macro is created by its own statement, CREATE MACRO"),
@@ -397,6 +399,7 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT DBMS_METADATA.GET_DDL('TABLE', 'T') FROM dual",
     "(SELECT 1 FROM dual) UNION (SELECT 2 FROM dual)",
     "SELECT 'with function' AS s, with_function FROM t",
+    "WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名; SELECT 2 FROM dual",
   ],
   clickhouse: [
     'SELECT "file", `url` FROM t',

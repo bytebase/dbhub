@@ -341,8 +341,9 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
       // With PRAGMA AUTONOMOUS_TRANSACTION it writes and commits inside a READ
       // ONLY transaction, and EXECUTE IMMEDIATE hides what it runs. A CTE
       // named `function` or `procedure` is refused with it: a quoted
-      // subprogram name can make a declaration read like one.
-      /\bwith\s+(?:function|procedure)\b/i,
+      // subprogram name can make a declaration read like one. A longer name
+      // (`function名`, `procedure$1`) is not: `\b` would end it early.
+      /(?<![\p{L}\p{N}_$#])with\s+(?:function|procedure)(?![\p{L}\p{N}_$#])/iu,
     ],
     statementWords: NO_STATEMENT_WORDS,
   },
