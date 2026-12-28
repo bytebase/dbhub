@@ -47,23 +47,33 @@ var reviewed = func() map[string]bool {
 	return m
 }()
 
-// A set operation has its own SelectStmt. Check its leading primary without
-// unwrapping parentheses, which would admit a different top-level form.
+// A set operation has its own SelectStmt, and so do parentheses around a
+// query. Check the primary the statement starts with, which must be a SELECT:
+// TABLE and VALUES are refused inside parentheses too. INTO, calls and
+// unreviewed nodes are found by collect, which walks the parentheses as well.
 func form(node any) string {
 	switch s := node.(type) {
 	case *my.SelectStmt:
-		for s.Left != nil {
-			s = s.Left
+		for s.Left != nil || s.ParenSource != nil {
+			if s.Left != nil {
+				s = s.Left
+			} else {
+				s = s.ParenSource
+			}
 		}
-		if s.ParenSource != nil || s.TableSource != nil || s.ValuesSource != nil {
+		if s.TableSource != nil || s.ValuesSource != nil {
 			return "unknown"
 		}
 		return "select"
 	case *ma.SelectStmt:
-		for s.Left != nil {
-			s = s.Left
+		for s.Left != nil || s.ParenSource != nil {
+			if s.Left != nil {
+				s = s.Left
+			} else {
+				s = s.ParenSource
+			}
 		}
-		if s.ParenSource != nil || s.ValuesSource != nil {
+		if s.ValuesSource != nil {
 			return "unknown"
 		}
 		return "select"

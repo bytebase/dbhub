@@ -12,7 +12,8 @@ import { hasMutatingKeyword } from "./allowed-keywords.js";
  * executed result through `SQLRowLimiter.flagTruncation()` to drop the probe
  * row and mark the result set as truncated.
  *
- * It is also true for a `SELECT ... INTO` on MySQL, MariaDB and SQLite.
+ * It is also true for a `SELECT ... INTO` on MySQL, MariaDB and SQLite, and
+ * for a WITH on MySQL and MariaDB that may be a write.
  * That SQL is left as written, but it can still return rows (see
  * applyMaxRowsWithTruncationProbe), and `flagTruncation()` then caps those.
  */
@@ -89,8 +90,10 @@ export class SQLRowLimiter {
   /**
    * "rows" for a query isSelectQuery accepts, "into" for one that would be
    * accepted if it had no INTO of its own (see hasSelectInto), null otherwise.
+   * "unsure" is a WITH on MySQL or MariaDB that holds the word of a write,
+   * which can also be a name there (a column `truncate`).
    */
-  private static classifySelect(sql: string, dialect?: SqlConnectorType): "rows" | "into" | null {
+  private static classifySelect(sql: string, dialect?: SqlConnectorType): "rows" | "into" | "unsure" | null {
     if (dialect === "postgres") {
       // Text the parser cannot read (a Postgres-compatible engine's own
       // syntax, say) falls through to the keyword heuristic below.
@@ -105,7 +108,7 @@ export class SQLRowLimiter {
     const isSelect =
       firstKeyword === "select" || (firstKeyword === "with" && !hasMutatingKeyword(blankedSQL, dialect));
     if (!isSelect) {
-      return null;
+      return firstKeyword === "with" && (dialect === "mysql" || dialect === "mariadb") ? "unsure" : null;
     }
     return this.hasSelectInto(sql, dialect) ? "into" : "rows";
   }
@@ -700,6 +703,8 @@ export class SQLRowLimiter {
    * A `SELECT ... INTO` is left as written, since a cap would cut what it
    * writes. `probeApplied` is still true, because the server may skip the INTO
    * and return the rows: `/*!80000 INTO @v *\/` is a comment to MariaDB 11.
+   * So is a WITH that may be a write: a LIMIT could change what it writes, and
+   * if it is a query its rows are capped once they arrive.
    */
   static applyMaxRowsWithTruncationProbe(
     sql: string,
@@ -708,7 +713,7 @@ export class SQLRowLimiter {
   ): MaxRowsRewrite {
     const kind = maxRows ? this.classifySelect(sql, dialect) : null;
     if (!maxRows || kind !== "rows") {
-      return { sql, probeApplied: kind === "into" };
+      return { sql, probeApplied: kind !== null };
     }
     const limit = this.findTopLevelLimit(sql, dialect);
     if (limit !== null && limit.value !== null && limit.value <= maxRows) {

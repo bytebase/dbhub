@@ -659,6 +659,30 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
+      // The row limit is appended after the closing parenthesis, next to any
+      // LIMIT the query has inside it.
+      it.each([
+        [`(SELECT n FROM ${THREE})`, [1, 2]],
+        [`(SELECT n FROM ${THREE}) UNION ALL (SELECT 4) ORDER BY n DESC`, [4, 3]],
+        [`(SELECT n FROM ${THREE} ORDER BY n DESC LIMIT 3) ORDER BY n`, [1, 2]],
+        [`((SELECT n FROM ${THREE}) UNION (SELECT 4)) ORDER BY n`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) (SELECT n FROM c ORDER BY n LIMIT 3)`, [1, 2]],
+        // The words of a write: two functions, a lock and a column.
+        [`WITH c AS (SELECT n FROM ${THREE}) (SELECT TRUNCATE(n, 0) AS n FROM c ORDER BY n)`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) SELECT INSERT('0', 1, 1, n) AS n FROM c ORDER BY n`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) SELECT n FROM c ORDER BY n FOR UPDATE`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) (SELECT n FROM c ORDER BY n FOR UPDATE)`, [1, 2]],
+        [`WITH c AS (SELECT n, n AS truncate FROM ${THREE}) SELECT n, truncate FROM c ORDER BY n`, [1, 2]],
+      ])('runs a parenthesized or WITH query read-only, and caps it: %s', async (sql, expected) => {
+        expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
+        const result = await this.connector.executeSQL(sql, { maxRows: 2, readonly: true, sqlComment });
+        expect(result.resultSets).toHaveLength(1);
+        const rows = result.resultSets[0].rows.map((row) => Number(row.n));
+        // The first query has no ORDER BY, so its rows are compared in any order.
+        expect(sql.includes('ORDER BY') ? rows : rows.sort()).toEqual(expected);
+        expect(result.resultSets[0].truncated).toBe(true);
+      });
+
       // Omni reads a scalar IF() inside CASE as the start of a body
       // (bytebase/omni#2438), and the two statements as one piece. A read-only tool still runs them.
       it('runs two reads that Omni takes for one piece, read-only', async () => {
