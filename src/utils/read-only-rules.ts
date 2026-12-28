@@ -337,6 +337,12 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
       // Members of the packages above that are called without parentheses
       /\butl_inaddr\s*\.\s*get_host_(?:name|address)\b/i,
       /\bdbms_sql\s*\.\s*open_cursor\b/i,
+      // PL/SQL declared in a query (`WITH FUNCTION f ... SELECT f FROM dual`).
+      // With PRAGMA AUTONOMOUS_TRANSACTION it writes and commits inside a READ
+      // ONLY transaction, and EXECUTE IMMEDIATE hides what it runs. A CTE
+      // named `function` or `procedure` is refused with it: a quoted
+      // subprogram name can make a declaration read like one.
+      /\bwith\s+(?:function|procedure)\b/i,
     ],
     statementWords: NO_STATEMENT_WORDS,
   },

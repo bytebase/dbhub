@@ -5,6 +5,7 @@ import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from
 import type { Connector } from '../interface.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { connectWithinLimit } from '../../utils/connect-timeout.js';
+import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
 
 // An LTS release. The connector relies on nothing newer than lightweight
 // DELETE (23.3), which only the shared write tests use.
@@ -449,6 +450,18 @@ describe('ClickHouse Connector Integration Tests', () => {
       const plan = results.resultSets[4].rows.map((row) => String(value(row, 'explain'))).join('\n');
       expect(plan).toContain('ReadFromMergeTree');
       expect(plan).toContain('PrimaryKey');
+    });
+
+    it('should allow a query that opens with a parenthesis', async () => {
+      const union = '(SELECT 1 AS n) UNION ALL (SELECT 2)';
+      expect(sqlVerdict(policyFromReadonly(true), union, 'clickhouse')).toBe('allow');
+
+      const whole = await clickhouseTest.connector.executeSQL(union, readonly);
+      expect(whole.resultSets[0].rows.map((row) => value(row, 'n')).sort()).toEqual([1, 2]);
+
+      const capped = await clickhouseTest.connector.executeSQL(union, { readonly: true, maxRows: 1 });
+      expect(capped.resultSets[0].rows).toHaveLength(1);
+      expect(capped.resultSets[0].truncated).toBe(true);
     });
 
     it('should leave the seed rows in place', async () => {

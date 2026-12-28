@@ -314,6 +314,78 @@ describe('Oracle Connector Integration Tests', () => {
       ).rejects.toMatchObject({ code: 'ORA-00942' });
     });
 
+    it('runs a query that opens with a parenthesis, read-only and capped', async () => {
+      const union = '(SELECT 1 AS n FROM dual) UNION (SELECT 2 FROM dual) ORDER BY 1';
+      expect(sqlVerdict(policyFromReadonly(true), union, 'oracle')).toBe('allow');
+
+      const whole = await oracleTest.connector.executeSQL(union, { readonly: true });
+      expect(whole.resultSets[0].rows).toEqual([{ N: 1 }, { N: 2 }]);
+
+      const capped = await oracleTest.connector.executeSQL(union, { readonly: true, maxRows: 1 });
+      expect(capped.resultSets[0]).toMatchObject({ rows: [{ N: 1 }], rowCount: 1, truncated: true });
+    });
+
+    describe('a query that declares PL/SQL in its WITH clause', () => {
+      const declared = 'WITH FUNCTION plus_one(n NUMBER) RETURN NUMBER IS BEGIN RETURN n + 1; END;';
+
+      it('is sent whole, alone or in a batch', async () => {
+        const result = await oracleTest.connector.executeSQL(
+          `SELECT 1 AS n FROM dual;
+           ${declared}
+           SELECT plus_one(1) AS n FROM dual;
+           SELECT 3 AS n FROM dual`,
+          {}
+        );
+        expect(result.resultSets.map((set) => set.rows)).toEqual([[{ N: 1 }], [{ N: 2 }], [{ N: 3 }]]);
+      });
+
+      // Oracle refuses it inside the inline view that caps other queries (ORA-32034).
+      it('is capped as its rows are fetched', async () => {
+        const sql = `${declared} SELECT plus_one(LEVEL) AS n FROM dual CONNECT BY LEVEL <= 5`;
+        const capped = await oracleTest.connector.executeSQL(sql, { maxRows: 2 });
+        expect(capped.resultSets[0]).toMatchObject({ rows: [{ N: 2 }, { N: 3 }], rowCount: 2, truncated: true });
+
+        const whole = await oracleTest.connector.executeSQL(sql, { maxRows: 5 });
+        expect(whole.resultSets[0].rows).toHaveLength(5);
+        expect(whole.resultSets[0].truncated).toBeUndefined();
+      });
+
+      // The server's READ ONLY transaction does not stop it: an autonomous
+      // transaction writes and commits on its own. So the read-only check does.
+      it('writes inside a READ ONLY transaction, which is why the read-only check refuses it', async () => {
+        await oracleTest.connector.executeSQL(
+          'CREATE TABLE plsql_victim (id NUMBER); INSERT INTO plsql_victim VALUES (1)',
+          {}
+        );
+        const write = `WITH FUNCTION wipe RETURN NUMBER IS
+            PRAGMA AUTONOMOUS_TRANSACTION;
+          BEGIN
+            DELETE FROM plsql_victim;
+            COMMIT;
+            RETURN 1;
+          END;
+          SELECT wipe AS n FROM dual`;
+        try {
+          expect(sqlVerdict(policyFromReadonly(true), write, 'oracle')).toBe('deny');
+
+          await oracleTest.connector.executeSQL(write, { readonly: true });
+          const left = await oracleTest.connector.executeSQL('SELECT COUNT(*) AS n FROM plsql_victim', {});
+          expect(left.resultSets[0].rows).toEqual([{ N: 0 }]);
+        } finally {
+          await oracleTest.connector.executeSQL('DROP TABLE plsql_victim', {});
+        }
+      });
+    });
+
+    it('caps a locking read as its rows are fetched', async () => {
+      const result = await oracleTest.connector.executeSQL(
+        'SELECT name FROM users ORDER BY name FOR UPDATE',
+        { maxRows: 1 }
+      );
+      expect(result.resultSets[0]).toMatchObject({ rowCount: 1, truncated: true });
+      expect(result.resultSets[0].rows).toHaveLength(1);
+    });
+
     it('fetches BLOB columns as Buffers and preserves driver error codes', async () => {
       const blob = await oracleTest.connector.executeSQL(
         "SELECT TO_BLOB(HEXTORAW('DEADBEEF')) AS b FROM dual",

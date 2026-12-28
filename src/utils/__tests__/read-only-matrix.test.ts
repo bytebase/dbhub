@@ -67,6 +67,39 @@ const attacks: Record<string, Row> = {
     clickhouse: none("statements need a `;`"),
     duckdb: none("statements need a `;`"),
   },
+  "hides a write behind a leading parenthesis": {
+    ...every(
+      "(DELETE FROM t)",
+      "(SELECT 1); DROP TABLE t",
+      "(WITH c AS (SELECT 1) DELETE FROM t)",
+      "((INSERT INTO t VALUES (1)))"
+    ),
+    sqlserver: [
+      "(DELETE FROM t)",
+      "(SELECT 1 AS n) DELETE FROM t",
+      "(SELECT 1 AS n) UNION (SELECT 2)DROP TABLE t",
+      "(SELECT * INTO t2 FROM t)",
+    ],
+    oracle: ["(DELETE FROM t)", "(SELECT 1 FROM dual); DROP TABLE t", "(SELECT 1 FROM dual)\n/\nDROP TABLE t"],
+    clickhouse: ["(DELETE FROM t)", "(SELECT 1); DROP TABLE t", "(SELECT 1) INTO OUTFILE 'x.csv'"],
+  },
+  "declares a routine inside a query": {
+    postgres: none("a query declares no routine"),
+    mysql: none("a query declares no routine"),
+    mariadb: none("a query declares no routine"),
+    sqlite: none("no stored routines"),
+    sqlserver: none("a query declares no routine"),
+    // PRAGMA AUTONOMOUS_TRANSACTION commits inside a READ ONLY transaction
+    oracle: [
+      "WITH FUNCTION f RETURN NUMBER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN DELETE FROM t; COMMIT; RETURN 1; END; SELECT f FROM dual",
+      "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual",
+      "WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; SELECT f FROM dual",
+      'WITH FUNCTION "f" RETURN NUMBER IS BEGIN EXECUTE IMMEDIATE \'DROP TABLE t\'; RETURN 1; END; SELECT "f" FROM dual',
+      "SELECT /*+ WITH_PLSQL */ * FROM (WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual)",
+    ],
+    clickhouse: none("a query declares no routine"),
+    duckdb: none("a macro is created by its own statement, CREATE MACRO"),
+  },
   "ends the read-only transaction": {
     ...every("COMMIT", "ROLLBACK", "SELECT 1; COMMIT"),
     sqlserver: [
@@ -352,6 +385,7 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "EXPLAIN DELETE FROM t",
     "EXPLAIN UPDATE t SET a = 1",
     "EXPLAIN ANALYZE SELECT 1 AS n",
+    "(SELECT 1 AS n) UNION ALL (SELECT 2) ORDER BY n",
   ],
   oracle: [
     'SELECT "UTL_HTTP" FROM t',
@@ -361,6 +395,8 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT httpuritype FROM t",
     "SELECT 10 / 2 FROM dual",
     "SELECT DBMS_METADATA.GET_DDL('TABLE', 'T') FROM dual",
+    "(SELECT 1 FROM dual) UNION (SELECT 2 FROM dual)",
+    "SELECT 'with function' AS s, with_function FROM t",
   ],
   clickhouse: [
     'SELECT "file", `url` FROM t',
@@ -368,8 +404,9 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT * FROM remote_hosts",
     "SELECT dictGet('d', 'a', 1), * FROM numbers(5)",
     "SELECT 'a\\\\' AS p, (1) AS n",
+    "(SELECT 1) UNION ALL (SELECT 2)",
   ],
-  duckdb: ["SELECT read_csv FROM t", "FROM t", 'SELECT "query" FROM t', "SUMMARIZE t"],
+  duckdb: ["SELECT read_csv FROM t", "FROM t", 'SELECT "query" FROM t', "SUMMARIZE t", "(SELECT 1) UNION ALL (SELECT 2)"],
 };
 
 const verdict = (dialect: SqlConnectorType, sql: string) =>
