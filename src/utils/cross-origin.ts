@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import os from "node:os";
 
 /**
@@ -50,9 +51,11 @@ export const ALLOW_ANY_HOST = "*";
 /**
  * Normalize a host entry (from config or a bind address) to the canonical,
  * lower-cased, port-stripped hostname that `new URL().hostname` yields, so it
- * can be compared against parsed request headers. IPv6 literals must be
- * bracketed (e.g. `[::1]`). Returns `null` for empty/unparseable input, or the
- * `ALLOW_ANY_HOST` sentinel passed straight through.
+ * can be compared against parsed request headers. Both bracketed (`[::1]`) and
+ * bare (`::1`, as passed to `--host` / `httpServer.listen()`) IPv6 literals are
+ * accepted; entries with a port must still bracket IPv6 (`[::1]:8080`). Returns
+ * `null` for empty/unparseable input, or the `ALLOW_ANY_HOST` sentinel passed
+ * straight through.
  */
 function normalizeHost(raw: string): string | null {
   const trimmed = raw.trim();
@@ -63,8 +66,13 @@ function normalizeHost(raw: string): string | null {
   // silently normalize to an unintended hostname (e.g. an operator typo
   // broadening the allow-list).
   if (INVALID_HOST_CHARS.test(trimmed)) return null;
+  // Bracket bare IPv6 addresses (e.g. `--host ::1` or `--host 2001:db8::1`,
+  // optionally with a `%zone` suffix) so WHATWG URL parsing accepts and
+  // canonicalizes them to `[...]`. The zone is validated before it is dropped, so
+  // a typo such as `2001:db8::1%eth0]` is rejected.
+  const candidate = isIPv6(trimmed) ? `[${trimmed.split("%")[0]}]` : trimmed;
   try {
-    const hostname = new URL(`http://${trimmed}`).hostname.toLowerCase();
+    const hostname = new URL(`http://${candidate}`).hostname.toLowerCase();
     return hostname || null;
   } catch {
     return null;
@@ -153,7 +161,7 @@ export function buildAllowedHosts(
   const normalizedBind = bindHost ? normalizeHost(bindHost) : null;
   // Wildcard binds (0.0.0.0 / ::) are not real hostnames a client targets.
   const bindIsWildcard =
-    !normalizedBind || normalizedBind === "0.0.0.0" || normalizedBind === "[::]";
+    !bindHost?.trim() || normalizedBind === "0.0.0.0" || normalizedBind === "[::]";
 
   if (normalizedBind && !bindIsWildcard) {
     hosts.add(normalizedBind);

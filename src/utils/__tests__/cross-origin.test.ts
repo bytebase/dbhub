@@ -6,7 +6,7 @@ import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from 
 const loopback = buildAllowedHosts([], '0.0.0.0');
 
 describe('buildAllowedHosts', () => {
-  it.each(['0.0.0.0', '::'])(
+  it.each(['0.0.0.0', '::', '0:0:0:0:0:0:0:0'])(
     'allows exactly the loopback hostnames on a wildcard bind (%s), which is not itself a hostname',
     (bindHost) => {
       expect(buildAllowedHosts([], bindHost)).toEqual(new Set(['localhost', '127.0.0.1', '[::1]']));
@@ -15,6 +15,32 @@ describe('buildAllowedHosts', () => {
 
   it('adds a concrete bind host', () => {
     expect(buildAllowedHosts([], '192.168.1.10').has('192.168.1.10')).toBe(true);
+  });
+
+  it('adds a concrete unbracketed IPv6 bind host and omits self hosts', () => {
+    const selfHosts = ['my-laptop', '192.168.1.5', '[2001:db8::99]'];
+    const hosts = buildAllowedHosts([], '2001:db8::1', selfHosts);
+    expect(hosts.has('[2001:db8::1]')).toBe(true);
+    expect(hosts.has('my-laptop')).toBe(false);
+    expect(hosts.has('192.168.1.5')).toBe(false);
+    expect(hosts.has('[2001:db8::99]')).toBe(false);
+    expect(validateOrigin(undefined, '[2001:db8::1]:8080', hosts)).toEqual({ ok: true });
+  });
+
+  it('adds a link-local IPv6 bind host with a zone ID and omits self hosts', () => {
+    const hosts = buildAllowedHosts([], 'fe80::1%eth0', ['my-laptop', '192.168.1.5']);
+    expect(hosts.has('[fe80::1]')).toBe(true);
+    expect(hosts.has('my-laptop')).toBe(false);
+    expect(hosts.has('192.168.1.5')).toBe(false);
+  });
+
+  it('treats ::1 as a concrete bind and omits self hosts', () => {
+    const selfHosts = ['my-laptop', '192.168.1.5', '[2001:db8::1]'];
+    const hosts = buildAllowedHosts([], '::1', selfHosts);
+    expect(hosts.has('[::1]')).toBe(true);
+    expect(hosts.has('my-laptop')).toBe(false);
+    expect(hosts.has('192.168.1.5')).toBe(false);
+    expect(hosts.has('[2001:db8::1]')).toBe(false);
   });
 
   it('adds operator-configured hosts, ignoring ports and case', () => {
@@ -29,6 +55,17 @@ describe('buildAllowedHosts', () => {
     const hosts = buildAllowedHosts(['evil.com/foo', 'evil.com@trusted.example'], '127.0.0.1');
     expect(hosts.has('evil.com')).toBe(false);
     expect(hosts.has('trusted.example')).toBe(false);
+  });
+
+  it.each(['2001:db8::1%eth0]', '2001:db8::1%', '2001:db8::1%eth0%eth1', '[2001:db8::1%eth0]'])(
+    'drops the configured IPv6 entry %s with a malformed zone',
+    (entry) => {
+      expect(buildAllowedHosts([entry], '127.0.0.1')).toEqual(loopback);
+    }
+  );
+
+  it('accepts a bare IPv6 configured host with a zone ID', () => {
+    expect(buildAllowedHosts(['fe80::1%eth0'], '127.0.0.1').has('[fe80::1]')).toBe(true);
   });
 
   it('collapses to the wildcard sentinel when "*" is configured', () => {
