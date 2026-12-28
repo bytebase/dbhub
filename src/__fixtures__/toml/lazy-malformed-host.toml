@@ -1,0 +1,4 @@
+[[sources]]
+id = "partial"
+dsn = "postgres://[bad/db"
+lazy = true
