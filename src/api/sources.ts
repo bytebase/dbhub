@@ -1,5 +1,6 @@
 import type { Response } from "express";
 import type { Config } from "../config/live.js";
+import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
 import { getToolsForSource } from "../utils/tool-metadata.js";
 import type { SourceConfig } from "../types/config.js";
@@ -14,14 +15,15 @@ type ErrorResponse = components["schemas"]["Error"];
  * Excludes sensitive fields like passwords and SSH credentials
  */
 function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): DataSource {
-  if (!source.type) {
+  const type = source.type ?? (source.dsn ? getDatabaseTypeFromDSN(source.dsn) : undefined);
+  if (!type) {
     throw new Error(`Source ${source.id} is missing required type field`);
   }
 
   // `tools` is added last so it stays the final key of the response
   const dataSource: Omit<DataSource, "tools"> = {
     id: source.id,
-    type: source.type,
+    type,
   };
 
   // Add description if present
@@ -40,7 +42,7 @@ function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): 
     // A DuckDB remote target can carry credentials of its own (a signed URL,
     // a connection string's password).
     dataSource.database =
-      source.type === "duckdb" || source.dsn?.startsWith(DUCKDB_DSN_PREFIX)
+      type === "duckdb" || source.dsn?.startsWith(DUCKDB_DSN_PREFIX)
         ? redactDuckdbTarget(source.database)
         : source.database;
   }
