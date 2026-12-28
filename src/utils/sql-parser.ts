@@ -826,24 +826,48 @@ const ORACLE_PLSQL_BODY =
 const ORACLE_PLSQL_UNIT =
   /^create\s+(?:or\s+replace\s+)?(?:(?:editionable|noneditionable)\s+)?(?:package(?:\s+body)?|type\s+body)\b/i;
 
-const ORACLE_WITH_SUBPROGRAM = /with\s+(?:function|procedure)\b/iy;
+/**
+ * A character of an unquoted Oracle name. `\b` does not do: it ends
+ * `function名` after `function` and `as$fn` after `as`.
+ */
+const ORACLE_NAME_CHAR = "[\\p{L}\\p{N}_$#]";
+/** One of the words, not as part of a longer Oracle name. */
+const oracleWord = (words: string): string =>
+  `(?<!${ORACLE_NAME_CHAR})(?:${words})(?!${ORACLE_NAME_CHAR})`;
+
+const ORACLE_WITH = new RegExp(oracleWord("with"), "iuy");
+const ORACLE_SUBPROGRAM = new RegExp(`\\s*${oracleWord("function|procedure")}`, "iuy");
 const ORACLE_SPACE_AND_COMMENTS = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+/** A name, quoted or not, that is not the `AS` or the column list after a CTE's name. */
+const ORACLE_SUBPROGRAM_NAME = new RegExp(`(?!as(?!${ORACLE_NAME_CHAR})|\\()["\\p{L}]`, "iuy");
+/** `IS LANGUAGE ...` and `IS EXTERNAL`: a subprogram written elsewhere, with no body here. */
+const ORACLE_CALL_SPEC = new RegExp(`\\s*${oracleWord("language|external")}`, "iuy");
+
+/**
+ * Whether a subprogram is declared at `at`: FUNCTION or PROCEDURE and then its
+ * name. A CTE can be named `function` or `procedure` too, and what follows
+ * that name is `AS` or a column list. The name is read from `sql`: a quoted
+ * one is blank in `blanked`.
+ */
+function oracleSubprogramAt(sql: string, blanked: string, at: number): boolean {
+  ORACLE_SUBPROGRAM.lastIndex = at;
+  const keyword = ORACLE_SUBPROGRAM.exec(blanked);
+  if (!keyword) return false;
+  ORACLE_SPACE_AND_COMMENTS.lastIndex = at + keyword[0].length;
+  ORACLE_SPACE_AND_COMMENTS.exec(sql);
+  ORACLE_SUBPROGRAM_NAME.lastIndex = ORACLE_SPACE_AND_COMMENTS.lastIndex;
+  return ORACLE_SUBPROGRAM_NAME.test(sql);
+}
 
 /**
  * Whether the Oracle statement at `at` opens with PL/SQL declared in its WITH
  * clause: `WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM
- * dual`. A query can also name a CTE `function` or `procedure`. What follows
- * that name is `AS` or a column list, and what follows the keyword of a
- * declaration is the subprogram's name, which is read from `sql`: a quoted one
- * is blank in `blanked`.
+ * dual` (see oracleSubprogramAt).
  */
 function declaresOraclePlsqlAt(sql: string, blanked: string, at: number): boolean {
-  ORACLE_WITH_SUBPROGRAM.lastIndex = at;
-  const keyword = ORACLE_WITH_SUBPROGRAM.exec(blanked);
-  if (!keyword) return false;
-  ORACLE_SPACE_AND_COMMENTS.lastIndex = at + keyword[0].length;
-  ORACLE_SPACE_AND_COMMENTS.exec(sql);
-  return /^(?!as\b|\()["\p{L}]/iu.test(sql.slice(ORACLE_SPACE_AND_COMMENTS.lastIndex));
+  ORACLE_WITH.lastIndex = at;
+  const keyword = ORACLE_WITH.exec(blanked);
+  return keyword !== null && oracleSubprogramAt(sql, blanked, at + keyword[0].length);
 }
 
 /**
@@ -862,11 +886,18 @@ export function declaresOraclePlsql(sql: string): boolean {
  * Plain SQL ends at a top-level semicolon, which is stripped: Oracle
  * rejects a trailing `;` on a SQL statement (ORA-00933). A PL/SQL block,
  * or the DDL that creates one, *requires* its semicolons and is sent
- * whole: it ends at the `;` that closes its outermost BEGIN ... END
- * (depth-tracked over `begin`/`case` ... `end`, with `end if` / `end loop`
- * neutral), or at a SQL*Plus `/` line, which is dropped either way. The
- * scan runs on the comment/string-blanked text so nothing inside a
+ * whole: it ends at the `;` after the END that closes its outermost
+ * BEGIN ... END, or at a SQL*Plus `/` line, which is dropped either way.
+ * The scan runs on the comment/string-blanked text so nothing inside a
  * literal or comment counts.
+ *
+ * Three things are tracked to find that END. What is open: a BEGIN, or a
+ * CASE, whose END closes nothing else (`END IF` and `END LOOP` close
+ * constructs that are not tracked). How many BEGINs are still to come: one
+ * for each DECLARE and each subprogram defined so far, so a block does not
+ * end at the END of a subprogram declared before its own BEGIN. And whether
+ * a FUNCTION or PROCEDURE is still in its heading: IS or AS makes it a
+ * definition, `;` a declaration with no body.
  *
  * A query that declares PL/SQL in its WITH clause is both: its functions and
  * procedures each end like a block, and the query after the last of them ends
@@ -883,11 +914,14 @@ function splitOracleStatements(sql: string): string[] {
   const boundary = /(?:\s|\/(?=[ \t]*(?:\r?\n|$)))*/y;
   // Plain SQL ends at a `;` or a `/` line.
   const plainEnd = /;|^[ \t]*\/[ \t]*$/gm;
-  // PL/SQL block-depth tokens. `begin`, `case` and `compound trigger` open
-  // depth; `end if` / `end loop` close constructs that never opened depth,
-  // so they are neutral; every other `end` (bare, `end case`, a compound
-  // trigger's `end before statement` & co.) closes one level.
-  const token = /\b(begin|case|end|compound\s+trigger)\b(?:\s+(if|loop|case))?|;|^[ \t]*\/[ \t]*$/gim;
+  // The words the PL/SQL scan acts on. Only END takes IF, LOOP or CASE with
+  // it: `BEGIN CASE` is two words that each open something.
+  const token = new RegExp(
+    `${oracleWord(
+      "(end)(?:\\s+(if|loop|case))?|(begin|case|declare|function|procedure|is|as|compound\\s+trigger)"
+    )}|;|^[ \\t]*\\/[ \\t]*$`,
+    "gimu"
+  );
 
   const push = (start: number, end: number) => {
     const text = sql.slice(start, end).trim();
@@ -913,45 +947,63 @@ function splitOracleStatements(sql: string): string[] {
       continue;
     }
 
-    // PL/SQL: ends at the `;` closing the outermost block (kept), or at a
-    // `/` line or end of input.
-    let depth = isUnit ? 1 : 0;
-    let opened = isUnit;
+    // PL/SQL: ends at the `;` after the END closing the outermost block
+    // (kept), or at a `/` line or end of input.
+    const open: ("block" | "case")[] = isUnit ? ["block"] : [];
+    let beginsToCome = 0;
+    let inHeading = false;
+    // The last word was the END that closed the outermost block.
+    let closed = false;
     let end = blanked.length;
     let next: number | undefined;
     token.lastIndex = i;
     let m: RegExpExecArray | null;
     while ((m = token.exec(blanked)) !== null) {
+      const wasClosed = closed;
+      closed = false;
       if (m[0] === ";") {
-        if (opened && depth === 0) {
-          if (declares) {
-            // Another declaration follows, or the body of this one after a
-            // subprogram nested in it. Anything else is the query.
-            if (/^\s*(?:function|procedure|begin)\b/i.test(blanked.slice(m.index + 1))) {
-              opened = false;
-              continue;
-            }
-            plainEnd.lastIndex = m.index + 1;
-            const close = plainEnd.exec(blanked);
-            end = close?.index ?? blanked.length;
-            next = end + (close?.[0] === ";" ? 1 : 0);
-            break;
-          }
+        inHeading = false;
+        if (!wasClosed || beginsToCome > 0) continue;
+        if (!declares) {
           end = m.index + 1;
           break;
         }
-      } else if (m[1] === undefined) {
+        // Another declaration, or the query. A CTE named `function` is the query.
+        if (oracleSubprogramAt(sql, blanked, m.index + 1)) continue;
+        plainEnd.lastIndex = m.index + 1;
+        const close = plainEnd.exec(blanked);
+        end = close?.index ?? blanked.length;
+        next = end + (close?.[0] === ";" ? 1 : 0);
+        break;
+      }
+      if (m[1] !== undefined) {
+        const closes = m[2]?.toLowerCase();
+        if (closes !== "if" && closes !== "loop") {
+          closed = open.pop() === "block" && open.length === 0;
+        }
+        continue;
+      }
+      const word = m[3]?.toLowerCase();
+      if (word === undefined) {
         end = m.index; // `/` terminator line
         break;
-      } else {
-        const keyword = m[1].toLowerCase();
-        const closes = m[2]?.toLowerCase();
-        if (keyword !== "end") {
-          depth++;
-          opened = true;
-        } else if (closes === undefined || closes === "case") {
-          depth--;
+      }
+      if (word === "case") {
+        open.push("case");
+      } else if (word === "declare") {
+        beginsToCome++;
+      } else if (word === "function" || word === "procedure") {
+        inHeading = true;
+      } else if (word === "is" || word === "as") {
+        if (inHeading) {
+          inHeading = false;
+          ORACLE_CALL_SPEC.lastIndex = token.lastIndex;
+          if (!ORACLE_CALL_SPEC.test(blanked)) beginsToCome++;
         }
+      } else {
+        // BEGIN or COMPOUND TRIGGER
+        if (word === "begin" && beginsToCome > 0) beginsToCome--;
+        open.push("block");
       }
     }
     push(start, end);

@@ -674,10 +674,65 @@ describe('splitSQLStatements for Oracle', () => {
       ]);
     });
 
+    it('ends a name where Oracle does, not at the first character outside ASCII', () => {
+      // A CTE whose name only starts with `function`
+      expect(split('WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名; SELECT 2 FROM dual;')).toEqual([
+        'WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名',
+        'SELECT 2 FROM dual',
+      ]);
+      expect(split('WITH procedure$1 AS (SELECT 1 n FROM dual) SELECT n FROM procedure$1; SELECT 2 FROM dual')).toHaveLength(2);
+      // A function whose name only starts with `as`
+      const named = 'WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual';
+      expect(split(`${named}; SELECT 2 FROM dual`)).toEqual([named, 'SELECT 2 FROM dual']);
+      expect(declaresOraclePlsql(named)).toBe(true);
+      expect(declaresOraclePlsql('WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名')).toBe(false);
+    });
+
+    it('does not end a function at the END of a CASE', () => {
+      const statement =
+        'WITH FUNCTION f RETURN NUMBER IS BEGIN CASE WHEN 1=1 THEN RETURN 1; ELSE RETURN 0; END CASE; END; SELECT f FROM dual';
+      expect(split(`${statement}; SELECT 2 FROM dual`)).toEqual([statement, 'SELECT 2 FROM dual']);
+      const initializer =
+        'WITH FUNCTION f RETURN NUMBER IS x NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; y NUMBER := 2; BEGIN RETURN x + y; END; SELECT f FROM dual';
+      expect(split(`${initializer}; SELECT 2 FROM dual`)).toEqual([initializer, 'SELECT 2 FROM dual']);
+    });
+
+    it('takes a CTE named function or procedure after the declarations for the query', () => {
+      const withCte =
+        'WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; function AS (SELECT f AS n FROM dual) SELECT n FROM function';
+      expect(split(`${withCte}; SELECT 2 FROM dual;`)).toEqual([withCte, 'SELECT 2 FROM dual']);
+      const withColumns =
+        'WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; procedure (a) AS (SELECT f FROM dual) SELECT a FROM procedure';
+      expect(split(`${withColumns}; SELECT 2 FROM dual`)).toEqual([withColumns, 'SELECT 2 FROM dual']);
+    });
+
     it('is told from its text alone', () => {
       expect(declaresOraclePlsql(`  -- note\n${fn} SELECT f(1) FROM dual`)).toBe(true);
       expect(declaresOraclePlsql('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function')).toBe(false);
       expect(declaresOraclePlsql("SELECT 'WITH FUNCTION f' FROM dual")).toBe(false);
+    });
+  });
+
+  describe('where a PL/SQL block ends', () => {
+    const after = 'SELECT 1 FROM dual';
+    it.each([
+      ['a CASE statement right after BEGIN', 'BEGIN CASE WHEN 1=1 THEN NULL; ELSE NULL; END CASE; END;'],
+      ['a CASE expression in a declaration', 'DECLARE x NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; y NUMBER := 2; BEGIN NULL; END;'],
+      ['a subprogram declared before its BEGIN', 'DECLARE PROCEDURE p IS BEGIN NULL; END; BEGIN p; END;'],
+      ['a subprogram declared ahead of its body', 'DECLARE FUNCTION g RETURN NUMBER; FUNCTION g RETURN NUMBER IS BEGIN RETURN 1; END; BEGIN NULL; END;'],
+      ['a subprogram inside a nested DECLARE', 'BEGIN DECLARE FUNCTION h RETURN NUMBER IS BEGIN RETURN 1; END; BEGIN NULL; END; END;'],
+      ['a subprogram inside a routine', 'CREATE FUNCTION f RETURN NUMBER IS FUNCTION g RETURN NUMBER IS BEGIN RETURN 1; END; BEGIN RETURN g; END;'],
+      ['a package body with a call specification', 'CREATE PACKAGE BODY pk IS PROCEDURE a IS BEGIN NULL; END; PROCEDURE c AS LANGUAGE C NAME "c" LIBRARY l; FUNCTION b RETURN NUMBER IS BEGIN RETURN 1; END b; END pk;'],
+      ['a type body whose constructor returns SELF AS RESULT', 'CREATE TYPE BODY t AS CONSTRUCTOR FUNCTION t(a NUMBER) RETURN SELF AS RESULT IS BEGIN RETURN; END; MEMBER FUNCTION m RETURN NUMBER IS BEGIN RETURN 1; END; END;'],
+      ['a trigger with AS and IS before its DECLARE', 'CREATE TRIGGER trg BEFORE INSERT ON t REFERENCING NEW AS n FOR EACH ROW WHEN (n.id IS NULL) DECLARE v NUMBER; BEGIN v := 1; END;'],
+      ['a compound trigger with a procedure of its own', 'CREATE TRIGGER trg FOR INSERT ON t COMPOUND TRIGGER g NUMBER; PROCEDURE p IS BEGIN NULL; END; BEFORE STATEMENT IS BEGIN p; END BEFORE STATEMENT; AFTER EACH ROW IS BEGIN NULL; END AFTER EACH ROW; END trg;'],
+      ['names that hold a keyword', 'BEGIN v_end$ := 1; end$x := case#1; begin名 := 2; IF a THEN NULL; END IF; FOR i IN 1..2 LOOP NULL; END LOOP; END;'],
+    ])('with %s', (_what, block) => {
+      expect(split(`${block} ${after}`)).toEqual([block, after]);
+    });
+
+    it('keeps two blocks in a row apart', () => {
+      expect(split('BEGIN NULL; END; BEGIN NULL; END;')).toEqual(['BEGIN NULL; END;', 'BEGIN NULL; END;']);
     });
   });
 

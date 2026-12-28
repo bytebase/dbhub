@@ -161,6 +161,11 @@ describe("isReadOnlySQL", () => {
       expect(isReadOnlySQL("WITH\n  PROCEDURE p IS BEGIN NULL; END;\n  FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END;\nSELECT f FROM dual", "oracle")).toBe(false);
       expect(isReadOnlySQL('WITH /* x */ FUNCTION "f" RETURN NUMBER IS BEGIN RETURN 1; END; SELECT "f" FROM dual', "oracle")).toBe(false);
       expect(isReadOnlySQL("SELECT /*+ WITH_PLSQL */ * FROM (WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual)", "oracle")).toBe(false);
+      expect(isReadOnlySQL("WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual", "oracle")).toBe(false);
+      // A longer name is not the keyword.
+      expect(isReadOnlySQL("WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名", "oracle")).toBe(true);
+      expect(isReadOnlySQL("WITH procedure$1 AS (SELECT 1 n FROM dual) SELECT n FROM procedure$1", "oracle")).toBe(true);
+      expect(isReadOnlySQL("SELECT * FROM t$with function#1", "oracle")).toBe(true);
       // The words in a string or as a column name are not a declaration.
       expect(isReadOnlySQL("SELECT 'with function' AS s, function FROM t", "oracle")).toBe(true);
     });
