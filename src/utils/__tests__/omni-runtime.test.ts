@@ -16,6 +16,20 @@ describe("Omni read-only gate", () => {
     expect(omni.inspect("mysql", "SELECT 1; SELECT 2")).toBeNull();
   });
 
+  it.each(["mysql", "mariadb"] as const)("splits a %s batch at offsets into the string", (d) => {
+    const sql = "SELECT 'é;😀' ; -- note\n; CREATE PROCEDURE p() BEGIN SELECT 1; END; SELECT (";
+    const segments = omni.split(d, sql)!;
+    expect(segments.map((s) => [sql.slice(s.start, s.end), s.empty])).toEqual([
+      ["SELECT 'é;😀' ", false],
+      [" -- note\n", true],
+      [" CREATE PROCEDURE p() BEGIN SELECT 1; END", false],
+      [" SELECT (", false],
+    ]);
+    expect(omni.split(d, "")).toEqual([]);
+    expect(omni.split(d, " ".repeat(256 * 1024 + 1))).toBeNull();
+    expect(omni.split(d, "SELECT 1")).toEqual([{ start: 0, end: 8, empty: false }]);
+  });
+
   it("checks ambiguous batches and the original byte length before entering WASM", () => {
     const parse = vi.spyOn(omni, "inspect");
     for (const sql of [
@@ -70,6 +84,10 @@ function bridge(body: string) {
             if (first) { first = false; ${body} }
             return "parseError";
           };
+          globalThis.splitSQL = () => {
+            if (first) { first = false; ${body} }
+            return "[0,8,0]";
+          };
           return new Promise(() => {});
         }
       };
@@ -116,6 +134,23 @@ describe("Omni lifecycle", () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("restart DBHub"));
     expect(log.mock.calls.flat().join(" ")).not.toMatch(/private|secret/);
+  });
+
+  it.each(['return "[0,8]";', 'return "[0,-1,0]";', 'return "{}";', 'throw new RangeError("private");'])(
+    "retires on a split reply of %s",
+    (body) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { runtime } = bridge(body);
+      expect(() => runtime.split("mysql", "SELECT 'secret'")).toThrow("restart DBHub");
+      expect(() => runtime.split("mysql", "SELECT 1")).toThrow("restart DBHub");
+      expect(log.mock.calls.flat().join(" ")).not.toMatch(/private|secret/);
+    }
+  );
+
+  it("keeps a recovered Go failure in a split local to the call", () => {
+    const { runtime } = bridge('return "analysisError";');
+    expect(() => runtime.split("mysql", "SELECT 1")).toThrow("SQL analysis failed");
+    expect(runtime.split("mysql", "SELECT 1")).toEqual([{ start: 0, end: 8, empty: false }]);
   });
 
   it("contains a failing resume and cancels all outstanding timers", () => {

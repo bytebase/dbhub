@@ -1,14 +1,18 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { MySQLConnector } from '../mysql/index.js';
 import type { ExecuteOptions } from '../interface.js';
+import { OmniError, omni } from '../../utils/omni-runtime.js';
 
 class RecordingConnector extends MySQLConnector {
   sent: string[] = [];
+  /** What the driver returns, when it is not the rows of one statement */
+  results: unknown;
+  fields: unknown;
 
   run(sql: string, options: ExecuteOptions, rows: number[][] = []) {
     return this.executeStatements(sql, options, async (text) => {
       this.sent.push(text);
-      return [rows, [{ name: 'n' }]];
+      return this.results === undefined ? [rows, [{ name: 'n' }]] : [this.results, this.fields];
     });
   }
 }
@@ -98,8 +102,150 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   it('tags a batch that every sql_mode splits the same way', async () => {
     const batch = `SELECT 'it''s', "a;b" -- one; two\n; SELECT \`x;y\` /* ; */ FROM t # three\n`;
     expect(await sentFor(batch, { sqlComment })).toBe(
-      `SELECT 'it''s', "a;b" -- one; two${tag}; SELECT \`x;y\` /* ; */ FROM t # three${tag}`
+      `SELECT 'it''s', "a;b" -- one; two${tag}\n; SELECT \`x;y\` /* ; */ FROM t # three${tag}\n`
     );
+  });
+
+  // Only a statement that changes is replaced. The whitespace and comments
+  // around it, and every statement that does not change, are the caller's.
+  it('leaves the text around a rewritten statement as written', async () => {
+    const batch = '  /* first */ SELECT * FROM t   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n';
+    expect(await sentFor(batch, { maxRows: 5 })).toBe(
+      '  /* first */ SELECT * FROM t\nLIMIT 6   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n'
+    );
+  });
+
+  // bytebase/dbhub#699: joined again with "; ", the first statement's line
+  // comment took the `;` and the INSERT after it, and the call reported success.
+  it('keeps the line break that ends a line comment ahead of the next statement', async () => {
+    const batch = 'CREATE VIEW v AS SELECT 1 AS a -- v1\n; INSERT INTO log VALUES (1); -- done';
+    const sent = 'CREATE VIEW v AS SELECT 1 AS a -- v1\n; INSERT INTO log VALUES (1);';
+    expect(await sentFor(batch, {})).toBe(sent);
+    expect(await sentFor(batch, { maxRows: 5, sqlComment })).toBe(sent);
+  });
+
+  // The `;` that ends this comment is not the statement's. Moved behind the
+  // limit and the tag it became one, and the batch's own `;` after it a
+  // statement with nothing in it: a syntax error on both servers.
+  it('does not take the `;` that ends a line comment for the end of the statement', async () => {
+    expect(await sentFor('SELECT * FROM t -- all;\n; SELECT 2 -- two;', { maxRows: 5, sqlComment })).toBe(
+      `SELECT * FROM t -- all\nLIMIT 6${tag}\n; SELECT 2 -- two\nLIMIT 6${tag}`
+    );
+    expect(await sentFor('SELECT * FROM t -- all;\n; UPDATE t SET a = 1 # one;', { maxRows: 5 })).toBe(
+      'SELECT * FROM t -- all\nLIMIT 6\n; UPDATE t SET a = 1 # one;'
+    );
+  });
+
+  // The servers answer a comment after the last `;` with an OK of its own, and
+  // reject a piece without SQL anywhere else as a syntax error (MySQL 8.0.42,
+  // MariaDB 10.11.20).
+  it.each([
+    ['SELECT 1; -- note', 'SELECT 1;'],
+    ['SELECT 1; /* a */; SELECT 2', 'SELECT 1; SELECT 2'],
+    ['SELECT 1;; SELECT 2', 'SELECT 1; SELECT 2'],
+    ['/* a */; SELECT 1', ' SELECT 1'],
+    [';SELECT 1', 'SELECT 1'],
+    ['SELECT 1;;', 'SELECT 1;'],
+    ['SELECT 1 ; # a\n;\n', 'SELECT 1 ;'],
+  ])('leaves the pieces of %j that hold no SQL out', async (sql, expected) => {
+    expect(await sentFor(sql, {})).toBe(expected);
+  });
+
+  // A body is one statement. Cut at each `;`, its SELECT got the LIMIT.
+  it.each([
+    'CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END',
+    'CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO u SELECT * FROM t; END;',
+    'DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END',
+  ])('writes no row limit into the body of %j', async (sql) => {
+    expect(await sentFor(sql, { maxRows: 5 })).toBe(sql);
+    expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
+  });
+
+  // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
+  // what follows in the body as statements of the batch. With a LIMIT on one of them the servers
+  // stored it, and every later call of the routine returned that many rows
+  // (MySQL 8.0.42, MariaDB 10.11.20). So where a batch defines a routine, no
+  // statement of it gets one.
+  it.each([
+    'CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT * FROM t; END',
+    'CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; SELECT * FROM u; END;',
+    'CREATE FUNCTION f() RETURNS INT BEGIN DECLARE end INT; SELECT COUNT(*) INTO end FROM t; RETURN end; END',
+    'CREATE DEFINER=CURRENT_USER() TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN SET @end = (SELECT 1 AS end); INSERT INTO u SELECT * FROM t; END',
+    'ALTER EVENT e DO BEGIN SELECT 1 AS end; INSERT INTO u SELECT * FROM t; END',
+    'SELECT * FROM t; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END; SELECT * FROM u',
+  ])('adds no row limit to a batch that defines a routine: %j', async (sql) => {
+    expect(await sentFor(sql, { maxRows: 5 })).toBe(sql);
+    expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
+  });
+
+  it('caps the rows of a batch that defines a routine', async () => {
+    const connector = new RecordingConnector();
+    connector.results = [[[1], [2], [3]], { affectedRows: 0 }, [[4], [5], [6]]];
+    connector.fields = [[{ name: 'n' }], undefined, [{ name: 'n' }]];
+    const sql = 'SELECT n FROM t; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END; SELECT n FROM u';
+    const { resultSets } = await connector.run(sql, { maxRows: 2 });
+    expect(resultSets.map((set) => [set.rows.length, set.truncated])).toEqual([[2, true], [0, undefined], [2, true]]);
+  });
+
+  // A view holds one SELECT and no statements of its own.
+  it('still limits the statements beside a view', async () => {
+    expect(await sentFor('CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v', { maxRows: 5, sqlComment })).toBe(
+      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v\nLIMIT 6'
+    );
+  });
+
+  it('names the result of a body by the whole statement', async () => {
+    const connector = new RecordingConnector();
+    const sql = 'CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END';
+    connector.results = { affectedRows: 0 };
+    const { resultSets } = await connector.run(sql, { maxRows: 5 });
+    expect(resultSets).toEqual([{ sql, rows: [], rowCount: 0 }]);
+  });
+
+  // The server has the last word on how many statements a batch is: a CALL
+  // returns what its procedure selects, and a boundary can be missed
+  // (bytebase/omni#2431 reads `begin` as the start of a body here). No LIMIT
+  // can be matched to a result then.
+  it.each([
+    'CALL report()',
+    'SELECT n AS begin, 2 FROM t; SELECT n FROM u',
+  ])('caps every result of %j when there are more of them than statements', async (sql) => {
+    const connector = new RecordingConnector();
+    connector.results = [[[1], [2], [3]], [[4], [5]], { affectedRows: 0 }];
+    connector.fields = [[{ name: 'n' }], [{ name: 'n' }], undefined];
+    const { resultSets } = await connector.run(sql, { maxRows: 2 });
+    expect(resultSets).toEqual([
+      { sql: undefined, rows: [{ n: 1 }, { n: 2 }], rowCount: 2, truncated: true },
+      { sql: undefined, rows: [{ n: 4 }, { n: 5 }], rowCount: 2 },
+      { sql: undefined, rows: [], rowCount: 0 },
+    ]);
+  });
+
+  it('sends a batch as written when the parser cannot be used', async () => {
+    const split = vi.spyOn(omni, 'split').mockImplementation(() => {
+      throw new OmniError('retired');
+    });
+    try {
+      const connector = new RecordingConnector();
+      const sql = 'SELECT n FROM t; -- note';
+      const { resultSets } = await connector.run(sql, { maxRows: 2, sqlComment }, [[1], [2], [3]]);
+      expect(connector.sent).toEqual([sql]);
+      expect(resultSets[0]).toMatchObject({ rowCount: 2, truncated: true });
+    } finally {
+      split.mockRestore();
+    }
+  });
+
+  it('sends a batch past the splitter\'s size limit as written', async () => {
+    const sql = `SELECT n FROM t; SELECT '${'x'.repeat(256 * 1024)}'`;
+    expect(await sentFor(sql, { maxRows: 2, sqlComment })).toBe(sql);
+  });
+
+  it.each([
+    'SELECT 1;\nDELIMITER $$\nSELECT 2$$',
+    'DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;',
+  ])('sends %j as written: the servers do not know DELIMITER', async (sql) => {
+    expect(await sentFor(sql, { maxRows: 2, sqlComment })).toBe(sql);
   });
 
   it.each([

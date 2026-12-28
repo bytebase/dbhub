@@ -5,10 +5,10 @@ import { fakeMysqlProbe } from "./shared/fake-mysql-probe.js";
 /**
  * A comment after the last `;` must not count as a statement.
  *
- * The splitter returns such a comment as a fragment of its own. Sent on to the
+ * The splitter returns such a comment as a piece of its own. Sent on to the
  * server, MySQL and MariaDB answer it with an OK packet (a comment-only query is
  * not an error), so a single SELECT came back as two result sets, the second
- * one empty.
+ * one empty. The comment is left out of what is sent; the statement's `;` stays.
  */
 
 // Answers like a server with multipleStatements on: one result per
@@ -101,7 +101,7 @@ describe.each(connectors)(
       expect(resultSets).toEqual([
         { sql: "SELECT * FROM users", rows: [{ n: 1 }, { n: 2 }, { n: 3 }], rowCount: 3 },
       ]);
-      expect(sent).toEqual(["SELECT * FROM users"]);
+      expect(sent).toEqual(["SELECT * FROM users;"]);
     });
 
     it("still applies the row limit and attribution tag", async () => {
@@ -113,7 +113,7 @@ describe.each(connectors)(
       expect(resultSets).toEqual([
         { sql: "SELECT * FROM users", rows: [{ n: 1 }, { n: 2 }], rowCount: 2, truncated: true },
       ]);
-      expect(sent).toEqual(["SELECT * FROM users\nLIMIT 3\n/*a='b'*/"]);
+      expect(sent).toEqual(["SELECT * FROM users\nLIMIT 3\n/*a='b'*/;"]);
     });
 
     it("returns one result set per statement of a batch that ends in a comment", async () => {

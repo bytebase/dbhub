@@ -36,6 +36,19 @@ const facts = z
 export type OmniFacts = z.infer<typeof facts>;
 export type OmniDialect = "mysql" | "mariadb";
 
+/**
+ * A piece of a batch between two delimiters, as offsets into the text. It
+ * leaves out the delimiter after it. `empty` means it holds only whitespace
+ * and comments.
+ */
+export interface OmniSegment {
+  start: number;
+  end: number;
+  empty: boolean;
+}
+const segmentNumbers = z.array(z.number().int().nonnegative());
+type AdapterCall = (dialect: string, sql: string) => unknown;
+
 // TS runs directly in development and tests. The bundled server runs
 // from dist/ or the MCP Bundle's server/ directory.
 const fromSource = import.meta.filename.endsWith(".ts");
@@ -64,7 +77,7 @@ const retiredMessage =
 export class OmniRuntime {
   private initialized = false;
   private failed = false;
-  private callback?: (dialect: string, sql: string) => unknown;
+  private calls?: { inspectSQL: AdapterCall; splitSQL: AdapterCall };
   private readonly timers = new Set<NodeJS.Timeout>();
 
   constructor(private readonly assets = loadAssets) {}
@@ -72,7 +85,7 @@ export class OmniRuntime {
   private retire = () => {
     if (this.failed) return;
     this.failed = true;
-    this.callback = undefined;
+    this.calls = undefined;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     // Startup already reports load failures. Never log SQL or raw runtime errors.
@@ -127,12 +140,12 @@ export class OmniRuntime {
           delete globalThis.bytes;
           const instance = new WebAssembly.Instance(module, go.importObject);
           go.run(instance).then(fail, fail);
-          if (go.exited || typeof inspectSQL !== "function") fail();
+          if (go.exited || typeof inspectSQL !== "function" || typeof splitSQL !== "function") fail();
         `,
           context
         );
         if (!this.failed) {
-          this.callback = context.inspectSQL;
+          this.calls = { inspectSQL: context.inspectSQL, splitSQL: context.splitSQL };
           this.initialized = true;
           return;
         }
@@ -146,15 +159,15 @@ export class OmniRuntime {
     );
   }
 
-  inspect(dialect: OmniDialect, sql: string): OmniFacts | null {
+  /** One adapter call. `read` turns its reply into a result, and throws for a reply that is not one, which retires the runtime. */
+  private call<T>(name: "inspectSQL" | "splitSQL", dialect: OmniDialect, sql: string, read: (raw: string) => T): T {
     this.prepare();
-    if (this.callback) {
+    if (this.calls) {
       try {
-        const raw = this.callback(dialect, sql);
+        const raw = this.calls[name](dialect, sql);
         if (!this.failed && typeof raw === "string" && raw.length <= 512 * 1024) {
-          if (raw === "parseError") return null;
           // A recovered Go panic affects only this call.
-          if (raw !== "analysisError") return facts.parse(JSON.parse(raw));
+          if (raw !== "analysisError") return read(raw);
         } else {
           this.retire();
         }
@@ -164,6 +177,28 @@ export class OmniRuntime {
     }
     if (this.failed) throw new OmniError(retiredMessage + " No SQL was executed.");
     throw new OmniError("MySQL/MariaDB SQL analysis failed. No SQL was executed.");
+  }
+
+  inspect(dialect: OmniDialect, sql: string): OmniFacts | null {
+    return this.call("inspectSQL", dialect, sql, (raw) => (raw === "parseError" ? null : facts.parse(JSON.parse(raw))));
+  }
+
+  /**
+   * The segments of a batch, in order, or null for one past the adapter's
+   * size limit. This scans and does not parse, so it answers for text the
+   * parser rejects.
+   */
+  split(dialect: OmniDialect, sql: string): OmniSegment[] | null {
+    return this.call("splitSQL", dialect, sql, (raw) => {
+      if (raw === "tooLarge") return null;
+      const numbers = segmentNumbers.parse(JSON.parse(raw));
+      if (numbers.length % 3 !== 0) throw new Error("malformed");
+      const segments: OmniSegment[] = [];
+      for (let i = 0; i < numbers.length; i += 3) {
+        segments.push({ start: numbers[i], end: numbers[i + 1], empty: numbers[i + 2] === 1 });
+      }
+      return segments;
+    });
   }
 }
 

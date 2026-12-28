@@ -9,6 +9,7 @@ import { requestStore } from '../../../requests/index.js';
 import { runToolRequest } from '../../../utils/tool-handler-helpers.js';
 import { bindTool, parseToolResponse } from '../../../tools/__tests__/helpers.js';
 import { createExecuteSqlToolHandler } from '../../../tools/execute-sql.js';
+import { classifySQL } from '../../../utils/sql-access-policy.js';
 
 /** Where the MySQL and MariaDB suites differ in what the shared tests expect. */
 export interface MySQLFamilyTraits {
@@ -591,6 +592,124 @@ export abstract class MySQLFamilyIntegrationTest<
         } finally {
           await this.connector.executeSQL(drop, {});
         }
+      });
+    });
+
+    // Where a statement starts and ends comes from Omni (readMySQLBatch), and
+    // the batch that is sent is the caller's text with only those statements
+    // replaced that the row limit or the tag changes.
+    describe('statements of a batch', () => {
+      const sqlComment = "action='execute_sql',application='dbhub'";
+      const THREE = '(SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) three';
+
+      it('stores a routine body as written, with no row limit in it, and caps what it returns', async () => {
+        const body = `BEGIN SELECT n FROM ${THREE} ORDER BY n; SELECT 'done' AS s; END`;
+        const define = `CREATE PROCEDURE batch_probe() ${body}`;
+        await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_probe', {});
+        try {
+          const created = await this.connector.executeSQL(`DROP PROCEDURE IF EXISTS batch_probe; ${define}; SELECT 7 AS n`, {
+            maxRows: 2,
+            sqlComment,
+          });
+          expect(created.resultSets.map((set) => set.sql)).toEqual([
+            'DROP PROCEDURE IF EXISTS batch_probe',
+            define,
+            'SELECT 7 AS n',
+          ]);
+          expect(created.resultSets[2].rows).toEqual([{ n: 7 }]);
+
+          const stored = await this.connector.executeSQL('SHOW CREATE PROCEDURE batch_probe', {});
+          const definition = JSON.stringify(stored.resultSets[0].rows[0]);
+          expect(definition).toContain("SELECT 'done' AS s");
+          expect(definition).not.toMatch(/LIMIT/i);
+          expect(definition).not.toContain('application=');
+
+          // Three rows, a row and the procedure's OK. No LIMIT reaches the
+          // procedure's own statements, so the rows are capped on the way out.
+          const called = await this.connector.executeSQL('CALL batch_probe()', { maxRows: 2 });
+          expect(called.resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
+          expect(called.resultSets[0].truncated).toBe(true);
+          expect(called.resultSets[1].rows).toEqual([{ s: 'done' }]);
+          expect(called.resultSets[1].truncated).toBeUndefined();
+        } finally {
+          await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_probe', {});
+        }
+      });
+
+      // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
+      // the body's next statement as one of the batch. A LIMIT added to it was stored, and the
+      // routine returned that many rows from then on.
+      it('adds no row limit to a routine whose body names a column `end`', async () => {
+        const define = `CREATE PROCEDURE batch_end_probe() BEGIN SELECT 1 AS end; SELECT n FROM ${THREE} ORDER BY n; END`;
+        await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_end_probe', {});
+        try {
+          await this.connector.executeSQL(define, { maxRows: 1, sqlComment });
+
+          const stored = await this.connector.executeSQL('SHOW CREATE PROCEDURE batch_end_probe', {});
+          const definition = JSON.stringify(stored.resultSets[0].rows[0]);
+          expect(definition).toContain('ORDER BY n');
+          expect(definition).not.toMatch(/LIMIT/i);
+          expect(definition).not.toContain('application=');
+
+          const called = await this.connector.executeSQL('CALL batch_end_probe()', {});
+          expect(called.resultSets[0].rows).toEqual([{ end: 1 }]);
+          expect(called.resultSets[1].rows).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+        } finally {
+          await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_end_probe', {});
+        }
+      });
+
+      // Omni reads a scalar IF() inside CASE as the start of a body
+      // (bytebase/omni#2438), and the two statements as one piece. A read-only tool still runs them.
+      it('runs two reads that Omni takes for one piece, read-only', async () => {
+        const sql = `SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END AS a; SELECT n FROM ${THREE} ORDER BY n`;
+        expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
+        const result = await this.connector.executeSQL(sql, { maxRows: 2, readonly: true, sqlComment });
+        expect(result.resultSets.map((set) => set.rows)).toEqual([[{ a: 2 }], [{ n: 1 }, { n: 2 }]]);
+        expect(result.resultSets[1].truncated).toBe(true);
+      });
+
+      it.each([{}, { sqlComment }, { maxRows: 2 }])(
+        'leaves out the pieces that hold no SQL, with options %j',
+        async (options) => {
+          // As written, the servers reject the comment between two delimiters
+          // and answer the one at the end with a result of its own.
+          const result = await this.connector.executeSQL(
+            `/* first */; SELECT 1 AS a; /* note */; SELECT n FROM ${THREE} ORDER BY n;; -- done`,
+            options
+          );
+          expect(result.resultSets.map((set) => set.sql)).toEqual(['SELECT 1 AS a', `SELECT n FROM ${THREE} ORDER BY n`]);
+          expect(result.resultSets[0].rows).toEqual([{ a: 1 }]);
+          expect(result.resultSets[1].rows).toHaveLength(options.maxRows ?? 3);
+          expect(result.resultSets[1].truncated).toBe(options.maxRows ? true : undefined);
+        }
+      );
+
+      // The second statement ends in a comment that ends in `;`. That one is
+      // not its terminator, and must not become one behind the limit.
+      it('finds a statement that follows characters outside ASCII and the Basic Multilingual Plane', async () => {
+        const result = await this.connector.executeSQL(
+          `SELECT CHAR_LENGTH('é;😀') AS a /* 😀; */ ;  SELECT n FROM ${THREE} ORDER BY n -- é;\n; SELECT 9 AS z`,
+          { maxRows: 2, sqlComment }
+        );
+        expect(result.resultSets).toHaveLength(3);
+        expect(result.resultSets[1].rows).toEqual([{ n: 1 }, { n: 2 }]);
+        expect(result.resultSets[1].truncated).toBe(true);
+        expect(result.resultSets[2].rows).toEqual([{ z: 9 }]);
+      });
+
+      // bytebase/omni#2431: Omni reads the alias `begin` as the start of a
+      // body and the batch as one statement. The server runs two, so the rows
+      // are capped here and the results go unnamed.
+      it('still caps the rows of a batch whose statements Omni does not tell apart', async () => {
+        const result = await this.connector.executeSQL(
+          `SELECT n AS begin, 2 AS b FROM ${THREE} ORDER BY n; SELECT 9 AS z`,
+          { maxRows: 2 }
+        );
+        expect(result.resultSets).toHaveLength(2);
+        expect(result.resultSets[0].rows).toEqual([{ begin: 1, b: 2 }, { begin: 2, b: 2 }]);
+        expect(result.resultSets[0].truncated).toBe(true);
+        expect(result.resultSets[1].rows).toEqual([{ z: 9 }]);
       });
     });
 

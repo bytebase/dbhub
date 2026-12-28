@@ -40,7 +40,7 @@ jobs:
           grep -F "COPY --from=golang:$version-alpine " ../Dockerfile
       - run: go test -v ./...
       - if: github.event_name == 'schedule'
-        run: go test -fuzz=FuzzAnalyze -fuzztime=60s
+        run: go test -fuzz=FuzzAnalyze -fuzztime=60s && go test -fuzz=FuzzSplit -fuzztime=60s
       - run: node build.mjs && sh verify.sh
       - uses: actions/setup-node@v4
         with:

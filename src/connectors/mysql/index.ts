@@ -463,7 +463,7 @@ function isRefusedByServer(error: unknown): boolean {
  * MySQL Connector Implementation
  */
 export class MySQLConnector extends MySQLFamilyConnector {
-  id: SqlConnectorType = "mysql";
+  id = "mysql" as const;
   name = "MySQL";
   dsnParser = new MySQLDSNParser();
 

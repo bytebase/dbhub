@@ -1,8 +1,8 @@
 import { omni, type OmniDialect, type OmniFacts } from "./omni-runtime.js";
 import { stricterClass, type StatementClass } from "./statement-class.js";
 import { readOnlyRules } from "./read-only-rules.js";
-import { prepareSqlBatch } from "./sql-comment.js";
-import { dropCommentOnlyStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { readMySQLBatch } from "./mysql-batch.js";
+import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 export const MAX_MYSQL_BYTES = 100 * 1024;
 
@@ -58,8 +58,8 @@ export function mysqlDenialReason(sql: string | undefined, dialect: OmniDialect)
   return "The SQL is not a supported read or could not be parsed.";
 }
 
-// Both drivers send the whole batch. Only classify the pieces that the
-// connector can split consistently under every supported session mode.
+// Both drivers send the whole batch. Classify the statements the connector
+// finds in it (readMySQLBatch), which are the same under every session mode.
 export function classifyMySQL(sql: string, dialect: OmniDialect, single = false): StatementClass {
   if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES || sql.includes("\0")) return "unknown";
   const reading = unambiguousReading(sql, dialect);
@@ -67,17 +67,33 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
   // The scanner strips safe modifier comments but preserves executable
   // ones. Reject them before dropping comment-only pieces.
   if (/\/\*m?!|(?:^|;)\s*delimiter\b/im.test(reading)) return "unknown";
-  const { statements, consistentSplit } = prepareSqlBatch(sql, dialect);
-  if (!consistentSplit || !statements.length || (single && statements.length !== 1))
-    return "unknown";
+  const batch = readMySQLBatch(sql, dialect);
+  if (!batch || (single && batch.statements.length !== 1)) return "unknown";
 
   let result: StatementClass = "read";
-  for (const statement of dropCommentOnlyStatements(statements, dialect)) {
-    const facts = omni.inspect(dialect, statement);
-    if (!facts) return "unknown";
-    const next = classifyFacts(facts, dialect);
+  for (const statement of batch.statements) {
+    let next = classifyEach([statement.text], dialect);
+    // Omni's split can leave two statements in one piece: it takes a scalar
+    // IF() inside CASE (bytebase/omni#2438), or a column named `begin`
+    // (bytebase/omni#2431), for the start of a body. The parser reads no
+    // single statement there, and the pieces the scanner cuts it into are
+    // read one by one, as every batch was before the split came from Omni.
+    if (next === "unknown" && !statement.single && !single) {
+      next = classifyEach(dropCommentOnlyStatements(splitSQLStatements(statement.text, dialect), dialect), dialect);
+    }
     if (next === "unknown") return next;
     result = stricterClass(result, next);
+  }
+  return result;
+}
+
+/** The strictest class among the texts, each of which the parser must read as one statement. */
+function classifyEach(texts: string[], dialect: OmniDialect): StatementClass {
+  let result: StatementClass = texts.length ? "read" : "unknown";
+  for (const text of texts) {
+    const facts = omni.inspect(dialect, text);
+    if (!facts) return "unknown";
+    result = stricterClass(result, classifyFacts(facts, dialect));
   }
   return result;
 }

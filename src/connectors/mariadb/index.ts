@@ -256,7 +256,7 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
  * MariaDB Connector Implementation
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
-  id: SqlConnectorType = "mariadb";
+  id = "mariadb" as const;
   name = "MariaDB";
   dsnParser = new MariadbDSNParser();
 
