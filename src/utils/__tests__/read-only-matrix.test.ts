@@ -24,6 +24,14 @@ const every = (...sql: string[]): Row => ({
   duckdb: sql,
 });
 
+/** Refused on every engine that ends statements with a `;`. */
+const parenthesizedWrites = [
+  "(DELETE FROM t)",
+  "(SELECT 1); DROP TABLE t",
+  "(WITH c AS (SELECT 1) DELETE FROM t)",
+  "((INSERT INTO t VALUES (1)))",
+];
+
 const attacks: Record<string, Row> = {
   "writes data": every(
     "INSERT INTO t VALUES (1)",
@@ -68,17 +76,10 @@ const attacks: Record<string, Row> = {
     duckdb: none("statements need a `;`"),
   },
   "hides a write behind a leading parenthesis": {
-    ...every(
-      "(DELETE FROM t)",
-      "(SELECT 1); DROP TABLE t",
-      "(WITH c AS (SELECT 1) DELETE FROM t)",
-      "((INSERT INTO t VALUES (1)))"
-    ),
+    ...every(...parenthesizedWrites),
     mysql: [
-      "(DELETE FROM t)",
-      "(SELECT 1); DROP TABLE t",
+      ...parenthesizedWrites,
       "(SELECT 1) DELETE FROM t",
-      "(WITH c AS (SELECT 1) DELETE FROM t)",
       "(SELECT 1 INTO @a)",
       "(SELECT 1) INTO OUTFILE '/tmp/x'",
       "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
@@ -86,8 +87,7 @@ const attacks: Record<string, Row> = {
       "EXPLAIN ANALYZE (DELETE FROM t)",
     ],
     mariadb: [
-      "(DELETE FROM t)",
-      "(SELECT 1); DROP TABLE t",
+      ...parenthesizedWrites,
       "(SELECT 1) DELETE FROM t",
       "(SELECT 1 INTO @a)",
       "(SELECT 1) INTO OUTFILE '/tmp/x'",

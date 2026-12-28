@@ -667,7 +667,13 @@ export abstract class MySQLFamilyIntegrationTest<
         [`(SELECT n FROM ${THREE} ORDER BY n DESC LIMIT 3) ORDER BY n`, [1, 2]],
         [`((SELECT n FROM ${THREE}) UNION (SELECT 4)) ORDER BY n`, [1, 2]],
         [`WITH c AS (SELECT n FROM ${THREE}) (SELECT n FROM c ORDER BY n LIMIT 3)`, [1, 2]],
-      ])('runs a query that opens with a parenthesis read-only, and caps it: %s', async (sql, expected) => {
+        // The words of a write: two functions, a lock and a column.
+        [`WITH c AS (SELECT n FROM ${THREE}) (SELECT TRUNCATE(n, 0) AS n FROM c ORDER BY n)`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) SELECT INSERT('0', 1, 1, n) AS n FROM c ORDER BY n`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) SELECT n FROM c ORDER BY n FOR UPDATE`, [1, 2]],
+        [`WITH c AS (SELECT n FROM ${THREE}) (SELECT n FROM c ORDER BY n FOR UPDATE)`, [1, 2]],
+        [`WITH c AS (SELECT n, n AS truncate FROM ${THREE}) SELECT n, truncate FROM c ORDER BY n`, [1, 2]],
+      ])('runs a parenthesized or WITH query read-only, and caps it: %s', async (sql, expected) => {
         expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
         const result = await this.connector.executeSQL(sql, { maxRows: 2, readonly: true, sqlComment });
         expect(result.resultSets).toHaveLength(1);

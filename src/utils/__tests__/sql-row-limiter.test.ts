@@ -413,6 +413,30 @@ describe("SQLRowLimiter", () => {
       }
     });
 
+    // INSERT() and TRUNCATE() are functions, and FOR UPDATE is a lock.
+    it.each([
+      ["WITH c AS (SELECT 1 n) SELECT TRUNCATE(n, 0) FROM c", "WITH c AS (SELECT 1 n) SELECT TRUNCATE(n, 0) FROM c\nLIMIT 11"],
+      ["WITH c AS (SELECT 1 n) (SELECT truncate (n, 0) FROM c)", "WITH c AS (SELECT 1 n) (SELECT truncate (n, 0) FROM c)\nLIMIT 11"],
+      ["WITH c AS (SELECT 1 n) SELECT INSERT('a', 1, 1, n) FROM c", "WITH c AS (SELECT 1 n) SELECT INSERT('a', 1, 1, n) FROM c\nLIMIT 11"],
+      ["WITH c AS (SELECT 1 n) SELECT n FROM c FOR UPDATE", "WITH c AS (SELECT 1 n) SELECT n FROM c LIMIT 11 FOR UPDATE"],
+      ["WITH c AS (SELECT 1 n) (SELECT n FROM c) FOR  UPDATE", "WITH c AS (SELECT 1 n) (SELECT n FROM c) LIMIT 11 FOR  UPDATE"],
+    ])("limits a MySQL and MariaDB WITH query that only looks like a write: %j", (sql, expected) => {
+      for (const dialect of ["mysql", "mariadb"] as const) {
+        expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 10, dialect)).toEqual({ sql: expected, probeApplied: true });
+      }
+    });
+
+    it.each([
+      "WITH c AS (SELECT 1 n) DELETE FROM t WHERE a IN (SELECT n FROM c)",
+      "WITH c AS (SELECT 1 n) UPDATE t JOIN c ON a = n SET a = 2",
+      "WITH c AS (SELECT n FROM s FOR UPDATE) UPDATE t JOIN c ON a = n SET a = 2",
+      "WITH c AS (SELECT 1 AS truncate) SELECT truncate FROM c",
+    ])("sends a MySQL and MariaDB WITH that may be a write as written, to be capped on arrival: %s", (sql) => {
+      for (const dialect of ["mysql", "mariadb"] as const) {
+        expect(SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, 10, dialect)).toEqual({ sql, probeApplied: true });
+      }
+    });
+
     it("does not mistake a SQL Server bracket identifier for a data-modifying CTE", () => {
       const sql = "WITH x AS (SELECT [delete] FROM t) SELECT * FROM x";
       expect(SQLRowLimiter.applyMaxRowsForSQLServer(sql, 100)).toBe(

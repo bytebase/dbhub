@@ -45,6 +45,16 @@ const mutatingPatternWithReplace = new RegExp(
 );
 
 /**
+ * The same for MySQL and MariaDB, less what only looks like a write in a
+ * query: the functions INSERT() and TRUNCATE(), and the lock FOR UPDATE.
+ * Neither server takes an INSERT or TRUNCATE statement after a WITH clause.
+ */
+const mutatingPatternMySQL = new RegExp(
+  `${mutatingPatternWithReplace.source}(?<!\\bfor\\s+update)(?<!\\b(?:insert|truncate)(?=\\s*\\())`,
+  "i",
+);
+
+/**
  * A T-SQL number or word. A number ends where it stops being one, with no
  * separator needed: `SELECT 1DELETE FROM t` is `1` and then `DELETE`, which a
  * `\b` match reads as one word.
@@ -118,8 +128,8 @@ const mutatingPatternSqlServer = new RegExp(
 
 /** Per-dialect mutating keyword pattern */
 const mutatingPatterns: Partial<Record<SqlConnectorType, RegExp>> = {
-  mysql: mutatingPatternWithReplace,
-  mariadb: mutatingPatternWithReplace,
+  mysql: mutatingPatternMySQL,
+  mariadb: mutatingPatternMySQL,
   sqlite: mutatingPatternWithReplace,
   sqlserver: mutatingPatternSqlServer,
   oracle: mutatingPattern,
