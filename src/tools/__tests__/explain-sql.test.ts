@@ -3,8 +3,6 @@ import { createExplainSqlToolHandler } from '../explain-sql.js';
 import type { Connector, ConnectorType, SQLResult } from '../../connectors/interface.js';
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
-vi.mock('../../connectors/manager.js');
-
 const planResult: SQLResult = { resultSets: [{ rows: [{ plan: 'x' }], rowCount: 1 }] };
 
 // What the handler passes to executeSQL: always read-only, attributed to the tool

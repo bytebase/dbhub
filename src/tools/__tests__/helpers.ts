@@ -1,10 +1,6 @@
-/**
- * Shared arrangement for the tool handler unit tests. Every file using it must
- * `vi.mock('../../connectors/manager.js')` itself (vi.mock is per test file).
- */
 import { describe, it, expect, vi } from 'vitest';
 import { buildAccessState } from '../../access/grants.js';
-import { setLiveConfig, type Source } from '../../config/live.js';
+import type { Source } from '../../config/live.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, ConnectorType } from '../../connectors/interface.js';
 import type { ToolRegistry } from '../registry.js';
@@ -54,7 +50,7 @@ export function bindTool<T extends ToolConfig>(
   connector: Connector,
   tool: T,
   { name = tool.name, source = {}, grantedTo = [] }: { name?: string; source?: Partial<SourceConfig>; grantedTo?: string[] } = {}
-): ToolBinding<T> {
+) {
   const bound: Source = {
     config: { id: tool.source, type: connector.id, ...source },
     connection: { connector },
@@ -74,8 +70,9 @@ export function bindTool<T extends ToolConfig>(
           tools,
           []
         );
-  setLiveConfig({ sources: new Map([[bound.config.id, bound]]), tools, access });
-  return { name, source: bound, tool };
+  const current = { sources: new Map([[bound.config.id, bound]]), tools, access };
+  const manager = { configIfLive: current, connect: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) };
+  return { name, manager, source: bound, tool } satisfies ToolBinding<T>;
 }
 
 /** What a handler is given for a call the HTTP middleware found to be a named principal's. */

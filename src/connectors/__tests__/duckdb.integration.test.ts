@@ -11,7 +11,7 @@ import {
 } from "./shared/integration-test-base.js";
 import type { Connector } from "../interface.js";
 import { ConnectorManager } from "../manager.js";
-import { liveToolHandler, startConfig } from "../../__fixtures__/helpers.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import { bigIntReplacer } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
@@ -215,9 +215,9 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("returns an INTERVAL as DuckDB's text, nested ones included", async () => {
       const manager = new ConnectorManager();
-      await startConfig(manager, { sources: [{ id: "duck", type: "duckdb", dsn: "duckdb:///:memory:" }] });
+      await manager.start({ sources: [{ id: "duck", type: "duckdb", dsn: "duckdb:///:memory:" }] });
       try {
-        const response = await liveToolHandler("duck", "execute_sql")(
+        const response = await liveToolHandler(manager, "duck", "execute_sql")(
           {
             sql: `SELECT INTERVAL '1 day 2 hours' AS span, INTERVAL '1 year 2 months' AS months,
               INTERVAL '0 seconds' AS zero, NULL::INTERVAL AS missing, [INTERVAL '90 minutes', NULL] AS list,
@@ -359,7 +359,7 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("searches every schema of the database when none is given", async () => {
       const manager = new ConnectorManager();
-      await startConfig(manager, {
+      await manager.start({
         sources: [
           {
             id: "duck",
@@ -373,7 +373,7 @@ describe("DuckDB Connector Integration Tests", () => {
       });
       try {
         const search = async (args: Record<string, string>) => {
-          const response = await liveToolHandler("duck", "search_objects")(
+          const response = await liveToolHandler(manager, "duck", "search_objects")(
             { pattern: "%", detail_level: "names", ...args },
             null
           );

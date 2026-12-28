@@ -10,9 +10,6 @@ import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
 import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
 
-// Auto-mock the connector manager so we control connection/execution behavior
-vi.mock("../../connectors/manager.js");
-
 const param = (
   name: string,
   type: ParameterConfig["type"],

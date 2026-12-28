@@ -1,13 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { NO_PRINCIPALS } from '../../access/grants.js';
 import { createExecuteSqlToolHandler } from '../execute-sql.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
 import type { ExecuteSqlToolConfig, SourceConfig } from '../../types/config.js';
 import { asPrincipal, bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
-import { ConnectorManager } from '../../connectors/manager.js';
-
-// Mock dependencies
-vi.mock('../../connectors/manager.js');
 
 describe('execute-sql tool', () => {
   let mockConnector: Connector;
@@ -155,12 +152,10 @@ describe('execute-sql tool', () => {
     it('advises a retry when the source could not be connected to, so nothing was sent', async () => {
       const econn: any = new Error('connect ECONNREFUSED 127.0.0.1:5432');
       econn.code = 'ECONNREFUSED';
-      vi.mocked(ConnectorManager.connect).mockRejectedValueOnce(econn);
+      const binding = bindTool(mockConnector, { name: 'execute_sql', source: 'prod' }, { source: { type: 'postgres' } });
+      binding.manager.connect.mockRejectedValueOnce(econn);
 
-      const { parsed } = await execute(
-        "INSERT INTO orders VALUES (1)",
-        handlerFor(mockConnector, { source: { id: 'prod', type: 'postgres' } })
-      );
+      const { parsed } = await execute("INSERT INTO orders VALUES (1)", createExecuteSqlToolHandler(binding));
 
       expect(parsed.code).toBe('SOURCE_UNREACHABLE');
       expect(parsed.error).toMatch(/is unreachable\..*then retry\.$/);
@@ -256,13 +251,16 @@ describe('execute-sql tool', () => {
     });
 
     it('logs a call a reload overtook, which never ran', async () => {
-      const handler = handlerFor(mockConnector, { grantedTo: ['alice'] });
-      // The grant is no longer in the live configuration.
-      handlerFor(mockConnector, { grantedTo: ['bob'] });
+      const tool = { name: 'execute_sql', source: 'test_source' } as const;
+      const binding = bindTool(mockConnector, tool, { grantedTo: ['alice'] });
+      const handler = createExecuteSqlToolHandler(binding);
+      // Revoke only the grant, keeping the same source and tool.
+      binding.manager.configIfLive = { ...binding.manager.configIfLive, access: NO_PRINCIPALS };
 
       const result: any = await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
 
       expect(parseToolResponse(result).code).toBe('CONFIG_CHANGED');
+      expect(mockConnector.executeSQL).not.toHaveBeenCalled();
       expect(accessLines()).toEqual([expect.stringContaining('principal=alice source=test_source tool=execute_sql outcome=CONFIG_CHANGED ')]);
     });
 

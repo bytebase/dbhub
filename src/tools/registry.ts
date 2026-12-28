@@ -171,7 +171,7 @@ export class ToolRegistry {
     }
   }
 
-  getEnabledToolConfigs(sourceId: string): ToolConfig[] {
+  getEnabledToolConfigs(sourceId: string): readonly ToolConfig[] {
     return this.toolsBySource.get(sourceId) || [];
   }
 

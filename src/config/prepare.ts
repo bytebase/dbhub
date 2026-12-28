@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "./toml-loader.js";
+import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "./live.js";
 import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
 import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "../utils/duckdb-dsn.js";
@@ -19,7 +20,7 @@ import { NO_PRINCIPALS, buildAccessState, type AccessState } from "../access/gra
  * later when it is published or when its tools are registered for a client.
  * Throws otherwise.
  *
- * `live` is the configuration being served, if there is one. A source or a
+ * A handler stays bound to the manager preparing it. A source or a
  * tool whose settings are equal to the live one keeps the live object, with
  * its connection; a changed one gets a new object. The comparison is made
  * once, here, and everything after tells changed from unchanged by identity.
@@ -30,7 +31,8 @@ import { NO_PRINCIPALS, buildAccessState, type AccessState } from "../access/gra
  * file, so a rule is never checked against the tools of another one, and
  * publishing the configuration publishes them with its tools.
  */
-export function prepareConfig(file: ConfigInput, live?: Config): Config {
+export function prepareConfig(file: ConfigInput, manager: ConnectorManager): Config {
+  const live = manager.configIfLive;
   prepareSources(file.sources);
 
   const sources = new Map<string, Source>();
@@ -40,12 +42,9 @@ export function prepareConfig(file: ConfigInput, live?: Config): Config {
   }
 
   const tools = new ToolRegistry(file, live?.tools);
-  const config: Config = { sources, tools };
   const access = prepareAccess(file, tools, live);
-  if (access) {
-    config.access = access;
-  }
-  const definitions = buildToolDefinitions(config);
+  const config: Config = { sources, tools, access };
+  const definitions = buildToolDefinitions(config, manager);
   assertRegistrable(definitions);
   tools.definitions = definitions;
   return config;

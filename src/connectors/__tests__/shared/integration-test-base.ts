@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { Connector, ConnectorConfig } from '../../interface.js';
 import { ConnectorManager } from '../../manager.js';
-import { liveToolHandler, startConfig } from '../../../__fixtures__/helpers.js';
+import { liveToolHandler } from '../../../__fixtures__/helpers.js';
 import { bigIntReplacer } from '../../../utils/response-formatter.js';
 import { describeConnectStall, type ConnectStallConfig } from './connect-stall.js';
 
@@ -788,11 +788,11 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     const source = 'session_state';
     const manager = new ConnectorManager();
     try {
-      await startConfig(manager, {
+      await manager.start({
         sources: [{ id: source, type: this.connector.id, dsn: this.connectionString }],
         tools: [{ name: 'execute_sql', source, readonly }],
       });
-      const handler = liveToolHandler(source, 'execute_sql');
+      const handler = liveToolHandler(manager, source, 'execute_sql');
       return await fn(async (sql) => JSON.parse((await handler({ sql }, {})).content[0].text));
     } finally {
       await manager.disconnect();

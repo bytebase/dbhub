@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { ConnectorManager } from "../../connectors/manager.js";
-import { startConfig, FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
+import { FIXTURES, loadFixtureConfig } from "../../__fixtures__/helpers.js";
 import { ALL_BUILTIN_TOOL_NAMES } from "../builtin-tools.js";
 import { BUILTIN_TOOL_HANDLERS, registerTools } from "../index.js";
 import { commandEngineFor } from "../command-engines.js";
@@ -24,7 +24,7 @@ describe("built-in tool tables", () => {
     // Enable every built-in on one source, on top of the fixture's own tools
     const enabled = new Set((tools || []).filter((t) => t.source === sourceId).map((t) => t.name));
     manager = new ConnectorManager();
-    await startConfig(manager, {
+    await manager.start({
       sources,
       tools: [
         ...(tools || []),
@@ -49,13 +49,13 @@ describe("built-in tool tables", () => {
       registerTool: (toolName: string, config: { description: string }) => {
         registered.push({ name: toolName, description: config.description });
       },
-    } as any);
+    } as any, manager.config);
 
-    const metadata = getBuiltinToolMetadata(name, sourceId);
+    const metadata = getBuiltinToolMetadata(name, sourceId, manager.config);
     // Multi-source fixture: the registered name carries the source suffix
     expect(metadata.name).toBe(`${name}_${sourceId}`);
     expect(registered).toContainEqual({ name: metadata.name, description: metadata.description });
-    expect(getToolsForSource(sourceId)).toContainEqual(
+    expect(getToolsForSource(sourceId, manager.config)).toContainEqual(
       expect.objectContaining({ name: metadata.name, description: metadata.description })
     );
   });
@@ -66,16 +66,16 @@ describe("built-in tool tables", () => {
       registerTool: (toolName: string, config: { inputSchema: unknown }) => {
         schemas.set(toolName, config.inputSchema);
       },
-    } as any);
+    } as any, manager.config);
 
     // Not an object rebuilt from the fields, which would drop object-level checks
     expect(schemas.get(`execute_command_${sourceId}`)).toBe(commandEngineFor("sqlite").inputSchema);
   });
 
   it("describes an opt-in health_check as the registered built-in, not as a custom tool", () => {
-    const metadata = getBuiltinToolMetadata("health_check", sourceId);
+    const metadata = getBuiltinToolMetadata("health_check", sourceId, manager.config);
 
-    expect(getToolsForSource(sourceId).find((t) => t.name.startsWith("health_check"))).toEqual({
+    expect(getToolsForSource(sourceId, manager.config).find((t) => t.name.startsWith("health_check"))).toEqual({
       name: metadata.name,
       description: metadata.description,
       parameters: [],

@@ -8,8 +8,10 @@ import { createExecuteCommandToolHandler } from "./execute-command.js";
 import { commandEngineFor } from "./command-engines.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
-import { getLiveConfig, type Config, type Source } from "../config/live.js";
+import type { ConnectorManager } from "../connectors/manager.js";
+import type { Config, Source } from "../config/live.js";
 import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
+import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool-handler.js";
@@ -90,7 +92,7 @@ export type RegisteredToolHandle = ReturnType<McpServer["registerTool"]>;
  * Build the definition of every enabled tool (built-in and custom) of every
  * source, in source order.
  */
-export function buildToolDefinitions(config: Config): ToolDefinition[] {
+export function buildToolDefinitions(config: Config, manager: ConnectorManager): ToolDefinition[] {
   if (config.sources.size === 0) {
     throw new Error("No database sources configured");
   }
@@ -100,17 +102,12 @@ export function buildToolDefinitions(config: Config): ToolDefinition[] {
     for (const toolConfig of config.tools.getEnabledToolConfigs(source.config.id)) {
       definitions.push(
         isCustomToolConfig(toolConfig)
-          ? buildCustomToolDefinition(source, toolConfig)
-          : buildBuiltinToolDefinition(source, toolConfig, config)
+          ? buildCustomToolDefinition(source, toolConfig, manager)
+          : buildBuiltinToolDefinition(source, toolConfig, config, manager)
       );
     }
   }
   return definitions;
-}
-
-/** Register definitions on a server, returning the SDK's handle for each. */
-export function registerToolDefinitions(server: McpServer, definitions: ToolDefinition[]): RegisteredToolHandle[] {
-  return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
 /**
@@ -127,19 +124,24 @@ const allowEveryTool: ToolFilter = () => true;
  * every one of them by default, with the definitions built when the
  * configuration was prepared.
  */
-export function registerTools(server: McpServer, allows: ToolFilter = allowEveryTool): RegisteredToolHandle[] {
-  const definitions = getLiveConfig().tools.definitions.filter((definition) =>
+export function registerTools(
+  server: McpServer,
+  config: Config,
+  allows: ToolFilter = allowEveryTool
+): RegisteredToolHandle[] {
+  const definitions = config.tools.definitions.filter((definition) =>
     allows(definition.sourceId, definition.tool.name)
   );
-  return registerToolDefinitions(server, definitions);
+  return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
 function buildBuiltinToolDefinition(
   source: Source,
   toolConfig: Exclude<ToolConfig, CustomToolConfig>,
-  config: Config
+  config: Config,
+  manager: ConnectorManager
 ): ToolDefinition {
-  const { id, type } = source.config;
+  const { id } = source.config;
   const metadata = getBuiltinToolMetadata(toolConfig.name, id, config);
   const { inputSchema, createHandler } = BUILTIN_TOOL_HANDLERS[toolConfig.name];
 
@@ -149,14 +151,18 @@ function buildBuiltinToolDefinition(
     tool: toolConfig,
     config: {
       description: metadata.description,
-      inputSchema: typeof inputSchema === "function" ? inputSchema(type) : inputSchema,
+      inputSchema: typeof inputSchema === "function" ? inputSchema(resolveSourceType(source.config)) : inputSchema,
       annotations: metadata.annotations,
     },
-    handler: createHandler({ name: metadata.name, source, tool: toolConfig }),
+    handler: createHandler({ name: metadata.name, manager, source, tool: toolConfig }),
   };
 }
 
-function buildCustomToolDefinition(source: Source, toolConfig: CustomToolConfig): ToolDefinition {
+function buildCustomToolDefinition(
+  source: Source,
+  toolConfig: CustomToolConfig,
+  manager: ConnectorManager
+): ToolDefinition {
   const { id, type: dbType } = source.config;
   // The registry rejects a custom tool on a document source at load.
   if (!isSqlConnectorType(dbType)) {
@@ -188,6 +194,6 @@ function buildCustomToolDefinition(source: Source, toolConfig: CustomToolConfig)
         openWorldHint: false,
       },
     },
-    handler: createCustomToolHandler({ name: toolConfig.name, source, tool: toolConfig }),
+    handler: createCustomToolHandler({ name: toolConfig.name, manager, source, tool: toolConfig }),
   };
 }

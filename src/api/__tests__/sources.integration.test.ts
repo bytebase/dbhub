@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { FIXTURES, loadFixtureConfig, startConfig } from '../../__fixtures__/helpers.js';
+import { FIXTURES, loadFixtureConfig } from '../../__fixtures__/helpers.js';
 import { ConnectorManager } from '../../connectors/manager.js';
 import { listSources, getSource } from '../sources.js';
 import type { components } from '../openapi.js';
@@ -67,6 +67,17 @@ const expectedSources = [
       expect.objectContaining({ name: 'search_objects_tunneled_pg', readonly: true }),
     ],
   },
+  {
+    id: 'partial',
+    type: 'postgres',
+    tools: [
+      executeSqlTool('partial', {}, 'postgres'),
+      expect.objectContaining({
+        name: 'search_objects_partial',
+        description: expect.stringContaining("'partial' postgres database"),
+      }),
+    ],
+  },
 ];
 
 describe('Data Sources API Integration Tests', () => {
@@ -78,11 +89,19 @@ describe('Data Sources API Integration Tests', () => {
     // fixture (3 SQLite sources with different execution options) plus the
     // tunneled-credentials one (a lazy PostgreSQL source, never connected)
     const { sources: sqliteSources, tools } = loadFixtureConfig(FIXTURES.READONLY_MAXROWS);
-    const sources = [...sqliteSources, ...loadFixtureConfig(FIXTURES.TUNNELED_CREDENTIALS).sources];
+    const sources = [
+      ...sqliteSources,
+      ...loadFixtureConfig(FIXTURES.TUNNELED_CREDENTIALS).sources,
+      // A malformed host prevents the loader from filling in the type, but the scheme is known.
+      ...loadFixtureConfig('lazy-malformed-host').sources,
+    ];
     manager = new ConnectorManager();
-    await startConfig(manager, { sources, tools });
+    await manager.start({ sources, tools });
 
-    server = await startApiServer({ '/api/sources': listSources, '/api/sources/:sourceId': getSource });
+    server = await startApiServer({
+      '/api/sources': (_req, res) => listSources(manager.config, res),
+      '/api/sources/:sourceId': (req, res) => getSource(manager.config, req.params.sourceId, res),
+    });
   }, 30000);
 
   afterAll(async () => {
@@ -98,6 +117,7 @@ describe('Data Sources API Integration Tests', () => {
       expect(response.headers.get('content-type')).toContain('application/json');
       const body = await response.text();
       expect(JSON.parse(body)).toEqual(expectedSources);
+      expect(manager.config.sources.get('partial')!.config.type).toBeUndefined();
       // No credential reaches the response under any field, tool text included
       expect(body).not.toContain('db-secret-password');
       expect(body).not.toContain('ssh-secret-password');

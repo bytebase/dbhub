@@ -41,7 +41,7 @@ describe("tool-metadata description propagation", () => {
     it("prepends user description from source config when present", () => {
       // User description comes first, technical template follows
       expect(
-        getMetadata("readonly_limited").description.startsWith(
+        getMetadata("readonly_limited", manager.config).description.startsWith(
           `Read-only database for safe queries. ${templateFor("readonly_limited")}`
         )
       ).toBe(true);
@@ -49,12 +49,12 @@ describe("tool-metadata description propagation", () => {
 
     it("omits the prefix entirely when source has no description", () => {
       // No extra prefix — description starts with the template
-      expect(getMetadata("writable_limited").description.startsWith(templateFor("writable_limited"))).toBe(true);
+      expect(getMetadata("writable_limited", manager.config).description.startsWith(templateFor("writable_limited"))).toBe(true);
     });
   });
 
   it("notes read-only mode in the execute_sql description", () => {
-    expect(getExecuteSqlMetadata("readonly_limited").description).toContain("[READ-ONLY MODE]");
-    expect(getExecuteSqlMetadata("writable_limited").description).not.toContain("[READ-ONLY MODE]");
+    expect(getExecuteSqlMetadata("readonly_limited", manager.config).description).toContain("[READ-ONLY MODE]");
+    expect(getExecuteSqlMetadata("writable_limited", manager.config).description).not.toContain("[READ-ONLY MODE]");
   });
 });

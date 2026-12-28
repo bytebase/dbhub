@@ -9,8 +9,9 @@ import {
   type SqlConnectorType,
   type SQLResultSet,
 } from "../connectors/interface.js";
-import { ConnectorManager } from "../connectors/manager.js";
-import { isLiveGrant, isLiveTool, type Source } from "../config/live.js";
+import type { ConnectorManager } from "../connectors/manager.js";
+import { isGranted } from "../access/grants.js";
+import type { Source } from "../config/live.js";
 import type { ToolConfig } from "../types/config.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
@@ -191,6 +192,7 @@ export type ToolResponse = ReturnType<typeof createToolSuccessResponse> & { isEr
 export interface ToolBinding<T extends ToolConfig = ToolConfig> {
   /** The name the tool is registered under, which request tracking records. */
   name: string;
+  manager: Pick<ConnectorManager, "configIfLive" | "connect">;
   source: Source;
   tool: T;
 }
@@ -269,7 +271,7 @@ export async function runToolRequest<T>(
   ) => Promise<T>
 ): Promise<ToolResponse> {
   const startTime = Date.now();
-  const { name, source, tool } = request.binding;
+  const { name, manager, source, tool } = request.binding;
   const sourceId = source.config.id;
   const principal = getPrincipalId(request.extra);
   const attribution: ToolAttribution = {
@@ -284,7 +286,12 @@ export async function runToolRequest<T>(
   let stage: FailureStage = "connecting";
 
   const assertUnchanged = (): void => {
-    if (!isLiveTool(source, tool) || (principal !== undefined && !isLiveGrant(principal, source, tool))) {
+    const live = manager.configIfLive;
+    if (
+      live?.sources.get(sourceId) !== source ||
+      !live.tools.getEnabledToolConfigs(sourceId).includes(tool) ||
+      (principal !== undefined && !isGranted(live.access, principal, sourceId, tool.name))
+    ) {
       throw new ToolError(
         `Tool '${name}' or its source '${sourceId}' was changed by a configuration reload before this call ran, ` +
           "so it was not run. Retry the call.",
@@ -299,7 +306,7 @@ export async function runToolRequest<T>(
       async () => {
         try {
           // Connects this call's source object, not whichever source now has its id.
-          await ConnectorManager.connect(source);
+          await manager.connect(source);
         } catch (error) {
           // A connect overtaken by a reload ends however it ends; say what happened.
           assertUnchanged();

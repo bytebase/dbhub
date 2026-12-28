@@ -3,9 +3,6 @@ import { createSearchDatabaseObjectsToolHandler } from '../search-objects.js';
 import type { Connector, TableColumn, TableIndex } from '../../connectors/interface.js';
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
-// Mock dependencies
-vi.mock('../../connectors/manager.js');
-
 // Fixture factories
 const col = (
   column_name: string,

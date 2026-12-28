@@ -1,12 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExecuteCommandToolHandler } from '../execute-command.js';
-import { ConnectorManager } from '../../connectors/manager.js';
 import { requestStore } from '../../requests/index.js';
 import type { CommandConnector, Connector } from '../../connectors/interface.js';
 import type { SourceConfig } from '../../types/config.js';
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
-
-vi.mock('../../connectors/manager.js');
 
 describe('execute-command tool', () => {
   let executeCommand: ReturnType<typeof vi.fn>;
@@ -48,10 +45,11 @@ describe('execute-command tool', () => {
 
   // The loader keeps the tool off SQL sources; the handler does not rely on it.
   it('refuses a source configured as SQL without connecting to it', async () => {
-    const result = await run({}, { source: { type: 'sqlite' } });
+    const binding = bindTool(connector, { name: 'execute_command', source: 'orders' }, { source: { type: 'sqlite' } });
+    const result = parseToolResponse(await createExecuteCommandToolHandler(binding)({ command: {} }, null));
     expect(result).toMatchObject({ success: false, code: 'UNSUPPORTED' });
     expect(result.error).toContain("Source 'orders' is sqlite");
-    expect(ConnectorManager.connect).not.toHaveBeenCalled();
+    expect(binding.manager.connect).not.toHaveBeenCalled();
   });
 
   describe('request trace on failure', () => {
