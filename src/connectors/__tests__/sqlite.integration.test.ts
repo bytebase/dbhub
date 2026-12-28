@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 import { SQLiteConnector } from "../sqlite/index.js";
 import { ConnectorManager } from "../manager.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import {
   IntegrationTestBase,
   type TestContainer,
@@ -194,6 +195,35 @@ describe("SQLite Connector Integration Tests", () => {
       } finally {
         await sqliteTest.connector.executeSQL("DETACH DATABASE aux", {});
         fs.rmSync(auxPath, { force: true });
+      }
+    });
+
+    it("should count the rows of a table in a database attached with an empty name", async () => {
+      const manager = new ConnectorManager();
+      await manager.start({
+        sources: [
+          {
+            id: "lite",
+            type: "sqlite",
+            dsn: "sqlite:///:memory:",
+            init_script:
+              "CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1); " +
+              "ATTACH DATABASE ':memory:' AS \"\"; " +
+              'CREATE TABLE "".users (id INTEGER); INSERT INTO "".users VALUES (1), (2)',
+          },
+        ],
+      });
+      try {
+        const response = await liveToolHandler(manager, "lite", "search_objects")(
+          { object_type: "table", pattern: "users", detail_level: "summary" },
+          null
+        );
+        expect(JSON.parse(response.content[0].text).data.results).toMatchObject([
+          { name: "users", schema: "main", row_count: 1 },
+          { name: "users", schema: "", row_count: 2 },
+        ]);
+      } finally {
+        await manager.disconnect();
       }
     });
 
