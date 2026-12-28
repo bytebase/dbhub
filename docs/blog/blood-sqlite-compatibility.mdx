@@ -1,0 +1,151 @@
+---
+title: "A first look at Blood's SQLite implementation"
+searchable: false
+date: "2026-12-28"
+description: "The OpenCode team wrote a SQLite engine in Blood. Can I open its files with sqlite3 and trust the answers I get back?"
+mode: "center"
+hideFooterPagination: true
+contextual:
+  options: []
+---
+
+*December 28, 2026 · Tianzhou*
+
+[Anomaly](https://github.com/anomalyco), the team behind OpenCode, just released [Blood](https://blood-lang.org/), a programming language that ships with [a skill for coding agents](https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md).
+
+I work on [DBHub](/), which connects coding agents to databases like SQLite. So I skipped ahead to the [SQL example in Blood's README](https://github.com/anomalyco/blood/blob/v0.0.25/README.md#sql). My favorite word here is "also".
+
+> This example uses `bsqlite`, a SQLite implementation written in Blood. There is also a PostgreSQL client.
+
+I'd have written a binding to `libsqlite3` and called it a day. They wrote [a database engine](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/bsqlite). It gets as much space in the README as the Postgres client.
+
+Their example keeps two orders in memory. I wanted to put them on disk. Could I open the file with the `sqlite3` on my Mac, change a price and see the new price in Blood?
+
+I tried both directions. Testing only files created by SQLite would tell me nothing about Blood's writer.
+
+## Where Blood and SQLite agree
+
+### SQLite reads a file created by Blood
+
+I had [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) save 10,000 orders for 100 customers to `orders.db`.
+
+```sh
+$ sqlite3 -readonly orders.db 'PRAGMA integrity_check;'
+ok
+$ sqlite3 -readonly orders.db 'SELECT count(*), sum(cents) FROM orders;'
+10000|50995000
+```
+
+Moving a penny between orders wouldn't change either number, so I checked every row against the input. All 10,000 matched. Both engines also picked the same 300 orders when I used `row_number()` to find each customer's three largest purchases.
+
+Would any edits survive a rollback? In Blood I deleted 100 orders, changed a price and added an order. After `ROLLBACK`, SQLite read all 10,000 original rows unchanged.
+
+### Blood reads a file created by SQLite
+
+I created a fresh database with `sqlite3`, inserted one $1 order and quit. My Blood program read the price in cents and printed `100`.
+
+Quitting could hide a bug, though. In [write-ahead logging (WAL) mode](https://www.sqlite.org/wal.html), SQLite commits changes to `orders.db-wal`. Closing the last connection usually triggers a checkpoint, copying the changes into `orders.db`. Blood could get the right price without ever reading the WAL.
+
+I enabled WAL mode, disabled automatic checkpoints and doubled the price. Blood saw $1 until I committed. With the shell still open, I had Blood read the live database and a copy of `orders.db` alone.
+
+| When I checked | Live database | Copy of `orders.db` alone |
+| --- | ---: | ---: |
+| After commit, before checkpoint | $2 | $1 |
+| After checkpoint | $2 | $2 |
+
+Before the checkpoint, the only place Blood could have found the $2 price was the WAL.
+
+## Where Blood and SQLite differ
+
+### LIMIT 2 returned different orders without ORDER BY
+
+Back to the 10,000 orders.
+
+```sql
+SELECT id, cents FROM orders WHERE customer_id IN (1, 2) LIMIT 2;
+```
+
+Blood gave me orders 1 and 2. SQLite gave me 1 and 101.
+
+Why 101? I'd assigned orders round-robin. Order 101 was customer 1's second purchase. SQLite found it through the customer index. Blood scanned the table in ID order.
+
+I could make SQLite disagree with itself. I dropped the index on a copy and got 1 and 2. I'd left out [`ORDER BY`](https://www.sqlite.org/lang_select.html#orderby), so either pair was valid.
+
+<Note>
+  A few hours after releasing 0.0.25, the Blood team [added index lookups for `IN`](https://github.com/anomalyco/blood/pull/7009) on columns like `customer_id`.
+</Note>
+
+### Blood rejected a recursive CTE
+
+I used `WITH RECURSIVE` to check for gaps in the order IDs. SQLite found none. Blood returned `bsqlite.Error`. Recursive CTEs are on [Blood's list of unsupported SQL](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/README.md#file-format-and-sql-support).
+
+### Why does Blood report SQLite 3.55.0?
+
+My Mac came with SQLite 3.43.2. In Blood, `SELECT sqlite_version()` returned `3.55.0`. Had they bundled a newer SQLite after all?
+
+`otool -L` listed only `libSystem.B.dylib` for my Blood binary. SQLite could still be statically linked. I searched the repo for [`sqlite3_step()`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/compat/sqlite3_shim.c#L3138) and found [this line](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/compat/sqlite3_shim.c#L3214).
+
+```c
+rc = bsqlite_step(stmt->handle);
+```
+
+I'd found a wrapper going the other way. A C app can call `sqlite3_step()` and end up [running Blood code](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/cabi/abi.blood#L106-L110). Blood [hardcodes the version string](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/functions/scalar/format.blood#L274).
+
+<Note>
+  How would a coding agent tell the two apart over SQL? [`sqlite_source_id()`](https://www.sqlite.org/lang_corefunc.html#sqlite_source_id) failed in Blood. I opened [#10638](https://github.com/anomalyco/blood/issues/10638) asking for the same answer its [C interface](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/compat/sqlite3_shim.c#L68) gives, `bsqlite-compat 3.55.0`.
+</Note>
+
+### SQLite 3.55.0 skipped a $1 order in a window sum
+
+I downloaded [SQLite 3.55.0](https://sqlite.org/releaselog/3_55_0.html) to compare the two. Both engines could rank orders by price. What about window functions that look a few rows ahead or behind?
+
+I tried 423 combinations of window functions, sort orders and frames on eight orders. The engines disagreed on 54 queries. After my `LIMIT 2` mistake, I checked for ties first. Sorting by price descending put order 3 ahead of 8 in Blood and 8 ahead of 3 in SQLite. Both cost 20 cents.
+
+I broke ties with `id` wherever I could. Some [`RANGE` queries](https://www.sqlite.org/windowfunctions.html#frame_specifications) allowed only one sort key, so I also reran the queries without indexes and checked the row order with `row_number()`.
+
+Two queries still gave different answers. Both put the one order with a `NULL` price first, then summed the next two IDs using `FILTER (WHERE cents IS NOT NULL)`.
+
+| Price order after the `NULL` | Next two IDs | Blood | SQLite 3.55.0 |
+| --- | --- | ---: | ---: |
+| Ascending | 7 and 5 | 12 | 5 |
+| Descending | 6 and 3 | 9 | 3 |
+
+SQLite dropped the first ID both times. I cut the ascending case down to three rows. Still 12 and 5. Removing `FILTER` gave me 12 in both engines, even though the only row it excluded was outside the window.
+
+I switched to summing prices and made the first order free so it would fail the filter.
+
+```sql
+WITH orders(id, cents) AS (VALUES (1, 0), (2, 100), (3, 200))
+SELECT id, SUM(cents) FILTER (WHERE cents > 0) OVER (
+  ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING
+) AS next_two
+FROM orders ORDER BY id;
+```
+
+Orders 2 and 3 add up to 300 cents. I changed only the price of order 1.
+
+| Price of order 1 | Blood | SQLite 3.43.2 | SQLite 3.55.0 |
+| --- | ---: | ---: | ---: |
+| 0 cents | 300 | 300 | 200 |
+| 1 cent | 300 | 300 | 300 |
+
+How did adding a penny to order 1 add a dollar to the next two orders?
+
+Blood [calculates the window boundaries](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/query/window/frame.blood#L236-L286) by position. Its [sum starts at order 2](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/query/window/eval.blood#L737-L782). Orders 2 and 3 both [pass the filter](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/bsqlite/query/window/eval.blood#L261-L272).
+
+SQLite 3.55.0 uses a counter to skip one row for `1 FOLLOWING`. Here's the part of `EXPLAIN` that gave it away, with my comments.
+
+```text
+78  IfNot    31  81  1    -- Failed the filter? Jump to 81
+79  IfPos    26  81  1    -- If positive, decrement the skip counter and jump to 81
+80  AggStep   0  30  1    -- Add this price
+81  Next      4  82  0    -- Next order
+```
+
+At zero cents, order 1 fails the filter. SQLite jumps from 78 to 81, leaving the counter at one. So it skips order 2 and sums only order 3.
+
+At one cent, order 1 passes the filter. Instruction 79 skips it and brings the counter down to zero. Orders 2 and 3 both count.
+
+[kavish reported the regression](https://sqlite.org/bugs/forumpost/1a4f77664a) on December 24. Richard Hipp [fixed it that day](https://sqlite.org/src/info/3d256b137f7363b).
+
+I went looking for a bug in Blood. If I'd trusted `sqlite3` to give me the right answer, I'd have filed a bug against the wrong project.
