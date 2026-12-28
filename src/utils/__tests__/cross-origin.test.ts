@@ -57,6 +57,17 @@ describe('buildAllowedHosts', () => {
     expect(hosts.has('trusted.example')).toBe(false);
   });
 
+  it.each(['2001:db8::1%eth0]', '2001:db8::1%', '2001:db8::1%eth0%eth1', '[2001:db8::1%eth0]'])(
+    'drops the configured IPv6 entry %s with a malformed zone',
+    (entry) => {
+      expect(buildAllowedHosts([entry], '127.0.0.1')).toEqual(loopback);
+    }
+  );
+
+  it('accepts a bare IPv6 configured host with a zone ID', () => {
+    expect(buildAllowedHosts(['fe80::1%eth0'], '127.0.0.1').has('[fe80::1]')).toBe(true);
+  });
+
   it('collapses to the wildcard sentinel when "*" is configured', () => {
     const hosts = buildAllowedHosts(['*', 'example.com'], '127.0.0.1');
     expect(hosts.has(ALLOW_ANY_HOST)).toBe(true);

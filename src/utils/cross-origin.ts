@@ -68,10 +68,9 @@ function normalizeHost(raw: string): string | null {
   if (INVALID_HOST_CHARS.test(trimmed)) return null;
   // Bracket bare IPv6 addresses (e.g. `--host ::1` or `--host 2001:db8::1`,
   // optionally with a `%zone` suffix) so WHATWG URL parsing accepts and
-  // canonicalizes them to `[...]`.
-  const zoneIndex = trimmed.indexOf("%");
-  const bare = zoneIndex > 0 && zoneIndex < trimmed.length - 1 ? trimmed.slice(0, zoneIndex) : trimmed;
-  const candidate = isIPv6(bare) ? `[${bare}]` : trimmed;
+  // canonicalizes them to `[...]`. The zone is validated before it is dropped, so
+  // a typo such as `2001:db8::1%eth0]` is rejected.
+  const candidate = isIPv6(trimmed) ? `[${trimmed.split("%")[0]}]` : trimmed;
   try {
     const hostname = new URL(`http://${candidate}`).hostname.toLowerCase();
     return hostname || null;
