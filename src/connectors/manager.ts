@@ -93,15 +93,20 @@ export class ConnectorManager {
    * the server does not start without a database it was told to connect to.
    * A connection failure is logged here. Preparation fails before publication
    * and the caller reports the error.
+   *
+   * A failed start leaves its configuration live, so starting again finds the
+   * same source objects. It connects every source that has no connection, not
+   * only the ones new to the configuration.
    */
   async start(file: ConfigInput): Promise<void> {
-    const { fresh } = this.publish(prepareConfig(file, this));
-    const eagerCount = fresh.filter((source) => !source.config.lazy).length;
+    this.publish(prepareConfig(file, this));
+    const unconnected = [...this.sources.values()].filter((source) => !source.connection);
+    const eagerCount = unconnected.filter((source) => !source.config.lazy).length;
     if (eagerCount > 0) {
       console.error(`Connecting to ${eagerCount} database source(s)...`);
     }
 
-    for (const source of fresh) {
+    for (const source of unconnected) {
       if (source.config.lazy) {
         const dsn = buildDSNFromSource(source.config);
         console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);

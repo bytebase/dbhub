@@ -1,6 +1,6 @@
 import type { Response } from "express";
 import type { Config } from "../config/live.js";
-import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
+import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
 import { getToolsForSource } from "../utils/tool-metadata.js";
 import type { SourceConfig } from "../types/config.js";
@@ -15,7 +15,7 @@ type ErrorResponse = components["schemas"]["Error"];
  * Excludes sensitive fields like passwords and SSH credentials
  */
 function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): DataSource {
-  const type = source.type ?? (source.dsn ? getDatabaseTypeFromDSN(source.dsn) : undefined);
+  const type = resolveSourceType(source);
   if (!type) {
     throw new Error(`Source ${source.id} is missing required type field`);
   }

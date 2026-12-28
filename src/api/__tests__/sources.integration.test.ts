@@ -71,8 +71,11 @@ const expectedSources = [
     id: 'partial',
     type: 'postgres',
     tools: [
-      expect.objectContaining({ name: 'execute_sql_partial' }),
-      expect.objectContaining({ name: 'search_objects_partial' }),
+      executeSqlTool('partial', {}, 'postgres'),
+      expect.objectContaining({
+        name: 'search_objects_partial',
+        description: expect.stringContaining("'partial' postgres database"),
+      }),
     ],
   },
 ];

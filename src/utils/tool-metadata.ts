@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ToolAnnotations } from "@modelcontextprotocol/server";
 import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import type { Config } from "../config/live.js";
+import { resolveSourceType } from "./dsn-obfuscate.js";
 import { exposedBuiltinToolName } from "./normalize-id.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
 import { commandEngineFor } from "../tools/command-engines.js";
@@ -128,7 +129,7 @@ export function zodToParameters(schema: Record<string, z.ZodType<any>>): ToolPar
  */
 function resolveBuiltinToolNaming(sourceId: string, baseName: string, titleLabel: string, config: Config) {
   const sourceConfig = config.sources.get(sourceId)!.config;
-  const dbType = sourceConfig.type;
+  const dbType = resolveSourceType(sourceConfig);
   const { isSingleSource } = config.tools;
 
   const name = exposedBuiltinToolName(baseName, sourceId, isSingleSource);
@@ -460,7 +461,7 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
     // execute_sql and execute_command: read-only and row-capped only as configured
     tool.readonly = "readonly" in toolConfig ? toolConfig.readonly : undefined;
     if (name === BUILTIN_TOOL_EXECUTE_COMMAND) {
-      const sourceType = config.sources.get(sourceId)?.config.type;
+      const sourceType = resolveSourceType(config.sources.get(sourceId)!.config);
       if (isExecuteCommandReadOnly(sourceType, tool.readonly)) {
         tool.readonly = true;
       }

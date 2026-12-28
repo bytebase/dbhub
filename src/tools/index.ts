@@ -11,6 +11,7 @@ import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
 import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
+import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool-handler.js";
@@ -140,7 +141,7 @@ function buildBuiltinToolDefinition(
   config: Config,
   manager: ConnectorManager
 ): ToolDefinition {
-  const { id, type } = source.config;
+  const { id } = source.config;
   const metadata = getBuiltinToolMetadata(toolConfig.name, id, config);
   const { inputSchema, createHandler } = BUILTIN_TOOL_HANDLERS[toolConfig.name];
 
@@ -150,7 +151,7 @@ function buildBuiltinToolDefinition(
     tool: toolConfig,
     config: {
       description: metadata.description,
-      inputSchema: typeof inputSchema === "function" ? inputSchema(type) : inputSchema,
+      inputSchema: typeof inputSchema === "function" ? inputSchema(resolveSourceType(source.config)) : inputSchema,
       annotations: metadata.annotations,
     },
     handler: createHandler({ name: metadata.name, manager, source, tool: toolConfig }),

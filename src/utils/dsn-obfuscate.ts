@@ -1,4 +1,5 @@
 import type { ConnectorType } from '../connectors/interface.js';
+import type { SourceConfig } from '../types/config.js';
 import { SafeURL } from './safe-url.js';
 import { parseSqliteDsnPath } from './sqlite-dsn.js';
 import { duckdbDsnDatabase, obfuscateDuckdbDsn } from './duckdb-dsn.js';
@@ -237,6 +238,15 @@ export function getDatabaseTypeFromDSN(dsn: string): ConnectorType | undefined {
 
   const protocol = dsn.split(':')[0];
   return protocolToConnectorType(protocol);
+}
+
+/**
+ * A source's database type: the configured one, or the one its DSN scheme
+ * names. The loader fills in `type` only from a DSN it can parse, so a lazy
+ * source with a malformed one is served without it.
+ */
+export function resolveSourceType(source: Readonly<SourceConfig>): ConnectorType | undefined {
+  return source.type ?? (source.dsn ? getDatabaseTypeFromDSN(source.dsn) : undefined);
 }
 
 /**

@@ -834,6 +834,27 @@ describe("ConnectorManager sources across a reload", () => {
     expect(manager.getSourceConfig()?.id).toBe("a");
   });
 
+  // The failed start leaves its configuration live, so the second one finds the
+  // same source objects there. They still have to be connected.
+  it("connects what a failed start left unconnected when it is started again", async () => {
+    vi.mocked(ConnectorRegistry.getConnectorForDSN)
+      .mockReturnValueOnce(ConnectorRegistry.getConnectorForDSN(srcA.dsn!))
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(null);
+    await expect(start(manager, [srcA, srcB])).rejects.toThrow("No connector found");
+
+    // Still down: the retry says so instead of resolving.
+    await expect(start(manager, [srcA, srcB])).rejects.toThrow("No connector found");
+    expect(() => manager.getConnector("b")).toThrow();
+
+    await start(manager, [srcA, srcB]);
+    expect(manager.getConnector("b")).toBe(instances[1]);
+    // The source that did connect the first time keeps its connection.
+    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(instances).toHaveLength(2);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+  });
+
   // A reload is about the file. A database that is down is the source's
   // problem: the source is served, and its next call tries again.
   it("keeps an added source that could not connect, and connects it on its next call", async () => {
