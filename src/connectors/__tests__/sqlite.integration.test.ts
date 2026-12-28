@@ -463,6 +463,49 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should read only the attached database when its name is empty", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        ATTACH DATABASE ':memory:' AS "";
+        CREATE TABLE "".users (code TEXT);
+        CREATE INDEX "".users_code ON users (code);
+        CREATE VIEW "".codes AS SELECT code FROM users;
+        CREATE VIRTUAL TABLE "".areas USING rtree(id, min_x, max_x);
+        `,
+        {}
+      );
+
+      try {
+        const { connector } = sqliteTest;
+        expect(await connector.getSchemas()).toContain("");
+        expect(await connector.getTables("")).toEqual(["areas", "users"]);
+        expect(await connector.getViews("")).toEqual(["codes"]);
+        // main has a table named users too
+        expect((await connector.getTableSchema("users", "")).map((column) => column.column_name)).toEqual(["code"]);
+        expect((await connector.getTableIndexes("users", "")).map((index) => index.index_name)).toEqual(["users_code"]);
+      } finally {
+        await sqliteTest.connector.executeSQL('DETACH DATABASE ""', {});
+      }
+    });
+
+    it("should keep SQLite's order of the table names in a UTF-16 database", async () => {
+      const connector = new SQLiteConnector();
+      await connector.connect("sqlite:///:memory:");
+      try {
+        await connector.executeSQL(
+          `
+          PRAGMA encoding = 'UTF-16le';
+          CREATE TABLE a (id INTEGER);
+          CREATE TABLE 中 (id INTEGER);
+          `,
+          {}
+        );
+        expect(await connector.getTables()).toEqual(["中", "a"]);
+      } finally {
+        await connector.disconnect();
+      }
+    });
+
     it("should list tables and views starting with sqlite without treating underscore as a LIKE wildcard", async () => {
       await sqliteTest.connector.executeSQL(
         `

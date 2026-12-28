@@ -368,10 +368,14 @@ export class SQLiteConnector implements Connector {
   /**
    * Prefix that qualifies `sqlite_master` or a PRAGMA with an attached database
    * name (`"aux".`). Empty when no schema is given, so SQLite resolves the name
-   * as it always has.
+   * as it always has. The empty string is a schema too: SQLite accepts
+   * `ATTACH ... AS ""`, and quoteIdentifier() refuses an empty name.
    */
   private schemaPrefix(schema?: string): string {
-    return schema ? `${quoteIdentifier(schema, "sqlite")}.` : "";
+    if (schema === undefined) {
+      return "";
+    }
+    return schema === "" ? `"".` : `${quoteIdentifier(schema, "sqlite")}.`;
   }
 
   async getTables(schema?: string): Promise<string[]> {
@@ -380,19 +384,24 @@ export class SQLiteConnector implements Connector {
     }
 
     // The schema is the name of a database on the connection (main or attached).
+    const schemaPrefix = this.schemaPrefix(schema ?? "main");
+    const rows = this.queryAll<SQLiteTableNameRow>(`
+      SELECT name FROM ${schemaPrefix}sqlite_master
+      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+      ORDER BY name
+    `);
+
     // Shadow tables are left out: a virtual table keeps its data in them (an
     // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
     // is filtered here because its table-valued form, pragma_table_list,
     // compares the schema as text and can be hidden by a table of that name.
-    const rows = this.queryAll<SQLiteTableListRow>(
-      `PRAGMA ${this.schemaPrefix(schema ?? "main")}table_list`
+    const shadowTables = new Set(
+      this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`)
+        .filter((row) => row.type === "shadow")
+        .map((row) => row.name)
     );
 
-    return rows
-      .filter((row) => row.type === "table" || row.type === "virtual")
-      .map((row) => row.name)
-      .filter((name) => !/^sqlite_/i.test(name))
-      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    return rows.map((row) => row.name).filter((name) => !shadowTables.has(name));
   }
 
   async getViews(schema?: string): Promise<string[]> {
