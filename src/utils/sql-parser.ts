@@ -668,6 +668,15 @@ export function dropCommentOnlyStatements(statements: string[], dialect: SqlConn
 }
 
 /**
+ * Whether a piece of a split is only comments. For read-only checks: unlike in
+ * dropCommentOnlyStatements, a quoted name is SQL, since `[my_proc]; SELECT 1`
+ * calls a procedure on SQL Server.
+ */
+export function isOnlyComments(statement: string, dialect: SqlConnectorType): boolean {
+  return stripWith(scanText(statement, dialect), getScanner(dialect), (block) => block).trim() === "";
+}
+
+/**
  * splitSQLStatements under every reading of the dialect (see alternateScanners),
  * the default reading first. For read-only checks only: execution uses
  * splitSQLStatements.

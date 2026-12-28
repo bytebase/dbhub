@@ -155,6 +155,34 @@ describe("sqlVerdict", () => {
   });
 });
 
+describe("sqlVerdict with a comment after the last semicolon", () => {
+  const engines = ["postgres", "mysql", "mariadb", "sqlite", "sqlserver", "oracle", "clickhouse", "duckdb"] as const;
+  const verdict = (sql: string, engine: (typeof engines)[number]) =>
+    sqlVerdict(policyFromReadonly(true), sql, engine);
+
+  it.each(engines)("allows the reads before it on %s", (engine) => {
+    expect(verdict("SELECT * FROM users; -- all users", engine)).toBe("allow");
+    expect(verdict("SELECT 1 AS a; SELECT 2 AS b;\n/* both */ -- done\n", engine)).toBe("allow");
+  });
+
+  it.each(engines)("still refuses a write around it on %s", (engine) => {
+    expect(verdict("DELETE FROM users; -- all users", engine)).toBe("deny");
+    expect(verdict("SELECT 1; -- one\nDELETE FROM users", engine)).toBe("deny");
+    expect(verdict("SELECT 1; /* one */ DELETE FROM users", engine)).toBe("deny");
+    expect(verdict("SELECT 1; /* one */; DELETE FROM users", engine)).toBe("deny");
+  });
+
+  it("still refuses a batch that calls a procedure by its quoted name", () => {
+    // SQL Server runs the first statement of a batch without EXEC
+    expect(verdict("[wipe_users]; SELECT 1", "sqlserver")).toBe("deny");
+    expect(verdict('"wipe_users"; SELECT 1; -- done', "sqlserver")).toBe("deny");
+  });
+
+  it.each(["sqlite", "sqlserver", "clickhouse", "duckdb"] as const)("still refuses only a comment on %s", (engine) => {
+    expect(verdict("-- nothing to run", engine)).toBe("deny");
+  });
+});
+
 describe("classifyStatement with no space after the leading keyword", () => {
   const engines = ["mysql", "mariadb", "sqlite", "sqlserver", "oracle", "clickhouse"] as const;
 
