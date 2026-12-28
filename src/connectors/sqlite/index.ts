@@ -395,10 +395,17 @@ export class SQLiteConnector implements Connector {
     // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
     // is filtered here because its table-valued form, pragma_table_list,
     // compares the schema as text and can be hidden by a table of that name.
+    // SQLite can also label an ordinary table `docs_data` as shadow because of a
+    // virtual table `docs` in another database, so that one must be in this schema.
+    const tableList = this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`);
+    const shadowPrefixes = tableList
+      .filter((row) => row.type === "virtual")
+      .map((row) => `${row.name.toLowerCase()}_`);
     const shadowTables = new Set(
-      this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`)
+      tableList
         .filter((row) => row.type === "shadow")
         .map((row) => row.name)
+        .filter((name) => shadowPrefixes.some((prefix) => name.toLowerCase().startsWith(prefix)))
     );
 
     return rows.map((row) => row.name).filter((name) => !shadowTables.has(name));

@@ -463,6 +463,35 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should list an ordinary table attached after a virtual table that could own it", async () => {
+      // SQLite labels Search.notes_data as shadow here, although notes is in main
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-sqlite-shadow-"));
+      const attachedPath = path.join(workDir, "ordinary.db");
+      const attached = new SQLiteConnector();
+      const connector = new SQLiteConnector();
+      try {
+        await attached.connect(`sqlite:///${attachedPath}`);
+        await attached.executeSQL(
+          `
+          CREATE TABLE notes_data (id INTEGER PRIMARY KEY);
+          CREATE VIRTUAL TABLE Areas USING rtree(id, min_x, max_x);
+          `,
+          {}
+        );
+        await attached.disconnect();
+
+        await connector.connect("sqlite:///:memory:");
+        await connector.executeSQL("CREATE VIRTUAL TABLE main.notes USING fts5(title, body)", {});
+        await connector.executeSQL(`ATTACH DATABASE '${attachedPath}' AS Search`, {});
+        expect(await connector.getTables("Search")).toEqual(["Areas", "notes_data"]);
+        expect(await connector.getTables("main")).toEqual(["notes"]);
+      } finally {
+        await attached.disconnect();
+        await connector.disconnect();
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
     it("should read only the attached database when its name is empty", async () => {
       await sqliteTest.connector.executeSQL(
         `
