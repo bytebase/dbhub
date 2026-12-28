@@ -75,7 +75,8 @@ const STORED_CODE = /\b(?:create|alter)\b[^(]*?\b(?:proc|procedure|function|trig
 const SQL_SERVER_LEGACY_MODULE = /^\s*create\s+(?:rule|default)\b/i;
 const END_MARKER = "dbhub_end_of_statement";
 
-function canTag(statement: string, dialect: SqlConnectorType): boolean {
+/** Whether a tag appended to the statement is a comment to the server and changes nothing it stores. */
+export function canTag(statement: string, dialect: SqlConnectorType): boolean {
   // An open quote or comment swallows the marker. The tag could close it
   // and change what executes. A newline also ends any trailing line comment.
   const readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);

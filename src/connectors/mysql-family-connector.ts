@@ -16,9 +16,10 @@ import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { statementsOfResults } from "./mysql-family-result-statements.js";
 import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
-import { appendSqlComment, prepareSqlBatch } from "../utils/sql-comment.js";
+import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
+import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
+import { appendSqlComment, canTag } from "../utils/sql-comment.js";
 import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
-import { dropCommentOnlyStatements } from "../utils/sql-parser.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -54,7 +55,7 @@ export function castMySQLJson(field: MySQLField, next: () => unknown): any {
  * callback of `executeStatements`.
  */
 export abstract class MySQLFamilyConnector implements Connector {
-  abstract id: SqlConnectorType;
+  abstract id: OmniDialect;
   abstract name: string;
   abstract dsnParser: DSNParser;
 
@@ -118,53 +119,81 @@ export abstract class MySQLFamilyConnector implements Connector {
   }
 
   /**
-   * Run a statement batch the way both drivers need it run: split it, apply
-   * the row cap (with a truncation probe row) and the attribution tag to each
-   * statement, send the rewritten batch in one round trip, and turn what comes
-   * back into one result set per statement.
+   * Run a statement batch the way both drivers need it run: find its
+   * statements, apply the row cap (with a truncation probe row) and the
+   * attribution tag to each, send the batch in one round trip, and turn what
+   * comes back into one result set per statement.
    *
-   * `runQuery` issues the rewritten SQL on the caller's dedicated connection
-   * and resolves to `[results, fields]` as fetched positionally — rows as
-   * arrays with the column metadata alongside — so parseQueryResultSets can
-   * rebuild them under unique column names (bytebase/dbhub#484).
+   * The batch that is sent is the caller's text. A statement the cap or the
+   * tag changes is replaced where it stands, pieces that hold no SQL are left
+   * out, and every other character is sent as written.
+   *
+   * `runQuery` issues the SQL on the caller's dedicated connection and
+   * resolves to `[results, fields]` as fetched positionally — rows as arrays
+   * with the column metadata alongside — so parseQueryResultSets can rebuild
+   * them under unique column names (bytebase/dbhub#484).
    */
   protected async executeStatements(
     sql: string,
     options: ExecuteOptions,
     runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
   ): Promise<SQLResult> {
-    const { statements: allStatements, consistentSplit, sqlComment } = prepareSqlBatch(sql, this.id, options.sqlComment);
-    if (!consistentSplit) {
+    const dialect = this.id;
+    let batch: MySQLBatch | undefined;
+    try {
+      batch = readMySQLBatch(sql, dialect);
+    } catch (error) {
+      // Without the parser the statements are not known. A read-only call
+      // was refused before it got here; any other still runs, as written.
+      if (!(error instanceof OmniError)) throw error;
+    }
+    if (!batch) {
       return this.executeAsWritten(sql, options, runQuery);
     }
 
-    // The server answers a trailing comment with an OK packet of its own, so a
-    // single statement would come back with an extra, empty result set. Leave
-    // such pieces out of the batch.
-    const statements = dropCommentOnlyStatements(allStatements, this.id);
+    const { statements } = batch;
+    // Only tag a batch if every statement is safe to tag.
+    const sqlComment = options.sqlComment && statements.every((statement) => canTag(statement.text, dialect))
+      ? options.sqlComment
+      : undefined;
     const probes: boolean[] = [];
-    let processedSQL = sql;
-    if (options.maxRows || sqlComment || statements.length < allStatements.length) {
-      processedSQL = statements.map((statement) => {
-        const rewrite = SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, this.id);
-        probes.push(rewrite.probeApplied);
-        return appendSqlComment(rewrite.sql, sqlComment);
-      }).join("; ");
-      if (sql.trimEnd().endsWith(";")) processedSQL += ";";
-    }
+    const processedSQL = statements.map((statement, i) => {
+      // A LIMIT belongs to one statement. Rows of anything else are capped below.
+      const rewrite = statement.single
+        ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement.text, options.maxRows, dialect)
+        : { sql: statement.text, probeApplied: true };
+      probes.push(rewrite.probeApplied);
+      let rewritten = appendSqlComment(rewrite.sql, sqlComment);
+      // The limit and the tag go ahead of a `;` that ends the text, as ahead
+      // of a statement's terminator. This text has none (that is the `;` after
+      // it), so the one it ends with closes a comment (`-- note;`), or ends a
+      // body that was left open. Put after the limit or the tag it would end
+      // the statement a second time, which the servers reject.
+      if (rewritten !== statement.text && statement.text.endsWith(";")) {
+        rewritten = rewritten.slice(0, -1);
+      }
+      const written = sql.slice(statement.start, statement.end);
+      const lead = written.length - written.trimStart().length;
+      return written.slice(0, lead)
+        + rewritten
+        + written.slice(lead + statement.text.length)
+        + (i < statements.length - 1 ? ";" : batch.tail);
+    }).join("");
 
     const [results, fields] = await runQuery(processedSQL);
-    const resultSets = parseQueryResultSets(results, statements, fields);
-    if (resultSets.length === probes.length) {
-      resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, probes[i]));
-    }
+    const resultSets = parseQueryResultSets(results, statements.map((statement) => statement.text), fields);
+    // More results than statements: a CALL, or a statement boundary that was
+    // missed. No LIMIT can be matched to a result then, so every one is capped.
+    const matched = resultSets.length === statements.length;
+    resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, !matched || probes[i]));
     return { resultSets };
   }
 
   /**
-   * Run a batch whose statement boundaries depend on the server's sql_mode.
-   * Rebuilding it could expose commented SQL, so it is sent as written: no
-   * LIMIT and no tag are added, and the rows are capped here.
+   * Run a batch whose statements the text does not settle (see
+   * readMySQLBatch): most often one whose boundaries depend on the server's
+   * sql_mode. Changing it could expose commented SQL, so it is sent as
+   * written: no LIMIT and no tag are added, and the rows are capped here.
    *
    * Which statement a result set belongs to is known only afterwards, and not
    * always (see statementsOfResults). Where it is not, the sets carry no `sql`:

@@ -1,8 +1,9 @@
 # DBHub's bundled Omni parser
 
 DBHub loads this Go WebAssembly adapter on the first MySQL or MariaDB
-source. The adapter returns statement facts. TypeScript owns the access
-policy. Users get the parser in DBHub, including with `--omit=optional`.
+source. The adapter returns statement facts (`inspectSQL`) and where the
+statements of a batch start and end (`splitSQL`). TypeScript owns the access
+policy and what is sent to the database. Users get the parser in DBHub, including with `--omit=optional`.
 No Go installation or separate parser package is needed at runtime.
 
 ## Development
