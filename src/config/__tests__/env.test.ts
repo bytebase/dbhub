@@ -3,44 +3,15 @@ import { SSH_FINGERPRINTS } from '../../__fixtures__/ssh-keys.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import {
-  buildDSNFromEnvParams,
-  resolveDSN,
-  resolveHost,
-  resolveId,
-  resolveOracleThick,
-  resolveTransport,
-  resolveSourceConfigs,
-} from '../env.js';
-import { loadTomlConfig } from '../toml-loader.js';
+import { buildDSNFromEnvParams, resolveDSN, resolveSourceConfigs } from '../env.js';
+import { CliOptions } from '../cli-options.js';
 import { buildSqliteDSN } from '../../utils/sqlite-dsn.js';
 
-// Mock toml-loader to prevent it from loading dbhub.toml during tests
-vi.mock('../toml-loader.js', () => ({
-  loadTomlConfig: vi.fn(() => null),
-}));
-
-// Make dotenv a no-op by default so tests never pick up a real .env/.env.local
-// from the developer's working copy (loadEnvFiles also checks the package root,
-// so chdir alone can't isolate it). The one test that genuinely exercises .env
-// loading flips `dotenvState.passthrough` to use the real implementation.
-const dotenvState = vi.hoisted(() => ({ passthrough: false }));
-vi.mock('dotenv', async (importOriginal) => {
-  // dotenv is CommonJS: under esModuleInterop its exports are the default import
-  const actual = await importOriginal<{ default: typeof import('dotenv') }>();
-  return {
-    default: {
-      ...actual.default,
-      config: (options?: Parameters<typeof actual.default.config>[0]) =>
-        dotenvState.passthrough ? actual.default.config(options) : { parsed: {} },
-    },
-  };
-});
-
 describe('Environment Configuration Tests', () => {
-  // Store original env/argv values to restore after tests
   const originalEnv = { ...process.env };
-  const originalArgv = process.argv;
+  async function load(...flags: string[]) {
+    return resolveSourceConfigs(new CliOptions(flags));
+  }
 
   // Baseline for the non-SQLite env-var path; individual tests override one key.
   const baseEnv = {
@@ -57,16 +28,11 @@ describe('Environment Configuration Tests', () => {
   let errorSpy: MockInstance;
 
   beforeEach(() => {
-    // Clear relevant environment variables before each test
-    delete process.env.DB_TYPE;
-    delete process.env.DB_HOST;
-    delete process.env.DB_PORT;
-    delete process.env.DB_USER;
-    delete process.env.DB_PASSWORD;
-    delete process.env.DB_NAME;
-    delete process.env.DSN;
-    delete process.env.ID;
-    process.argv = ['node', 'script.js'];
+    for (const name of Object.keys(process.env)) {
+      if (/^(DB_|DBHUB_|SSH_)/.test(name) || ['DSN', 'ID', 'PORT', 'TRANSPORT', 'READONLY', 'MAX_ROWS'].includes(name)) {
+        delete process.env[name];
+      }
+    }
     exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`process.exit: ${code}`);
     }) as never);
@@ -76,7 +42,6 @@ describe('Environment Configuration Tests', () => {
   afterEach(() => {
     // Restore original environment
     process.env = { ...originalEnv };
-    process.argv = originalArgv;
     exitSpy.mockRestore();
     errorSpy.mockRestore();
   });
@@ -98,7 +63,7 @@ describe('Environment Configuration Tests', () => {
       async (type, protocol, port) => {
         const database = type === 'redis' ? '0' : 'mydb';
         Object.assign(process.env, baseEnv, { DB_TYPE: type, DB_NAME: database });
-        const result = await resolveSourceConfigs();
+        const result = await load();
         expect(result!.sources[0]).toMatchObject({
           type: protocol,
           port,
@@ -188,7 +153,7 @@ describe('Environment Configuration Tests', () => {
       process.env.DSN = 'postgres://direct:dsn@localhost:5432/directdb';
       Object.assign(process.env, baseEnv, { DB_TYPE: 'mysql' });
 
-      const result = resolveDSN();
+      const result = resolveDSN(new CliOptions([]));
 
       expect(result).toEqual({
         dsn: 'postgres://direct:dsn@localhost:5432/directdb',
@@ -199,22 +164,12 @@ describe('Environment Configuration Tests', () => {
     it('should fall back to individual parameters when DSN is not provided', () => {
       Object.assign(process.env, baseEnv);
 
-      const result = resolveDSN();
+      const result = resolveDSN(new CliOptions([]));
 
       expect(result).toEqual({
         dsn: 'postgres://user:pass@localhost:5432/db',
         source: 'individual environment variables'
       });
-    });
-
-    it('should return null when neither DSN nor complete individual parameters are provided', () => {
-      process.env.DB_TYPE = 'postgres';
-      process.env.DB_HOST = 'localhost';
-      // Missing required parameters
-
-      const result = resolveDSN();
-
-      expect(result).toBeNull();
     });
   });
 
@@ -227,14 +182,13 @@ describe('Environment Configuration Tests', () => {
       ['rediss://cache.example.com/0', 'redis'],
     ])('preserves %s and resolves its canonical type', async (dsn, type) => {
       process.env.DSN = dsn;
-      const result = await resolveSourceConfigs();
+      const result = await load();
       expect(result!.sources).toMatchObject([{ dsn, type }]);
     });
 
     it('accepts a MongoDB seed list on the command line', async () => {
       const dsn = 'mongodb://u:p@a:27017,b:27017/shop?replicaSet=rs0';
-      process.argv = ['node', 'test', '--dsn', dsn];
-      const result = await resolveSourceConfigs();
+      const result = await load('--dsn', dsn);
       expect(result!.sources[0]).toMatchObject({
         id: 'default', type: 'mongodb', host: 'a:27017,b:27017', database: 'shop', user: 'u', dsn,
       });
@@ -243,11 +197,10 @@ describe('Environment Configuration Tests', () => {
     it('should not leak the password when the DSN is malformed', async () => {
       // A scheme-less DSN fails SafeURL parsing; the resulting fatal error is
       // printed to stderr, so the raw value must never be interpolated into it.
-      process.argv = ['node', 'script.js', '--dsn=user:hunter2@localhost/db'];
 
       let message = '';
       try {
-        await resolveSourceConfigs();
+        await load('--dsn=user:hunter2@localhost/db');
       } catch (error) {
         message = (error as Error).message;
       }
@@ -267,9 +220,7 @@ describe('Environment Configuration Tests', () => {
     ];
 
     it('should carry --ssh-proxy-jump onto the source', async () => {
-      process.argv = ['node', 'script.js', ...sshArgs, '--ssh-proxy-jump=bastion.example.com'];
-
-      const result = await resolveSourceConfigs();
+      const result = await load(...sshArgs, '--ssh-proxy-jump=bastion.example.com');
 
       expect(result!.sources[0]).toMatchObject({
         ssh_host: 'target.internal',
@@ -278,17 +229,15 @@ describe('Environment Configuration Tests', () => {
     });
 
     it('should carry SSH_PROXY_JUMP onto the source', async () => {
-      process.argv = ['node', 'script.js', ...sshArgs];
       process.env.SSH_PROXY_JUMP = 'jump1.example.com,admin@jump2.example.com:2222';
 
-      const result = await resolveSourceConfigs();
+      const result = await load(...sshArgs);
 
       expect(result!.sources[0].ssh_proxy_jump).toBe('jump1.example.com,admin@jump2.example.com:2222');
     });
 
     async function resolvePin(...flags: string[]) {
-      process.argv = ['node', 'script.js', ...sshArgs, ...flags];
-      return (await resolveSourceConfigs())!.sources[0].ssh_host_key_fingerprint;
+      return (await load(...sshArgs, ...flags))!.sources[0].ssh_host_key_fingerprint;
     }
 
     it('normalizes the CLI fingerprint and gives it precedence over the environment', async () => {
@@ -313,10 +262,9 @@ describe('Environment Configuration Tests', () => {
     });
 
     it('should ignore an empty SSH_HOST_KEY_FINGERPRINT when no SSH tunnel is configured', async () => {
-      process.argv = ['node', 'script.js', '--dsn=postgres://user:pass@db.internal:5432/app'];
       process.env.SSH_HOST_KEY_FINGERPRINT = '';
 
-      const result = await resolveSourceConfigs();
+      const result = await load('--dsn=postgres://user:pass@db.internal:5432/app');
 
       expect(result!.sources[0].ssh_host).toBeUndefined();
       expect(result!.sources[0].ssh_host_key_fingerprint).toBeUndefined();
@@ -331,10 +279,9 @@ describe('Environment Configuration Tests', () => {
     ])('should reject an exported %s=%s even when no .env file is loaded', async (name, value, tomlLine) => {
       // --dsn resolves the source before any .env file is looked for, which
       // used to skip the check and start the server writable.
-      process.argv = ['node', 'script.js', '--dsn=sqlite:///:memory:'];
       process.env[name] = value;
 
-      await expect(resolveSourceConfigs()).rejects.toThrow('process.exit: 1');
+      await expect(load('--dsn=sqlite:///:memory:')).rejects.toThrow('process.exit: 1');
 
       const output = errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
       expect(output).toContain(`${name} environment variable is no longer supported`);
@@ -345,9 +292,8 @@ describe('Environment Configuration Tests', () => {
       ['--readonly', '--readonly flag', 'readonly = true'],
       ['--max-rows=100', '--max-rows flag', 'max_rows = 1000'],
     ])('should reject the %s flag', async (flag, label, tomlLine) => {
-      process.argv = ['node', 'script.js', '--dsn=sqlite:///:memory:', flag];
 
-      await expect(resolveSourceConfigs()).rejects.toThrow('process.exit: 1');
+      await expect(load('--dsn=sqlite:///:memory:', flag)).rejects.toThrow('process.exit: 1');
 
       const output = errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
       expect(output).toContain(`${label} is no longer supported`);
@@ -361,10 +307,9 @@ describe('Environment Configuration Tests', () => {
       ['sqlite://./shop.db'],
       ['sqlite://shop.db'],
     ])('should resolve the relative path in %s against the working directory', async (dsn) => {
-      process.argv = ['node', 'script.js', `--dsn=${dsn}`];
       const expected = path.resolve(process.cwd(), 'shop.db');
 
-      const result = await resolveSourceConfigs();
+      const result = await load(`--dsn=${dsn}`);
 
       // The source carries the absolute path, so the startup table and API
       // responses name the file that is actually opened.
@@ -375,256 +320,176 @@ describe('Environment Configuration Tests', () => {
       });
     });
 
-    it('should leave an absolute path and the in-memory database alone', async () => {
-      process.argv = ['node', 'script.js', '--dsn=sqlite:///var/lib/app.db'];
-      expect((await resolveSourceConfigs())!.sources[0].dsn).toBe('sqlite:///var/lib/app.db');
-
-      process.argv = ['node', 'script.js', '--dsn=sqlite:///:memory:'];
-      expect((await resolveSourceConfigs())!.sources[0].dsn).toBe('sqlite:///:memory:');
+    it.each(['sqlite:///var/lib/app.db', 'sqlite:///:memory:'])('leaves %s alone', async dsn => {
+      expect((await load(`--dsn=${dsn}`))!.sources[0].dsn).toBe(dsn);
     });
 
     it('should reject a DSN that names no file', async () => {
-      process.argv = ['node', 'script.js', '--dsn=sqlite://'];
-
-      await expect(resolveSourceConfigs()).rejects.toThrow(/Invalid SQLite DSN.*does not name a database file/);
+      await expect(load('--dsn=sqlite://')).rejects.toThrow(/Invalid SQLite DSN.*does not name a database file/);
     });
   });
 
-  describe('resolveId', () => {
-    it('should return null when ID is not provided', () => {
-      expect(resolveId()).toBeNull();
-    });
-
-    it('should resolve ID from environment variable', () => {
-      process.env.ID = 'staging-db-01';
-
-      expect(resolveId()).toEqual({ id: 'staging-db-01', source: 'environment variable' });
-    });
-  });
-
-  describe('resolveHost', () => {
-    const DEFAULT = { host: '0.0.0.0', source: 'default' };
-    const fromEnv = (host: string) => ({ host, source: 'environment variable' });
-    const fromCli = (host: string) => ({ host, source: 'command line argument' });
-
-    beforeEach(() => {
-      delete process.env.HOST;
-      delete process.env.DBHUB_HOST;
-    });
-
+  describe('CLI and environment options', () => {
+    const cli = 'command line argument';
+    const env = 'environment variable';
     it.each([
-      ['defaults to 0.0.0.0 when nothing is set', {}, [], DEFAULT],
-      ['reads DBHUB_HOST from the environment variable', { DBHUB_HOST: '127.0.0.1' }, [], fromEnv('127.0.0.1')],
-      ['ignores the generic HOST env var to avoid shell/CI collisions', { HOST: 'my-laptop.local' }, [], DEFAULT],
-      // Without trimming, Node's listen() would be handed "   " verbatim and
-      // fail with an obscure bind error. Consistent with the `--host` flag
-      // validation, treat blank-after-trim (empty or whitespace-only) as
-      // "not set" rather than silently misconfigured.
-      ['treats a blank (empty or whitespace-only) DBHUB_HOST as unset and falls back to default',
-        { DBHUB_HOST: '   ' }, [], DEFAULT],
-      ['trims surrounding whitespace from DBHUB_HOST env var', { DBHUB_HOST: '  127.0.0.1  ' }, [], fromEnv('127.0.0.1')],
-      ['reads --host from command line arguments (equals form)', {}, ['--host=10.0.0.5'], fromCli('10.0.0.5')],
-      ['reads --host from command line arguments (space form)', {}, ['--host', '192.168.1.10'], fromCli('192.168.1.10')],
-      ['prefers --host over DBHUB_HOST environment variable',
-        { DBHUB_HOST: '0.0.0.0' }, ['--host=127.0.0.1'], fromCli('127.0.0.1')],
-      ['trims surrounding whitespace from --host CLI value', {}, ['--host=  127.0.0.1  '], fromCli('127.0.0.1')],
-      // Intentionally not validated here: node's listen() rejects it later.
-      ['passes through an explicit --host=true without erroring', {}, ['--host=true'], fromCli('true')],
-    ])('%s', (_label, env, argv, expected) => {
-      Object.assign(process.env, env);
-      process.argv = ['node', 'script.js', ...argv];
-
-      const result = resolveHost();
-
-      expect(result).toEqual(expected);
+      ['id', {}, [], undefined, 'default'],
+      ['id', { ID: 'shop' }, [], 'shop', env],
+      ['id', { ID: 'shop' }, ['--id', 'other'], 'other', cli],
+      ['host', { HOST: 'ignored' }, [], '0.0.0.0', 'default'],
+      ['host', { DBHUB_HOST: '   ' }, [], '0.0.0.0', 'default'],
+      ['host', { DBHUB_HOST: ' ::1 ' }, [], '::1', env],
+      ['host', { DBHUB_HOST: '::1' }, ['--host', ' 127.0.0.1 '], '127.0.0.1', cli],
+      ['host', {}, ['--host=localhost', '--host=true'], 'true', cli],
+      ['port', {}, [], 8080, 'default'],
+      ['port', { PORT: '9090' }, [], 9090, env],
+      ['port', { PORT: '9090' }, ['--port', ''], 9090, env],
+      ['ssh-user', { SSH_USER: 'user' }, ['--ssh-user', ''], 'user', env],
+      ['ssh-password', { SSH_PASSWORD: '  secret  ' }, [], '  secret  ', env],
+      ['port', { PORT: '9090' }, ['--port=0'], 0, cli],
+      ['allowed-hosts', {}, [], [], 'default'],
+      ['allowed-hosts', { DBHUB_ALLOWED_HOSTS: 'a, , b,' }, [], ['a', 'b'], env],
+      ['allowed-hosts', { DBHUB_ALLOWED_HOSTS: 'a' }, ['--allowed-hosts=*'], ['*'], cli],
+      ['auth-token', {}, [], [], 'default'],
+      ['auth-token', { DBHUB_AUTH_TOKEN: ' a, b ,,' }, [], ['a', 'b'], env],
+      ['auth-token', { DBHUB_AUTH_TOKEN: 'env' }, ['--auth-token=AbC==,XyZ'], ['AbC==', 'XyZ'], cli],
+      ['transport', {}, [], 'stdio', 'default'],
+      ['transport', { TRANSPORT: 'Http' }, [], 'http', env],
+      ['transport', { TRANSPORT: 'smtp' }, [], 'stdio', env],
+      ['transport', { TRANSPORT: 'stdio' }, ['--transport', 'HTTP'], 'http', cli],
+      ['oracle-thick', {}, [], false, 'default'],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: '  ' }, [], false, 'default'],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: ' TRUE ' }, [], true, env],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: 'false' }, [], false, env],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: '1' }, [], true, env],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: '0' }, [], false, env],
+      ['oracle-thick', {}, ['--oracle-thick'], true, cli],
+      ['oracle-thick', {}, ['--oracle-thick', '--demo'], true, cli],
+      ['oracle-thick', {}, ['--oracle-thick=true'], true, cli],
+      ['oracle-thick', { DBHUB_ORACLE_THICK: 'true' }, ['--oracle-thick=false'], false, cli],
+    ] as const)('resolves %s with %j and %j', (name, vars, argv, value, source) => {
+      Object.assign(process.env, vars);
+      expect(new CliOptions(argv).resolve(name)).toEqual({ value, source });
     });
 
-    describe('--host requires a value', () => {
+    describe.each(['host', 'allowed-hosts', 'auth-token', 'config'] as const)('--%s requires a value', name => {
+      const flag = `--${name}`;
       it.each([
-        ['--host is provided without a value', ['--host']],
-        ['--host is followed by another flag', ['--host', '--port=8080']],
-        ['--host= is provided with an empty value', ['--host=']],
-        ['--host= is followed by another flag', ['--host=', '--port=8080']],
-        // `--host= 127.0.0.1` is not the same as `--host=127.0.0.1`: the token
-        // is literally the empty string. parseCommandLineArgs has already been
-        // observed to bind the positional that follows to --host, silently
-        // accepting what the user almost certainly did not intend.
-        [
-          '--host= is present even if a non-flag token follows (empty value, no concatenation)',
-          ['--host=', '127.0.0.1'],
-        ],
-        // With an early break in the argv scan, only the first --host is
-        // inspected — a later duplicate bare --host sneaks through even though
-        // it has no value and the user's intent is ambiguous.
-        [
-          'a later bare --host appears after an earlier valid --host',
-          ['--host', '127.0.0.1', '--host'],
-        ],
-        // Shells can pass a quoted whitespace value through to argv, e.g.
-        //   --host="   "
-        // The env var path already rejects this; the CLI path should match
-        // so the user gets the same friendly error instead of an opaque
-        // listen() failure.
-        ['--host value is whitespace-only (quoted)', ['--host=   ']],
-      ])('exits when %s', (_label, argv) => {
-        process.argv = ['node', 'script.js', ...argv];
-
-        expect(() => resolveHost()).toThrow('process.exit: 1');
-        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--host requires a value'));
+        [[flag]], [[flag, '']], [[flag, '--port=8080']], [[flag + '=']], [[flag + '=', 'value']], [[flag + '=  ']],
+        [[flag, 'value', flag]], [[flag, flag + '=value']],
+      ])('rejects %j', argv => {
+        expect(() => new CliOptions(argv).resolve(name)).toThrow('process.exit: 1');
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(`${flag} requires a value`));
       });
     });
-  });
 
-  describe('resolveTransport', () => {
-    beforeEach(() => {
-      delete process.env.TRANSPORT;
-    });
-
-    it.each([
-      ['--transport in any case', {}, ['--transport', 'HTTP'], 'http'],
-      ['TRANSPORT in any case', { TRANSPORT: 'Http' }, [], 'http'],
-      // TRANSPORT is a generic name, so another program's value is not an error
-      ['an unrecognized TRANSPORT as stdio', { TRANSPORT: 'smtp' }, [], 'stdio'],
-    ])('reads %s', (_label, env, argv, type) => {
-      Object.assign(process.env, env);
-      process.argv = ['node', 'script.js', ...argv];
-
-      expect(resolveTransport().type).toBe(type);
-    });
-
-    it.each([
-      ['an unknown value', ['--transport=streamable-http']],
-      ['no value', ['--transport']],
-    ])('exits when --transport has %s', (_label, argv) => {
-      process.argv = ['node', 'script.js', ...argv];
-
-      expect(() => resolveTransport()).toThrow('process.exit: 1');
+    it.each(['--transport=streamable-http', '--transport'])('rejects %s', flag => {
+      expect(() => new CliOptions([flag]).resolve('transport')).toThrow('process.exit: 1');
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid --transport value'));
     });
-  });
 
-  describe('resolveOracleThick', () => {
-    const THIN = { thick: false, source: 'default' };
-    const fromEnv = (thick: boolean) => ({ thick, source: 'environment variable' });
-    const fromCli = (thick: boolean) => ({ thick, source: 'command line argument' });
-
-    beforeEach(() => {
-      delete process.env.DBHUB_ORACLE_THICK;
-    });
-
-    it.each([
-      ['defaults to Thin mode when nothing is set', {}, [], THIN],
-      ['reads DBHUB_ORACLE_THICK=true', { DBHUB_ORACLE_THICK: 'true' }, [], fromEnv(true)],
-      ['reads DBHUB_ORACLE_THICK=false', { DBHUB_ORACLE_THICK: 'false' }, [], fromEnv(false)],
-      // `=== "true"` used to leave these in Thin mode with no hint as to why.
-      ['ignores letter case and surrounding whitespace', { DBHUB_ORACLE_THICK: ' TRUE ' }, [], fromEnv(true)],
-      ['accepts DBHUB_ORACLE_THICK=1', { DBHUB_ORACLE_THICK: '1' }, [], fromEnv(true)],
-      ['accepts DBHUB_ORACLE_THICK=0', { DBHUB_ORACLE_THICK: '0' }, [], fromEnv(false)],
-      ['treats a blank DBHUB_ORACLE_THICK as unset', { DBHUB_ORACLE_THICK: '  ' }, [], THIN],
-      ['reads a bare --oracle-thick', {}, ['--oracle-thick'], fromCli(true)],
-      ['reads a bare --oracle-thick followed by another flag', {}, ['--oracle-thick', '--demo'], fromCli(true)],
-      ['reads --oracle-thick=true', {}, ['--oracle-thick=true'], fromCli(true)],
-      ['lets --oracle-thick=false override the environment variable',
-        { DBHUB_ORACLE_THICK: 'true' }, ['--oracle-thick=false'], fromCli(false)],
-    ])('%s', (_label, env, argv, expected) => {
-      Object.assign(process.env, env);
-      process.argv = ['node', 'script.js', ...argv];
-
-      expect(resolveOracleThick()).toEqual(expected);
-    });
-
-    // Falling back to Thin mode here would surface only as the NJS-533 the
-    // setting exists to fix.
     it.each([
       ['DBHUB_ORACLE_THICK', { DBHUB_ORACLE_THICK: 'yes' }, []],
       ['--oracle-thick', {}, ['--oracle-thick=thick']],
-      // A stray positional is bound as the flag's value, not silently dropped.
       ['--oracle-thick', {}, ['--oracle-thick', 'oracle://app@db/FREEPDB1']],
-      // An empty assignment is not the bare flag, wherever it sits; the parser
-      // alone cannot tell them apart.
+      ['--oracle-thick', {}, ['--oracle-thick', '']],
       ['--oracle-thick', {}, ['--oracle-thick=']],
       ['--oracle-thick', { DBHUB_ORACLE_THICK: 'false' }, ['--oracle-thick=', '--dsn=oracle://app@db/PROD']],
       ['--oracle-thick', {}, ['--oracle-thick=', 'true']],
+      ['--oracle-thick', {}, ['--oracle-thick=', '--oracle-thick=true']],
       ['--oracle-thick', {}, ['--oracle-thick=  ']],
-    ])('throws on an unrecognized %s value', (label, env, argv) => {
-      Object.assign(process.env, env);
-      process.argv = ['node', 'script.js', ...argv];
-
-      expect(() => resolveOracleThick()).toThrow(`Invalid value for ${label}`);
+    ])('rejects an invalid %s value with %j and %j', (label, vars, argv) => {
+      Object.assign(process.env, vars);
+      expect(() => new CliOptions(argv).resolve('oracle-thick')).toThrow(`Invalid value for ${label}`);
     });
   });
 
-  describe('resolveSourceConfigs TOML/DSN conflict', () => {
-    const originalCwd = process.cwd();
-    let tempDir: string;
-    let configPath: string;
+  describe('source selection', () => {
+    const cwd = process.cwd();
+    const argv = process.argv;
+    let dir: string;
+    const config = '--config=dbhub.toml';
 
     beforeEach(() => {
-      // Run from an empty directory so an ambient .env cannot reach the
-      // .env-before-TOML load that --config now triggers.
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toml-dsn-conflict-'));
-      configPath = path.join(tempDir, 'dbhub.toml');
-      process.chdir(tempDir);
-      // --config is the only way TOML gets loaded, so it has to be present for
-      // the mocked loadTomlConfig() to stand for a state reachable at runtime.
-      process.argv = ['node', 'script.js', '--config', configPath];
-      vi.mocked(loadTomlConfig).mockReturnValue({
-        sources: [{ id: 'db1', type: 'sqlite', dsn: 'sqlite://a.db' }],
-        source: 'dbhub.toml',
-      } as any);
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-cli-'));
+      process.chdir(dir);
+      // A Vitest worker path can contain "tsx", which selects .env.local
+      // from the package root even in production. Simulate the packaged CLI.
+      process.argv = ['node', 'dbhub'];
+      process.env.NODE_ENV = 'production';
+      fs.writeFileSync('.env', '');
+      fs.writeFileSync('dbhub.toml', '[[sources]]\nid="db1"\ndsn="${DSN}"\n');
     });
 
     afterEach(() => {
-      process.chdir(originalCwd);
-      fs.rmSync(tempDir, { recursive: true, force: true });
-      vi.mocked(loadTomlConfig).mockReturnValue(null);
+      process.argv = argv;
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    it('rejects a --dsn flag supplied alongside TOML config', async () => {
-      process.argv = ['node', 'script.js', '--config', configPath, '--dsn=sqlite://:memory:'];
-
-      await expect(resolveSourceConfigs()).rejects.toThrow(
-        /The --dsn flag cannot be used with TOML configuration \(dbhub.toml\)/
-      );
+    it('ignores an ambient dbhub.toml and incomplete DB_* variables', async () => {
+      process.env.DB_TYPE = 'postgres';
+      await expect(load()).resolves.toBeNull();
     });
 
-    it('allows a DSN env var alongside TOML config', async () => {
-      // TOML interpolation reads process.env, so `dsn = "${DSN}"` in the config
-      // file is a supported way to keep credentials out of it. An exported DSN
-      // (or DB_* vars) is config material for TOML, not a competing
-      // single-database setup — only the --dsn flag is checked.
-      process.env.DSN = 'postgres://user:pass@localhost:5432/mydb';
+    it.each([
+      ['--dsn=sqlite:///:memory:', '--dsn flag cannot be used with TOML configuration (dbhub.toml)'],
+      ['--id=other', '--id flag cannot be used with TOML configuration'],
+    ])('rejects %s alongside TOML', async (flag, message) => {
+      process.env.DSN = 'sqlite:///:memory:';
+      await expect(load(config, flag)).rejects.toThrow(message);
+    });
 
-      await expect(resolveSourceConfigs()).resolves.toMatchObject({
-        source: 'dbhub.toml',
+    it('uses exported values before .env and loads .env before TOML interpolation and server options', async () => {
+      process.env.DSN = 'sqlite:///:memory:';
+      fs.writeFileSync('.env', 'DSN=sqlite:///other.db\nDBHUB_HOST=127.0.0.1\n');
+      const args = new CliOptions([config]);
+      await expect(resolveSourceConfigs(args)).resolves.toMatchObject({
+        source: 'dbhub.toml', configPath: 'dbhub.toml', sources: [{ id: 'db1', dsn: 'sqlite:///:memory:' }],
+      });
+      expect(args.resolve('host').value).toBe('127.0.0.1');
+    });
+
+    it('interpolates a DSN supplied only by .env', async () => {
+      fs.writeFileSync('.env', 'DSN=sqlite:///:memory:\n');
+      await expect(load('--config', 'dbhub.toml')).resolves.toMatchObject({
+        sources: [{ id: 'db1', dsn: 'sqlite:///:memory:' }],
       });
     });
 
-    it('loads .env before TOML config so ${VAR} interpolation can resolve', async () => {
-      // interpolateEnvVars() reads process.env, so the file has to be loaded
-      // before the TOML is parsed for `dsn = "${DSN}"` to resolve.
-      fs.writeFileSync(path.join(tempDir, '.env'), 'DSN_FROM_ENV_FILE=sqlite://interpolated.db\n');
-      dotenvState.passthrough = true;
+    it.each([
+      ['DSN=sqlite:///:memory:', '.env file'],
+      ['DB_TYPE=sqlite\nDB_NAME=:memory:', '.env file (individual parameters)'],
+    ])('reports the origin of %s', (file, source) => {
+      fs.writeFileSync('.env', file);
+      expect(resolveDSN(new CliOptions([]))).toEqual({ dsn: 'sqlite:///:memory:', source });
+    });
 
-      // Capture what the env var looked like at the moment the TOML was
-      // parsed — if .env were loaded after loadTomlConfig(), interpolation
-      // would have seen undefined and this test must fail.
-      let dsnSeenAtTomlLoadTime: string | undefined;
-      vi.mocked(loadTomlConfig).mockImplementation(() => {
-        dsnSeenAtTomlLoadTime = process.env.DSN_FROM_ENV_FILE;
-        return {
-          sources: [{ id: 'db1', type: 'sqlite', dsn: 'sqlite://a.db' }],
-          source: 'dbhub.toml',
-        } as any;
+    it('prefers .env.local in development', () => {
+      process.env.NODE_ENV = 'development';
+      fs.writeFileSync('.env.local', 'DSN=sqlite:///:memory:');
+      fs.writeFileSync('.env', 'DSN=sqlite:///other.db');
+      expect(resolveDSN(new CliOptions([]))).toEqual({ dsn: 'sqlite:///:memory:', source: '.env.local file' });
+    });
+
+    it('prefers a complete exported DB_* group to a file DSN', () => {
+      Object.assign(process.env, baseEnv);
+      fs.writeFileSync('.env', 'DSN=sqlite:///:memory:');
+      expect(resolveDSN(new CliOptions([]))).toEqual({ dsn: 'postgres://user:pass@localhost:5432/db', source: 'individual environment variables' });
+    });
+
+    it('prefers the CLI DSN to an exported DSN, preserving equals signs', async () => {
+      process.env.DSN = 'sqlite:///:memory:';
+      const dsn = 'postgres://localhost/db?x=a=b';
+      await expect(load(`--dsn=${dsn}`)).resolves.toMatchObject({
+        source: 'command line argument', sources: [{ dsn }],
       });
+    });
 
-      try {
-        await resolveSourceConfigs();
-
-        expect(dsnSeenAtTomlLoadTime).toBe('sqlite://interpolated.db');
-      } finally {
-        dotenvState.passthrough = false;
-      }
+    it('rejects removed settings from a file before loading TOML', async () => {
+      fs.writeFileSync('.env', 'READONLY=false');
+      await expect(load(config)).rejects.toThrow('process.exit: 1');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('READONLY environment variable'));
     });
   });
 });

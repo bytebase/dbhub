@@ -13,14 +13,12 @@ import path from 'path';
 import os from 'os';
 
 describe('TOML Configuration Tests', () => {
-  const originalArgv = process.argv;
   let tempDir: string;
   beforeAll(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-test-'));
   });
   afterEach(() => {
     vi.unstubAllEnvs();
-    process.argv = originalArgv;
   });
   afterAll(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -117,14 +115,13 @@ dsn = "sqlite:///path/to/database.db"
       });
     });
 
-    // Exercise --config and file I/O with a config outside the working directory.
+    // Exercise file I/O with a config outside the working directory.
     const loadFromConfDir = (connection: string): { confDir: string; source: SourceConfig } => {
       const confDir = path.join(tempDir, 'conf');
       fs.mkdirSync(confDir, { recursive: true });
       const configPath = path.join(confDir, 'dbhub.toml');
       fs.writeFileSync(configPath, `\n[[sources]]\nid = "rel"\n${connection}\n`);
-      process.argv = ['node', 'test', '--config', configPath];
-      return { confDir, source: loadTomlConfig()!.sources[0] };
+      return { confDir, source: loadTomlConfig(configPath).sources[0] };
     };
 
     it('should resolve a relative sqlite database against the config file directory', () => {
@@ -308,48 +305,6 @@ database = "${database}"
     });
 
     it.each([
-      ['bare flag', ['node', 'test', '--config']],
-      ['empty value', ['node', 'test', '--config=']],
-    ])('should reject --config with no value (%s)', (_label, argv) => {
-      // Without this, parseCommandLineArgs() resolves the flag to the sentinel
-      // "true" and the failure surfaces as `not found: true`.
-      process.argv = argv;
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-        throw new Error(`process.exit: ${code}`);
-      }) as never);
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      try {
-        expect(() => loadTomlConfig()).toThrow('process.exit: 1');
-        expect(errorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('--config requires a value')
-        );
-      } finally {
-        exitSpy.mockRestore();
-        errorSpy.mockRestore();
-      }
-    });
-
-    it('should ignore a dbhub.toml in the current directory', () => {
-      // Only --config selects a config file, so running from a directory that
-      // happens to contain one must not repoint DBHub at that database.
-      fs.writeFileSync(path.join(tempDir, 'dbhub.toml'), `
-[[sources]]
-id = "ambient_db"
-dsn = "postgres://user:pass@localhost:5432/ambient"
-`);
-      process.argv = ['node', 'test'];
-
-      const cwd = process.cwd();
-      try {
-        process.chdir(tempDir);
-        expect(loadTomlConfig()).toBeNull();
-      } finally {
-        process.chdir(cwd);
-      }
-    });
-
-    it.each([
       ['a missing sources array', '[server]\nport = 8080', 'must contain a [[sources]] array'],
       ['an empty sources array', 'sources = []', 'sources array cannot be empty'],
       [
@@ -408,9 +363,8 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
     });
 
     it('should throw error for non-existent config file specified by --config', () => {
-      process.argv = ['node', 'test', '--config', '/nonexistent/path/config.toml'];
 
-      expect(() => loadTomlConfig()).toThrow('Configuration file specified by --config flag not found');
+      expect(() => loadTomlConfig('/nonexistent/path/config.toml')).toThrow('Configuration file specified by --config flag not found');
     });
 
     describe('optional source fields', () => {

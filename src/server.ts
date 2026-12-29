@@ -11,7 +11,8 @@ import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
 import { reloadConfig } from "./config/reload.js";
 import { describeAccess, digestToken } from "./access/grants.js";
-import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
+import { CliOptions } from "./config/cli-options.js";
+import { resolveSourceConfigs } from "./config/env.js";
 import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
 import { listRequests } from "./api/requests.js";
@@ -95,7 +96,8 @@ v${version}${modeText} - Minimal Database MCP Server
 export async function main(): Promise<void> {
   try {
     // Resolve source configurations from TOML or fallback to single DSN
-    const sourceConfigsData = await resolveSourceConfigs();
+    const args = new CliOptions();
+    const sourceConfigsData = await resolveSourceConfigs(args);
 
     if (!sourceConfigsData) {
       const samples = ConnectorRegistry.getAllSampleDSNs();
@@ -126,16 +128,15 @@ See documentation for more details on configuring database connections.
       process.exit(1);
     }
 
-    // Create connector manager and connect to database(s)
-    const connectorManager = new ConnectorManager();
-    const sources = sourceConfigsData.sources;
+    const { sources, configPath } = sourceConfigsData;
 
     console.error(`Configuration source: ${sourceConfigsData.source}`);
 
     // Resolve the Oracle driver mode before any source connects, so a mistyped
     // value fails startup instead of the first (possibly lazy) Oracle connection.
-    const oracleThick = resolveOracleThick();
-    if (oracleThick.thick) {
+    const oracleThick = args.resolve("oracle-thick");
+    const connectorManager = new ConnectorManager(oracleThick.value);
+    if (oracleThick.value) {
       console.error(`Oracle Thick mode enabled (${oracleThick.source}); requires Oracle Instant Client`);
     }
 
@@ -145,7 +146,7 @@ See documentation for more details on configuring database connections.
     // each has every tool. Only meaningful for http, but they are resolved
     // for every transport, and before the configuration is prepared, because
     // a principal's token in the file must not be one of them.
-    const { tokens: authTokens, source: authTokenSource } = resolveAuthTokens();
+    const { value: authTokens, source: authTokenSource } = args.resolve("auth-token");
 
     try {
       await connectorManager.start({
@@ -170,8 +171,8 @@ See documentation for more details on configuring database connections.
     // (2026-07-28 clients may serve a cached tool list for up to
     // TOOLS_LIST_CACHE_TTL_MS). Stdio replaces the tools registered on the
     // server it keeps: see the publish hook below.
-    const stopConfigWatcher = sourceConfigsData.configPath
-      ? startConfigWatcher(sourceConfigsData.configPath, () => reloadConfig(connectorManager, authTokens))
+    const stopConfigWatcher = configPath
+      ? startConfigWatcher(configPath, () => reloadConfig(connectorManager, configPath, authTokens))
       : null;
 
     // Create MCP server factory function (used per HTTP request and per stdio connection)
@@ -211,26 +212,26 @@ See documentation for more details on configuring database connections.
     };
 
     // Resolve transport type (for MCP server)
-    const transportData = resolveTransport();
+    const transport = args.get("transport");
 
     // Resolve port and host for HTTP server (only needed for http transport)
-    const port = transportData.type === "http" ? resolvePort().port : null;
-    const host = transportData.type === "http" ? resolveHost().host : null;
+    const port = transport === "http" ? args.get("port") : null;
+    const host = transport === "http" ? args.get("host") : null;
 
     // DNS-rebinding allow-list for the HTTP transport: loopback is always
     // permitted; a wildcard bind also auto-allows this machine's hostname/IPs so
     // network clients work without extra config, and operators add any other
     // served hostnames via --allowed-hosts / DBHUB_ALLOWED_HOSTS ("*" disables).
     const allowedHosts =
-      transportData.type === "http"
-        ? buildAllowedHosts(resolveAllowedHosts().hosts, host ?? undefined, getSelfHosts())
+      transport === "http"
+        ? buildAllowedHosts(args.get("allowed-hosts"), host ?? undefined, getSelfHosts())
         : new Set<string>();
 
     // Print ASCII art banner with version and slogan
     // Collect active modes
     const activeModes: string[] = [];
     const modeDescriptions: string[] = [];
-    const isDemo = isDemoMode();
+    const isDemo = args.get("demo");
 
     if (isDemo) {
       activeModes.push("DEMO");
@@ -257,7 +258,7 @@ See documentation for more details on configuring database connections.
       for (const line of describeAccess(config.access)) {
         console.error(line);
       }
-      if (transportData.type !== "http") {
+      if (transport !== "http") {
         const served = config.access.summary.needPrincipal.length > 0 ? "every other tool" : "every tool";
         console.error(
           `Access control: grants restrict HTTP callers only. This stdio server serves ${served} to its client.`
@@ -269,7 +270,7 @@ See documentation for more details on configuring database connections.
     process.on("exit", () => { stopConfigWatcher?.(); });
 
     // Set up transport-specific server
-    if (transportData.type === "http") {
+    if (transport === "http") {
       // HTTP transport: Start Express server with MCP endpoint and workbench
       const app = express();
 

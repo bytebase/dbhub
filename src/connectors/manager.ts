@@ -54,6 +54,8 @@ export class ConnectorManager {
   // a new connection opens after the one it replaces has closed.
   private queues = new Map<string, Promise<void>>();
 
+  constructor(private readonly oracleThick?: boolean) {}
+
   /** Preparation and in-flight calls also need to handle an idle manager. */
   get configIfLive(): Config | undefined {
     return this.live;
@@ -260,6 +262,7 @@ export class ConnectorManager {
         collation: source.collation || undefined,
         sessionSettings: source.session,
       };
+      if (connector.id === "oracle") config.oracleThick = this.oracleThick;
       // Read-only is per tool. Only lock down a file if no tool can write to it.
       if (source.tools_read_only) {
         config.requireExistingFile = true;

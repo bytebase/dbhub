@@ -442,6 +442,14 @@ describe("PostgreSQL IAM authentication on demand", () => {
 });
 
 describe("ConnectorManager source lifecycle", () => {
+  it.each([true, false])("keeps the startup Oracle Thick setting (%s) for a lazy source added on reload", async thick => {
+    manager = new ConnectorManager(thick);
+    await start(srcA);
+    manager.reload({ sources: [srcA, { id: "ora", type: "oracle", dsn: "oracle://u:p@db/app", lazy: true }] });
+    await manager.ensureConnected("ora");
+    expect(connect.mock.calls[1][2].oracleThick).toBe(thick);
+  });
+
   it("passes source options to the driver", async () => {
     const session = { lock_timeout: "5s" };
     await start({
