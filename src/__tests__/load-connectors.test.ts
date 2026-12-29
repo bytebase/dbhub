@@ -1,7 +1,8 @@
-import { describe, it, expect, expectTypeOf, vi, afterEach } from "vitest";
+import { describe, it, expect, expectTypeOf, vi, beforeAll, afterEach } from "vitest";
 import type { components } from "../api/openapi.js";
-import { CONNECTOR_TYPES, type ConnectorType } from "../connectors/databases.js";
+import { CONNECTOR_TYPES, DATABASES, type ConnectorType } from "../connectors/databases.js";
 import {
+  createConnector,
   getMissingDriverHint,
   getNpxCacheDir,
   isDriverNotInstalled,
@@ -57,12 +58,37 @@ describe("isModuleNotFound", () => {
   });
 });
 
+describe("createConnector", () => {
+  beforeAll(async () => {
+    await loadConnectors();
+  });
+
+  it.each(CONNECTOR_TYPES)("creates independent %s instances from its sample DSN", async (type) => {
+    const { sampleDSN } = DATABASES[type];
+    const first = await createConnector(sampleDSN, "first");
+    const second = await createConnector(sampleDSN, "second");
+    expect(first).toMatchObject({ id: type, sourceId: "first" });
+    expect(second).toMatchObject({ id: type, sourceId: "second" });
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    ["postgresql://localhost/db", "postgres"],
+    ["mongodb+srv://cluster.example.com/db", "mongodb"],
+    ["REDISS://localhost/0", "redis"],
+  ])("routes %s to %s", async (dsn, id) => {
+    expect(await createConnector(dsn, "alias")).toMatchObject({ id, sourceId: "alias" });
+  });
+
+  it.each(["invalid-dsn", "postgres:localhost/db", "constructor://localhost/db"])("rejects %s", async dsn => {
+    expect(await createConnector(dsn, "invalid")).toBeNull();
+  });
+});
+
 describe("loadConnectors", () => {
   it("loads every database advertised by the API", async () => {
     expectTypeOf<ConnectorType>().toEqualTypeOf<components["schemas"]["DataSource"]["type"]>();
-    const loaded: ConnectorType[] = [];
-    await loadConnectors(async (type) => { loaded.push(type); });
-    expect(loaded).toEqual(CONNECTOR_TYPES);
+    expect(await loadConnectors()).toEqual(CONNECTOR_TYPES);
   });
 
   it("rethrows runtime errors", async () => {
@@ -77,9 +103,11 @@ describe("loadConnectors", () => {
     ["redis", "rediss", "Redis", "@redis/client"],
   ])("reports a missing %s driver for either scheme", async (type, alias, name, driver) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await loadConnectors(async (id) => {
+    const available = await loadConnectors(async (id) => {
       if (id === type) throw missingModule(driver);
     });
+    expect(available).toEqual(CONNECTOR_TYPES.filter(id => id !== type));
+    expect(await createConnector(`${alias}://localhost/db`, "missing")).toBeNull();
     expect(log).toHaveBeenCalledWith(`Skipping ${name} connector: driver package "${driver}" not installed.`);
     const hint = getMissingDriverHint(`${alias}://localhost/db`, "/opt/dbhub/dist/index.js");
     expect(hint).toContain(`npm install -g ${driver}`);

@@ -8,7 +8,8 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 
 import { ConnectorManager } from "./connectors/manager.js";
-import { ConnectorRegistry } from "./connectors/interface.js";
+import { DATABASES } from "./connectors/databases.js";
+import { loadConnectors } from "./utils/module-loader.js";
 import { reloadConfig } from "./config/reload.js";
 import { describeAccess, digestToken } from "./access/grants.js";
 import { CliOptions } from "./config/cli-options.js";
@@ -95,14 +96,15 @@ v${version}${modeText} - Minimal Database MCP Server
  */
 export async function main(): Promise<void> {
   try {
+    const available = await loadConnectors();
+
     // Resolve source configurations from TOML or fallback to single DSN
     const args = new CliOptions();
     const sourceConfigsData = await resolveSourceConfigs(args);
 
     if (!sourceConfigsData) {
-      const samples = ConnectorRegistry.getAllSampleDSNs();
-      const sampleFormats = Object.entries(samples)
-        .map(([id, dsn]) => `  - ${id}: ${dsn}`)
+      const sampleFormats = available
+        .map(id => `  - ${id}: ${DATABASES[id].sampleDSN}`)
         .join("\n");
 
       console.error(`

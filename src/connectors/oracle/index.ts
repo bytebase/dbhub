@@ -2,10 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 import type { Socket } from "node:net";
 import oracledb from "oracledb";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -191,7 +189,7 @@ async function withLoginTimeout(seconds: number | undefined, login: () => Promis
  * names are returned exactly as the catalog holds them.
  */
 export class OracleConnector implements Connector {
-  id: ConnectorType = "oracle";
+  readonly id = "oracle";
   name = DATABASES[this.id].name;
   dsnParser = new OracleDSNParser();
 
@@ -199,16 +197,7 @@ export class OracleConnector implements Connector {
   private callTimeoutMs?: number;
   /** CURRENT_SCHEMA of the connected session, resolved once at connect time */
   private defaultSchema = "";
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new OracleConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
@@ -956,7 +945,3 @@ export class OracleConnector implements Connector {
     });
   }
 }
-
-// Create and register the connector
-const oracleConnector = new OracleConnector();
-ConnectorRegistry.register(oracleConnector);

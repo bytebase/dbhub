@@ -11,10 +11,8 @@ import fs from "fs";
 import path from "path";
 import type { DatabaseSync as SqliteDatabase, StatementSync } from "node:sqlite";
 import { suppressSqliteExperimentalWarning } from "./suppress-experimental-warning.js";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -122,23 +120,14 @@ type RowStatement = StatementSync & {
 };
 
 export class SQLiteConnector implements Connector {
-  id: ConnectorType = "sqlite";
+  readonly id = "sqlite";
   name = DATABASES[this.id].name;
   dsnParser = new SQLiteDSNParser();
 
   private db: SqliteDatabase | null = null;
   private dbPath: string = ":memory:"; // Default to in-memory database
 
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new SQLiteConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   /**
    * Prepare a user-facing query statement with BigInt reads enabled, so 64-bit
@@ -671,7 +660,3 @@ export class SQLiteConnector implements Connector {
     }
   }
 }
-
-// Register the SQLite connector
-const sqliteConnector = new SQLiteConnector();
-ConnectorRegistry.register(sqliteConnector);

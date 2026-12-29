@@ -7,10 +7,8 @@ import {
   type ClickHouseClient,
   type ClickHouseSettings,
 } from "@clickhouse/client";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -362,7 +360,7 @@ export function describeSummary(summary: QuerySummary): string | undefined {
  * connect time and leaves enforcement to the profile.
  */
 export class ClickHouseConnector implements Connector {
-  id: ConnectorType = "clickhouse";
+  readonly id = "clickhouse";
   name = DATABASES[this.id].name;
   dsnParser = new ClickHouseDSNParser();
 
@@ -387,16 +385,7 @@ export class ClickHouseConnector implements Connector {
    * `readonly = 1`, or to a profile that pins the setting.
    */
   private sendsLogComment = false;
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new ClickHouseConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
@@ -1144,7 +1133,3 @@ export class ClickHouseConnector implements Connector {
     return { resultSet, ...(summaryIsFinal && summary && { summary }) };
   }
 }
-
-// Create and register the connector
-const clickhouseConnector = new ClickHouseConnector();
-ConnectorRegistry.register(clickhouseConnector);

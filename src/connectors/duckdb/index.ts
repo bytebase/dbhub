@@ -34,10 +34,8 @@ import type {
   DuckDBValueConverter,
   Json,
 } from "@duckdb/node-api";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -262,7 +260,7 @@ function maskSqlLiterals(message: string): string {
 class SanitizedError extends Error {}
 
 export class DuckDBConnector implements Connector {
-  id: ConnectorType = "duckdb";
+  readonly id = "duckdb";
   name = DATABASES[this.id].name;
   dsnParser = new DuckDBDSNParser();
 
@@ -280,15 +278,7 @@ export class DuckDBConnector implements Connector {
    */
   private queue: Promise<unknown> = Promise.resolve();
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new DuckDBConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   /** Run `task` after every call queued before it has settled. */
   private serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -921,6 +911,3 @@ export class DuckDBConnector implements Connector {
     }
   }
 }
-
-const duckdbConnector = new DuckDBConnector();
-ConnectorRegistry.register(duckdbConnector);

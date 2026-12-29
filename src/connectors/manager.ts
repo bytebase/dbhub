@@ -1,4 +1,4 @@
-import { Connector, ConnectorRegistry, ConnectorConfig } from "./interface.js";
+import type { Connector, ConnectorConfig } from "./interface.js";
 import { openSourceTunnel, closeSourceTunnel } from "./ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "../config/source-dsn.js";
@@ -7,7 +7,7 @@ import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
 import { replaceDSNHostPort } from "../utils/safe-url.js";
 import { errorLine } from "../utils/error-text.js";
 import { connectWithinLimit, disconnectWithinLimit } from "../utils/connect-timeout.js";
-import { getMissingDriverHint } from "../utils/module-loader.js";
+import { createConnector, getMissingDriverHint } from "../utils/module-loader.js";
 import { prepareConfig } from "../config/prepare.js";
 import type { Config, Connection, Source } from "../config/live.js";
 
@@ -242,15 +242,14 @@ export class ConnectorManager {
     const ssh = await openSourceTunnel(source, dsn);
     try {
       const endpoint = ssh ? replaceDSNHostPort(dsn, "127.0.0.1", ssh.localPort) : dsn;
-      const prototype = ConnectorRegistry.getConnectorForDSN(endpoint);
-      if (!prototype) {
+      const connector = await createConnector(endpoint, id);
+      if (!connector) {
         const hint = getMissingDriverHint(endpoint);
         throw new Error(
           `Source '${id}': No connector found for DSN: ${obfuscateDSNPassword(endpoint)}` + (hint ? `. ${hint}` : "")
         );
       }
 
-      const connector = Object.assign(prototype.clone(), { sourceId: id });
       const config: ConnectorConfig = {
         ...auth,
         connectionTimeoutSeconds: source.connection_timeout,

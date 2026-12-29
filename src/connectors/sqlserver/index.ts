@@ -1,8 +1,6 @@
 import sql from "mssql";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -119,22 +117,13 @@ export class SQLServerDSNParser implements DSNParser {
  * SQL Server connector
  */
 export class SQLServerConnector implements Connector {
-  id: ConnectorType = "sqlserver";
+  readonly id = "sqlserver";
   name = DATABASES[this.id].name;
   dsnParser = new SQLServerDSNParser();
 
   private connection?: sql.ConnectionPool;
   private config?: sql.config;
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new SQLServerConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
@@ -762,7 +751,3 @@ export class SQLServerConnector implements Connector {
     return runRolledBack(this.connection!, run);
   }
 }
-
-// Create and register the connector
-const sqlServerConnector = new SQLServerConnector();
-ConnectorRegistry.register(sqlServerConnector);

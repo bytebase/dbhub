@@ -18,11 +18,10 @@ export const createMockConnector = (
 ): Connector => ({
   id,
   name: 'Mock Connector',
-  getId: () => sourceId,
+  sourceId,
   dsnParser: {} as any,
   connect: vi.fn(),
   disconnect: vi.fn(),
-  clone: vi.fn(),
   getSchemas: vi.fn(),
   getTables: vi.fn(),
   getViews: vi.fn(),
