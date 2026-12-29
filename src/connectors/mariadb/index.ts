@@ -1,8 +1,5 @@
 import * as mariadb from "mariadb";
-import {
-  Connector,
-  SqlConnectorType,
-  ConnectorRegistry,
+import type {
   DSNParser,
   SQLResult,
   ExecuteOptions,
@@ -95,7 +92,7 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
  * MariaDB Connector Implementation
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
-  id = "mariadb" as const;
+  readonly id = "mariadb";
   name = DATABASES[this.id].name;
   dsnParser = new MariadbDSNParser();
 
@@ -103,10 +100,6 @@ export class MariaDBConnector extends MySQLFamilyConnector {
   // Client-side fallback deadline; the mariadb driver has no client-side
   // timer of its own (see query-timeout.ts).
   private clientQueryTimeoutMs?: number;
-
-  clone(): Connector {
-    return new MariaDBConnector();
-  }
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
@@ -249,7 +242,3 @@ export class MariaDBConnector extends MySQLFamilyConnector {
     }
   }
 }
-
-// Create and register the connector
-const mariadbConnector = new MariaDBConnector();
-ConnectorRegistry.register(mariadbConnector);

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { SSH_FINGERPRINTS } from "../../__fixtures__/ssh-keys.js";
 import { ConnectorManager } from "../manager.js";
-import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
+import type { Connector, ConnectorConfig } from "../interface.js";
+import * as loader from "../../utils/module-loader.js";
 import { CONNECTOR_TYPES, connectorTypeForDSN, isSqlConnectorType } from "../databases.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
@@ -36,12 +37,12 @@ const never = () => new Promise<void>(() => {});
 
 // Each attempt gets a fresh pool. Tests can script the next login and inspect
 // the lifetime of each pool independently, even across a reload or refresh.
-function clone(id: SourceConfig["type"]) {
-  return { id, connect: vi.fn(connect), disconnect: vi.fn<Connector["disconnect"]>().mockResolvedValue(undefined) };
+function stubConnector(id: SourceConfig["type"], sourceId: string) {
+  return { id, sourceId, connect: vi.fn(connect), disconnect: vi.fn<Connector["disconnect"]>().mockResolvedValue(undefined) };
 }
 
 let manager: ConnectorManager;
-let instances: ReturnType<typeof clone>[];
+let instances: ReturnType<typeof stubConnector>[];
 let errorSpy: MockInstance;
 
 beforeEach(() => {
@@ -54,17 +55,12 @@ beforeEach(() => {
   connect.mockReset().mockResolvedValue(undefined);
   manager = new ConnectorManager();
   instances = [];
-  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockImplementation((dsn) => {
+  vi.spyOn(loader, "createConnector").mockImplementation(async (dsn, sourceId) => {
     const id = connectorTypeForDSN(dsn);
     if (!id) return null;
-    return {
-      id,
-      clone: () => {
-        const pool = clone(id);
-        instances.push(pool);
-        return pool;
-      },
-    } as unknown as Connector;
+    const pool = stubConnector(id, sourceId);
+    instances.push(pool);
+    return pool as unknown as Connector;
   });
 });
 
@@ -188,7 +184,7 @@ describe("ConnectorManager SSH tunnels", () => {
 
   it.each(["No connector found", "password authentication failed"])("closes every failed tunnel on retry (%s)", async (message) => {
     const { establish, close } = stubSSHTunnel();
-    if (message === "No connector found") vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValue(null);
+    if (message === "No connector found") vi.mocked(loader.createConnector).mockResolvedValue(null);
     else connect.mockRejectedValue(new Error(message));
     await start({ ...source, ...BASTION, lazy: true });
     for (const attempt of [1, 2]) {
@@ -600,7 +596,7 @@ describe("ConnectorManager source lifecycle", () => {
 
     // A source that has no connection connects on the next call, and again after a failure.
     manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@other/a", lazy: true }] });
-    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce(null);
+    vi.mocked(loader.createConnector).mockResolvedValueOnce(null);
     await expect(manager.ensureConnected("a")).rejects.toThrow("No connector found");
     await manager.ensureConnected("a");
     expect(manager.getConnector("a")).toBe(instances[1]);

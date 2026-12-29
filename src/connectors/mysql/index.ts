@@ -4,10 +4,7 @@ import mysql from "mysql2/promise";
 import mysqlCallbacks from "mysql2";
 
 import { closeSocket, LoginDeadline } from "./login-deadline.js";
-import {
-  Connector,
-  SqlConnectorType,
-  ConnectorRegistry,
+import type {
   DSNParser,
   SQLResult,
   ExecuteOptions,
@@ -292,7 +289,7 @@ function isRefusedByServer(error: unknown): boolean {
  * MySQL Connector Implementation
  */
 export class MySQLConnector extends MySQLFamilyConnector {
-  id = "mysql" as const;
+  readonly id = "mysql";
   name = DATABASES[this.id].name;
   dsnParser = new MySQLDSNParser();
 
@@ -312,10 +309,6 @@ export class MySQLConnector extends MySQLFamilyConnector {
   // backstop at all). Detected once at connect time. MySQL-compatible servers
   // are special-cased here only: the MariaDB connector does no such detection.
   private readOnlyBackstop: ReadOnlyBackstop = { kind: "session", variable: "transaction_read_only" };
-
-  clone(): Connector {
-    return new MySQLConnector();
-  }
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
@@ -503,7 +496,3 @@ export class MySQLConnector extends MySQLFamilyConnector {
     }
   }
 }
-
-// Create and register the connector
-const mysqlConnector = new MySQLConnector();
-ConnectorRegistry.register(mysqlConnector);

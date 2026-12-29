@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ConnectorManager } from "../../connectors/manager.js";
-import { ConnectorRegistry } from "../../connectors/interface.js";
+import type { Connector } from "../../connectors/interface.js";
+import * as loader from "../../utils/module-loader.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import type { Source } from "../live.js";
 import { reloadConfig } from "../reload.js";
@@ -36,42 +37,38 @@ function stubConnectors() {
   /** What the next connector created does; each setting is used once. */
   const next: { holdConnect?: boolean; holdClose?: boolean; connectError?: Error; id?: string } = {};
 
-  const prototype = {
-    id: "postgres",
-    clone: () => {
-      const { holdConnect, holdClose, connectError, id = "postgres" } = next;
-      next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
-      let finishConnect: (error?: Error) => void = () => {};
-      let finishClose: () => void = () => {};
+  vi.spyOn(loader, "createConnector").mockImplementation(async () => {
+    const { holdConnect, holdClose, connectError, id = "postgres" } = next;
+    next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
+    let finishConnect: (error?: Error) => void = () => {};
+    let finishClose: () => void = () => {};
 
-      const instance: StubConnector = {
-        id,
-        dsn: "",
-        initScript: undefined,
-        connect: vi.fn((dsn: string, initScript?: string) => {
-          instance.dsn = dsn;
-          instance.initScript = initScript;
-          if (connectError) return Promise.reject(connectError);
-          if (!holdConnect) return Promise.resolve();
-          return new Promise<void>((resolve, reject) => {
-            finishConnect = (error) => (error ? reject(error) : resolve());
-          });
-        }),
-        disconnect: vi.fn(() =>
-          holdClose ? new Promise<void>((resolve) => { finishClose = resolve; }) : Promise.resolve()
-        ),
-        // Each row says which database answered.
-        executeSQL: vi.fn(async (sql: string) => ({
-          resultSets: [{ sql, rows: [{ answered_by: instance.dsn }], rowCount: 1 }],
-        })),
-        finishConnect: (error) => finishConnect(error),
-        finishClose: () => finishClose(),
-      };
-      instances.push(instance);
-      return instance;
-    },
-  };
-  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(prototype as any);
+    const instance: StubConnector = {
+      id,
+      dsn: "",
+      initScript: undefined,
+      connect: vi.fn((dsn: string, initScript?: string) => {
+        instance.dsn = dsn;
+        instance.initScript = initScript;
+        if (connectError) return Promise.reject(connectError);
+        if (!holdConnect) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => {
+          finishConnect = (error) => (error ? reject(error) : resolve());
+        });
+      }),
+      disconnect: vi.fn(() =>
+        holdClose ? new Promise<void>((resolve) => { finishClose = resolve; }) : Promise.resolve()
+      ),
+      // Each row says which database answered.
+      executeSQL: vi.fn(async (sql: string) => ({
+        resultSets: [{ sql, rows: [{ answered_by: instance.dsn }], rowCount: 1 }],
+      })),
+      finishConnect: (error) => finishConnect(error),
+      finishClose: () => finishClose(),
+    };
+    instances.push(instance);
+    return instance as unknown as Connector;
+  });
   return { instances, next };
 }
 

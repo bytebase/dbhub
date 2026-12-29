@@ -1,9 +1,7 @@
 import pg from "pg";
 const { Pool } = pg;
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
   DSNParser,
   SQLResult,
   SQLResultSet,
@@ -131,25 +129,16 @@ class PostgresDSNParser implements DSNParser {
  * PostgreSQL Connector Implementation
  */
 export class PostgresConnector implements Connector {
-  id: ConnectorType = "postgres";
+  readonly id = "postgres";
   name = DATABASES[this.id].name;
   dsnParser = new PostgresDSNParser();
 
   private pool: pg.Pool | null = null;
 
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
-
   // Default schema for discovery methods (first entry from search_path, or "public")
   private defaultSchema: string = "public";
 
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new PostgresConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     // Reset default schema in case this connector instance is re-used across connect() calls
@@ -778,7 +767,3 @@ export class PostgresConnector implements Connector {
     }
   }
 }
-
-// Create and register the connector
-const postgresConnector = new PostgresConnector();
-ConnectorRegistry.register(postgresConnector);

@@ -2,9 +2,6 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { registerTools } from "../index.js";
 
-// Import SQLite connector to ensure it's registered
-import "../../connectors/sqlite/index.js";
-
 /**
  * registerTools hands a server the tools of the live configuration that one
  * caller has.

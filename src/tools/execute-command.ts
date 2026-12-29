@@ -20,7 +20,7 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinTool
       try {
         const cls = engine.classify(command);
         const connector = await connect();
-        if (!isCommandConnector(connector)) unsupported(connector.getId(), connector.name);
+        if (!isCommandConnector(connector)) unsupported(connector.sourceId, connector.name);
 
         if (isCommandReadOnly(engine, tool.readonly) && cls !== "read") {
           throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");

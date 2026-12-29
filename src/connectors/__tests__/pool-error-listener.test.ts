@@ -74,8 +74,7 @@ describe("pool 'error' listener", () => {
   });
 
   it("PostgreSQL survives an idle connection being dropped", async () => {
-    const connector = new PostgresConnector();
-    (connector as any).sourceId = "prod_pg";
+    const connector = new PostgresConnector("prod_pg");
     await connector.connect("postgres://u:p@localhost:5432/db");
 
     expect(pgPool.listenerCount("error")).toBe(1);

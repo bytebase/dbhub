@@ -1,7 +1,6 @@
 import type {
   Connector,
   ConnectorConfig,
-  SqlConnectorType,
   DSNParser,
   ExecuteOptions,
   HealthCheckResult,
@@ -103,14 +102,8 @@ export abstract class MySQLFamilyConnector implements Connector {
   abstract name: string;
   abstract dsnParser: DSNParser;
 
-  // Source ID is set by ConnectorManager after cloning
-  protected sourceId: string = "default";
+  constructor(readonly sourceId = "default") {}
 
-  getId(): string {
-    return this.sourceId;
-  }
-
-  abstract clone(): Connector;
   abstract connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void>;
   abstract disconnect(): Promise<void>;
   abstract executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult>;

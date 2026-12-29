@@ -216,7 +216,6 @@ describe('ClickHouse Connector Integration Tests', () => {
   // Every shared suite except SQL execution, which is replaced below: its
   // repeated-alias query (`COUNT(*) AS n, COUNT(*) + 1 AS n`) is one ClickHouse
   // rejects by design.
-  clickhouseTest.createConnectionTests();
   clickhouseTest.createConnectStallTests();
   clickhouseTest.createSchemaTests();
   clickhouseTest.createTableTests();

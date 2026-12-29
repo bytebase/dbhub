@@ -18,9 +18,7 @@
 import { MongoClient, MongoServerError, type Db, type Document } from "mongodb";
 import {
   CommandInputError,
-  ConnectorRegistry,
   type CommandResult,
-  type Connector,
   type ConnectorConfig,
   type CommandConnector,
   type DSNParser,
@@ -130,7 +128,7 @@ export function createMongoClient(
 }
 
 export class MongoDBConnector implements CommandConnector {
-  id = "mongodb" as const;
+  readonly id = "mongodb";
   name = DATABASES[this.id].name;
   dsnParser = new MongoDBDSNParser();
 
@@ -138,15 +136,7 @@ export class MongoDBConnector implements CommandConnector {
   private defaultDatabase: string | undefined;
   private queryTimeoutMs: number | undefined;
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new MongoDBConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     if (initScript) {
@@ -474,6 +464,3 @@ function assertWriteSucceeded(command: Record<string, unknown>, reply: Document)
     );
   }
 }
-
-const mongodbConnector = new MongoDBConnector();
-ConnectorRegistry.register(mongodbConnector);

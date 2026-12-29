@@ -1,16 +1,15 @@
 import { createClient, RESP_TYPES } from "@redis/client";
-import {
-  ConnectorRegistry,
-  type CommandConnector,
-  type CommandResult,
-  type Connector,
-  type ConnectorConfig,
-  type DSNParser,
-  type ExecuteCommandOptions,
-  type SQLResult,
-  type StoredProcedure,
-  type TableColumn,
-  type TableIndex,
+import type {
+  CommandConnector,
+  CommandResult,
+  Connector,
+  ConnectorConfig,
+  DSNParser,
+  ExecuteCommandOptions,
+  SQLResult,
+  StoredProcedure,
+  TableColumn,
+  TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { hexBytes } from "../../utils/binary.js";
@@ -127,7 +126,7 @@ function connectTimeoutError(timeoutMs: number): Error {
  * list (redis-command-policy.ts), so nothing changes its state.
  */
 export class RedisConnector implements CommandConnector {
-  id = "redis" as const;
+  readonly id = "redis";
   name = DATABASES[this.id].name;
   dsnParser = new RedisDSNParser();
 
@@ -140,15 +139,7 @@ export class RedisConnector implements CommandConnector {
   /** Counts disconnects, so an attempt that outlives one can tell. */
   private generation = 0;
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new RedisConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     if (initScript) {
@@ -511,6 +502,3 @@ export class RedisConnector implements CommandConnector {
     throw new Error(`Redis has no stored procedures: '${procedureName}' not found.`);
   }
 }
-
-const redisConnector = new RedisConnector();
-ConnectorRegistry.register(redisConnector);

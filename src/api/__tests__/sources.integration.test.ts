@@ -5,9 +5,6 @@ import { listSources, getSource } from '../sources.js';
 import type { components } from '../openapi.js';
 import { startApiServer } from './test-server.js';
 
-// Import SQLite connector to ensure it's registered
-import '../../connectors/sqlite/index.js';
-
 type ErrorResponse = components['schemas']['Error'];
 
 const executeSqlTool = (

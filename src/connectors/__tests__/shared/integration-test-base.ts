@@ -1,6 +1,5 @@
 import { assert, describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
-import { ConnectorRegistry, type Connector, type ConnectorConfig } from '../../interface.js';
-import { DATABASES } from '../../databases.js';
+import type { Connector, ConnectorConfig } from '../../interface.js';
 import { ConnectorManager } from '../../manager.js';
 import { liveToolHandler } from '../../../__fixtures__/helpers.js';
 import { createToolSuccessResponse } from '../../../utils/response-formatter.js';
@@ -241,7 +240,6 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
 
   /** Every shared suite a connector runs; `config` gates what an engine lacks. */
   createCommonTests(): void {
-    this.createConnectionTests();
     this.createSchemaTests();
     this.createTableTests();
     this.createSQLExecutionTests();
@@ -267,15 +265,6 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
       config: connectStall,
       dsn: () => this.connectionString,
       createConnector: () => this.createConnector(),
-    });
-  }
-
-  createConnectionTests(): void {
-    describe('Connection', () => {
-      it('routes the sample DSN to this connector', () => {
-        const sampleDSN = DATABASES[this.connector.id].sampleDSN;
-        expect(ConnectorRegistry.getConnectorForDSN(sampleDSN)?.id).toBe(this.connector.id);
-      });
     });
   }
 

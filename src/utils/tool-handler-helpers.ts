@@ -68,7 +68,7 @@ export function toStatementsPayload(resultSets: SQLResultSet[]) {
 export function requireSqlDialect(connector: Connector): SqlConnectorType {
   if (!isSqlConnectorType(connector.id)) {
     throw new ToolError(
-      `Source '${connector.getId()}' is ${connector.name}, which does not run SQL. Use the execute_command tool.`,
+      `Source '${connector.sourceId}' is ${connector.name}, which does not run SQL. Use the execute_command tool.`,
       "UNSUPPORTED"
     );
   }

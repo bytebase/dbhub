@@ -1,6 +1,6 @@
 import type { SessionSettings } from "../utils/session-settings.js";
 
-import { DATABASES, connectorTypeForDSN, isCommandConnectorType, type ConnectorType, type CommandConnectorType } from "./databases.js";
+import { isCommandConnectorType, type ConnectorType, type CommandConnectorType } from "./databases.js";
 
 export {
   isSqlConnectorType,
@@ -229,7 +229,7 @@ export interface DSNParser {
 
 export interface Connector {
   /** A unique identifier for the connector */
-  id: ConnectorType;
+  readonly id: ConnectorType;
 
   /** Human-readable name of the connector */
   name: string;
@@ -237,11 +237,8 @@ export interface Connector {
   /** DSN parser for this connector */
   dsnParser: DSNParser;
 
-  /** Get the source ID for this connector instance (set by ConnectorManager) */
-  getId(): string;
-
-  /** Create a new instance of this connector (for multi-source support). This method is required for all connectors. */
-  clone(): Connector;
+  /** The configured source that owns this connection. */
+  readonly sourceId: string;
 
   /** Connect to the database using DSN, with optional init script and database-specific configuration */
   connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void>;
@@ -388,7 +385,7 @@ export interface ExecuteCommandOptions {
  * unchanged; executeSQL throws.
  */
 export interface CommandConnector extends Connector {
-  id: CommandConnectorType;
+  readonly id: CommandConnectorType;
 
   /**
    * Run one database command, in the form the engine's execute_command schema
@@ -401,34 +398,4 @@ export interface CommandConnector extends Connector {
 
 export function isCommandConnector(connector: Connector): connector is CommandConnector {
   return isCommandConnectorType(connector.id);
-}
-
-/**
- * Registry for available database connectors
- */
-export class ConnectorRegistry {
-  private static connectors: Map<ConnectorType, Connector> = new Map();
-
-  /**
-   * Register a new connector
-   */
-  static register(connector: Connector): void {
-    ConnectorRegistry.connectors.set(connector.id, connector);
-  }
-
-  static getConnectorForDSN(dsn: string): Connector | null {
-    const type = connectorTypeForDSN(dsn);
-    return type ? ConnectorRegistry.connectors.get(type) ?? null : null;
-  }
-
-  /**
-   * Get all available sample DSNs
-   */
-  static getAllSampleDSNs(): { [key in ConnectorType]?: string } {
-    const samples: { [key in ConnectorType]?: string } = {};
-    for (const id of ConnectorRegistry.connectors.keys()) {
-      samples[id] = DATABASES[id].sampleDSN;
-    }
-    return samples;
-  }
 }
