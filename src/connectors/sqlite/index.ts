@@ -106,6 +106,11 @@ interface SQLiteTableInfo {
   pk: number;
 }
 
+interface SQLiteTableListRow {
+  name: string;
+  type: "table" | "view" | "shadow" | "virtual";
+}
+
 interface SQLiteTableNameRow {
   name: string;
 }
@@ -327,10 +332,14 @@ export class SQLiteConnector implements Connector {
   /**
    * Prefix that qualifies `sqlite_master` or a PRAGMA with an attached database
    * name (`"aux".`). Empty when no schema is given, so SQLite resolves the name
-   * as it always has.
+   * as it always has. The empty string is a schema too: SQLite accepts
+   * `ATTACH ... AS ""`, and quoteIdentifier() refuses an empty name.
    */
   private schemaPrefix(schema?: string): string {
-    return schema ? `${quoteIdentifier(schema, "sqlite")}.` : "";
+    if (schema === undefined) {
+      return "";
+    }
+    return schema === "" ? `"".` : `${quoteIdentifier(schema, "sqlite")}.`;
   }
 
   async getTables(schema?: string): Promise<string[]> {
@@ -338,14 +347,34 @@ export class SQLiteConnector implements Connector {
       throw new Error("Not connected to SQLite database");
     }
 
-    // The schema is the name of a database on the connection (main or attached)
+    // The schema is the name of a database on the connection (main or attached).
+    const schemaPrefix = this.schemaPrefix(schema ?? "main");
     const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
+      SELECT name FROM ${schemaPrefix}sqlite_master
       WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
 
-    return rows.map((row) => row.name);
+    // Shadow tables are left out: a virtual table keeps its data in them (an
+    // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
+    // is filtered here because its table-valued form, pragma_table_list,
+    // compares the schema as text and can be hidden by a table of that name.
+    // SQLite can also label an ordinary table `docs_data` as shadow because of a
+    // virtual table `docs` in another database, so that one must be in this schema.
+    // Its name is all of the shadow table's name before the last underscore, in the
+    // same case.
+    const tableList = this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`);
+    const virtualTables = new Set(
+      tableList.filter((row) => row.type === "virtual").map((row) => row.name)
+    );
+    const shadowTables = new Set(
+      tableList
+        .filter((row) => row.type === "shadow")
+        .map((row) => row.name)
+        .filter((name) => virtualTables.has(name.slice(0, name.lastIndexOf("_"))))
+    );
+
+    return rows.map((row) => row.name).filter((name) => !shadowTables.has(name));
   }
 
   async getViews(schema?: string): Promise<string[]> {
