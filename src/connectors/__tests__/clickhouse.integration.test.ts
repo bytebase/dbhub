@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ClickHouseContainer, StartedClickHouseContainer } from '@testcontainers/clickhouse';
 import { ClickHouseConnector } from '../clickhouse/index.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
-import type { Connector } from '../interface.js';
+import type { Connector, ConnectorConfig } from '../interface.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { connectWithinLimit } from '../../utils/connect-timeout.js';
 import { isSqlAllowed } from '../../utils/sql-access-policy.js';
@@ -209,6 +209,22 @@ const clickhouseTest = new ClickHouseIntegrationTest();
 
 /** The value under `key` of a result row. */
 const value = (row: Record<string, unknown>, key: string): unknown => row[key];
+
+/** Run `fn` against a connector for another user of the container. */
+const asUser = async (
+  user: string,
+  password: string,
+  fn: (connector: Connector) => Promise<void>,
+  config?: ConnectorConfig
+): Promise<void> => {
+  const connector = clickhouseTest.createConnector();
+  try {
+    await connector.connect(clickhouseTest.dsnFor(user, password), undefined, config);
+    await fn(connector);
+  } finally {
+    await connector.disconnect();
+  }
+};
 
 describe('ClickHouse Connector Integration Tests', () => {
   clickhouseTest.registerLifecycle();
@@ -473,9 +489,7 @@ describe('ClickHouse Connector Integration Tests', () => {
 
   describe('A user whose own profile is read-only', () => {
     it('should work for a readonly = 1 user, who may not change any setting', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro1', 'ro1pass'));
+      await asUser('ro1', 'ro1pass', async (connector) => {
         const result = await connector.executeSQL(
           'SELECT name FROM users WHERE id <= 3 ORDER BY id', { readonly: true, maxRows: 2 }
         );
@@ -486,9 +500,7 @@ describe('ClickHouse Connector Integration Tests', () => {
         await expect(
           connector.executeSQL("INSERT INTO users (name, email) VALUES ('x', 'x@example.com')", {})
         ).rejects.toMatchObject({ type: 'READONLY' });
-      } finally {
-        await connector.disconnect();
-      }
+      });
     });
 
     it('should return decimals exactly for a readonly = 1 user, who cannot ask for them quoted', async () => {
@@ -501,14 +513,10 @@ describe('ClickHouse Connector Integration Tests', () => {
         big: '18446744073709551615',
       };
 
-      const restricted = clickhouseTest.createConnector();
-      try {
-        await restricted.connect(clickhouseTest.dsnFor('ro1', 'ro1pass'));
+      await asUser('ro1', 'ro1pass', async (restricted) => {
         const result = await restricted.executeSQL(sql, { readonly: true });
         expect({ ...result.resultSets[0].rows[0] }).toEqual(expected);
-      } finally {
-        await restricted.disconnect();
-      }
+      });
 
       // The same values, in the same form, for a user whose settings can be set.
       const unrestricted = await clickhouseTest.connector.executeSQL(sql, { readonly: true });
@@ -525,11 +533,7 @@ describe('ClickHouse Connector Integration Tests', () => {
     });
 
     it('should work for a readonly = 2 user, sending settings but not readonly', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro2', 'ro2pass'), undefined, {
-          sessionSettings: { max_rows_to_read: 100 },
-        });
+      await asUser('ro2', 'ro2pass', async (connector) => {
         const result = await connector.executeSQL(
           'SELECT name FROM users WHERE id <= 3 ORDER BY id', { readonly: true }
         );
@@ -541,17 +545,11 @@ describe('ClickHouse Connector Integration Tests', () => {
         await expect(
           connector.executeSQL("INSERT INTO users (name, email) VALUES ('x', 'x@example.com')", {})
         ).rejects.toMatchObject({ type: 'READONLY' });
-      } finally {
-        await connector.disconnect();
-      }
+      }, { sessionSettings: { max_rows_to_read: 100 } });
     });
 
     it('should not let a read-only statement lift a session limit for a readonly = 2 user', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro2', 'ro2pass'), undefined, {
-          sessionSettings: { max_rows_to_read: 100 },
-        });
+      await asUser('ro2', 'ro2pass', async (connector) => {
         const overBudget = 'SELECT sum(number) FROM numbers(1000000)';
         await expect(connector.executeSQL(overBudget, { readonly: true })).rejects.toMatchObject({
           type: 'TOO_MANY_ROWS',
@@ -562,9 +560,7 @@ describe('ClickHouse Connector Integration Tests', () => {
             connector.executeSQL(`${overBudget} ${clause}`, { readonly: true })
           ).rejects.toThrow(/SETTINGS clause is not allowed/);
         }
-      } finally {
-        await connector.disconnect();
-      }
+      }, { sessionSettings: { max_rows_to_read: 100 } });
     });
   });
 
@@ -581,22 +577,6 @@ describe('ClickHouse Connector Integration Tests', () => {
         {}
       );
       return result.resultSets[0].rows.map((row) => ({ ...row }));
-    };
-
-    /** Run `fn` against a connector for another user of the container. */
-    const asUser = async (
-      user: string,
-      password: string,
-      fn: (connector: Connector) => Promise<void>,
-      config?: Parameters<Connector['connect']>[2]
-    ): Promise<void> => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor(user, password), undefined, config);
-        await fn(connector);
-      } finally {
-        await connector.disconnect();
-      }
     };
 
     it('records the tag as log_comment, leaves the query text alone and names dbhub as the client', async () => {
@@ -626,27 +606,21 @@ describe('ClickHouse Connector Integration Tests', () => {
       expect((await logged('attribution_marker_b')).map((row) => row.log_comment)).toEqual(['nightly-report']);
     });
 
-    it('sends no tag for a readonly = 1 user, and still runs', async () => {
+    it.each([
+      ['ro1', 'ro1pass', 'attribution_marker_c', ''],
+      ['ro2', 'ro2pass', 'attribution_marker_d', sqlComment],
+    ])('uses the permitted log_comment for %s', async (user, password, marker, expected) => {
       const note = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
-        await asUser('ro1', 'ro1pass', async (connector) => {
-          const result = await connector.executeSQL('SELECT 1 AS attribution_marker_c', { sqlComment, readonly: true });
-          expect(value(result.resultSets[0].rows[0], 'attribution_marker_c')).toBe(1);
+        await asUser(user, password, async (connector) => {
+          const result = await connector.executeSQL(`SELECT 1 AS ${marker}`, { sqlComment, readonly: true });
+          expect(value(result.resultSets[0].rows[0], marker)).toBe(1);
         });
         expect(note).not.toHaveBeenCalled();
       } finally {
         note.mockRestore();
       }
-      expect((await logged('attribution_marker_c')).map((row) => [row.user, row.log_comment])).toEqual([['ro1', '']]);
-    });
-
-    it('tags for a readonly = 2 user', async () => {
-      await asUser('ro2', 'ro2pass', async (connector) => {
-        await connector.executeSQL('SELECT 1 AS attribution_marker_d', { sqlComment, readonly: true });
-      });
-      expect((await logged('attribution_marker_d')).map((row) => [row.user, row.log_comment])).toEqual([
-        ['ro2', sqlComment],
-      ]);
+      expect((await logged(marker)).map(row => [row.user, row.log_comment])).toEqual([[user, expected]]);
     });
 
     it('goes untagged, with one note, for a user whose profile pins log_comment', async () => {
@@ -689,9 +663,7 @@ describe('ClickHouse Connector Integration Tests', () => {
     });
 
     it('should reject for a user whose profile has errors written as rows', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro1_errors_as_rows', 'ro1pass'));
+      await asUser('ro1_errors_as_rows', 'ro1pass', async (connector) => {
         for (const columns of singleColumns) {
           await expect(
             connector.executeSQL(failsLate(columns), { readonly: true })
@@ -705,9 +677,7 @@ describe('ClickHouse Connector Integration Tests', () => {
         expect(value(data.resultSets[0].rows[0], 'message')).toBe(
           'Code: 60. DB::Exception: Unknown table. (UNKNOWN_TABLE)'
         );
-      } finally {
-        await connector.disconnect();
-      }
+      });
     });
   });
 
@@ -729,11 +699,7 @@ describe('ClickHouse Connector Integration Tests', () => {
     it('should stop a response that keeps sending rows past the client-side deadline', async () => {
       // No server-side limit can be sent for a readonly = 1 user, and this
       // response never goes quiet: a row arrives every 100 ms for 8 seconds.
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro1_row_at_a_time', 'ro1pass'), undefined, {
-          queryTimeoutSeconds: 0.1,
-        });
+      await asUser('ro1_row_at_a_time', 'ro1pass', async (connector) => {
         const started = Date.now();
         await expect(
           connector.executeSQL(
@@ -745,9 +711,7 @@ describe('ClickHouse Connector Integration Tests', () => {
 
         const after = await connector.executeSQL('SELECT 1 AS ok', { readonly: true });
         expect(after.resultSets[0].rows[0]).toMatchObject({ ok: 1 });
-      } finally {
-        await connector.disconnect();
-      }
+      }, { queryTimeoutSeconds: 0.1 });
     }, 30_000);
 
     it('should apply [sources.session] scan budgets to every statement, read-only or not', async () => {
@@ -926,32 +890,23 @@ describe('ClickHouse Connector Integration Tests', () => {
     }, 40_000);
 
     it('should report the same to a readonly = 1 user granted the system tables it reads', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro1_monitor', 'ro1pass'));
+      await asUser('ro1_monitor', 'ro1pass', async (connector) => {
         const health = await connector.getHealthCheck!();
 
         expect(health.connections).toMatchObject({ idle_in_transaction: 0, max_connections: 4096 });
         expect(health.buffer_cache).toBeDefined();
         expect(health.notes).toEqual([MARK_CACHE_NOTE]);
-      } finally {
-        await connector.disconnect();
-      }
+      });
     });
 
     it('should name the grants a user lacks instead of failing or reporting zeros', async () => {
-      const connector = clickhouseTest.createConnector();
-      try {
-        await connector.connect(clickhouseTest.dsnFor('ro1', 'ro1pass'));
-
+      await asUser('ro1', 'ro1pass', async (connector) => {
         expect(await connector.getHealthCheck!()).toEqual({
           notes: [
             'Connected user lacks the SELECT grant on system.metrics, system.processes, system.server_settings, system.events: connections and buffer_cache are not reported.',
           ],
         });
-      } finally {
-        await connector.disconnect();
-      }
+      });
     });
   });
 
