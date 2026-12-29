@@ -410,8 +410,6 @@ export abstract class MySQLFamilyIntegrationTest<
         // comment to a server that does not run it (`/*M!` on MySQL, a version
         // the server has not reached). The tag's terminator would close it.
         const outcome = async (sql: string, options: ExecuteOptions) => {
-          await this.connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
-          await this.connector.executeSQL('CREATE TABLE attribution_victim (a INT)', {});
           let result: string;
           try {
             const { resultSets } = await this.connector.executeSQL(sql, options);
@@ -421,16 +419,18 @@ export abstract class MySQLFamilyIntegrationTest<
             result = `error: ${(error as Error).message.replace(/conn:-?\d+/, 'conn')}`;
           }
           const survived = await this.connector
-            .executeSQL('SELECT COUNT(*) FROM attribution_victim', {})
+            .executeSQL('SELECT COUNT(*) FROM comment_victim', {})
             .then(() => true, () => false);
           return { result, survived };
         };
+        // Every case must leave the table intact, so one setup covers them all.
+        await this.connector.executeSQL('CREATE TABLE comment_victim (a INT)', {});
         try {
           for (const sql of [
-            'SELECT 1 /*M! ; DROP TABLE attribution_victim',
+            'SELECT 1 /*M! ; DROP TABLE comment_victim',
             'SELECT name FROM users /*M!',
             'SELECT 1 /*M!999999 + 1',
-            'SELECT 1 /*!999999 ; DROP TABLE attribution_victim',
+            'SELECT 1 /*!999999 ; DROP TABLE comment_victim',
             'SELECT 1 /*!999999 + 1',
           ]) {
             for (const options of [{}, { maxRows: 2 }]) {
@@ -442,7 +442,7 @@ export abstract class MySQLFamilyIntegrationTest<
             }
           }
         } finally {
-          await this.connector.executeSQL('DROP TABLE IF EXISTS attribution_victim', {});
+          await this.connector.executeSQL('DROP TABLE IF EXISTS comment_victim', {});
         }
       });
 
