@@ -10,6 +10,7 @@ import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { parseUserAgent, sourceCounts } from '../../lib/request-history';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import LockIcon from '../icons/LockIcon';
 import { usePageData } from '../../hooks/use-page-data';
 import type { Request } from '../../types/request';
@@ -214,9 +215,9 @@ function RequestTextDialog({ title, content, children, sx }: {
   children: React.ReactNode;
   sx: StyleXStyles;
 }) {
-  const [copyStatus, setCopyStatus] = useState('');
+  const { copy, copied, failed, reset } = useClipboard();
   return (
-    <Dialog onOpenChange={() => setCopyStatus('')}>
+    <Dialog onOpenChange={reset}>
       <DialogTrigger aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
         {children}
       </DialogTrigger>
@@ -229,16 +230,11 @@ function RequestTextDialog({ title, content, children, sx }: {
           {content}
         </pre>
         <DialogFooter variant="bare" sx={styles.dialogFooter}>
-          <p role="status" {...stylex.props(text.caption, text.muted)}>{copyStatus}</p>
-          <Button variant="outline" sx={styles.action} onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(content);
-              setCopyStatus('Copied');
-            } catch {
-              setCopyStatus('Could not copy. Select the text and copy it manually.');
-            }
-          }}>
-            {copyStatus === 'Copied' ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
+          <p role="status" {...stylex.props(text.caption, text.muted)}>
+            {copied ? 'Copied' : failed ? 'Could not copy. Select the text and copy it manually.' : ''}
+          </p>
+          <Button variant="outline" sx={styles.action} onClick={() => copy(content)}>
+            {copied ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
             Copy
           </Button>
         </DialogFooter>
