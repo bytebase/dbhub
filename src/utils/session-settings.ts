@@ -20,12 +20,8 @@
 export type SessionSettingValue = string | number | bigint | boolean;
 export type SessionSettings = Record<string, SessionSettingValue>;
 
-export type SessionSettingsEngine = "mysql" | "postgres" | "clickhouse";
-
-/** Engines whose sources accept a `[sources.session]` table. */
-export function supportsSessionSettings(type: string | undefined): type is SessionSettingsEngine {
-  return type === "mysql" || type === "postgres" || type === "clickhouse";
-}
+export const SESSION_SETTINGS_ENGINES = ["mysql", "postgres", "clickhouse"] as const;
+export type SessionSettingsEngine = (typeof SESSION_SETTINGS_ENGINES)[number];
 
 // MySQL and ClickHouse setting names are plain identifiers.
 const MYSQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

@@ -4,6 +4,7 @@ import { loadTomlConfig, parseTomlConfig } from '../toml-loader.js';
 import { buildDSNFromSource } from '../source-dsn.js';
 import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../prepare.js';
+import { CONNECTOR_TYPES, DATABASES, type ConnectorType } from '../../connectors/databases.js';
 import { SQLiteConnector } from '../../connectors/sqlite/index.js';
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from '../../utils/connect-timeout.js';
 import { MAX_QUERY_TIMEOUT_SECONDS } from '../../utils/query-timeout.js';
@@ -51,22 +52,8 @@ ${extra}
   const loadSource = (extra: string, type = 'postgres') =>
     loadToml(sourceToml(type, extra));
 
-  // DSN-based sources used by the per-field validation tables
-  const DSN_BY_TYPE: Record<string, string> = {
-    postgres: 'postgres://user:pass@localhost:5432/testdb',
-    mysql: 'mysql://user:pass@localhost:3306/testdb',
-    mariadb: 'mariadb://user:pass@localhost:3306/testdb',
-    clickhouse: 'clickhouse://user:pass@localhost:8123/testdb',
-  };
-
-  // A single DSN-only source of the given type followed by `extra`.
-  const loadDsnSource = (type: string, extra: string) =>
-    loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "${DSN_BY_TYPE[type]}"
-${extra}
-`);
+  const loadDsnSource = (type: ConnectorType, extra: string) =>
+    loadToml(`[[sources]]\nid = "test_db"\ndsn = "${DATABASES[type].sampleDSN}"\n${extra}`);
 
   describe('loadTomlConfig', () => {
     it('should load valid TOML config from dbhub.toml', () => {
@@ -367,52 +354,65 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       expect(() => loadTomlConfig('/nonexistent/path/config.toml')).toThrow('Configuration file specified by --config flag not found');
     });
 
-    describe('optional source fields', () => {
-      it.each([
-        ['connection_timeout = 60', 'postgres', 'connection_timeout', 60],
-        // The largest value whose connect limit a timer holds (see the rejected rows below)
-        [`connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS}`, 'postgres', 'connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
-        ['description = "Production read replica for analytics"', 'postgres', 'description', 'Production read replica for analytics'],
-        ['query_timeout = 120', 'postgres', 'query_timeout', 120],
-        // The largest value the timer range allows (see the rejected rows below)
-        [`query_timeout = ${MAX_QUERY_TIMEOUT_SECONDS}`, 'postgres', 'query_timeout', MAX_QUERY_TIMEOUT_SECONDS],
-        ['pool_max_connections = 5', 'postgres', 'pool_max_connections', 5],
-        ['pool_max_connections = 5', 'mysql', 'pool_max_connections', 5],
-        ['search_path = "myschema,public"', 'postgres', 'search_path', 'myschema,public'],
-        ['timezone = "+09:00"', 'mysql', 'timezone', '+09:00'],
-        ['timezone = "Z"', 'mariadb', 'timezone', 'Z'],
-        ['charset = "utf8mb4"', 'mysql', 'charset', 'utf8mb4'],
-        ['collation = "utf8mb4_0900_ai_ci"', 'mysql', 'collation', 'utf8mb4_0900_ai_ci'],
-        ['collation = "utf8mb4_unicode_ci"', 'mariadb', 'collation', 'utf8mb4_unicode_ci'],
-      ])('should accept %s for %s and echo it back', (line, type, field, expected) => {
-        const result = loadDsnSource(type, line);
+    it.each([
+      ['description', 'postgres', 'Production read replica for analytics'],
+      ['connection_timeout', 'postgres', 60],
+      ['query_timeout', 'postgres', 120],
+      ['pool_max_connections', 'postgres', 5],
+      ['pool_max_connections', 'mysql', 5],
+      ['search_path', 'postgres', 'myschema,public'],
+      ['timezone', 'mysql', '+09:00'],
+      ['timezone', 'mariadb', 'Z'],
+      ['charset', 'mysql', 'utf8mb4'],
+      ['charset', 'mariadb', 'utf8mb4'],
+      ['collation', 'mysql', 'utf8mb4_0900_ai_ci'],
+      ['collation', 'mariadb', 'utf8mb4_unicode_ci'],
+    ] as const)('preserves %s for %s', (field, type, value) => {
+      const result = loadDsnSource(type, `${field} = ${JSON.stringify(value)}`);
+      expect(result.sources[0][field]).toBe(value);
+    });
 
-        expect(result?.sources[0][field as keyof SourceConfig]).toBe(expected);
+    // Node clamps non-finite or overflowing timer delays to 1 ms.
+    describe.each([
+      ['connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
+      ['query_timeout', MAX_QUERY_TIMEOUT_SECONDS],
+    ] as const)('%s', (field, max) => {
+      it('accepts the largest delay a timer can hold', () => {
+        expect(loadDsnSource('postgres', `${field} = ${max}`).sources[0][field]).toBe(max);
+      });
+
+      it.each([-1, 0, 'inf', 'nan', max + 1])('rejects %s', value => {
+        expect(() => loadDsnSource('postgres', `${field} = ${value}`)).toThrow(`invalid ${field}`);
       });
     });
 
-    describe('type-restricted fields', () => {
-      // Each row trips the `source.type !== ...` guard for one field. The type
-      // is populated from the DSN before validation, so DSN-only sources hit
-      // the same guard and need no separate rows.
-      it.each([
-        ['sslmode', 'sqlite', 'sslmode = "require"', 'SQLite does not support SSL'],
-        ['sslrootcert', 'oracle', 'sslmode = "verify-full"\nsslrootcert = "/etc/ssl/ca.pem"', 'sslrootcert but it is only supported for PostgreSQL'],
-        ['sslcert/sslkey', 'mysql', 'sslmode = "require"\nsslcert = "/etc/ssl/client.crt"\nsslkey = "/etc/ssl/client.key"', 'sslcert/sslkey but they are only supported for PostgreSQL'],
-        ['authentication', 'postgres', 'authentication = "ntlm"', 'authentication but it is only supported for SQL Server'],
-        ['domain', 'postgres', 'domain = "MYDOMAIN"', 'domain but it is only supported for SQL Server'],
-        ['applicationIntent', 'mysql', 'applicationIntent = "ReadOnly"', 'applicationIntent but it is only supported for SQL Server'],
-        ['aws_iam_auth', 'sqlserver', 'aws_iam_auth = true\naws_region = "eu-west-1"', 'only supported for postgres, mysql, and mariadb'],
-        ['pool_max_connections', 'mariadb', 'pool_max_connections = 5', "'pool_max_connections' but it is only supported for PostgreSQL and MySQL"],
-        ['search_path', 'mysql', 'search_path = "myschema"', "'search_path' but it is only supported for PostgreSQL"],
-        ['timezone', 'postgres', 'timezone = "+09:00"', "'timezone' but it is only supported for MySQL and MariaDB"],
-        ['charset', 'postgres', 'charset = "utf8mb4"', "'charset' but it is only supported for MySQL and MariaDB"],
-        ['collation', 'postgres', 'collation = "utf8mb4_0900_ai_ci"', "'collation' but it is only supported for MySQL and MariaDB"],
-        ['wallet_location', 'postgres', 'sslmode = "require"\nwallet_location = "/opt/wallet"', 'wallet_location but it is only supported for Oracle'],
-        ['ssl_server_cert_dn', 'sqlserver', 'sslmode = "require"\nssl_server_cert_dn = "CN=db"', 'ssl_server_cert_dn but it is only supported for Oracle'],
-      ])('should reject %s for a %s source', (_field, type, extra, message) => {
-        expect(() => loadSource(extra, type)).toThrow(message);
+    // Exercise each restriction in isolation, including options that need
+    // companion fields on their own engine (covered by the suites below).
+    describe.each<[string, ConnectorType[], string]>([
+      ['pool_max_connections = 5', ['postgres', 'mysql'], "'pool_max_connections' but it is only supported for PostgreSQL and MySQL"],
+      ['sslrootcert = "ca.pem"', ['postgres'], 'sslrootcert but it is only supported for PostgreSQL'],
+      ['sslcert = "client.crt"', ['postgres'], 'sslcert/sslkey but they are only supported for PostgreSQL'],
+      ['sslkey = "client.key"', ['postgres'], 'sslcert/sslkey but they are only supported for PostgreSQL'],
+      ['authentication = "ntlm"', ['sqlserver'], 'authentication but it is only supported for SQL Server'],
+      ['domain = "CORP"', ['sqlserver'], 'domain but it is only supported for SQL Server'],
+      ['applicationIntent = "ReadOnly"', ['sqlserver'], 'applicationIntent but it is only supported for SQL Server'],
+      ['wallet_location = "/opt/wallet"', ['oracle'], 'wallet_location but it is only supported for Oracle'],
+      ['wallet_password = "secret"', ['oracle'], 'wallet_password but it is only supported for Oracle'],
+      ['ssl_server_cert_dn = "CN=db"', ['oracle'], 'ssl_server_cert_dn but it is only supported for Oracle'],
+      ['search_path = "public"', ['postgres'], "'search_path' but it is only supported for PostgreSQL"],
+      ['timezone = "Z"', ['mysql', 'mariadb'], "'timezone' but it is only supported for MySQL and MariaDB"],
+      ['charset = "utf8mb4"', ['mysql', 'mariadb'], "'charset' but it is only supported for MySQL and MariaDB"],
+      ['collation = "utf8mb4_bin"', ['mysql', 'mariadb'], "'collation' but it is only supported for MySQL and MariaDB"],
+      ['[sources.session]\nx = 1', ['mysql', 'postgres', 'clickhouse'], '[sources.session] but it is only supported for MySQL, PostgreSQL and ClickHouse'],
+      ['aws_iam_auth = true\naws_region = "eu-west-1"', ['postgres', 'mysql', 'mariadb'], 'only supported for postgres, mysql, and mariadb'],
+    ])('%s', (fields, supported, message) => {
+      it.each(CONNECTOR_TYPES.filter(type => !supported.includes(type)))('is rejected for %s', type => {
+        expect(() => loadDsnSource(type, fields)).toThrow(message);
       });
+    });
+
+    it('rejects sslmode for SQLite', () => {
+      expect(() => loadSource('sslmode = "require"', 'sqlite')).toThrow('SQLite does not support SSL');
     });
 
     describe('Oracle wallet options', () => {
@@ -473,29 +473,14 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       });
     });
 
+    it.each([-1, 0, 1.5, '"5"', 1001])('rejects pool_max_connections = %s', value => {
+      expect(() => loadDsnSource('postgres', `pool_max_connections = ${value}`)).toThrow('invalid pool_max_connections');
+    });
+
     describe('invalid field values', () => {
       // Empty and non-string values are the two sides of the
       // `typeof !== "string" || trim() === ""` checks, so both stay.
       it.each([
-        ['negative connection_timeout', 'postgres', 'connection_timeout = -30', 'invalid connection_timeout'],
-        ['zero connection_timeout', 'postgres', 'connection_timeout = 0', 'invalid connection_timeout'],
-        // A timer takes such a delay as 1ms: every connect would fail at once.
-        ['infinite connection_timeout', 'postgres', 'connection_timeout = inf', 'invalid connection_timeout'],
-        ['NaN connection_timeout', 'postgres', 'connection_timeout = nan', 'invalid connection_timeout'],
-        ['connection_timeout beyond the timer range', 'postgres', `connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS + 1}`, 'invalid connection_timeout'],
-        ['negative query_timeout', 'postgres', 'query_timeout = -60', 'invalid query_timeout'],
-        ['zero query_timeout', 'postgres', 'query_timeout = 0', 'invalid query_timeout'],
-        // Node's setTimeout clamps delays above 2^31-1 ms (and non-finite ones)
-        // to 1ms, which would turn the client-side fallback into an immediate
-        // timeout on every query.
-        ['infinite query_timeout', 'postgres', 'query_timeout = inf', 'invalid query_timeout'],
-        ['NaN query_timeout', 'postgres', 'query_timeout = nan', 'invalid query_timeout'],
-        ['query_timeout beyond the timer range', 'postgres', `query_timeout = ${MAX_QUERY_TIMEOUT_SECONDS + 1}`, 'invalid query_timeout'],
-        ['zero pool_max_connections', 'postgres', 'pool_max_connections = 0', 'invalid pool_max_connections'],
-        ['negative pool_max_connections', 'postgres', 'pool_max_connections = -1', 'invalid pool_max_connections'],
-        ['fractional pool_max_connections', 'postgres', 'pool_max_connections = 1.5', 'invalid pool_max_connections'],
-        ['string pool_max_connections', 'postgres', 'pool_max_connections = "5"', 'invalid pool_max_connections'],
-        ['pool_max_connections above the limit', 'postgres', 'pool_max_connections = 1001', 'invalid pool_max_connections'],
         ['empty ssh_agent', 'postgres', `${ssh}ssh_agent = ""`, 'invalid ssh_agent'],
         ['non-string ssh_agent', 'postgres', `${ssh}ssh_agent = 123`, 'invalid ssh_agent'],
         // An unusable pin must stop startup instead of leaving the tunnel unverified
@@ -518,7 +503,7 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
         ['non-string charset (TOML array)', 'mysql', 'charset = ["utf8mb4"]', 'invalid charset'],
         ['empty collation', 'mysql', 'collation = ""', 'invalid collation'],
         ['non-string collation (TOML array)', 'mysql', 'collation = ["utf8mb4_0900_ai_ci"]', 'invalid collation'],
-      ])('should reject %s', (_label, type, extra, message) => {
+      ] as const)('should reject %s', (_label, type, extra, message) => {
         expect(() => loadDsnSource(type, extra)).toThrow(message);
       });
     });
@@ -534,14 +519,13 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
         ['mysql', 'max_heap_table_size = 9223372036854775807', { max_heap_table_size: 9223372036854775807n }],
         ['postgres', 'lock_timeout = "5s"\n"pg_stat_statements.track" = "all"\njit = false', { lock_timeout: '5s', 'pg_stat_statements.track': 'all', jit: false }],
         ['clickhouse', 'max_rows_to_read = 1000000000\nmax_memory_usage = "10G"\nuse_uncompressed_cache = false', { max_rows_to_read: 1000000000, max_memory_usage: '10G', use_uncompressed_cache: false }],
-      ])('should accept a %s session table and echo it back', (type, body, expected) => {
+      ] as const)('should accept a %s session table and echo it back', (type, body, expected) => {
         const result = loadDsnSource(type, sessionToml(body));
 
         expect(result?.sources[0].session).toEqual(expected);
       });
 
       it.each([
-        ['for a MariaDB source', 'mariadb', 'lock_wait_timeout = 5', 'only supported for MySQL, PostgreSQL and ClickHouse'],
         ['a non-table value', 'mysql', { inline: 'session = 5' }, 'must be a table'],
         ['a datetime in place of the table', 'postgres', { inline: 'session = 2024-01-01T00:00:00Z' }, 'must be a table'],
         ['a local date in place of the table', 'mysql', { inline: 'session = 1979-05-27' }, 'must be a table'],
@@ -561,7 +545,7 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
         ['a date value', 'postgres', 'datestyle = 1979-05-27', "invalid value for 'datestyle'"],
         ['a backslash in a MySQL string', 'mysql', 'sql_mode = "A\\\\B"', 'must not contain backslashes'],
         ['a NUL in a PostgreSQL string', 'postgres', 'application_name = "a\\u0000b"', 'must not contain NUL'],
-      ])('should reject %s', (_label, type, body, message) => {
+      ] as const)('should reject %s', (_label, type, body, message) => {
         expect(() => loadDsnSource(type, sessionToml(body))).toThrow(message);
       });
     });
