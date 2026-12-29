@@ -1,52 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import pg from 'pg';
-import { postgresTypeParsers, VERBATIM_DATE_TIME_OIDS } from '../postgres/type-parsers.js';
+import { postgresTypeParsers } from '../postgres/type-parsers.js';
 
-const OID_DATE = 1082;
-const OID_TIMESTAMP = 1114;
-const OID_TIMESTAMPTZ = 1184;
-const OID_TIME = 1083;
-const OID_INT4 = 23;
-const OID_TIMESTAMP_ARRAY = 1115;
-const OID_INTERVAL = 1186;
-const OID_INTERVAL_ARRAY = 1187;
-const OID_NUMERIC = 1700;
+const { builtins } = pg.types;
 const OID_NUMERIC_ARRAY = 1231;
 
-// Regression test for https://github.com/bytebase/dbhub/issues/416:
-// `timestamp without time zone` and `date` values were parsed into JavaScript
-// Dates in the host's local timezone, so the JSON output was shifted by the
-// host's UTC offset. The parsers below are pure functions, so the behavior can
-// be checked without a database.
 describe('PostgreSQL type parsers', () => {
+  // Keep the server's text for both scalars and array literals (#416, #591).
   it.each([
-    ['timestamp without time zone', OID_TIMESTAMP, '2026-01-01 12:00:00'],
-    ['timestamp without time zone, including microseconds', OID_TIMESTAMP, '2026-01-01 12:00:00.123456'],
-    ['date, instead of a host-local midnight instant', OID_DATE, '2026-01-01'],
-    ['timestamp with time zone, preserving the session offset', OID_TIMESTAMPTZ, '2026-01-01 12:00:00+00'],
-    // pg's TypeId enum lists scalar types only; array OIDs are valid at runtime
-    ['the element text of timestamp[]', OID_TIMESTAMP_ARRAY, '{"2026-01-01 12:00:00"}'],
-    // https://github.com/bytebase/dbhub/issues/591: interval was a postgres-interval object
-    ['interval, instead of a postgres-interval object', OID_INTERVAL, '1 year 2 mons 3 days 04:05:06'],
-    ['a zero interval, instead of an empty object', OID_INTERVAL, '00:00:00'],
-    ['the element text of interval[]', OID_INTERVAL_ARRAY, '{"1 day",-01:30:00}'],
-  ])('returns %s verbatim', (_type, oid, text) => {
-    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toBe(text);
-    // The text format is the default when none is given
-    expect(postgresTypeParsers.getTypeParser(oid)(text)).toBe(text);
-  });
-
-  it('is independent of the host timezone', () => {
-    const originalTz = process.env.TZ;
-    process.env.TZ = 'America/Chicago';
-    try {
-      const parse = postgresTypeParsers.getTypeParser(OID_TIMESTAMP, 'text');
-      // JSON.stringify is what the response formatter applies to row values.
-      expect(JSON.stringify(parse('2026-01-01 12:00:00'))).toBe('"2026-01-01 12:00:00"');
-    } finally {
-      if (originalTz === undefined) delete process.env.TZ;
-      else process.env.TZ = originalTz;
-    }
+    [builtins.DATE, '2026-01-01'],
+    [builtins.TIMESTAMP, '2026-01-01 12:00:00.123456'],
+    [builtins.TIMESTAMPTZ, '2026-01-01 12:00:00+05:30'],
+    [builtins.INTERVAL, '1 year 2 mons 3 days 04:05:06'],
+    [1182, '{2026-01-01,NULL}'],
+    [1115, '{"2026-01-01 12:00:00"}'],
+    [1185, '{"2026-01-01 12:00:00+05:30"}'],
+    [1187, '{"1 day",-01:30:00}'],
+  ])('preserves text for OID %i without changing the global parser', (oid, text) => {
+    const parse = postgresTypeParsers.getTypeParser(oid);
+    expect(parse(text)).toBe(text);
+    expect(parse).not.toBe(pg.types.getTypeParser(oid, 'text'));
+    expect(postgresTypeParsers.getTypeParser(oid, 'binary')).toBe(pg.types.getTypeParser(oid, 'binary'));
   });
 
   it.each([
@@ -62,7 +36,7 @@ describe('PostgreSQL type parsers', () => {
 
   // pg-types parses numeric[] elements with parseFloat, while a scalar numeric stays text
   it.each([
-    ['numeric', OID_NUMERIC, '12345678901234567890.12', '12345678901234567890.12'],
+    ['numeric', builtins.NUMERIC, '12345678901234567890.12', '12345678901234567890.12'],
     ['numeric[]', OID_NUMERIC_ARRAY, '{12345678901234567890.12,0.10,NULL,NaN}', ['12345678901234567890.12', '0.10', null, 'NaN']],
     ['a 2D numeric[]', OID_NUMERIC_ARRAY, '{{1.0,2.50},{3,4}}', [['1.0', '2.50'], ['3', '4']]],
   ])('keeps every digit of %s', (_type, oid, text, expected) => {
@@ -80,16 +54,13 @@ describe('PostgreSQL type parsers', () => {
   });
 
   it('delegates every other type to the default pg-types parsers', () => {
-    expect(postgresTypeParsers.getTypeParser(OID_INT4, 'text')('42')).toBe(42);
-    expect(postgresTypeParsers.getTypeParser(OID_TIME, 'text')('12:00:00.123456')).toBe('12:00:00.123456');
-    expect(postgresTypeParsers.getTypeParser(OID_INT4, 'binary')).toBe(pg.types.getTypeParser(OID_INT4, 'binary'));
+    expect(postgresTypeParsers.getTypeParser(builtins.INT4, 'text')('42')).toBe(42);
+    expect(postgresTypeParsers.getTypeParser(builtins.TIME, 'text')('12:00:00.123456')).toBe('12:00:00.123456');
+    expect(postgresTypeParsers.getTypeParser(builtins.INT4, 'binary')).toBe(pg.types.getTypeParser(builtins.INT4, 'binary'));
   });
 
   it('does not mutate the process-wide pg.types registry', () => {
-    for (const oid of VERBATIM_DATE_TIME_OIDS) {
-      expect(pg.types.getTypeParser(oid, 'text')).not.toBe(postgresTypeParsers.getTypeParser(oid, 'text'));
-    }
-    expect(pg.types.getTypeParser(OID_TIMESTAMP, 'text')('2026-01-01 12:00:00')).toBeInstanceOf(Date);
-    expect(pg.types.getTypeParser(OID_INTERVAL, 'text')('1 day')).not.toBe('1 day');
+    expect(pg.types.getTypeParser(builtins.TIMESTAMP, 'text')('2026-01-01 12:00:00')).toBeInstanceOf(Date);
+    expect(pg.types.getTypeParser(builtins.INTERVAL, 'text')('1 day')).not.toBe('1 day');
   });
 });

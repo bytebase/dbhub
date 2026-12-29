@@ -42,13 +42,13 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
           binary: '0x48656c6c6f',
           nullDate: 'CAST(NULL AS DATE)',
         },
-        knownGaps: {
-          date: 'an ISO 8601 instant at midnight UTC',
-          timestamp: 'an ISO 8601 instant marked as UTC',
-          timestampMicros: 'an ISO 8601 instant marked as UTC, with milliseconds only',
-          instant: 'an ISO 8601 instant in UTC, without the stored offset',
-          time: 'an ISO 8601 instant on 1970-01-01',
-        },
+        knownGaps: () => ({
+          date: '2024-03-01T00:00:00.000Z',
+          timestamp: '2024-03-01T12:34:56.000Z',
+          timestampMicros: '2024-03-01T12:34:56.123Z',
+          instant: '2024-03-01T03:34:56.000Z',
+          time: '1970-01-01T12:34:56.000Z',
+        }),
       },
       // The driver sends a statement through sp_executesql, a scope of its
       // own: the SET options and temporary tables of that scope end with it.

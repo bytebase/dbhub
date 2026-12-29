@@ -32,7 +32,11 @@ interface MySQLField {
   string(encoding?: string): string | null;
 }
 
-export function castMySQLJson(field: MySQLField, next: () => unknown): any {
+export function castMySQLColumn(field: MySQLField, next: () => unknown): any {
+  // A DATE has no time zone. Let the driver apply its timezone rules only
+  // to DATETIME and TIMESTAMP, so midnight cannot shift to the previous day.
+  if (field.type === "DATE") return field.string();
+
   // MySQL labels JSON as binary, so mysql2 needs an explicit UTF-8 encoding.
   // MariaDB marks JSON as LONGTEXT with a format tag and uses the connection encoding.
   // Read here, not by next(): the driver's own JSON.parse rounds an integer above 2^53.

@@ -14,7 +14,7 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
-import { castMySQLJson, MySQLFamilyConnector } from "../mysql-family-connector.js";
+import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
 import { SafeURL } from "../../utils/safe-url.js";
@@ -91,10 +91,6 @@ class MySQLDSNParser implements DSNParser {
         password: url.password,
         multipleStatements: true, // Enable native multi-statement support
         supportBigNumbers: true, // Return BIGINT as string when value exceeds Number.MAX_SAFE_INTEGER
-        // DATE has no time or zone. As a JS Date it becomes midnight in `timezone`
-        // (the host's zone when unset), which serializes as the previous day
-        // when that zone is east of UTC.
-        dateStrings: ["DATE"],
       };
 
       // Read from the raw DSN: a present-but-empty sslmode must be rejected,
@@ -613,7 +609,7 @@ export class MySQLConnector extends MySQLFamilyConnector {
               sql: processedSQL,
               timeout,
               rowsAsArray: true,
-              typeCast: castMySQLJson,
+              typeCast: castMySQLColumn,
             };
             return (
               parameters && parameters.length > 0
