@@ -216,13 +216,6 @@ export interface ConnectStallConfig {
    */
   stallAt: Array<string | number>;
   /**
-   * The points of `stallAt` at which the driver leaves its connection open
-   * once the connect has failed, and gives the connector nothing to close it
-   * with. A known gap, not a pass: the test requires the connection left
-   * open, so a fix has to remove the entry.
-   */
-  leavesOpenAt?: Array<string | number>;
-  /**
    * For an engine whose connect() runs an init script on the server: a
    * statement to use as one. The limit on a connect ends where the script
    * starts, so every stall above is run again with it: none reaches the
@@ -265,10 +258,7 @@ export function describeConnectStall(options: {
     }
   };
 
-  const leavesOpenAt = (point: StallPoint): boolean =>
-    typeof point !== 'symbol' && (config.leavesOpenAt ?? []).includes(point);
-
-  const expectFailedInTime = (outcome: Awaited<ReturnType<typeof connectThrough>>, point: StallPoint): void => {
+  const expectFailedInTime = (outcome: Awaited<ReturnType<typeof connectThrough>>): void => {
     const { result, unhandled, opened, leftOpen } = outcome;
     expect(result.error, 'the connect must fail').toBeDefined();
     expect(result.elapsedMs).toBeLessThan(CONNECT_ENDS_WITHIN_MS);
@@ -276,11 +266,7 @@ export function describeConnectStall(options: {
     expect(unhandled).toEqual([]);
     // Zero means the driver's sockets were not seen, and the next check checked nothing.
     expect(opened, "the driver's sockets to the proxy").toBeGreaterThan(0);
-    if (leavesOpenAt(point)) {
-      expect(leftOpen, 'a known gap that no longer holds: remove it from leavesOpenAt').toBeGreaterThan(0);
-    } else {
-      expect(leftOpen, 'connections the failed connect left open').toBe(0);
-    }
+    expect(leftOpen, 'connections the failed connect left open').toBe(0);
   };
 
   describe('a server that stops answering while connecting', () => {
@@ -303,7 +289,7 @@ export function describeConnectStall(options: {
       const outcome = await connectThrough(proxy);
 
       expect(proxy.stalled()).toBeGreaterThan(0);
-      expectFailedInTime(outcome, NEVER_SPEAKS);
+      expectFailedInTime(outcome);
     }, 20_000);
 
     const describePoint = (point: StallPoint): string =>
@@ -324,7 +310,7 @@ export function describeConnectStall(options: {
 
         // Zero means the connect never reached that point: the test checked nothing.
         expect(proxy.stalled()).toBeGreaterThan(0);
-        expectFailedInTime(outcome, point);
+        expectFailedInTime(outcome);
       },
       20_000
     );
@@ -342,7 +328,7 @@ export function describeConnectStall(options: {
           const outcome = await connectThrough(proxy, initScript);
 
           expect(proxy.stalled()).toBeGreaterThan(0);
-          expectFailedInTime(outcome, point);
+          expectFailedInTime(outcome);
         },
         20_000
       );
@@ -362,13 +348,8 @@ export function describeConnectStall(options: {
 
     // Each attempt must clean up after itself, or a source that is retried
     // by every call piles connections up on the server.
-    const lastPoint: StallPoint = config.stallAt.at(-1) ?? NEVER_SPEAKS;
-    const twoAttempts = leavesOpenAt(lastPoint)
-      ? 'leaves a connection open for each failed attempt (known gap)'
-      : 'leaves no connection open after two failed attempts';
-    it(twoAttempts, async () => {
-      const point = lastPoint;
-      const proxy = await stallingProxy(dsn(), point);
+    it('leaves no connection open after two failed attempts', async () => {
+      const proxy = await stallingProxy(dsn(), config.stallAt.at(-1) ?? NEVER_SPEAKS);
       const connectors = [createConnector(), createConnector()];
       try {
         for (const connector of connectors) {
@@ -379,8 +360,7 @@ export function describeConnectStall(options: {
         await clientClosedConnections(proxy);
 
         expect(proxy.stalled()).toBeGreaterThan(0);
-        // With a known gap, one for each attempt.
-        expect(proxy.open()).toBe(leavesOpenAt(point) ? connectors.length : 0);
+        expect(proxy.open()).toBe(0);
       } finally {
         proxy.close();
         await Promise.all(connectors.map((connector) => connector.disconnect().catch(() => {})));

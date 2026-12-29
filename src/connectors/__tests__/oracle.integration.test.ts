@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { OracleDbContainer, StartedOracleDbContainer } from '@testcontainers/oraclefree';
 import { OracleConnector } from '../oracle/index.js';
+import { stallingProxy } from './shared/connect-stall.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
 import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
 import type { Connector } from '../interface.js';
@@ -37,13 +38,8 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       supportsComments: true,
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
-      // TNS is binary: cut after the client's connect packet, which the
-      // listener has accepted. The login that follows is where node-oracledb
-      // (Thin mode) leaves its connection open: `connectTimeout` ends at the
-      // listener's accept, nothing times the login, and the connection being
-      // created is held by the pool's background task, which pool.close()
-      // does not reach. The connect still fails in time, on the manager's limit.
-      connectStall: { type: 'oracle', stallAt: [1], leavesOpenAt: [1], initScript: 'SELECT 1 FROM dual' },
+      // Stall the login after the listener accepts the first TNS packet.
+      connectStall: { type: 'oracle', stallAt: [1], initScript: 'SELECT 1 FROM dual' },
       valueFormat: {
         expressions: {
           // No date-only type: DATE carries a time of day, and is covered with
@@ -192,6 +188,26 @@ describe('Oracle Connector Integration Tests', () => {
   oracleTest.registerLifecycle(360_000); // image pull + database startup
 
   oracleTest.createCommonTests();
+
+  it('times out only the stalled login when two pools connect to the same endpoint', async () => {
+    const proxy = await stallingProxy(oracleTest.connectionString, 1, { count: 1 });
+    const stalled = new OracleConnector();
+    const healthy = new OracleConnector();
+    try {
+      const login = expect(stalled.connect(proxy.dsn, undefined, { connectionTimeoutSeconds: 2 }))
+        .rejects.toMatchObject({ code: 'ETIMEDOUT' });
+      await vi.waitUntil(() => proxy.stalled() === 1);
+      await healthy.connect(proxy.dsn);
+      await login;
+
+      expect(proxy.open()).toBe(1);
+      await healthy.executeSQL('SELECT 1 FROM dual', {});
+      expect(proxy.opened()).toBe(2);
+    } finally {
+      proxy.close();
+      await Promise.all([stalled.disconnect(), healthy.disconnect()]);
+    }
+  }, 15_000);
 
   describe('Oracle-specific: identifier case', () => {
     it('finds tables and columns by their unquoted (lower-case) DDL spelling', async () => {
