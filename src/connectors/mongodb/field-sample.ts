@@ -21,6 +21,21 @@ interface FieldStats extends SeenTypes {
   present: number;
 }
 
+const BSON_TYPE_NAMES = new Map([
+  ["ObjectId", "objectId"],
+  ["Int32", "int"],
+  ["Double", "double"],
+  ["Long", "long"],
+  ["Decimal128", "decimal"],
+  ["Binary", "binData"],
+  ["UUID", "binData"],
+  ["Timestamp", "timestamp"],
+  ["BSONRegExp", "regex"],
+  ["MinKey", "minKey"],
+  ["MaxKey", "maxKey"],
+  ["BSONSymbol", "symbol"],
+]);
+
 /**
  * The BSON type of a value read with `promoteValues: false`, by the names
  * MongoDB's own `$type` operator uses.
@@ -34,37 +49,12 @@ export function bsonTypeName(value: unknown): string {
   if (Array.isArray(value)) return "array";
   if (value instanceof Date) return "date";
   if (value instanceof RegExp) return "regex";
-  const bsonType = (value as { _bsontype?: string })._bsontype;
-  switch (bsonType) {
-    case "ObjectId":
-      return "objectId";
-    case "Int32":
-      return "int";
-    case "Double":
-      return "double";
-    case "Long":
-      return "long";
-    case "Decimal128":
-      return "decimal";
-    case "Binary":
-    case "UUID":
-      return "binData";
-    case "Timestamp":
-      return "timestamp";
-    case "BSONRegExp":
-      return "regex";
-    case "MinKey":
-      return "minKey";
-    case "MaxKey":
-      return "maxKey";
-    case "Code":
-      return (value as { scope?: unknown }).scope ? "javascriptWithScope" : "javascript";
-    case "BSONSymbol":
-      return "symbol";
-    // DBRef included: see fieldsOf
-    default:
-      return "object";
-  }
+
+  const { _bsontype } = value as { _bsontype?: unknown };
+  if (typeof _bsontype !== "string") return "object";
+  if (_bsontype === "Code") return (value as { scope?: unknown }).scope ? "javascriptWithScope" : "javascript";
+  // Unknown tags and DBRef are documents (see fieldsOf).
+  return BSON_TYPE_NAMES.get(_bsontype) ?? "object";
 }
 
 function isDocument(value: unknown): value is Record<string, unknown> {
