@@ -750,17 +750,7 @@ export class PostgresConnector implements Connector {
     }
   }
 
-
-  /**
-   * Runs one statement of execute_sql and returns its rows as objects.
-   *
-   * node-postgres's default row objects are keyed by column name, so a result
-   * with a repeated name (`SELECT count(*), count(*) FILTER (...)`) keeps only
-   * the last value (bytebase/dbhub#484). The rows are fetched positionally
-   * (`rowMode: 'array'`) and rebuilt from `result.fields`, which lists every
-   * column, with repeated names suffixed `_1`, `_2`, ... (see result-columns.ts).
-   * A result without field metadata (a test double) is passed through as is.
-   */
+  /** Fetch by position so repeated column names survive. */
   private static async queryRows(
     client: pg.PoolClient,
     text: string,
@@ -772,12 +762,7 @@ export class PostgresConnector implements Connector {
       rowMode: "array",
     });
     const positional = result.rows ?? [];
-    const rows = Array.isArray(result.fields)
-      ? objectRows(
-          result.fields.map((field) => field.name),
-          positional
-        )
-      : positional;
+    const rows = Array.isArray(result.fields) ? objectRows(result.fields, positional) : positional;
     return { rows, rowCount: result.rowCount ?? rows.length };
   }
 
