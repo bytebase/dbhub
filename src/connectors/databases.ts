@@ -98,6 +98,6 @@ export function getDefaultPortForType(type: ConnectorType, sslmode?: string): nu
   return DATABASES[type]?.port;
 }
 
-export function supportsAwsIam(type: ConnectorType): boolean {
+export function supportsAwsIam(type: ConnectorType): type is "postgres" | "mysql" | "mariadb" {
   return type === "postgres" || type === "mysql" || type === "mariadb";
 }

@@ -1,138 +1,74 @@
-import fs from "fs";
+import { readFile } from "node:fs/promises";
 import pg from "pg";
-import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
+import { type PemPaths, type SslMode, postgresCertificateError, tlsOptions } from "../../utils/dsn-ssl.js";
 import { expandHomeDir } from "../../utils/home-dir.js";
 
-/**
- * PEM handling behind the PostgreSQL `sslrootcert` / `sslcert` / `sslkey` DSN
- * parameters: reading the files (once at parse time, and again on every new
- * pool connection so a rotated certificate is picked up without a restart),
- * rejecting encrypted client keys, and the pg.Client subclass that does the
- * per-connection reload.
- */
-
-export const SSL_ROOT_CERT_LABEL = "SSL root certificate";
-export const SSL_CLIENT_CERT_LABEL = "SSL client certificate";
-export const SSL_CLIENT_KEY_LABEL = "SSL client key";
-
-/** Paths of the PEM files behind a pool's `ssl` setting. */
-export interface PemPaths {
-  sslrootcert?: string;
-  sslcert?: string;
-  sslkey?: string;
+export class FailedToReadCertificate extends Error {
+  name = "FailedToReadCertificate";
 }
 
-/** PEM contents keyed by the node-postgres `ssl` property they populate. */
-export interface PemContents {
-  ca?: string;
-  cert?: string;
-  key?: string;
-}
-
-function failedToRead(label: string, resolved: string, err: unknown): FailedToReadCertificate {
-  return new FailedToReadCertificate(
-    `Failed to read ${label} at '${resolved}': ${err instanceof Error ? err.message : String(err)}`
-  );
-}
-
-/**
- * Read a PEM file referenced by an SSL DSN parameter, expanding a leading `~/`.
- * Wraps any read failure in FailedToReadCertificate so callers can tell a
- * misconfigured cert path apart from a malformed DSN.
- */
-export async function readPemFile(filePath: string, label: string): Promise<string> {
-  const resolved = expandHomeDir(filePath);
+async function readPem(path: string, label: string): Promise<string> {
+  const file = expandHomeDir(path);
   try {
-    return await fs.promises.readFile(resolved, "utf-8");
-  } catch (err) {
-    throw failedToRead(label, resolved, err);
+    return await readFile(file, "utf8");
+  } catch (error) {
+    throw new FailedToReadCertificate(
+      `Failed to read SSL ${label} at '${file}': ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
-/** Synchronous variant of readPemFile for the per-connection reload. */
-function readPemFileSync(filePath: string, label: string): string {
-  const resolved = expandHomeDir(filePath);
-  try {
-    return fs.readFileSync(resolved, "utf-8");
-  } catch (err) {
-    throw failedToRead(label, resolved, err);
-  }
-}
-
-/**
- * Node's TLS layer needs a passphrase to open an encrypted PEM key and fails
- * with an opaque decoder error otherwise. Detect the common PEM markers and
- * fail with a clear message instead (sslpassword is not supported yet).
- */
-export function isEncryptedPemKey(pem: string): boolean {
-  return pem.includes("ENCRYPTED PRIVATE KEY") || pem.includes("Proc-Type: 4,ENCRYPTED");
-}
-
-export function encryptedKeyMessage(keyPath: string): string {
-  return (
-    `SSL client key at '${keyPath}' is encrypted; encrypted private keys are not supported. ` +
-    `Decrypt it first, e.g. 'openssl pkey -in client.key -out client-plain.key'`
-  );
-}
-
-/**
- * Read every configured PEM file. The client key is rejected when encrypted.
- * Throws FailedToReadCertificate naming the file on any problem, so nothing is
- * returned unless the whole set is readable. The files are read back to back
- * rather than as an atomic snapshot: a rotation that renames cert and key
- * separately can, in the microseconds between the two reads, yield one file
- * from each generation. libpq has the same window. TLS then rejects that one
- * connection attempt with a key mismatch error and the next attempt re-reads.
- */
-function loadPems(paths: PemPaths): PemContents {
-  const pems: PemContents = {};
-  if (paths.sslrootcert !== undefined) {
-    pems.ca = readPemFileSync(paths.sslrootcert, SSL_ROOT_CERT_LABEL);
-  }
-  if (paths.sslcert !== undefined && paths.sslkey !== undefined) {
-    const key = readPemFileSync(paths.sslkey, SSL_CLIENT_KEY_LABEL);
-    if (isEncryptedPemKey(key)) {
-      throw new FailedToReadCertificate(encryptedKeyMessage(paths.sslkey));
+// Read the whole set before publishing any changes to the pool's TLS options.
+async function loadPems({ sslrootcert, sslcert, sslkey }: PemPaths) {
+  const pems: { ca?: string; cert?: string; key?: string } = {};
+  if (sslrootcert) pems.ca = await readPem(sslrootcert, "root certificate");
+  if (sslcert && sslkey) {
+    pems.key = await readPem(sslkey, "client key");
+    if (pems.key.includes("ENCRYPTED PRIVATE KEY") || pems.key.includes("Proc-Type: 4,ENCRYPTED")) {
+      throw new FailedToReadCertificate(
+        `SSL client key at '${sslkey}' is encrypted; encrypted private keys are not supported. ` +
+        "Decrypt it first, e.g. 'openssl pkey -in client.key -out client-plain.key'"
+      );
     }
-    pems.key = key;
-    pems.cert = readPemFileSync(paths.sslcert, SSL_CLIENT_CERT_LABEL);
+    pems.cert = await readPem(sslcert, "client certificate");
   }
   return pems;
 }
 
-/**
- * A pg.Client that re-reads the configured PEM files every time it connects, so
- * a certificate rotated on disk reaches new pool connections without a restart.
- * libpq likewise opens sslrootcert/sslcert/sslkey per connection, and like
- * libpq the connection fails, with the file named, when a file cannot be read.
- *
- * pg-pool constructs one of these per physical connection and passes it the
- * pool config, so `this.ssl` is the very object the pool config holds and the
- * one the Connection copies into the TLS options once the socket is open.
- * Writing the fresh contents onto it before connecting is enough; reading all
- * files up front, before any socket is opened, means a failure surfaces as an
- * ordinary connection error from `pool.connect()` rather than from inside the
- * TLS handshake.
- */
-export function rotatingPemClient(paths: PemPaths): typeof pg.Client {
-  return class RotatingPemClient extends pg.Client {
+// pg-pool calls connect(callback) once per physical connection. Reload here
+// so rotated files take effect without restarting or closing existing sockets.
+function rotatingPemClient(paths: PemPaths): typeof pg.Client {
+  return class extends pg.Client {
     connect(): Promise<void>;
     connect(callback: (err: Error) => void): void;
     connect(callback?: (err: Error) => void): Promise<void> | void {
-      let pems: PemContents;
-      try {
-        pems = loadPems(paths);
-      } catch (err) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        if (callback) {
-          callback(error);
-          return;
-        }
-        return Promise.reject(error);
-      }
-      // ssl is always an object when PEM paths are configured (see parse()).
-      Object.assign(this.ssl as unknown as object, pems);
-      return callback ? super.connect(callback) : super.connect();
+      const ready = loadPems(paths).then(pems => {
+        // A pool timeout can destroy the socket while the files are being read.
+        if (this.connection.stream.destroyed) throw new Error("Connection terminated before TLS setup");
+        Object.assign(this.ssl as unknown as object, pems);
+      });
+      if (!callback) return ready.then(() => super.connect());
+      void ready.then(() => super.connect(callback)).catch(callback);
     }
   };
+}
+
+export async function configurePostgresTls(pool: pg.PoolConfig, mode: SslMode | undefined, params: Map<string, string>) {
+  const paths = {
+    sslrootcert: params.get("sslrootcert"),
+    sslcert: params.get("sslcert"),
+    sslkey: params.get("sslkey"),
+  };
+  const error = postgresCertificateError(mode, paths);
+  if (error) throw new FailedToReadCertificate(error);
+
+  // Only explicit disable overrides the driver's PGSSLMODE default.
+  const ssl = tlsOptions("postgres", mode);
+  if (mode === "disable") pool.ssl = false;
+  if (!ssl) return;
+  pool.ssl = ssl;
+  if (paths.sslrootcert || paths.sslcert) {
+    Object.assign(ssl, await loadPems(paths));
+    pool.Client = rotatingPemClient(paths) as unknown as pg.PoolConfig["Client"];
+  }
 }

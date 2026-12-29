@@ -27,3 +27,34 @@ export function readSslMode(dsn: string, type: SqlConnectorType): SslMode | unde
   }
   return values.at(-1) as SslMode | undefined;
 }
+
+/** IAM requires encryption even when the DSN omits or disables TLS. */
+export function iamSslMode(mode: SslMode | undefined): SslMode {
+  return !mode || mode === "disable" ? "require" : mode;
+}
+
+// mysql2 opts in to hostname verification. Node TLS (pg and MariaDB) opts out.
+// Drivers mutate the options, so each connection config needs its own object.
+export function tlsOptions(type: "postgres" | "mysql" | "mariadb", mode: SslMode | undefined) {
+  if (!mode || mode === "disable") return;
+  if (type === "mysql" && mode === "verify-full") return { rejectUnauthorized: true, verifyIdentity: true };
+  if (type !== "mysql" && mode === "verify-ca") return { rejectUnauthorized: true, checkServerIdentity: () => undefined };
+  return { rejectUnauthorized: mode !== "require" };
+}
+
+export const SSL_FILES = ["sslrootcert", "sslcert", "sslkey"] as const;
+export type PemPaths = Partial<Record<(typeof SSL_FILES)[number], string>>;
+
+/** Both TOML and direct PostgreSQL DSNs must reject certificates that TLS would ignore. */
+export function postgresCertificateError(mode: SslMode | undefined, { sslrootcert, sslcert, sslkey }: PemPaths) {
+  if (sslrootcert !== undefined && mode !== "verify-ca" && mode !== "verify-full") {
+    return `sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got '${mode ?? "not set"}')`;
+  }
+  if ((sslcert === undefined) !== (sslkey === undefined)) {
+    const missing = sslcert === undefined ? "sslkey without sslcert" : "sslcert without sslkey";
+    return `${missing}. sslcert and sslkey must be set together for client certificate authentication`;
+  }
+  if (sslcert !== undefined && !CLIENT_CERT_SSL_MODES.includes(mode ?? "")) {
+    return `sslcert/sslkey require sslmode to be one of ${CLIENT_CERT_SSL_MODES.join(", ")} (got '${mode ?? "not set"}')`;
+  }
+}

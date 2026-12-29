@@ -82,10 +82,12 @@ describe.skipIf(!hasOpenssl())('PostgreSQL client certificate authentication', (
   let certDir: string;
   let baseUri: string;
 
-  const sslParams = (files: Record<string, string>): string =>
-    Object.entries(files)
-      .map(([key, file]) => `${key}=${encodeURIComponent(path.join(certDir, file))}`)
-      .join('&');
+  function clientDsn(mode: 'require' | 'verify-ca', dir = certDir): string {
+    const cert = encodeURIComponent(path.join(dir, 'client.crt'));
+    const key = encodeURIComponent(path.join(dir, 'client.key'));
+    const ca = mode === 'verify-ca' ? `&sslrootcert=${encodeURIComponent(path.join(certDir, 'ca.crt'))}` : '';
+    return `${baseUri}?sslmode=${mode}&sslcert=${cert}&sslkey=${key}${ca}`;
+  }
 
   beforeAll(async () => {
     certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-pg-clientcert-'));
@@ -113,33 +115,17 @@ describe.skipIf(!hasOpenssl())('PostgreSQL client certificate authentication', (
     }
   });
 
-  it('should authenticate with sslcert/sslkey and verify the server against sslrootcert', async () => {
-    const dsn = `${baseUri}?sslmode=verify-ca&${sslParams({
-      sslrootcert: 'ca.crt',
-      sslcert: 'client.crt',
-      sslkey: 'client.key',
-    })}`;
+  it.each(['require', 'verify-ca'] as const)('authenticates with a client certificate under %s', async mode => {
     const connector = new PostgresConnector();
     try {
-      await connector.connect(dsn);
+      await connector.connect(clientDsn(mode));
       const result = await connector.executeSQL(
-        'SELECT ssl, client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()',
-        {}
+        'SELECT ssl, client_dn, current_user FROM pg_stat_ssl WHERE pid = pg_backend_pid()', {}
       );
-      expect(result.resultSets[0].rows[0].ssl).toBe(true);
-      expect(String(result.resultSets[0].rows[0].client_dn)).toContain(`CN=${DB_USER}`);
-    } finally {
-      await connector.disconnect();
-    }
-  });
-
-  it('should authenticate with sslcert/sslkey under sslmode=require without a CA', async () => {
-    const dsn = `${baseUri}?sslmode=require&${sslParams({ sslcert: 'client.crt', sslkey: 'client.key' })}`;
-    const connector = new PostgresConnector();
-    try {
-      await connector.connect(dsn);
-      const result = await connector.executeSQL('SELECT current_user', {});
-      expect(result.resultSets[0].rows[0].current_user).toBe(DB_USER);
+      const row = result.resultSets[0].rows[0];
+      expect(row.ssl).toBe(true);
+      expect(row.current_user).toBe(DB_USER);
+      expect(String(row.client_dn)).toContain(`CN=${DB_USER}`);
     } finally {
       await connector.disconnect();
     }
@@ -165,13 +151,9 @@ describe.skipIf(!hasOpenssl())('PostgreSQL client certificate authentication', (
   it('should present a client certificate rotated on disk to new pool connections', async () => {
     const rotatingDir = fs.mkdtempSync(path.join(certDir, 'rotating-'));
     installClientPair(rotatingDir, 'client');
-    const dsn =
-      `${baseUri}?sslmode=verify-ca&sslrootcert=${encodeURIComponent(path.join(certDir, 'ca.crt'))}` +
-      `&sslcert=${encodeURIComponent(path.join(rotatingDir, 'client.crt'))}` +
-      `&sslkey=${encodeURIComponent(path.join(rotatingDir, 'client.key'))}`;
     const connector = new PostgresConnector();
     try {
-      await connector.connect(dsn);
+      await connector.connect(clientDsn('verify-ca', rotatingDir));
       const before = await connector.executeSQL(SERIAL_SQL, {});
       expect(before.resultSets[0].rows[0].serial).toBe(serialOf('client'));
 
@@ -194,12 +176,9 @@ describe.skipIf(!hasOpenssl())('PostgreSQL client certificate authentication', (
     const rotatingDir = fs.mkdtempSync(path.join(certDir, 'rotating-'));
     installClientPair(rotatingDir, 'client');
     const keyPath = path.join(rotatingDir, 'client.key');
-    const dsn =
-      `${baseUri}?sslmode=require&sslcert=${encodeURIComponent(path.join(rotatingDir, 'client.crt'))}` +
-      `&sslkey=${encodeURIComponent(keyPath)}`;
     const connector = new PostgresConnector();
     try {
-      await connector.connect(dsn);
+      await connector.connect(clientDsn('require', rotatingDir));
       fs.rmSync(keyPath);
 
       const outcomes = await Promise.allSettled([

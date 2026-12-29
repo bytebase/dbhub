@@ -225,6 +225,17 @@ describe("ConnectorManager IAM authentication", () => {
     expect(dsn).not.toContain("sslmode=disable");
   });
 
+  it("preserves a stronger encoded TLS mode when rebuilding an IAM DSN", async () => {
+    mocks.generateRdsAuthToken.mockResolvedValue("token");
+    await start({ ...iam, dsn: `${iam.dsn}?sslmode=disable&%73slmode=verify-full` });
+    expect(connect.mock.calls[0][0]).toMatch(/\?sslmode=verify-full$/);
+  });
+
+  it("rejects an invalid TLS mode before requesting an IAM token", async () => {
+    await expect(start({ ...iam, dsn: `${iam.dsn}?sslmode=invalid&sslmode=require` })).rejects.toThrow("Unsupported sslmode");
+    expect(mocks.generateRdsAuthToken).not.toHaveBeenCalled();
+  });
+
   it("passes MariaDB session options through pool rotation and keeps tokens out of logs", async () => {
     mocks.generateRdsAuthToken.mockResolvedValue("secret-token");
     await start({
