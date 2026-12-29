@@ -13,13 +13,12 @@ import type {
 import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
-import { statementsOfResults } from "./mysql-family-result-statements.js";
-import { parseJsonColumn } from "../utils/json-parser.js";
-import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
+import { parseQueryResultSets, statementsOfResults } from "./mysql-family-results.js";
+import { parseJsonColumn } from "../utils/json-numbers.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
-import { appendSqlComment, canTag, definesRoutine } from "../utils/sql-comment.js";
-import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
+import { appendSqlComment, checkSqlStatements } from "../utils/sql-comment.js";
+import { flagTruncation, limitRows } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -33,7 +32,11 @@ interface MySQLField {
   string(encoding?: string): string | null;
 }
 
-export function castMySQLJson(field: MySQLField, next: () => unknown): any {
+export function castMySQLColumn(field: MySQLField, next: () => unknown): any {
+  // A DATE has no time zone. Let the driver apply its timezone rules only
+  // to DATETIME and TIMESTAMP, so midnight cannot shift to the previous day.
+  if (field.type === "DATE") return field.string();
+
   // MySQL labels JSON as binary, so mysql2 needs an explicit UTF-8 encoding.
   // MariaDB marks JSON as LONGTEXT with a format tag and uses the connection encoding.
   // Read here, not by next(): the driver's own JSON.parse rounds an integer above 2^53.
@@ -118,25 +121,11 @@ export abstract class MySQLFamilyConnector implements Connector {
     return introspection.getDefaultSchema(this.requireQuery());
   }
 
-  /**
-   * Run a statement batch the way both drivers need it run: find its
-   * statements, apply the row cap (with a truncation probe row) and the
-   * attribution tag to each, send the batch in one round trip, and turn what
-   * comes back into one result set per statement.
-   *
-   * The batch that is sent is the caller's text. A statement the cap or the
-   * tag changes is replaced where it stands, pieces that hold no SQL are left
-   * out, and every other character is sent as written.
-   *
-   * `runQuery` issues the SQL on the caller's dedicated connection and
-   * resolves to `[results, fields]` as fetched positionally — rows as arrays
-   * with the column metadata alongside — so parseQueryResultSets can rebuild
-   * them under unique column names (bytebase/dbhub#484).
-   */
+  /** Send the batch once and keep the original SQL for result attribution. */
   protected async executeStatements(
     sql: string,
     options: ExecuteOptions,
-    runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
+    runQuery: (processedSQL: string) => Promise<[results: unknown, fields: unknown]>
   ): Promise<SQLResult> {
     const dialect = this.id;
     let batch: MySQLBatch | undefined;
@@ -147,21 +136,36 @@ export abstract class MySQLFamilyConnector implements Connector {
       // was refused before it got here; any other still runs, as written.
       if (!(error instanceof OmniError)) throw error;
     }
-    if (!batch) {
-      return this.executeAsWritten(sql, options, runQuery);
-    }
 
+    // If sql_mode can change the split, send the SQL untouched. The number
+    // of results may still tell us which statements the server saw.
+    const query = batch && this.prepareStatements(batch, options);
+    const [results, fields] = await runQuery(query?.sql ?? sql);
+    const resultSets = parseQueryResultSets(results, fields);
+    const texts = query?.texts ?? statementsOfResults(sql, resultSets.length, dialect);
+    const matched = texts?.length === resultSets.length;
+    resultSets.forEach((set, i) => {
+      set.sql = matched ? texts[i] : undefined;
+      // A CALL can return extra sets. Without a matching probe, cap every set locally.
+      flagTruncation(set, options.maxRows, !query || !matched || query.probes[i]);
+    });
+    return { resultSets };
+  }
+
+  /** Rewrite only the statements that need a limit or tag, preserving surrounding whitespace. */
+  private prepareStatements(batch: MySQLBatch, options: ExecuteOptions) {
+    const dialect = this.id;
     const { statements, tail } = batch;
-    const sqlComment = options.sqlComment && statements.every(({ text }) => canTag(text, dialect))
-      ? options.sqlComment
-      : undefined;
+    const texts = statements.map(({ text }) => text);
+    const checks = options.sqlComment || options.maxRows ? checkSqlStatements(texts, dialect) : undefined;
+    const sqlComment = checks?.canTag ? options.sqlComment : undefined;
     // Omni can mistake a column named `end` for the end of a routine
     // (bytebase/omni#2437). Never store a LIMIT in the rest of its body.
-    const limitable = options.maxRows && !statements.some(({ text }) => definesRoutine(text, dialect));
+    const limitable = options.maxRows && !checks?.definesRoutine;
     const probes: boolean[] = [];
     const processedSQL = statements.map(({ raw, text, pieces }) => {
       const rewrite = limitable && pieces.length === 1
-        ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(text, options.maxRows, dialect)
+        ? limitRows(text, options.maxRows, dialect)
         : { sql: text, probeApplied: true };
       probes.push(rewrite.probeApplied);
 
@@ -173,37 +177,6 @@ export abstract class MySQLFamilyConnector implements Connector {
       return raw.replace(text, () => rewritten);
     }).join(";") + tail;
 
-    const [results, fields] = await runQuery(processedSQL);
-    const resultSets = parseQueryResultSets(results, statements.map((statement) => statement.text), fields);
-    // More results than statements: a CALL, or a statement boundary that was
-    // missed. No LIMIT can be matched to a result then, so every one is capped.
-    const matched = resultSets.length === statements.length;
-    resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, !matched || probes[i]));
-    return { resultSets };
-  }
-
-  /**
-   * Run a batch whose statements the text does not settle (see
-   * readMySQLBatch): most often one whose boundaries depend on the server's
-   * sql_mode. Changing it could expose commented SQL, so it is sent as
-   * written: no LIMIT and no tag are added, and the rows are capped here.
-   *
-   * Which statement a result set belongs to is known only afterwards, and not
-   * always (see statementsOfResults). Where it is not, the sets carry no `sql`:
-   * no name is better than the wrong one.
-   */
-  private async executeAsWritten(
-    sql: string,
-    options: ExecuteOptions,
-    runQuery: (processedSQL: string) => Promise<[results: any, fields: any]>
-  ): Promise<SQLResult> {
-    const [results, fields] = await runQuery(sql);
-    const resultSets = parseQueryResultSets(results, undefined, fields);
-    const statements = statementsOfResults(sql, resultSets.length, this.id);
-    resultSets.forEach((set, i) => {
-      set.sql = statements?.[i];
-      SQLRowLimiter.flagTruncation(set, options.maxRows, true);
-    });
-    return { resultSets };
+    return { sql: processedSQL, texts, probes };
   }
 }

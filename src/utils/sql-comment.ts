@@ -1,10 +1,14 @@
 import { toUSVString } from "node:util";
 import type { SqlConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
-import { hasConsistentSplit, splitSQLStatements, stripCommentsAndStringsAppendReadings } from "./sql-parser.js";
+import {
+  hasConsistentSplit,
+  splitSQLStatements,
+  stripCommentsAndStringsAppendReadings,
+} from "./sql-parser.js";
 
 /** What a statement tag says about the tool call it belongs to. */
-export interface SqlCommentFields {
+interface SqlCommentFields {
   /** Tool name as the client called it */
   action: string;
   /** MCP client name, when known. The client reports it about itself. */
@@ -23,36 +27,25 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
  */
 export function percentEncode(value: string): string {
   // encodeURIComponent rejects half of a surrogate pair.
-  return encodeURIComponent(toUSVString(value)).replace(/[!'()*]/g, (c) =>
-    `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  return encodeURIComponent(toUSVString(value)).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
   );
 }
 
 /**
- * A value as the tag carries it: control characters dropped, cut to 64
- * characters, then percent-encoded. A tag travels with every statement and
- * holds client-controlled text, so it is kept short.
+ * Write sqlcommenter pairs in key order (https://google.github.io/sqlcommenter/spec/).
+ * ClickHouse sends the body directly as log_comment.
  */
-function encodeValue(value: string): string {
-  return percentEncode(value.replace(CONTROL_CHARACTERS, "").slice(0, MAX_VALUE_LENGTH));
-}
-
-/**
- * The body of a sqlcommenter tag (https://google.github.io/sqlcommenter/spec/):
- * sorted `key='value'` pairs joined by commas. The comment delimiters are added
- * by appendSqlComment; ClickHouse sends the body as its `log_comment` setting.
- */
-export function buildSqlComment(fields: SqlCommentFields): string {
-  const pairs: [string, string | undefined][] = [
-    ["action", fields.action],
-    ["application", APPLICATION_NAME],
-    ["client", fields.client],
-    ["principal", fields.principal],
-  ];
-  return pairs
-    .filter((pair): pair is [string, string] => typeof pair[1] === "string" && pair[1] !== "")
-    .map(([key, value]) => `${key}='${encodeValue(value)}'`)
-    .join(",");
+export function buildSqlComment({ action, client, principal }: SqlCommentFields): string {
+  const fields = { action, application: APPLICATION_NAME, client, principal };
+  const pairs: string[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value !== "string" || !value) continue;
+    const cleaned = value.replace(CONTROL_CHARACTERS, "").slice(0, MAX_VALUE_LENGTH);
+    pairs.push(`${key}='${percentEncode(cleaned)}'`);
+  }
+  return pairs.join(",");
 }
 
 /**
@@ -60,59 +53,53 @@ export function buildSqlComment(fields: SqlCommentFields): string {
  * cannot swallow it, and ahead of the statement's terminating semicolon.
  */
 export function appendSqlComment(statement: string, comment: string | undefined): string {
-  if (!comment) {
-    return statement;
-  }
+  if (!comment) return statement;
   const trimmed = statement.trimEnd();
   const terminated = trimmed.endsWith(";");
   const body = terminated ? trimmed.slice(0, -1).trimEnd() : trimmed;
   return `${body}\n/*${comment}*/${terminated ? ";" : ""}`;
 }
 
-// Stop at the first nonempty parenthesis to avoid matching a column name
-// like CREATE TABLE t (event text). DEFINER=CURRENT_USER() can come first.
-const STORED_CODE = /\b(?:create|alter)\b[^(]*?\b(?:proc|procedure|function|trigger|view|event|package)\b/i;
+// Stop at a nonempty parenthesis so CREATE TABLE t (event text) stays taggable.
 const ROUTINE = /\b(?:create|alter)\b[^(]*?\b(?:procedure|function|trigger|event|package)\b/i;
-
-/**
- * Whether a MySQL or MariaDB statement may create or alter a routine, a
- * trigger or an event: code the server keeps, with statements of its own.
- * Read as canTag reads stored code, so a table named `event` counts too.
- */
-export function definesRoutine(statement: string, dialect: SqlConnectorType): boolean {
-  return stripCommentsAndStringsAppendReadings(statement, dialect).some((text) =>
-    ROUTINE.test(text.replace(/\/\*M?!\d*|\*\//g, " ").replace(/\(\s*\)/g, " "))
-  );
-}
-
+const VIEW_OR_PROC = /\b(?:create|alter)\b[^(]*?\b(?:view|proc)\b/i;
 const SQL_SERVER_LEGACY_MODULE = /^\s*create\s+(?:rule|default)\b/i;
 const END_MARKER = "dbhub_end_of_statement";
 
-/** Whether a tag appended to the statement is a comment to the server and changes nothing it stores. */
-export function canTag(statement: string, dialect: SqlConnectorType): boolean {
-  // An open quote or comment swallows the marker. The tag could close it
-  // and change what executes. A newline also ends any trailing line comment.
-  const readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);
-  return readings.every((text) => {
-    if (!text.endsWith(END_MARKER)) return false;
-    // Stored definitions can retain the tag permanently. mysqldump can put
-    // each keyword of a definition in a separate executable comment.
-    if (dialect === "mysql" || dialect === "mariadb") {
-      text = text.replace(/\/\*M?!\d*|\*\//g, " ");
+/**
+ * Stored definitions can retain a tag. MySQL and MariaDB also need to know if
+ * a routine could contain statements of its own before adding any LIMITs.
+ */
+export function checkSqlStatements(statements: string[], dialect: SqlConnectorType) {
+  let canTag = statements.length > 0;
+  for (const statement of statements) {
+    // An open quote or comment swallows the marker. A newline ends a line comment.
+    const readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);
+    for (let text of readings) {
+      if (!text.endsWith(END_MARKER)) canTag = false;
+      if (dialect === "mysql" || dialect === "mariadb") {
+        // mysqldump can put each keyword in a separate executable comment.
+        text = text.replace(/\/\*M?!\d*|\*\//g, " ");
+      }
+      if (dialect === "sqlserver" && SQL_SERVER_LEGACY_MODULE.test(text)) canTag = false;
+      text = text.replace(/\(\s*\)/g, " "); // DEFINER=CURRENT_USER()
+      if (ROUTINE.test(text)) return { canTag: false, definesRoutine: true };
+      if (VIEW_OR_PROC.test(text)) canTag = false;
     }
-    if (dialect === "sqlserver" && SQL_SERVER_LEGACY_MODULE.test(text)) return false;
-    return !STORED_CODE.test(text.replace(/\(\s*\)/g, " "));
-  });
+  }
+  return { canTag, definesRoutine: false };
 }
 
-/** Keep the original split for result attribution. Only tag a batch if every statement is safe. */
+/** Keep the original split for attribution. Tag only if every reading agrees on the boundaries. */
 export function prepareSqlBatch(sql: string, dialect: SqlConnectorType, comment?: string) {
   const statements = splitSQLStatements(sql, dialect);
-  const consistentSplit = hasConsistentSplit(sql, statements, dialect);
-  const sqlComment = comment && consistentSplit && statements.length > 0 && statements.every((s) => canTag(s, dialect))
-    ? comment
-    : undefined;
-  return { statements, consistentSplit, sqlComment };
+  const sqlComment =
+    comment &&
+    hasConsistentSplit(sql, statements, dialect) &&
+    checkSqlStatements(statements, dialect).canTag
+      ? comment
+      : undefined;
+  return { statements, sqlComment };
 }
 
 // A driver may truncate an echoed query at the end of the message,
@@ -121,33 +108,25 @@ const ECHO_END = /^(?:$|' at line \d|\.\.\.)/;
 
 /** Strip only our own tag or a prefix cut short at the end of a driver echo. */
 export function removeSqlComment(text: string, comment: string | undefined): string {
-  if (!comment) {
-    return text;
-  }
-  const appended = `\n/*${comment}*/`;
-  const whole = text.split(appended).join("");
+  if (!comment || !text.includes("\n/*")) return text;
+  const tag = `\n/*${comment}*/`;
+  const message = text.split(tag).join("");
 
-  const opener = "\n/*";
   let result = "";
   let kept = 0;
-  for (let at = whole.indexOf(opener); at !== -1; at = whole.indexOf(opener, at + 1)) {
-    if (at < kept) {
-      continue;
+  for (const opener of message.matchAll(/\n\/\*/g)) {
+    // The echo's closing quote can match the tag's own quote. Remember
+    // the last possible cut while matching the prefix, starting after /*.
+    let cut = 0;
+    for (let n = opener[0].length; n <= tag.length; n++) {
+      const end = opener.index + n;
+      if (ECHO_END.test(message.slice(end))) cut = end;
+      if (message[end] !== tag[n]) break;
     }
-    let matched = opener.length;
-    while (matched < appended.length && whole[at + matched] === appended[matched]) {
-      matched++;
-    }
-    // The cut can fall just before a character the echo's own ending starts
-    // with (a quote), so every length that matches is tried, longest first.
-    for (let length = matched; length >= opener.length; length--) {
-      const end = at + length;
-      if (ECHO_END.test(whole.slice(end))) {
-        result += whole.slice(kept, at);
-        kept = end;
-        break;
-      }
+    if (cut) {
+      result += message.slice(kept, opener.index);
+      kept = cut;
     }
   }
-  return result + whole.slice(kept);
+  return result + message.slice(kept);
 }

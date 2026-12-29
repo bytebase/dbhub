@@ -60,6 +60,21 @@ describe('SQLServerConnector: what reaches the driver', () => {
   }
 
   it.each([
+    ['SELECT 1 AS a, 2 AS a', ['a', 'a'], [1, 2], { a: 1, a_1: 2 }],
+    // node-mssql assembles FOR JSON chunks into one keyed object even in array mode.
+    ['SELECT 1 AS a FOR JSON PATH', ['JSON_F52E2B61'], { 0: '[{"a":1}]' }, { JSON_F52E2B61: '[{"a":1}]' }],
+  ] as const)('reads positional values for %s', async (statement, names, row, expected) => {
+    const recordset = Object.assign([row], { columns: names.map((name) => ({ name })) });
+    vi.mocked(sql.Request.prototype.query).mockImplementationOnce((async function (this: sql.Request) {
+      expect(this.arrayRowMode).toBe(true);
+      return { recordsets: [recordset], rowsAffected: [1] };
+    }) as never);
+
+    const { resultSets } = await connectedConnector().executeSQL(statement, {});
+    expect(resultSets).toEqual([{ sql: statement, rows: [expected], rowCount: 1 }]);
+  });
+
+  it.each([
     'SELECT 1',
     '  SELECT 1 ;  \n',
     'SELECT 1;   SELECT 2 -- two\n;',

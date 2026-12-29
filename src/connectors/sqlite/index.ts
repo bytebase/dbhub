@@ -27,7 +27,7 @@ import {
 import { DATABASES } from "../databases.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -115,6 +115,12 @@ interface SQLiteTableNameRow {
 /** A batch's view of the connection's transaction (see transactionAfter). */
 type BatchTransaction = { own: boolean; closed: boolean };
 
+// Older node:sqlite versions only return object rows.
+type RowStatement = StatementSync & {
+  columns?(): { name: string }[];
+  setReturnArrays?(enabled: boolean): void;
+};
+
 export class SQLiteConnector implements Connector {
   id: ConnectorType = "sqlite";
   name = DATABASES[this.id].name;
@@ -153,17 +159,6 @@ export class SQLiteConnector implements Connector {
   }
 
   /**
-   * Reads every row of a prepared execute_sql statement as objects.
-   *
-   * node:sqlite's `all()` keys each row by column name, so a result with a
-   * repeated name (`SELECT 1 AS a, 2 AS a`) keeps only the last value
-   * (bytebase/dbhub#484). Where the runtime offers positional rows
-   * (`setReturnArrays`, with `columns()` for the names - Node 22.17+/24+),
-   * the rows are read that way and rebuilt under unique names, repeated ones
-   * suffixed `_1`, `_2`, ... (see result-columns.ts). Older runtimes fall
-   * back to the driver's own objects.
-   */
-  /**
    * `DatabaseSync.isTransaction`, or `undefined` on a runtime without it
    * (before Node 22.16/24).
    */
@@ -201,25 +196,14 @@ export class SQLiteConnector implements Connector {
   }
 
   private readRows(
-    statement: StatementSync,
+    statement: RowStatement,
     parameters: any[],
-    asWritten: StatementSync = statement
+    asWritten: RowStatement = statement
   ): Record<string, unknown>[] {
-    const positional = statement as unknown as {
-      columns?: () => { name: string }[];
-      setReturnArrays?: (enabled: boolean) => void;
-    };
-    if (
-      typeof positional.columns !== "function" ||
-      typeof positional.setReturnArrays !== "function"
-    ) {
-      return statement.all(...parameters);
-    }
-    const names = (asWritten as unknown as Required<typeof positional>)
-      .columns()
-      .map((column) => column.name);
-    positional.setReturnArrays(true);
-    return objectRows(names, statement.all(...parameters) as unknown as unknown[][]);
+    if (!asWritten.columns || !statement.setReturnArrays) return statement.all(...parameters);
+    const columns = asWritten.columns();
+    statement.setReturnArrays(true);
+    return objectRows(columns, statement.all(...parameters));
   }
 
   /**
@@ -617,8 +601,7 @@ export class SQLiteConnector implements Connector {
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
-        const { sql: processedStatement, probeApplied, wrapped } =
-          SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
+        const { sql: processedStatement, probeApplied, wrapped } = limitRows(statement, options.maxRows, "sqlite");
 
         // all() runs every kind of statement and returns the rows of the ones
         // that have any, so whether a statement is a query is never guessed
@@ -654,7 +637,7 @@ export class SQLiteConnector implements Connector {
           rows,
           rowCount: rows.length > 0 ? rows.length : changedRows,
         };
-        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+        flagTruncation(resultSet, options.maxRows, probeApplied);
         resultSets.push(resultSet);
         batchTransaction = this.transactionAfter(statement, batchTransaction);
       }

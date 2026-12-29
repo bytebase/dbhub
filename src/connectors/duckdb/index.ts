@@ -57,7 +57,7 @@ import {
   parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../../utils/duckdb-dsn.js";
-import { isReadOnlyDuckdbSQL, type DuckdbBlockedNames } from "../../utils/allowed-keywords.js";
+import { classifyByKeywords, type DuckdbBlockedNames } from "../../utils/allowed-keywords.js";
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
@@ -815,7 +815,7 @@ export class DuckDBConnector implements Connector {
         // Classified before prepare: binding alone can open the files or
         // URLs a statement names, and the type DuckDB reports for an EXPLAIN
         // says nothing about the statement it wraps.
-        if (options.readonly && !isReadOnlyDuckdbSQL(statement, blockedNames)) {
+        if (options.readonly && classifyByKeywords(statement, "duckdb", blockedNames) !== "read") {
           throw new Error(
             "Statement is not allowed in read-only mode. Only SELECT and EXPLAIN on database tables " +
               "are allowed. When external access is enabled, user-defined view and macro names are blocked."

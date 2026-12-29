@@ -28,9 +28,10 @@ import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.j
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
+import { parseClickHouseJson } from "../../utils/json-numbers.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
-import { ClientQueryTimeoutError, clientQueryTimeoutMs } from "../../utils/query-timeout.js";
+import { ClientQueryTimeoutError, queryTimeouts } from "../../utils/query-timeout.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { toClickHouseSettings } from "../../utils/session-settings.js";
 
@@ -174,31 +175,6 @@ interface QuerySummary {
   elapsed_ns?: string;
 }
 
-/**
- * JSON.parse reviver that keeps a number a double cannot hold exactly as its
- * source text. ClickHouse writes 64-bit integers and decimals as bare numbers
- * unless the output settings quote them, which a user restricted to
- * `readonly = 1` cannot ask for, and a plain JSON.parse would silently round
- * a 64-bit id or a Decimal(38, 2) amount.
- *
- * A literal is exact when the double it parses to prints back as the same
- * digits. Floats pass, since ClickHouse writes them in the shortest form that
- * round-trips, as JavaScript does; exponent notation is only ever a float.
- */
-export function keepExactNumbers(
-  _key: string,
-  value: unknown,
-  context?: { source?: string }
-): unknown {
-  const source = context?.source;
-  if (typeof value !== "number" || source === undefined || !/^-?\d+(?:\.\d+)?$/.test(source)) {
-    return value;
-  }
-  // 1.50 and 1.5 are the same number; so are -0.0 and 0.
-  const digits = source.includes(".") ? source.replace(/\.?0+$/, "") : source;
-  return digits === String(value) || value === 0 ? value : source;
-}
-
 /** A type with its `Nullable(...)` and `LowCardinality(...)` wrappers removed. */
 function unwrapType(type: string): string {
   const wrapped = /^(?:LowCardinality|Nullable)\((.*)\)$/s.exec(type);
@@ -326,7 +302,7 @@ function responseError(text: string): Error {
 function parseRowLine(text: string): unknown[] | undefined {
   let value: unknown;
   try {
-    value = JSON.parse(text, keepExactNumbers as (key: string, value: unknown) => unknown);
+    value = parseClickHouseJson(text);
   } catch {
     return undefined;
   }
@@ -439,15 +415,8 @@ export class ClickHouseConnector implements Connector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       const parsed = await this.dsnParser.parse(dsn, config);
-      const queryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? Math.ceil(config.queryTimeoutSeconds * 1000)
-          : undefined;
-      // The client-side deadline trails the server-side limit (see
-      // query-timeout.ts). It is the only limit for a user who cannot be sent
-      // max_execution_time.
-      this.clientDeadlineMs =
-        queryTimeoutMs !== undefined ? clientQueryTimeoutMs(queryTimeoutMs) : undefined;
+      const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+      this.clientDeadlineMs = timeout?.clientMs;
 
       this.client = createClient({
         url: parsed.url,
@@ -490,7 +459,7 @@ export class ClickHouseConnector implements Connector {
               `so [sources.session] cannot be applied. Set these in the user's settings profile on the server instead.`
           );
         }
-        if (queryTimeoutMs !== undefined) {
+        if (timeout !== undefined) {
           console.error(
             `Source '${this.sourceId}': ClickHouse user '${parsed.username}' is restricted to readonly = 1, ` +
               `so query_timeout cannot be sent as max_execution_time. It applies on the client only.`
@@ -509,8 +478,8 @@ export class ClickHouseConnector implements Connector {
           // Stop a read-only query when its request is dropped: a max_rows cap
           // that stops reading, or a client-side timeout.
           cancel_http_readonly_queries_on_client_close: 1,
-          ...(queryTimeoutMs !== undefined && {
-            max_execution_time: Math.ceil(queryTimeoutMs / 1000),
+          ...(timeout !== undefined && {
+            max_execution_time: Math.ceil(timeout.serverMs / 1000),
           }),
           ...(sessionSettings !== undefined && toClickHouseSettings(sessionSettings)),
           [EXCEPTION_IN_FORMAT_SETTING]: 0,
@@ -1166,9 +1135,8 @@ export class ClickHouseConnector implements Connector {
       deadline.clear();
     }
 
-    // Decimal columns as text for every user: a server that could not be told
-    // to quote them sends bare numbers, of which keepExactNumbers has already
-    // kept the inexact ones as text.
+    // Decimal columns always return text. Read-only users can receive bare
+    // numbers, and parseClickHouseJson already preserved the inexact ones.
     columnTypes?.forEach((type, column) => {
       if (unwrapType(type).startsWith("Decimal")) {
         for (const row of rows) {

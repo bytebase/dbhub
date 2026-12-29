@@ -3,7 +3,7 @@ import { fakeMysqlProbe } from "./shared/fake-mysql-probe.js";
 import {
   CLIENT_QUERY_TIMEOUT_GRACE_MS,
   MAX_QUERY_TIMEOUT_SECONDS,
-  isClientSideTimeout,
+  CANCEL_QUERY_TIMEOUT_MS,
 } from "../../utils/query-timeout.js";
 import {
   READ_ONLY_OPEN,
@@ -381,8 +381,12 @@ describe("readonly transaction strategy", () => {
       const BATCH = "BEGIN; INSERT INTO t VALUES (1); SELECT * FROM no_such_table";
       const batchFailure = () => new Error("Table 'db.no_such_table' doesn't exist");
 
-      it("rolls back a failed batch and returns the connection to the pool", async () => {
-        const failure = batchFailure();
+      it.each([
+        batchFailure(),
+        Object.assign(new Error("Query interrupted"), {
+          code: version === MYSQL_VERSION ? "ER_QUERY_TIMEOUT" : "ER_STATEMENT_TIMEOUT",
+        }),
+      ])("rolls back and returns the connection to the pool after %s", async (failure) => {
         const { pool, conn, statements } = makeFakePool(version, wrap, (sql) =>
           sql === BATCH ? failure : undefined
         );
@@ -441,10 +445,10 @@ describe("readonly transaction strategy", () => {
       ["MySQL", MYSQL_VERSION, asMysql, connectMysql, READ_FLAG, READ_ONLY_COMMIT],
       ["TiDB", TIDB_VERSION, asMysql, connectMysql, undefined, TIDB_CLOSE],
       ["MariaDB", MARIADB_VERSION, asMariadb, connectMariadb, MARIADB_READ_FLAG, MARIADB_COMMIT],
-    ] as const)("%s, when a statement around a read-only query is never answered", (_name, version, wrap, connect, readFlag, close) => {
-      const guard = [readFlag, readFlag ? READ_ONLY_OPEN : TIDB_OPEN, close].filter((sql) => sql !== undefined);
+    ] as const)("%s, when a read-only query or its transaction stalls", (_name, version, wrap, connect, readFlag, close) => {
+      const statementsToTest = [readFlag, readFlag ? READ_ONLY_OPEN : TIDB_OPEN, "SELECT 1", close].filter((sql) => sql !== undefined);
 
-      it.each(guard)("gives up at the query_timeout fallback and destroys the connection: %s", async (unanswered) => {
+      it.each(statementsToTest)("gives up at the query_timeout fallback and destroys the connection: %s", async (unanswered) => {
         const { pool, conn, statements } = makeFakePool(version, wrap);
         const connector = await connect(pool, { queryTimeoutSeconds: 1 });
         const killerConn = { query: vi.fn(async () => asMysql([])), release: vi.fn(), destroy: vi.fn() };
@@ -473,7 +477,9 @@ describe("readonly transaction strategy", () => {
         expect(failure).toBeUndefined();
         await vi.advanceTimersByTimeAsync(1);
 
-        expect(isClientSideTimeout(failure)).toBe(true);
+        expect(failure).toMatchObject({
+          code: version === MARIADB_VERSION ? "DBHUB_CLIENT_QUERY_TIMEOUT" : "PROTOCOL_SEQUENCE_TIMEOUT",
+        });
         // Nothing is sent after it: a ROLLBACK would wait behind it.
         expect(statements.at(-1)).toBe(unanswered);
         expect(conn.destroy).toHaveBeenCalledTimes(1);
@@ -481,51 +487,24 @@ describe("readonly transaction strategy", () => {
       });
     });
 
-    it("kills the query and destroys the connection on a client-side timeout, skipping rollback", async () => {
-      const timeoutError = Object.assign(new Error("Query inactivity timeout"), {
-        code: "PROTOCOL_SEQUENCE_TIMEOUT",
-      });
+    it.each([false, true])("discards the connection before KILL QUERY (kill times out = %s)", async (killTimesOut) => {
+      const timeout = Object.assign(new Error("Query inactivity timeout"), { code: "PROTOCOL_SEQUENCE_TIMEOUT" });
       const { pool, conn, statements } = makeFakePool(MYSQL_VERSION, asMysql, (sql) =>
-        sql === "SELECT SLEEP(8)" ? timeoutError : undefined
+        sql === "SELECT SLEEP(8)" ? timeout : undefined
       );
-
-      // First getConnection() returns the dedicated connection used for the
-      // query; the connector must request a second, separate connection to
-      // issue KILL QUERY, since `conn`'s own command queue is stuck.
-      const killerConn = {
-        query: vi.fn(async () => asMysql([])),
-        release: vi.fn(),
-        destroy: vi.fn(),
-      };
-      pool.getConnection = vi
-        .fn()
-        .mockResolvedValueOnce(conn)
-        .mockResolvedValueOnce(killerConn);
+      const killer = { query: vi.fn(), release: vi.fn(), destroy: vi.fn() };
+      if (killTimesOut) killer.query.mockRejectedValue({ code: "PROTOCOL_SEQUENCE_TIMEOUT" });
+      pool.getConnection = vi.fn().mockResolvedValueOnce(conn).mockResolvedValueOnce(killer);
       const connector = await connectMysql(pool);
 
-      await expect(
-        connector.executeSQL("SELECT SLEEP(8)", { readonly: true })
-      ).rejects.toThrow("Query inactivity timeout");
-
-      // The connection's command queue is stuck behind the abandoned query,
-      // so attempting ROLLBACK on it would hang until the server-side
-      // statement eventually finishes.
-      expect(statements.join("\n")).not.toContain("ROLLBACK");
-      // The server-side statement is killed over the fresh connection, bounded
-      // by its own short timeout independent of the user's query_timeout...
-      expect(killerConn.query).toHaveBeenCalledWith(
-        expect.objectContaining({ sql: `KILL QUERY ${conn.threadId}` })
-      );
-      expect(killerConn.release).toHaveBeenCalled();
-      expect(killerConn.destroy).not.toHaveBeenCalled();
-      // ...and the poisoned connection is destroyed, never returned to the pool.
-      expect(conn.destroy).toHaveBeenCalled();
+      await expect(connector.executeSQL("SELECT SLEEP(8)", { readonly: true })).rejects.toBe(timeout);
+      expect(statements.at(-1)).toBe("SELECT SLEEP(8)");
+      expect(conn.destroy).toHaveBeenCalledTimes(1);
       expect(conn.release).not.toHaveBeenCalled();
-      // It is destroyed before the kill, so its pool slot is free for the
-      // connection the kill needs.
-      expect(conn.destroy.mock.invocationCallOrder[0]).toBeLessThan(
-        pool.getConnection.mock.invocationCallOrder[1]
-      );
+      expect(conn.destroy.mock.invocationCallOrder[0]).toBeLessThan(pool.getConnection.mock.invocationCallOrder[1]);
+      expect(killer.query).toHaveBeenCalledWith({ sql: `KILL QUERY ${conn.threadId}`, timeout: CANCEL_QUERY_TIMEOUT_MS });
+      expect(killer.destroy).toHaveBeenCalledTimes(killTimesOut ? 1 : 0);
+      expect(killer.release).toHaveBeenCalledTimes(killTimesOut ? 0 : 1);
     });
   });
 
@@ -631,42 +610,6 @@ describe("readonly transaction strategy", () => {
         expect.objectContaining({ initSql: "SET max_statement_time=30" })
       );
       expect(mariadbCreatePool.mock.calls[0][0]).not.toHaveProperty("queryTimeout");
-    });
-
-    it("abandons a statement the server did not stop and destroys the connection, skipping rollback", async () => {
-      const { pool, conn, statements } = makeFakePool(MARIADB_VERSION, asMariadb);
-      const connector = await connectMariadb(pool, { queryTimeoutSeconds: 30 });
-      vi.useFakeTimers();
-
-      // The statement never answers, as when max_statement_time was cleared
-      // on the pooled connection.
-      const answer = conn.query.getMockImplementation()!;
-      conn.query.mockImplementation((arg: any) =>
-        (typeof arg === "string" ? arg : arg.sql) === "SELECT SLEEP(600)"
-          ? new Promise(() => {})
-          : answer(arg)
-      );
-
-      const settled = connector
-        .executeSQL("SELECT SLEEP(600)", { readonly: true })
-        .catch((error) => error);
-
-      // Still waiting right up to the grace period after the configured limit...
-      await vi.advanceTimersByTimeAsync(30_000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 1);
-      expect(conn.destroy).not.toHaveBeenCalled();
-      // ...then the client-side fallback fires.
-      await vi.advanceTimersByTimeAsync(1);
-
-      const error = await settled;
-      expect(error.code).toBe("DBHUB_CLIENT_QUERY_TIMEOUT");
-      // The connection is still waiting on the abandoned statement, so a
-      // ROLLBACK would queue behind it.
-      expect(statements.join("\n")).not.toContain("ROLLBACK");
-      // destroy() also kills the server-side thread (the driver does this
-      // itself when a command is in flight); the connection never returns to
-      // the pool.
-      expect(conn.destroy).toHaveBeenCalled();
-      expect(conn.release).not.toHaveBeenCalled();
     });
 
     it("applies no client-side deadline when query_timeout is not configured", async () => {

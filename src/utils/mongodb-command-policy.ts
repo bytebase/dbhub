@@ -3,9 +3,7 @@
  *
  * execute_command takes the document MongoDB's own `runCommand` takes. The
  * command name is its first key, which is what the server dispatches on, so
- * the class read here is the class of what the server will run. The class
- * goes to the same AccessPolicy execute_sql uses (sql-access-policy.ts); only
- * this classifier is MongoDB's own.
+ * read-only mode accepts only commands classified as reads here.
  *
  * MongoDB has no session-level read-only switch, so nothing in the engine
  * backs this check up. Read-only therefore allows a short list of commands

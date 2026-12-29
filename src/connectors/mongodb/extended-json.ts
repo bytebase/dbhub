@@ -5,6 +5,8 @@
  */
 
 import { BSON } from "mongodb";
+import { isPaddedBase64 } from "../../utils/binary.js";
+import { jsonInteger } from "../../utils/json-numbers.js";
 import { CommandInputError } from "../interface.js";
 
 const { EJSON } = BSON;
@@ -18,18 +20,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INTEGER_STRING = /^-?\d+$/;
-// The range of a JavaScript Date, in milliseconds either side of the epoch.
-// Outside it the decoded date is invalid, and BSON writes that as the epoch.
-const MAX_DATE_MS = 8_640_000_000_000_000n;
 // An ISO-8601 date, or a date and time with its zone. A time without a zone
 // would be read in the server host's own timezone.
 const ISO_DATE = /^([+-]?\d{4,6})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;
 const DECIMAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const MAX_UINT32 = 0xffffffff;
-
-function isDateMilliseconds(value: bigint): boolean {
-  return value >= -MAX_DATE_MS && value <= MAX_DATE_MS;
-}
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -38,49 +33,19 @@ function daysInMonth(year: number, month: number): number {
   return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
-/**
- * An ISO-8601 date string that names a real calendar day. `Date.parse` takes
- * "2025-02-29" and rolls it forward to March 1, so the day is checked against
- * the year and month as written, before any zone offset applies.
- */
-function isIsoDateString(value: string): boolean {
+// JS rolls February 30 into March. Check the day as written, before any
+// offset applies. The Date constructor below checks the time and range.
+function isDateInput(value: unknown): boolean {
+  if (typeof value === "number") return Number.isInteger(value);
+  if (typeof value !== "string") {
+    return isPlainObject(value) && Object.keys(value).length === 1 && isIntegerString(value.$numberLong);
+  }
   const match = ISO_DATE.exec(value);
-  if (!match) {
-    return false;
-  }
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    return false;
-  }
-  return !Number.isNaN(Date.parse(value));
+  if (!match) return false;
+  const [, year, month, day] = match.map(Number);
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
 }
 
-/**
- * Padded base64, checked by a scan. A regular expression with a repeated
- * group overflows the stack on a value of a few megabytes, and a binary
- * field read from a document can be that large.
- */
-function isBase64(value: string): boolean {
-  if (value.length % 4 !== 0) {
-    return false;
-  }
-  let end = value.length;
-  if (end > 0 && value[end - 1] === "=") end--;
-  if (end > 0 && value[end - 1] === "=" && end === value.length - 1) end--;
-  for (let i = 0; i < end; i++) {
-    const code = value.charCodeAt(i);
-    const isAlphabet =
-      (code >= 65 && code <= 90) || // A-Z
-      (code >= 97 && code <= 122) || // a-z
-      (code >= 48 && code <= 57) || // 0-9
-      code === 43 || // +
-      code === 47; // /
-    if (!isAlphabet) {
-      return false;
-    }
-  }
-  return true;
-}
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
 
@@ -101,13 +66,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     expects: "a 24-character hex string",
   },
   $date: {
-    check: (value) =>
-      (typeof value === "string" && isIsoDateString(value)) ||
-      (typeof value === "number" && Number.isInteger(value) && isDateMilliseconds(BigInt(value))) ||
-      (isPlainObject(value) &&
-        Object.keys(value).length === 1 &&
-        isIntegerString(value.$numberLong) &&
-        isDateMilliseconds(BigInt(value.$numberLong))),
+    check: isDateInput,
     expects:
       'an ISO-8601 date, or date and time with its zone ("2024-03-01T12:00:00Z"), ' +
       'or {"$numberLong": "<milliseconds since the epoch>"} within 8,640,000,000,000,000 either side of it',
@@ -134,8 +93,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     // bson decodes base64 it cannot read to whatever it can salvage: "!" becomes empty.
     check: (value) =>
       isPlainObject(value) &&
-      typeof value.base64 === "string" &&
-      isBase64(value.base64) &&
+      isPaddedBase64(value.base64) &&
       typeof value.subType === "string" &&
       /^[0-9a-fA-F]{1,2}$/.test(value.subType),
     expects: '{"base64": "<padded base64>", "subType": "<one or two hex digits>"}',
@@ -166,11 +124,12 @@ function decodeWrapper(key: string, wrapper: Record<string, unknown>, path: stri
   if (!check(value)) {
     fail();
   }
-  // Built here, from the value just checked. bson's canonical decoder refuses
-  // the plain numeric form, and its date parsing is the leniency checked for.
   if (key === "$date") {
-    if (typeof value === "string") return new Date(value);
-    return new Date(Number(typeof value === "number" ? value : (value as { $numberLong: string }).$numberLong));
+    // All valid Date milliseconds fit in a safe integer. BSON would silently
+    // write an invalid Date as the epoch, so reject it before serialization.
+    const input = isPlainObject(value) ? Number(value.$numberLong) : value;
+    const date = new Date(input as string | number);
+    return Number.isNaN(date.getTime()) ? fail() : date;
   }
   // useBigInt64 below reads a part beyond 2^31 as a bigint, which Timestamp refuses.
   if (key === "$timestamp") {
@@ -220,11 +179,9 @@ export function decodeCommand(command: Record<string, unknown>): Record<string, 
   return decoded;
 }
 
-const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
-
 function exactInt64(value: bigint): unknown {
-  return value >= MIN_SAFE && value <= MAX_SAFE ? Number(value) : { $numberLong: value.toString() };
+  const integer = jsonInteger(value);
+  return typeof integer === "string" ? { $numberLong: integer } : integer;
 }
 
 /**

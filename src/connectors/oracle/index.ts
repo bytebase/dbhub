@@ -21,14 +21,14 @@ import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitOracleRows } from "../../utils/sql-row-limiter.js";
 import {
   LEADING_SQL_NOISE,
   blankCommentsAndStrings,
   splitSQLStatements,
   stripCommentsAndStrings,
 } from "../../utils/sql-parser.js";
-import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
+import { classifyByKeywords } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { expandHomeDir } from "../../utils/home-dir.js";
@@ -423,23 +423,10 @@ export class OracleConnector implements Connector {
     return Number(text);
   }
 
-  /**
-   * See fetchTypeHandler. Receives the driver's Date for a DATE or TIMESTAMP
-   * and returns the stored value as `YYYY-MM-DD HH:MM:SS[.mmm]`. Public for
-   * unit testing.
-   *
-   * The driver builds that Date from the stored year, month, ... in the
-   * host's timezone, so serialized as an instant it is off by the host's UTC
-   * offset: on a host in Asia/Tokyo `DATE '2024-03-01'` came back as
-   * `2024-02-29T15:00:00.000Z`. Reading the same fields back in the host's
-   * timezone undoes that whatever the timezone is. Two limits are the
-   * driver's: it keeps milliseconds only, and a time the host's timezone
-   * skips for daylight saving reads one hour later.
-   */
-  static formatWallClock<T>(value: T | null): string | null {
-    if (!(value instanceof Date)) {
-      return null;
-    }
+  // The driver constructs DATE and TIMESTAMP in the host zone. Read the
+  // same local fields back, retaining the milliseconds the driver provides.
+  private static formatWallClock(value: unknown): string | null {
+    if (!(value instanceof Date)) return null;
     const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
     const year = value.getFullYear();
     const date = `${year < 0 ? "-" : ""}${pad(Math.abs(year), 4)}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
@@ -923,7 +910,7 @@ export class OracleConnector implements Connector {
         // Fetch one extra row to detect truncation. When the statement cannot
         // be wrapped, apply the same cap in the driver.
         const fetchCap = options.maxRows && options.maxRows + 1;
-        const processedSQL = SQLRowLimiter.applyMaxRowsForOracle(statement, fetchCap);
+        const processedSQL = limitOracleRows(statement, fetchCap);
         const result = await connection.execute<Record<string, unknown>>(
           processedSQL,
           OracleConnector.bindsFor(statement, parameters ?? []),
@@ -940,7 +927,7 @@ export class OracleConnector implements Connector {
           rows,
           rowCount: result.rows ? rows.length : result.rowsAffected ?? 0,
         };
-        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, true);
+        flagTruncation(resultSet, options.maxRows, true);
         resultSets.push(resultSet);
       }
 
@@ -988,7 +975,7 @@ export class OracleConnector implements Connector {
     // explained statement is never executed, but in read-only mode it must
     // still be a read statement so this path cannot become a side channel for
     // parsing DML/DDL under a read-only tool.
-    if (readonly && !isReadOnlySQL(innerQuery, "oracle")) {
+    if (readonly && classifyByKeywords(innerQuery, "oracle") !== "read") {
       throw new Error("Read-only mode: EXPLAIN is only allowed for read statements");
     }
 

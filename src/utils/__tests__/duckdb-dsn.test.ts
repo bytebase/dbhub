@@ -9,7 +9,7 @@ import {
   redactDuckdbTarget,
 } from "../duckdb-dsn.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../dsn-obfuscate.js";
-import { hasDuckdbFileReference, isReadOnlySQL } from "../allowed-keywords.js";
+import { hasDuckdbFileReference, classifyByKeywords } from "../allowed-keywords.js";
 
 describe("parseDuckdbDsn", () => {
   it("reads local paths with the SQLite rules", () => {
@@ -193,7 +193,7 @@ describe("DuckDB read-only classification", () => {
     "SELECT * FROM café: t",
     "SELECT 1 UNION ALL BY NAME PIVOT t ON x USING sum(y)",
   ])("allows %s", (sql) => {
-    expect(isReadOnlySQL(sql, "duckdb")).toBe(true);
+    expect(classifyByKeywords(sql, "duckdb") === "read").toBe(true);
   });
 
   it.each([
@@ -256,7 +256,7 @@ describe("DuckDB read-only classification", () => {
     "EXPLAIN ANALYSE SUMMARIZE 'data.csv'",
     "SELECT * FROM -- note\rread_text('/etc/hosts')",
   ])("refuses %s", (sql) => {
-    expect(isReadOnlySQL(sql, "duckdb")).toBe(false);
+    expect(classifyByKeywords(sql, "duckdb") === "read").toBe(false);
   });
 
   it("does not take a string passed to a FROM-clause function for a file", () => {

@@ -17,22 +17,6 @@ export interface MySQLFamilyTraits {
   ssl?: { requireFailure?: RegExp };
   /** A utf8mb4 collation the server has that is not the driver's default for the charset. */
   collation: string;
-  /** How `query_timeout` shows up on this server and in this driver. */
-  queryTimeout: {
-    /** The session variable holding the server-side limit. */
-    sessionVariable: string;
-    /** Its value for a one-second limit (MySQL counts milliseconds, MariaDB seconds). */
-    oneSecond: number;
-    /** The error code of the client-side fallback. */
-    clientTimeoutCode: string;
-    /**
-     * Run the client-side fallback on a pool of one. Only where the connector
-     * has `pool_max_connections` (MySQL): its kill has to reuse the slot of
-     * the connection it replaces. MariaDB has no such option (the TOML loader
-     * rejects it there) and its driver kills over a connection of its own.
-     */
-    poolOfOne?: boolean;
-  };
 }
 
 /**
@@ -94,10 +78,11 @@ export abstract class MySQLFamilyIntegrationTest<
           binary: "UNHEX('48656c6c6f')",
           nullDate: 'CAST(NULL AS DATE)',
         },
-        knownGaps: {
-          timestamp: 'an ISO 8601 instant, read in the host timezone or the `timezone` option',
-          timestampMicros: 'an ISO 8601 instant with milliseconds only',
-        },
+        knownGaps: () => ({
+          // Both drivers read DATETIME in the host timezone by default.
+          timestamp: new Date(2024, 2, 1, 12, 34, 56).toISOString(),
+          timestampMicros: new Date(2024, 2, 1, 12, 34, 56, 123).toISOString(),
+        }),
       },
       sessionState: [
         {
@@ -848,43 +833,66 @@ export abstract class MySQLFamilyIntegrationTest<
       });
     });
 
-    describe('query_timeout: client-side fallback', () => {
-      const { sessionVariable, oneSecond, clientTimeoutCode, poolOfOne } = traits.queryTimeout;
+    describe('query_timeout', () => {
+      const limitVariable = (connector: Connector) =>
+        connector.id === 'mysql' ? 'max_execution_time' : 'max_statement_time';
 
-      it('should fall back to the client-side timeout and kill the statement when the server limit is cleared', async () => {
+      async function checkLimit(connector: Connector) {
+        const result = await connector.executeSQL(
+          `SELECT @@session.${limitVariable(connector)} AS server_limit`,
+          { readonly: true }
+        );
+        expect(Number(result.resultSets[0].rows[0].server_limit)).toBe(connector.id === 'mysql' ? 1000 : 1);
+      }
+
+      it('lets the server stop a read and keeps the pool usable', async () => {
+        await this.withConnector({ queryTimeoutSeconds: 1 }, async (connector) => {
+          await checkLimit(connector);
+          const mysql = connector.id === 'mysql';
+          const sql = mysql
+            ? 'SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c'
+            : 'SELECT SLEEP(30) AS slept';
+          const result = await settle(connector.executeSQL(sql, { readonly: true }));
+
+          // MariaDB can also signal interruption by returning 1 from SLEEP.
+          if (mysql || result.error) {
+            expect(result.error?.errno).toBe(mysql ? 3024 : 1969);
+          } else {
+            expect(Number(result.value?.resultSets[0].rows[0].slept)).toBe(1);
+          }
+          expect(result.elapsedMs).toBeLessThan(CLIENT_QUERY_TIMEOUT_GRACE_MS);
+          await checkLimit(connector);
+        });
+      }, 20_000);
+
+      it('kills the statement and restores the limit when the session limit is cleared', async () => {
         const probe = 'dbhub_client_timeout_probe';
-        const pool = poolOfOne ? { poolMaxConnections: 1 } : {};
+        const mysql = this.connector.id === 'mysql';
+        // MySQL needs the discarded connection's slot for KILL QUERY.
+        const pool = mysql ? { poolMaxConnections: 1 } : {};
         await this.withConnector({ queryTimeoutSeconds: 1, ...pool }, (connector) =>
           this.withConnector(undefined, async (observer) => {
-            const runningProbeCount = async (): Promise<number> => {
+            // The batch clears the session limit first, so only the client-side
+            // fallback is left to bound the SELECT.
+            const result = await settle(
+              connector.executeSQL(
+                `SET SESSION ${limitVariable(connector)} = 0; SELECT SLEEP(30), '${probe}'`,
+                {}
+              )
+            );
+
+            expect(result.error?.code).toBe(mysql ? 'PROTOCOL_SEQUENCE_TIMEOUT' : 'DBHUB_CLIENT_QUERY_TIMEOUT');
+            expect(result.elapsedMs).toBeGreaterThanOrEqual(1000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 100);
+            expect(result.elapsedMs).toBeLessThan(10_000);
+            expect(await waitFor(async () => {
               const result = await observer.executeSQL(
                 `SELECT COUNT(*) AS count FROM information_schema.processlist
                  WHERE info LIKE '%${probe}%' AND info NOT LIKE '%processlist%'`,
                 {}
               );
-              return Number(result.resultSets[0].rows[0].count);
-            };
-
-            // The batch clears the session limit first, so only the client-side
-            // fallback is left to bound the SELECT.
-            const result = await settle(
-              connector.executeSQL(
-                `SET SESSION ${sessionVariable} = 0; SELECT SLEEP(30), '${probe}'`,
-                {}
-              )
-            );
-
-            expect(result.error?.code).toBe(clientTimeoutCode);
-            expect(result.elapsedMs).toBeGreaterThanOrEqual(1000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 100);
-            expect(result.elapsedMs).toBeLessThan(10_000);
-            expect(await waitFor(async () => (await runningProbeCount()) === 0, 2_000)).toBe(true);
-
-            // The abandoned connection was discarded; a fresh one carries the limit again.
-            const after = await connector.executeSQL(
-              `SELECT @@session.${sessionVariable} AS server_limit`,
-              { readonly: true }
-            );
-            expect(Number(after.resultSets[0].rows[0].server_limit)).toBe(oneSecond);
+              return Number(result.resultSets[0].rows[0].count) === 0;
+            }, 2_000)).toBe(true);
+            await checkLimit(connector);
           })
         );
       }, 30_000);

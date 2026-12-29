@@ -37,9 +37,12 @@ describe("Redis reply shaping", () => {
     });
   });
 
-  it("returns a map with a name that is not UTF-8 as the list Redis sent", () => {
-    const reply = [Buffer.from([0xfe]), b("a"), Buffer.from([0xff]), b("b"), b("0xff"), b("c")];
-    expect(shapeReply("HGETALL", reply).result).toEqual(["0xfe", "a", "0xff", "b", "0xff", "c"]);
+  it.each([
+    [Buffer.from([0xff]), b("0xff")],
+    [b("0xff"), b("0xff")],
+  ])("keeps all pairs when field names are binary or repeated (%j, %j)", (first, second) => {
+    const reply = [first, b("a"), second, b("b")];
+    expect(shapeReply("HGETALL", reply).result).toEqual(["0xff", "a", "0xff", "b"]);
   });
 
   it("keeps a field named __proto__", () => {

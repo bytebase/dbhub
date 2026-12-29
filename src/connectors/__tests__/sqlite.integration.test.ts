@@ -518,39 +518,20 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
-    it("should handle SQLite data types correctly", async () => {
-      await sqliteTest.connector.executeSQL(
-        `
-        CREATE TABLE IF NOT EXISTS types_test (
-          id INTEGER PRIMARY KEY,
-          text_val TEXT,
-          int_val INTEGER,
-          real_val REAL,
-          blob_val BLOB,
-          null_val TEXT
-        )
-      `,
-        {}
-      );
-
-      await sqliteTest.connector.executeSQL(
-        `
-        INSERT INTO types_test (text_val, int_val, real_val, blob_val, null_val) 
-        VALUES ('test string', 42, 3.14159, X'48656C6C6F', NULL)
-      `,
-        {}
-      );
-
+    it("keeps BLOB bytes distinct from text, numbers and NULL", async () => {
       const result = await sqliteTest.connector.executeSQL(
-        "SELECT * FROM types_test ORDER BY id DESC LIMIT 1",
+        `CREATE TEMP TABLE types_test (bytes BLOB, text_val TEXT, int_val INTEGER, real_val REAL, missing TEXT);
+         INSERT INTO types_test VALUES (X'00FF48', '0x00ff48', 42, 3.14159, NULL);
+         SELECT * FROM types_test`,
         {}
       );
-
-      expect(result.resultSets[0].rows).toHaveLength(1);
-      expect(result.resultSets[0].rows[0].text_val).toBe("test string");
-      expect(result.resultSets[0].rows[0].int_val).toBe(BigInt(42));
-      expect(result.resultSets[0].rows[0].real_val).toBe(3.14159);
-      expect(result.resultSets[0].rows[0].null_val).toBeNull();
+      expect(result.resultSets.at(-1)!.rows).toEqual([{
+        bytes: new Uint8Array([0, 255, 72]),
+        text_val: "0x00ff48",
+        int_val: 42n,
+        real_val: 3.14159,
+        missing: null,
+      }]);
     });
 
     it("should return rows for value-reporting pragmas that no keyword list names", async () => {
@@ -924,19 +905,20 @@ describe("SQLite Connector Integration Tests", () => {
       });
     });
 
-    it("should name repeated columns the same with and without maxRows", async () => {
-      const queries: [sql: string, parameters?: any[]][] = [
-        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id"],
-        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id LIMIT ?", [3n]],
-        ["SELECT id, id FROM users UNION ALL VALUES (98, 98), (99, 99)"],
-      ];
-      for (const [sql, parameters] of queries) {
-        const all = await sqliteTest.connector.executeSQL(sql, {}, parameters);
-        const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 1 }, parameters);
-        expect(Object.keys(all.resultSets[0].rows[0])).toEqual(["id", "id_1"]);
-        expect(capped.resultSets[0].rows).toEqual(all.resultSets[0].rows.slice(0, 1));
-        expect(capped.resultSets[0].truncated).toBe(true);
-      }
+    it.each<[string, string[], bigint[]?]>([
+      ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id", ["id", "id_1"]],
+      ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id LIMIT ?", ["id", "id_1"], [3n]],
+      ["SELECT id, id FROM users UNION ALL VALUES (98, 98), (99, 99)", ["id", "id_1"]],
+      ["SELECT 1 AS n, 2 AS n LIMIT -1", ["n", "n_1"]],
+      ["SELECT 1 AS limit$1, 2 AS n, 3 AS n", ["limit$1", "n", "n_1"]],
+      ["SELECT 1 AS id, 2 AS id, 3 AS id_1 LIMIT ?", ["id", "id_2", "id_1"], [5n]],
+    ])("keeps duplicate columns with and without maxRows for %s", async (sql, names, parameters) => {
+      const plain = await sqliteTest.connector.executeSQL(sql, {}, parameters);
+      const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 1 }, parameters);
+      const rows = plain.resultSets[0].rows;
+      expect(Object.keys(rows[0])).toEqual(names);
+      expect(capped.resultSets[0].rows).toEqual(rows.slice(0, 1));
+      expect(capped.resultSets[0].truncated).toBe(rows.length > 1 ? true : undefined);
     });
 
     it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {
@@ -980,17 +962,6 @@ describe("SQLite Connector Integration Tests", () => {
       expect(resultSets[0].rows.map((row) => Object.values(row).map(Number))).toEqual([[1], [2]]);
       expect(resultSets[0].truncated).toBe(true);
     });
-
-    it.each([
-      'SELECT 1 AS n, 2 AS n LIMIT -1',
-      'SELECT 1 AS limit$1, 2 AS n, 3 AS n',
-    ])('should keep repeated column names with maxRows for %s', async (sql) => {
-      const plain = await sqliteTest.connector.executeSQL(sql, {});
-      const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 5 });
-
-      expect(Object.keys(capped.resultSets[0].rows[0])).toEqual(Object.keys(plain.resultSets[0].rows[0]));
-    });
-
   });
 
   describe("DSN Path Parsing", () => {

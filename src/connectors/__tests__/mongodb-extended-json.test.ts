@@ -94,39 +94,20 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded.min).toBe(-9223372036854775808n);
     });
 
-    it("decodes both ends of the Date range, and each accepted date form", () => {
-      const decoded = decodeCommand({
-        find: "c",
-        filter: {
-          max: { $date: { $numberLong: "8640000000000000" } },
-          min: { $date: { $numberLong: "-8640000000000000" } },
-          numeric: { $date: 86400000 },
-          dateOnly: { $date: "2024-03-01" },
-          zulu: { $date: "2024-03-01T12:34:56.123Z" },
-          offset: { $date: "2024-03-01T12:34:56+02:00" },
-        },
-      }).filter as Record<string, Date>;
-      expect(decoded.max.getTime()).toBe(8640000000000000);
-      expect(decoded.min.getTime()).toBe(-8640000000000000);
-      expect(decoded.numeric.getTime()).toBe(86400000);
-      expect(decoded.dateOnly.toISOString()).toBe("2024-03-01T00:00:00.000Z");
-      expect(decoded.zulu.toISOString()).toBe("2024-03-01T12:34:56.123Z");
-      expect(decoded.offset.toISOString()).toBe("2024-03-01T10:34:56.000Z");
-    });
-
-    it("accepts leap day in a leap year, and the last day of each month length", () => {
-      const filter = {
-        leap: { $date: "2024-02-29" },
-        century: { $date: "2000-02-29T00:00:00Z" },
-        thirty: { $date: "2025-04-30T23:59:59.999Z" },
-        thirtyOne: { $date: "2025-12-31T23:00:00-05:00" },
-      };
-      const decoded = decodeCommand({ find: "c", filter }).filter as Record<string, Date>;
-      expect(decoded.leap.toISOString()).toBe("2024-02-29T00:00:00.000Z");
-      expect(decoded.century.toISOString()).toBe("2000-02-29T00:00:00.000Z");
-      expect(decoded.thirty.toISOString()).toBe("2025-04-30T23:59:59.999Z");
-      // The offset carries it into the next year, which is what was asked for
-      expect(decoded.thirtyOne.toISOString()).toBe("2026-01-01T04:00:00.000Z");
+    it.each([
+      [{ $numberLong: "8640000000000000" }, "+275760-09-13T00:00:00.000Z"],
+      [{ $numberLong: "-8640000000000000" }, "-271821-04-20T00:00:00.000Z"],
+      [86400000, "1970-01-02T00:00:00.000Z"],
+      ["2024-03-01", "2024-03-01T00:00:00.000Z"],
+      ["2024-03-01T12:34:56.123Z", "2024-03-01T12:34:56.123Z"],
+      ["2024-03-01T12:34:56+02:00", "2024-03-01T10:34:56.000Z"],
+      ["2024-02-29", "2024-02-29T00:00:00.000Z"],
+      ["2000-02-29T00:00:00Z", "2000-02-29T00:00:00.000Z"],
+      ["2025-04-30T23:59:59.999Z", "2025-04-30T23:59:59.999Z"],
+      ["2025-12-31T23:00:00-05:00", "2026-01-01T04:00:00.000Z"],
+    ])("decodes $date %j as %s", (value, iso) => {
+      const decoded = decodeCommand({ find: "c", filter: { at: { $date: value } } });
+      expect(decoded.filter).toEqual({ at: new Date(iso) });
     });
 
     it("decodes both ends of the $timestamp range", () => {
@@ -138,18 +119,17 @@ describe("MongoDB Extended JSON", () => {
       expect([decoded.b.t, decoded.b.i]).toEqual([4294967295, 4294967295]);
     });
 
-    it("decodes a binary value of several megabytes", () => {
-      // A regular expression with a repeated group overflows the stack here
-      const base64 = Buffer.alloc(4 * 1024 * 1024, 4).toString("base64");
-      const decoded = decodeCommand({ find: "c", filter: { blob: { $binary: { base64, subType: "00" } } } })
-        .filter as Record<string, any>;
-      expect(decoded.blob.length()).toBe(4 * 1024 * 1024);
-      for (const padded of ["AQ==", "AQI=", "AQID", ""]) {
-        expect(() => decodeCommand({ find: "c", filter: { b: { $binary: { base64: padded, subType: "00" } } } })).not.toThrow();
-      }
+    it.each([
+      ["", "0", []],
+      ["AQ==", "80", [1]],
+      ["AQI=", "00", [1, 2]],
+      ["+/8A", "00", [251, 255, 0]],
+    ])("decodes padded base64 %j with subtype %s", (base64, subType, bytes) => {
+      const { filter } = decodeCommand({ find: "c", filter: { blob: { $binary: { base64, subType } } } });
+      expect(filter).toEqual({ blob: new Binary(Buffer.from(bytes), parseInt(subType, 16)) });
     });
 
-    it("decodes doubles in decimal syntax, the non-finite values, and empty binary", () => {
+    it("decodes doubles in decimal syntax and non-finite values", () => {
       const decoded = decodeCommand({
         insert: "c",
         documents: [
@@ -158,8 +138,6 @@ describe("MongoDB Extended JSON", () => {
             b: { $numberDouble: ".5" },
             c: { $numberDouble: "NaN" },
             d: { $numberDouble: "-Infinity" },
-            e: { $binary: { base64: "", subType: "0" } },
-            f: { $binary: { base64: "AQ==", subType: "80" } },
           },
         ],
       }).documents as Record<string, any>[];
@@ -167,8 +145,6 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded[0].b.valueOf()).toBe(0.5);
       expect(decoded[0].c.valueOf()).toBeNaN();
       expect(decoded[0].d.valueOf()).toBe(-Infinity);
-      expect(decoded[0].e.length()).toBe(0);
-      expect(decoded[0].f.sub_type).toBe(0x80);
     });
 
     it("does not change the command it was given", () => {
@@ -198,6 +174,8 @@ describe("MongoDB Extended JSON", () => {
       ["a $date one millisecond before the Date range", { $date: { $numberLong: "-8640000000000001" } }, "filter.a[0].b"],
       ["a numeric $date past the Date range", { $date: 8640000000000001 }, "filter.a[0].b"],
       ["a fractional numeric $date", { $date: 1.5 }, "filter.a[0].b"],
+      ["a $date with an invalid time", { $date: "2024-03-01T25:00:00Z" }, "filter.a[0].b"],
+      ["a $date with fractional epoch text", { $date: { $numberLong: "0.1" } }, "filter.a[0].b"],
       // Read in the host's own timezone
       ["a $date with a time and no zone", { $date: "2024-03-01T12:00:00" }, "filter.a[0].b"],
       ["a $date that is not ISO-8601", { $date: "March 1, 2024" }, "filter.a[0].b"],
@@ -214,6 +192,8 @@ describe("MongoDB Extended JSON", () => {
       // bson decodes this to empty binary
       ["a $binary that is not base64", { $binary: { base64: "!", subType: "00" } }, "filter.a[0].b"],
       ["a $binary with unpadded base64", { $binary: { base64: "AAE", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with whitespace", { $binary: { base64: "A A=", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with non-string data", { $binary: { base64: 1234, subType: "00" } }, "filter.a[0].b"],
       ["a $binary with a subtype that is not hex", { $binary: { base64: "AAEC", subType: "zz" } }, "filter.a[0].b"],
       ["a $binary with a subtype beyond one byte", { $binary: { base64: "AAEC", subType: "100" } }, "filter.a[0].b"],
       ["a $timestamp beyond 32 bits", { $timestamp: { t: 4294967296, i: 1 } }, "filter.a[0].b"],

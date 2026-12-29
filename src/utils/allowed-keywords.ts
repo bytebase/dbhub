@@ -1,7 +1,8 @@
-import { classifyMySQL, isOmniDialect } from "./mysql-sql.js";
-import { classifyPostgresSQL, nonExecutingExplainOptions } from "./postgres-sql.js";
-import { SqlConnectorType } from "../connectors/interface.js";
-import { readOnlyRules, sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
+import type { SqlConnectorType } from "../connectors/interface.js";
+import type { OmniDialect } from "./omni-runtime.js";
+import { nonExecutingExplainOptions } from "./postgres-sql.js";
+import { readOnlyRules, sqlServerDynamicSqlKeywords, sqlServerStatementWords } from "./read-only-rules.js";
+import type { StatementClass } from "./statement-class.js";
 import {
   blankCommentsAndStrings,
   quotedRanges,
@@ -10,49 +11,27 @@ import {
   stripCommentsAndStringsVariants,
 } from "./sql-parser.js";
 
-/**
- * Keywords that indicate data-modifying operations.
- * Used to detect DML/DDL hidden inside CTEs or other constructs.
- */
-const mutatingKeywords = [
-  "insert",
-  "update",
-  "delete",
-  "drop",
-  "alter",
-  "create",
-  "truncate",
-  "merge",
-  "grant",
-  "revoke",
-  "rename",
-];
+// Shared by statement classification and the CTE check in the row limiter.
+const ddl = /\b(?:create|alter|drop|truncate|rename)\b/i;
+const dml = /\b(?:insert|update|delete|merge)\b/i;
+const privileges = /\b(?:grant|revoke)\b/i;
+const replaceInto = /\breplace\s+(?:(?:low_priority|delayed)\s+)?into\b/i;
+const dynamicSql = new RegExp(`\\b(?:${sqlServerDynamicSqlKeywords.join("|")})\\b`, "i");
 
-/** Base pattern: matches any mutating keyword as a whole word */
-const mutatingPattern = new RegExp(
-  `\\b(?:${mutatingKeywords.join("|")})\\b`,
-  "i",
+// MySQL also uses INSERT() and TRUNCATE() as functions and FOR UPDATE as a lock.
+const mysqlWrite = new RegExp(
+  `(?:${ddl.source}|${dml.source})(?<!\\bfor\\s+update)(?<!\\b(?:insert|truncate)(?=\\s*\\())`,
+  "i"
 );
 
-/**
- * Extended pattern for dialects that support REPLACE INTO (MySQL/MariaDB/SQLite).
- * Only matches `REPLACE INTO` (with optional LOW_PRIORITY/DELAYED), not
- * REPLACE() function calls or identifiers named `replace`.
- */
-const mutatingPatternWithReplace = new RegExp(
-  `\\b(?:${mutatingKeywords.join("|")}|replace\\s+(?:(?:low_priority|delayed)\\s+)?into)\\b`,
-  "i",
-);
-
-/**
- * The same for MySQL and MariaDB, less what only looks like a write in a
- * query: the functions INSERT() and TRUNCATE(), and the lock FOR UPDATE.
- * Neither server takes an INSERT or TRUNCATE statement after a WITH clause.
- */
-const mutatingPatternMySQL = new RegExp(
-  `${mutatingPatternWithReplace.source}(?<!\\bfor\\s+update)(?<!\\b(?:insert|truncate)(?=\\s*\\())`,
-  "i",
-);
+/** Check comment- and string-stripped SQL for a write in a WITH clause. */
+export function hasMutatingKeyword(sql: string, dialect?: SqlConnectorType): boolean {
+  if (privileges.test(sql)) return true;
+  if (dialect === "mysql" || dialect === "mariadb") return mysqlWrite.test(sql) || replaceInto.test(sql);
+  return ddl.test(sql) || dml.test(sql) ||
+    (dialect === "sqlite" && replaceInto.test(sql)) ||
+    (dialect === "sqlserver" && dynamicSql.test(sql));
+}
 
 /**
  * A T-SQL number or word. A number ends where it stops being one, with no
@@ -84,14 +63,12 @@ export function findSqlServerWord(strippedSQL: string, words: readonly string[])
 }
 
 /** What may stand between a called name and its `(`: on Oracle, a database link too. */
-const callOpening: Partial<Record<SqlConnectorType, string>> = {
-  oracle: "\\s*(?:@[\\s\\w$#.@]*)?\\(",
-};
+const oracleCallOpening = "\\s*(?:@[\\s\\w$#.@]*)?\\(";
 
 /** Per engine, the function and package calls its rules refuse, or null when there are none. */
 const blockedCallPatterns = Object.fromEntries(
   Object.entries(readOnlyRules).map(([type, { functions, packages }]) => {
-    const open = callOpening[type as SqlConnectorType] ?? "\\s*\\(";
+    const open = type === "oracle" ? oracleCallOpening : "\\s*\\(";
     const calls = [
       ...(functions.length ? [`(?:${functions.join("|")})${open}`] : []),
       ...(packages.length ? [`(?:${packages.join("|")})\\s*\\.\\s*[a-z_][a-z0-9_$#]*${open}`] : []),
@@ -115,39 +92,6 @@ export function hasBlockedCall(
   return stripKeepingQuotedNames(sql, connectorType).some(
     (text) => calls?.test(text) || patterns.some((pattern) => pattern.test(text))
   );
-}
-
-/**
- * Extended pattern for SQL Server: base mutating keywords plus the dynamic SQL
- * primitives.
- */
-const mutatingPatternSqlServer = new RegExp(
-  `\\b(?:${[...mutatingKeywords, ...sqlServerDynamicSqlKeywords].join("|")})\\b`,
-  "i",
-);
-
-/** Per-dialect mutating keyword pattern */
-const mutatingPatterns: Partial<Record<SqlConnectorType, RegExp>> = {
-  mysql: mutatingPatternMySQL,
-  mariadb: mutatingPatternMySQL,
-  sqlite: mutatingPatternWithReplace,
-  sqlserver: mutatingPatternSqlServer,
-  oracle: mutatingPattern,
-  clickhouse: mutatingPattern,
-  duckdb: mutatingPattern,
-};
-
-/**
- * Whether (comment/string-stripped) SQL contains a data-modifying keyword.
- * Shared by the read-only classifier's CTE check and the row limiter, so both
- * agree on what counts as a write hidden inside a WITH. Falls back to the
- * dialect-independent keyword set when no connector type is given.
- */
-export function hasMutatingKeyword(
-  strippedSQL: string,
-  connectorType?: SqlConnectorType | string
-): boolean {
-  return (mutatingPatterns[connectorType as SqlConnectorType] ?? mutatingPattern).test(strippedSQL);
 }
 
 /**
@@ -265,35 +209,30 @@ function statementExecutedByExplain(afterExplain: string): string | null {
   return rest.replace(/^\s+verbose\b/i, "").trim();
 }
 
-/**
- * PostgreSQL, MySQL and MariaDB use their respective AST parsers.
- * Other dialects use the following keyword checks:
- * 1. Strips comments and string literals before analyzing.
- * 2. Verifies the first keyword is in the allow-list.
- * 3. For WITH/SELECT statements, checks for mutating keywords and SELECT INTO.
- * 4. For EXPLAIN statements, rejects EXPLAIN ANALYZE with DML.
- */
-export function isReadOnlySQL(sql: string, connectorType: SqlConnectorType | string): boolean {
-  if (isOmniDialect(connectorType)) return classifyMySQL(sql, connectorType) === "read";
-  if (connectorType === "postgres") return classifyPostgresSQL(sql) === "read";
-  if (connectorType === "duckdb") return isReadOnlyDuckdbSQL(sql);
-  return checkReadOnlyKeywords(sql, connectorType);
-}
-
 export type DuckdbBlockedNames = ReadonlyMap<string, "reserved" | "identifier">;
 
-export function isReadOnlyDuckdbSQL(sql: string, blockedNames?: DuckdbBlockedNames): boolean {
-  return !hasDuckdbFileReference(sql, blockedNames) && checkReadOnlyKeywords(sql, "duckdb");
-}
+/** Classify one statement for dialects without an AST classifier. */
+export function classifyByKeywords(
+  sql: string,
+  dialect: Exclude<SqlConnectorType, "postgres" | OmniDialect>,
+  blockedNames?: DuckdbBlockedNames
+): StatementClass {
+  if (hasBlockedCall(sql, dialect)) return "admin";
 
-function checkReadOnlyKeywords(sql: string, connectorType: SqlConnectorType | string): boolean {
-  if (!(connectorType in readOnlyRules) || hasBlockedCall(sql, connectorType as SqlConnectorType)) {
-    return false;
+  // A read must be safe under every supported interpretation of the quoting.
+  const variants = stripCommentsAndStringsVariants(sql, dialect);
+  const external = dialect === "duckdb" && hasDuckdbFileReference(sql, blockedNames);
+  if (!external && variants.every((text) => checkReadOnly(text.trim().toLowerCase(), dialect))) {
+    return "read";
   }
-  return stripCommentsAndStringsVariants(sql, connectorType as SqlConnectorType).every(
-    (cleaned) =>
-      checkReadOnly(cleaned.trim().toLowerCase(), connectorType as SqlConnectorType)
-  );
+
+  if (variants.some((text) => privileges.test(text))) return "admin";
+  if (dialect === "sqlserver" && variants.some((text) => findSqlServerWord(text, sqlServerDynamicSqlKeywords))) {
+    return "admin";
+  }
+  if (variants.some((text) => ddl.test(text))) return "ddl";
+  if (variants.some((text) => dml.test(text) || replaceInto.test(text))) return "dml";
+  return "unknown";
 }
 
 /**
@@ -545,6 +484,8 @@ export function hasDuckdbFileReference(sql: string, blockedNames?: DuckdbBlocked
   return false;
 }
 
+const sqlServerWriteWords = [...sqlServerStatementWords.contained, ...sqlServerStatementWords.uncontained];
+
 function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boolean {
   // Empty after stripping → deny. Attacker-crafted inputs may reduce to
   // empty strings after comment/string removal to evade keyword checks.
@@ -562,18 +503,15 @@ function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boo
   // (`select1` or `select@x`, a procedure name on SQL Server) stays whole.
   const firstWord = cleanedSQL.slice(opened).match(/^[^\s(*+-]+/)?.[0] ?? "";
 
-  const { keywords, statementWords } = readOnlyRules[connectorType];
+  const { keywords } = readOnlyRules[connectorType];
   if (!keywords.includes(firstWord) || (opened > 0 && firstWord !== "select" && firstWord !== "with")) {
     return false;
   }
 
   // EXPLAIN plans a write without running it (one it does run is checked below).
-  const refusedWords =
-    firstWord === "explain"
-      ? statementWords.uncontained
-      : [...statementWords.contained, ...statementWords.uncontained];
-  if (refusedWords.length > 0 && findSqlServerWord(cleanedSQL, refusedWords)) {
-    return false;
+  if (connectorType === "sqlserver") {
+    const words = firstWord === "explain" ? sqlServerStatementWords.uncontained : sqlServerWriteWords;
+    if (findSqlServerWord(cleanedSQL, words)) return false;
   }
 
   // WITH statements can embed DML in CTEs (e.g. WITH cte AS (UPDATE ...))
@@ -581,28 +519,16 @@ function checkReadOnly(cleanedSQL: string, connectorType: SqlConnectorType): boo
     return false;
   }
 
-  // SQLite PRAGMA: a pragma that sets a value mutates durable or session state and
-  // must not classify as read-only. SQLite accepts a setter in two equivalent
-  // forms — `PRAGMA name = value` and `PRAGMA name(value)` — so checking for `=`
-  // alone is not enough. Reject the assignment form, and reject the parenthesized
-  // form unless the pragma is a known introspection pragma (e.g. `table_info(t)`)
-  // that takes an argument purely to return rows. The bare query form
-  // (`PRAGMA user_version`) returns the value and is allowed.
+  // SQLite accepts both name=value and name(value) as setters. Only known
+  // introspection pragmas may take an argument, and some bare pragmas mutate.
   if (firstWord === "pragma" && connectorType === "sqlite") {
-    if (cleanedSQL.includes("=")) {
-      return false;
-    }
+    if (cleanedSQL.includes("=")) return false;
     if (cleanedSQL.includes("(")) {
-      const parenMatch = cleanedSQL.match(sqlitePragmaParenPattern);
-      if (!parenMatch || !sqliteReadOnlyArgPragmas.has(parenMatch[1])) {
-        return false;
-      }
-    } else {
-      const bareMatch = cleanedSQL.match(sqlitePragmaBarePattern);
-      if (!bareMatch || sqliteMutatingBarePragmas.has(bareMatch[1])) {
-        return false;
-      }
+      const match = cleanedSQL.match(sqlitePragmaParenPattern);
+      return !!match && sqliteReadOnlyArgPragmas.has(match[1]);
     }
+    const match = cleanedSQL.match(sqlitePragmaBarePattern);
+    return !!match && !sqliteMutatingBarePragmas.has(match[1]);
   }
 
   // SELECT/WITH ... INTO writes data (creates tables or writes to files).

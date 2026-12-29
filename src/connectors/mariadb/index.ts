@@ -9,7 +9,7 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
-import { castMySQLJson, MySQLFamilyConnector } from "../mysql-family-connector.js";
+import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
 import { SafeURL } from "../../utils/safe-url.js";
@@ -21,17 +21,12 @@ import {
   MARIADB_READ_ONLY_BACKSTOP,
 } from "../../utils/readonly-transaction.js";
 import {
-  clientQueryTimeoutMs,
+  queryTimeouts,
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-
-// MariaDB's dateStrings would also disable timezone handling for DATETIME
-// and TIMESTAMP. Only DATE should bypass conversion to a host-local midnight.
-const castColumn: mariadb.TypeCastFunction = (field, next) =>
-  field.type === "DATE" ? field.string() : castMySQLJson(field, next);
 
 /**
  * mariadb driver `ssl` option for an sslmode. With certificate verification
@@ -254,10 +249,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       const connectionConfig = await this.dsnParser.parse(dsn, config);
-      this.clientQueryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? clientQueryTimeoutMs(config.queryTimeoutSeconds * 1000)
-          : undefined;
+      this.clientQueryTimeoutMs = queryTimeouts(config?.queryTimeoutSeconds)?.clientMs;
 
       // Identifies DBHub in performance_schema.session_connect_attrs, on a
       // server that has performance_schema on (it is off by default).
@@ -371,7 +363,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
               sql: processedSQL,
               rowsAsArray: true,
               metaAsArray: true,
-              typeCast: castColumn,
+              typeCast: castMySQLColumn,
             };
             return withClientQueryDeadline(
               parameters && parameters.length > 0

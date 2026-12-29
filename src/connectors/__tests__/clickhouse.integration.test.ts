@@ -5,7 +5,7 @@ import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from
 import type { Connector } from '../interface.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import { connectWithinLimit } from '../../utils/connect-timeout.js';
-import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
+import { isSqlAllowed } from '../../utils/sql-access-policy.js';
 
 // An LTS release. The connector relies on nothing newer than lightweight
 // DELETE (23.3), which only the shared write tests use.
@@ -62,9 +62,9 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
           binary: null,
           nullDate: 'CAST(NULL AS Nullable(Date))',
         },
-        knownGaps: {
-          instant: "the time of day in the column's timezone, without the offset",
-        },
+        knownGaps: () => ({
+          instant: '2024-03-01 12:34:56',
+        }),
       },
       // No session: each statement is its own HTTP request.
       sessionState: [
@@ -454,7 +454,7 @@ describe('ClickHouse Connector Integration Tests', () => {
 
     it('should allow a query that opens with a parenthesis', async () => {
       const union = '(SELECT 1 AS n) UNION ALL (SELECT 2)';
-      expect(sqlVerdict(policyFromReadonly(true), union, 'clickhouse')).toBe('allow');
+      expect(isSqlAllowed(union, 'clickhouse', true)).toBe(true);
 
       const whole = await clickhouseTest.connector.executeSQL(union, readonly);
       expect(whole.resultSets[0].rows.map((row) => value(row, 'n')).sort()).toEqual([1, 2]);

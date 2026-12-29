@@ -13,6 +13,8 @@
  */
 
 import { isUtf8 } from "node:buffer";
+import { hexBytes } from "../../utils/binary.js";
+import { jsonInteger } from "../../utils/json-numbers.js";
 import { REDIS_ROW_CAPPED_COMMANDS } from "../../utils/redis-command-policy.js";
 
 /**
@@ -28,9 +30,9 @@ const MAP_REPLY_DEPTH: Readonly<Record<string, 0 | 1>> = {
   "XINFO CONSUMERS": 1,
 };
 
-/** One string reply: text when it is valid UTF-8, otherwise 0x-prefixed hex. */
-export function convertBytes(bytes: Buffer): string {
-  return isUtf8(bytes) ? bytes.toString("utf8") : `0x${bytes.toString("hex")}`;
+/** Keep invalid UTF-8 distinct from text, including text that looks like hex. */
+export function utf8(bytes: Buffer): string | undefined {
+  return isUtf8(bytes) ? bytes.toString() : undefined;
 }
 
 /** Convert a reply value, leaving a map as the flat list it arrived as. */
@@ -39,13 +41,9 @@ export function convertReply(reply: unknown): unknown {
     return null;
   }
   if (Buffer.isBuffer(reply)) {
-    return convertBytes(reply);
+    return utf8(reply) ?? hexBytes(reply);
   }
-  if (typeof reply === "string") {
-    // An integer reply. Beyond 2^53 it keeps every digit as a string.
-    const value = Number(reply);
-    return Number.isSafeInteger(value) ? value : reply;
-  }
+  if (typeof reply === "string") return jsonInteger(reply);
   if (typeof reply === "number") {
     // JSON has no infinity or NaN; Redis writes them as text
     return Number.isFinite(reply) ? reply : Number.isNaN(reply) ? "nan" : reply > 0 ? "inf" : "-inf";
@@ -69,13 +67,8 @@ function convertMap(flat: unknown): unknown {
   const names = new Set<string>();
   for (let i = 0; i < flat.length; i += 2) {
     const name = flat[i];
-    if (!Buffer.isBuffer(name) || !isUtf8(name)) {
-      return convertReply(flat);
-    }
-    const text = name.toString("utf8");
-    if (names.has(text)) {
-      return convertReply(flat);
-    }
+    const text = Buffer.isBuffer(name) ? utf8(name) : undefined;
+    if (text === undefined || names.has(text)) return convertReply(flat);
     names.add(text);
     entries.push([text, convertReply(flat[i + 1])]);
   }

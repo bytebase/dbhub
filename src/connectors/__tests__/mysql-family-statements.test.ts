@@ -179,6 +179,26 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(resultSets).toEqual([{ sql, rows: [], rowCount: 0 }]);
   });
 
+  it('attributes mixed results to the original SQL and caps only returned rows', async () => {
+    const connector = new RecordingConnector();
+    connector.results = [{ affectedRows: 9 }, [[1], [2], [3]], []];
+    connector.fields = [undefined, [{ name: 'n' }], [{ name: 'n' }]];
+    const sql = 'UPDATE t SET n = 1; SELECT n FROM t; SELECT n FROM u LIMIT 1';
+    const { resultSets } = await connector.run(sql, { maxRows: 2, sqlComment });
+    expect(resultSets).toEqual([
+      { sql: 'UPDATE t SET n = 1', rows: [], rowCount: 9 },
+      { sql: 'SELECT n FROM t', rows: [{ n: 1 }, { n: 2 }], rowCount: 2, truncated: true },
+      { sql: 'SELECT n FROM u LIMIT 1', rows: [], rowCount: 0 },
+    ]);
+  });
+
+  it('drops attribution and caps locally when fewer results arrive than expected', async () => {
+    const connector = new RecordingConnector();
+    const sql = 'UPDATE t SET n = 1; SELECT n FROM t';
+    const { resultSets } = await connector.run(sql, { maxRows: 1 }, [[1], [2]]);
+    expect(resultSets).toEqual([{ sql: undefined, rows: [{ n: 1 }], rowCount: 1, truncated: true }]);
+  });
+
   // The server has the last word on how many statements a batch is: a CALL
   // returns what its procedure selects, and a boundary can be missed
   // (bytebase/omni#2431 reads `begin` as the start of a body here). No LIMIT

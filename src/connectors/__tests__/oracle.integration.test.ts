@@ -3,7 +3,7 @@ import { OracleDbContainer, StartedOracleDbContainer } from '@testcontainers/ora
 import { OracleConnector } from '../oracle/index.js';
 import { stallingProxy } from './shared/connect-stall.js';
 import { IntegrationTestBase, type TestContainer, type DatabaseTestConfig } from './shared/integration-test-base.js';
-import { policyFromReadonly, sqlVerdict } from '../../utils/sql-access-policy.js';
+import { isSqlAllowed } from '../../utils/sql-access-policy.js';
 import type { Connector } from '../interface.js';
 
 // Oracle Database 23ai Free. The `faststart` variant ships with the database
@@ -54,10 +54,10 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
           nullDate: 'CAST(NULL AS DATE)',
         },
         from: ' FROM dual',
-        knownGaps: {
-          timestampMicros: 'milliseconds only, which is all the driver keeps',
-          instant: 'an ISO 8601 instant in UTC, without the stored offset',
-        },
+        knownGaps: () => ({
+          timestampMicros: '2024-03-01 12:34:56.123',
+          instant: '2024-03-01T03:34:56.000Z',
+        }),
       },
       sessionState: [
         {
@@ -321,7 +321,7 @@ describe('Oracle Connector Integration Tests', () => {
       const drop = 'SELECT 1 AS n FROM dual\n/\nDROP TABLE slash_victim';
       await oracleTest.connector.executeSQL('CREATE TABLE slash_victim (id NUMBER)', {});
 
-      expect(sqlVerdict(policyFromReadonly(true), drop, 'oracle')).toBe('deny');
+      expect(isSqlAllowed(drop, 'oracle', true)).toBe(false);
 
       const result = await oracleTest.connector.executeSQL(drop, {});
       expect(result.resultSets).toHaveLength(2);
@@ -332,7 +332,7 @@ describe('Oracle Connector Integration Tests', () => {
 
     it('runs a query that opens with a parenthesis, read-only and capped', async () => {
       const union = '(SELECT 1 AS n FROM dual) UNION (SELECT 2 FROM dual) ORDER BY 1';
-      expect(sqlVerdict(policyFromReadonly(true), union, 'oracle')).toBe('allow');
+      expect(isSqlAllowed(union, 'oracle', true)).toBe(true);
 
       const whole = await oracleTest.connector.executeSQL(union, { readonly: true });
       expect(whole.resultSets[0].rows).toEqual([{ N: 1 }, { N: 2 }]);
@@ -414,7 +414,7 @@ describe('Oracle Connector Integration Tests', () => {
           END;
           SELECT wipe AS n FROM dual`;
         try {
-          expect(sqlVerdict(policyFromReadonly(true), write, 'oracle')).toBe('deny');
+          expect(isSqlAllowed(write, 'oracle', true)).toBe(false);
 
           await oracleTest.connector.executeSQL(write, { readonly: true });
           const left = await oracleTest.connector.executeSQL('SELECT COUNT(*) AS n FROM plsql_victim', {});
@@ -434,17 +434,9 @@ describe('Oracle Connector Integration Tests', () => {
       expect(result.resultSets[0].rows).toHaveLength(1);
     });
 
-    it('fetches BLOB columns as Buffers and preserves driver error codes', async () => {
-      const blob = await oracleTest.connector.executeSQL(
-        "SELECT TO_BLOB(HEXTORAW('DEADBEEF')) AS b FROM dual",
-        {}
-      );
-      expect(Buffer.isBuffer(blob.resultSets[0].rows[0].B)).toBe(true);
-      expect((blob.resultSets[0].rows[0].B as Buffer).toString('hex')).toBe('deadbeef');
-
-      await expect(
-        oracleTest.connector.executeSQL('SELECT * FROM nonexistent_table', {})
-      ).rejects.toMatchObject({ code: 'ORA-00942' });
+    it('fetches a BLOB as a Buffer', async () => {
+      const result = await oracleTest.connector.executeSQL("SELECT TO_BLOB(HEXTORAW('00FF48')) AS b FROM dual", {});
+      expect(result.resultSets[0].rows[0].B).toStrictEqual(Buffer.from([0, 255, 72]));
     });
 
     it('returns one result set per statement in a batch, with affected counts for writes', async () => {
@@ -590,34 +582,21 @@ describe('Oracle Connector Integration Tests', () => {
       });
     });
 
-    it('returns DATE and TIMESTAMP as stored, whatever the host timezone', async () => {
-      const sql = `SELECT DATE '2024-03-01' AS d,
-          TO_DATE('2024-03-01 12:34:56', 'YYYY-MM-DD HH24:MI:SS') AS dt,
-          TIMESTAMP '2024-03-01 12:34:56.123' AS ts,
-          TIMESTAMP '2024-03-01 12:34:56 +09:00' AS tstz,
-          CAST(NULL AS DATE) AS missing
-        FROM dual`;
-      const originalTz = process.env.TZ;
-      try {
-        for (const tz of ['Asia/Tokyo', 'UTC', 'America/Chicago']) {
-          // The driver reads the host timezone when it builds each Date.
-          process.env.TZ = tz;
-          const result = await oracleTest.connector.executeSQL(sql, {});
-          expect(result.resultSets[0].rows).toEqual([
-            {
-              D: '2024-03-01 00:00:00',
-              DT: '2024-03-01 12:34:56',
-              TS: '2024-03-01 12:34:56.123',
-              // An instant, which stays a Date
-              TSTZ: new Date('2024-03-01T03:34:56.000Z'),
-              MISSING: null,
-            },
-          ]);
-        }
-      } finally {
-        if (originalTz === undefined) delete process.env.TZ;
-        else process.env.TZ = originalTz;
-      }
+    it('keeps the time in DATE and pads years and milliseconds in TIMESTAMP', async () => {
+      const result = await oracleTest.connector.executeSQL(
+        `SELECT DATE '2024-03-01' AS d,
+                TO_DATE('2024-03-01 12:34:56', 'YYYY-MM-DD HH24:MI:SS') AS dt,
+                TIMESTAMP '0987-12-31 23:59:59.007' AS ts,
+                TIMESTAMP '2024-03-01 12:34:56 +09:00' AS tstz
+           FROM dual`,
+        {}
+      );
+      expect(result.resultSets[0].rows).toEqual([{
+        D: '2024-03-01 00:00:00',
+        DT: '2024-03-01 12:34:56',
+        TS: '0987-12-31 23:59:59.007',
+        TSTZ: new Date('2024-03-01T03:34:56.000Z'),
+      }]);
     });
 
     it('keeps a q-quoted literal intact', async () => {

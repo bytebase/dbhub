@@ -19,7 +19,7 @@ import { groupIndexColumns } from "../introspection-utils.js";
 import { isDriverNotInstalled } from "../../utils/module-loader.js";
 import { SafeURL } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -750,9 +750,7 @@ export class SQLServerConnector implements Connector {
       // The splitter drops the batch's final semicolon, which a trailing MERGE
       // requires, so it is put back when the source had one.
       const limit = (statement: string): string =>
-        options.maxRows
-          ? SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(statement, options.maxRows).sql
-          : statement;
+        limitRows(statement, options.maxRows, "sqlserver").sql;
       // What is sent, and the same text without the tag for the read-only checks.
       let processedSQL = sqlQuery;
       let untaggedSQL = sqlQuery;
@@ -819,69 +817,14 @@ export class SQLServerConnector implements Connector {
     }
   }
 
-  /**
-   * Builds one result set per SELECT-producing statement in the batch, plus
-   * (if any) a trailing result set summarizing the write-only statements.
-   *
-   * node-mssql only pushes a `recordsets` entry for statements that produce
-   * columns (SELECT); INSERT/UPDATE/DELETE statements in the same batch
-   * contribute to `rowsAffected` only, with no way to recover which
-   * `rowsAffected` entry belongs to which statement from the driver's final
-   * arrays (`recordsets`/`rowsAffected` aren't index-aligned - see the
-   * tedious `doneHandler`, which always pushes to `rowsAffected` but only
-   * conditionally to `recordsets`). So a batch of pure writes collapses to a
-   * single summed result set, and a batch mixing writes with selects gets
-   * one result set per select plus one trailing "writes" set for the rest -
-   * not a truly per-statement breakdown, but no read statement's rows are
-   * ever merged with another's, which is what mattered for #380.
-   *
-   * `sourceSql`, when given, is attributed to the single resulting set - it
-   * must be omitted (pass `undefined`) unless the caller has already
-   * confirmed the batch is unambiguously one statement, since for a genuine
-   * multi-statement batch there's no reliable way to say which source
-   * statement a given recordset (or the trailing writes set) came from.
-   */
   /** A segment that opens a module whose body extends to the end of the batch. */
   private static readonly MODULE_DEFINITION =
     /^\s*(?:create|alter)\s+(?:or\s+alter\s+)?(?:proc|procedure|function|trigger)\b/i;
 
   /**
-   * Rebuilds object rows from a recordset fetched in node-mssql's array row
-   * mode, under unique column names (see result-columns.ts).
-   *
-   * In its default mode node-mssql keys rows by column name and merges the
-   * values of a repeated name into one array, so `SELECT 1 AS a, 2 AS a`
-   * came back as `{ a: [1, 2] }` - a silent shape change. Array row mode
-   * returns each row positionally and lists every column on
-   * `recordset.columns`, so repeated names can be suffixed `_1`, `_2`, ...
-   * (bytebase/dbhub#484). A FOR JSON / FOR XML result arrives as one chunked
-   * column that node-mssql assembles into a single-key object even in array
-   * row mode, so a row that is not an array is read positionally too. A
-   * recordset without column metadata (object-mode test doubles) is returned
-   * as is.
-   */
-  private static objectRows(recordset: any[]): any[] {
-    const columns = (recordset as { columns?: unknown }).columns;
-    if (!Array.isArray(columns)) {
-      return recordset;
-    }
-    return objectRows(
-      columns.map((column: { name: string }) => column.name),
-      recordset.map((row) => (Array.isArray(row) || row == null ? row : Object.values(row)))
-    );
-  }
-
-  /**
-   * Builds one result set per recordset. With `maxRows`, every set is capped:
-   * a statement the TOP/FETCH probe rewrite reached returns at most
-   * maxRows + 1 rows, and more than maxRows rows means the cap fired, so the
-   * probe row is dropped and the set flagged truncated. The same check also
-   * bounds result sets the rewrite could not reach (a stored procedure's
-   * output, say): those are trimmed to maxRows and flagged the same way. A
-   * statement whose own TOP/FETCH is within the cap never exceeds maxRows
-   * rows, so it is never flagged. Recordsets do not map 1:1 onto statements
-   * (a SELECT ... INTO returns none, an EXEC may return several), which is
-   * why the check is per result set rather than per rewritten statement.
+   * node-mssql reports recordsets only for reads, but rowsAffected also
+   * includes writes. Keep each read separate and sum the remaining writes.
+   * A single statement can return several sets, each with its own row cap.
    */
   private static buildResultSets(
     recordsets: any,
@@ -890,7 +833,13 @@ export class SQLServerConnector implements Connector {
     maxRows?: number,
   ): SQLResultSet[] {
     const sets: SQLResultSet[] = (recordsets ?? []).map((recordset: any) => {
-      const rows = SQLServerConnector.objectRows(recordset ?? []);
+      // Even in arrayRowMode, node-mssql assembles FOR JSON/XML chunks into a keyed object.
+      const rows = Array.isArray(recordset?.columns)
+        ? objectRows(
+            recordset.columns,
+            recordset.map((row: unknown) => (Array.isArray(row) || row == null ? row : Object.values(row)))
+          )
+        : recordset ?? [];
       return { rows, rowCount: rows.length };
     });
 
@@ -902,7 +851,7 @@ export class SQLServerConnector implements Connector {
     const writesOnly = totalAffected - accountedFor;
 
     for (const set of sets) {
-      SQLRowLimiter.flagTruncation(set, maxRows, true);
+      flagTruncation(set, maxRows, true);
     }
 
     if (sets.length === 0) {

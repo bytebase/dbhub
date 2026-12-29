@@ -3,7 +3,7 @@ import type { DatabaseMessage } from "../interface.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { findSqlServerWord, hasBlockedCall } from "../../utils/allowed-keywords.js";
 import {
-  readOnlyRules,
+  sqlServerStatementWords,
   sqlServerDynamicSqlKeywords,
   sqlServerPassThroughKeywords,
 } from "../../utils/read-only-rules.js";
@@ -66,7 +66,7 @@ const TRANSACTION_CONTROL: readonly string[] = ["commit", "rollback"];
  * - NEXT VALUE FOR, on that path too: it uses up a sequence value for good
  * - The other statements a rollback does not undo, such as USE and DBCC
  *
- * All come from readOnlyRules.sqlserver, which the classifier reads too, so the
+ * All come from read-only-rules.ts, which the classifier reads too, so the
  * two cannot drift apart. Writes the rollback does undo are left to it.
  */
 export function assertNoReadOnlyEscapes(
@@ -75,7 +75,7 @@ export function assertNoReadOnlyEscapes(
 ): void {
   const word = findSqlServerWord(
     stripCommentsAndStrings(sqlText, "sqlserver"),
-    readOnlyRules.sqlserver.statementWords.uncontained.filter(
+    sqlServerStatementWords.uncontained.filter(
       (w) => transactionControl || !TRANSACTION_CONTROL.includes(w)
     ),
   );
