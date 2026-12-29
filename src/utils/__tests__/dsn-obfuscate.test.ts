@@ -9,6 +9,8 @@ describe('DSN Obfuscation Utilities', () => {
   describe('obfuscateDSNPassword', () => {
     it.each([
       ['postgres://user:secretpass@localhost:5432/db', 'postgres://user:********@localhost:5432/db'],
+      ['redis://inspector:hunter2@cache.example.com:6379/0', 'redis://inspector:*******@cache.example.com:6379/0'],
+      ['rediss://inspector:hunter2@cache.example.com:6379/0', 'rediss://inspector:*******@cache.example.com:6379/0'],
       // Nothing to mask: no password, SQLite path, empty string
       ['postgres://user@localhost:5432/db', 'postgres://user@localhost:5432/db'],
       ['sqlite:///path/to/database.db', 'sqlite:///path/to/database.db'],
@@ -77,6 +79,8 @@ describe('DSN Obfuscation Utilities', () => {
       ['sqlserver://sa:StrongPass@sqlserver.local:1433/master', { type: 'sqlserver', host: 'sqlserver.local', port: 1433, database: 'master', user: 'sa' }],
       ['oracle://app:secret@ora.local:1521/FREEPDB1', { type: 'oracle', host: 'ora.local', port: 1521, database: 'FREEPDB1', user: 'app' }],
       ['clickhouse://reader:secret@ch.local:8123/analytics', { type: 'clickhouse', host: 'ch.local', port: 8123, database: 'analytics', user: 'reader' }],
+      ['redis://inspector:hunter2@cache.example.com/0', { type: 'redis', host: 'cache.example.com', database: '0', user: 'inspector' }],
+      ['rediss://inspector:hunter2@cache.example.com/0', { type: 'redis', host: 'cache.example.com', database: '0', user: 'inspector' }],
       // Edge cases: no port, query parameters, no user credentials
       ['postgres://user:pass@localhost/db', { type: 'postgres', host: 'localhost', database: 'db', user: 'user' }],
       ['postgres://user:pass@localhost:5432/db?sslmode=require', { type: 'postgres', host: 'localhost', port: 5432, database: 'db', user: 'user' }],

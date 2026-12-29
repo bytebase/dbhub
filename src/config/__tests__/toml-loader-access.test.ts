@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { loadTomlConfig } from "../toml-loader.js";
+import { parseTomlConfig } from "../toml-loader.js";
 import { ACCESS_EXAMPLES, ACCESS_EXAMPLE_BLOCKS } from "../../__fixtures__/access-examples.js";
 
 /**
@@ -11,27 +10,9 @@ import { ACCESS_EXAMPLES, ACCESS_EXAMPLE_BLOCKS } from "../../__fixtures__/acces
  * source is checked later, with the tool registry (grants.test.ts).
  */
 describe("access sections of the configuration file", () => {
-  let dir: string;
-  let configPath: string;
-  let originalArgv: string[];
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-access-"));
-    configPath = path.join(dir, "dbhub.toml");
-    originalArgv = process.argv;
-    process.argv = ["node", "dbhub", `--config=${configPath}`];
-  });
-
-  afterEach(() => {
-    process.argv = originalArgv;
-    vi.unstubAllEnvs();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const load = (toml: string) => {
-    fs.writeFileSync(configPath, toml);
-    return loadTomlConfig()!;
-  };
+  const configPath = "dbhub.toml";
+  const load = (toml: string) => parseTomlConfig(toml, configPath);
+  afterEach(() => vi.unstubAllEnvs());
 
   /** The message a file is rejected with, without the part that names the file. */
   const rejection = (toml: string): string => {

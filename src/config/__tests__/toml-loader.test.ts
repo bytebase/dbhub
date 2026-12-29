@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { loadTomlConfig, buildDSNFromSource, interpolateEnvVars, findUnresolvedEnvVars } from '../toml-loader.js';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { loadTomlConfig, parseTomlConfig } from '../toml-loader.js';
+import { buildDSNFromSource } from '../source-dsn.js';
 import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../prepare.js';
 import { SQLiteConnector } from '../../connectors/sqlite/index.js';
@@ -11,36 +12,20 @@ import path from 'path';
 import os from 'os';
 
 describe('TOML Configuration Tests', () => {
-  const originalCwd = process.cwd();
   const originalArgv = process.argv;
   let tempDir: string;
-
-  beforeEach(() => {
-    // Create a temporary directory for test config files
+  beforeAll(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-test-'));
-    process.chdir(tempDir);
-    // Only --config selects a config file, so point it at the file each test
-    // writes. Tests covering the absent/explicit-path cases override argv.
-    process.argv = ['node', 'test', '--config', path.join(tempDir, 'dbhub.toml')];
   });
-
   afterEach(() => {
-    // Clean up temp directory
-    process.chdir(originalCwd);
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch (error) {
-      // Ignore cleanup errors
-    }
-    process.argv = originalArgv;
     vi.unstubAllEnvs();
+    process.argv = originalArgv;
+  });
+  afterAll(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  // Write `toml` to the config file selected by --config and load it.
-  const loadToml = (toml: string): ReturnType<typeof loadTomlConfig> => {
-    fs.writeFileSync(path.join(tempDir, 'dbhub.toml'), toml);
-    return loadTomlConfig();
-  };
+  const loadToml = (text: string) => parseTomlConfig(text, path.join(tempDir, 'dbhub.toml'));
 
   // A single connection-parameter source of the given type with `extra`
   // appended after the standard fields.
@@ -64,7 +49,7 @@ password = "pass"
 ${extra}
 `;
 
-  const loadSource = (extra: string, type = 'postgres'): ReturnType<typeof loadTomlConfig> =>
+  const loadSource = (extra: string, type = 'postgres') =>
     loadToml(sourceToml(type, extra));
 
   // DSN-based sources used by the per-field validation tables
@@ -76,7 +61,7 @@ ${extra}
   };
 
   // A single DSN-only source of the given type followed by `extra`.
-  const loadDsnSource = (type: string, extra: string): ReturnType<typeof loadTomlConfig> =>
+  const loadDsnSource = (type: string, extra: string) =>
     loadToml(`
 [[sources]]
 id = "test_db"
@@ -131,13 +116,10 @@ dsn = "sqlite:///path/to/database.db"
       });
     });
 
-    // Load a one-source config that lives in a subdirectory while the process
-    // runs from tempDir, so resolving against the config file and resolving
-    // against process.cwd() produce different answers and a test can tell them
-    // apart.
+    // Exercise --config and file I/O with a config outside the working directory.
     const loadFromConfDir = (connection: string): { confDir: string; source: SourceConfig } => {
       const confDir = path.join(tempDir, 'conf');
-      fs.mkdirSync(confDir);
+      fs.mkdirSync(confDir, { recursive: true });
       const configPath = path.join(confDir, 'dbhub.toml');
       fs.writeFileSync(configPath, `\n[[sources]]\nid = "rel"\n${connection}\n`);
       process.argv = ['node', 'test', '--config', configPath];
@@ -357,7 +339,13 @@ dsn = "postgres://user:pass@localhost:5432/ambient"
 `);
       process.argv = ['node', 'test'];
 
-      expect(loadTomlConfig()).toBeNull();
+      const cwd = process.cwd();
+      try {
+        process.chdir(tempDir);
+        expect(loadTomlConfig()).toBeNull();
+      } finally {
+        process.chdir(cwd);
+      }
     });
 
     it.each([
@@ -481,8 +469,8 @@ ssh_host_key_fingerprint = "${fingerprints}"
     });
 
     describe('Oracle wallet options', () => {
-      // wallet_location only has to be an existing directory, so the per-test
-      // tempDir stands in for a wallet.
+      // wallet_location only has to be an existing directory, so the temporary
+      // directory stands in for a wallet.
       it('should accept a wallet directory and pass the options to the DSN', () => {
         const source = loadSource(
           `sslmode = "require"\nwallet_location = '${tempDir}'\nwallet_password = "w@llet"\nssl_server_cert_dn = "CN=adb.example.com"`,
@@ -534,6 +522,13 @@ wallet_password = "w@llet"
 id = "adb"
 dsn = "oracle://app:pass@adb.example.com:1522/svc?${query}"
 `)).toThrow(message);
+      });
+
+      it('preserves literal plus and equals signs in a DSN wallet password', () => {
+        const dsn = `oracle://app:pw@db/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=a+b==`;
+        const [source] = loadToml(`[[sources]]\nid = "adb"\ndsn = "${dsn}"`).sources;
+        expect(source.wallet_password).toBe('a+b==');
+        expect(buildDSNFromSource(source)).toBe(dsn);
       });
 
       it('should reject a wallet_password that conflicts with the DSN without echoing either value', () => {
@@ -716,6 +711,11 @@ password = "field_pass"
     });
 
     describe('sslmode validation', () => {
+      it('reports an unsupported mode before checking for conflicts with the DSN', () => {
+        expect(() => loadToml('[[sources]]\nid = "db"\ndsn = "oracle://u:p@db/svc?sslmode=require"\nsslmode = "verify-ca"'))
+          .toThrow("sslmode 'verify-ca' which is not supported for oracle");
+      });
+
       it('should preserve a matching encoded SQL Server sslmode', async () => {
         const dsn = 'sqlserver://user:pass@localhost:1433/db?%73slmode=verify%2Dfull';
         const result = loadToml(`
@@ -1073,100 +1073,46 @@ aws_profile = "development"
       expect(buildDSNFromSource(source)).toBe(`postgres://user:pass@${authority}/db`);
     });
 
-    // Each row is one branch of mergeSourceFieldsIntoDSN
-    it.each<[string, Omit<SourceConfig, 'id'>, string]>([
+    // The part before the query must survive a merge byte for byte.
+    it.each<[SourceConfig['type'], string, Partial<SourceConfig>, string]>([
+      ['postgres', '', { sslmode: 'require' }, '?sslmode=require'],
+      ['postgres', '?', { sslmode: 'require' }, '?sslmode=require'],
+      ['postgres', '?x=1&', { sslmode: 'require' }, '?x=1&sslmode=require'],
+      ['postgres', '?sslmode=require', { sslmode: 'require' }, '?sslmode=require'],
+      ['postgres', '?sslmode=', { sslmode: 'require' }, '?sslmode='],
+      ['postgres', '?sslmode', { sslmode: 'require' }, '?sslmode'],
+      ['sqlserver', '?instanceName=ENV1', { sslmode: 'require' }, '?instanceName=ENV1&sslmode=require'],
+      ['sqlserver', '', { instanceName: 'ENV1' }, '?instanceName=ENV1'],
+      ['sqlserver', '', { authentication: 'ntlm', domain: 'CORP' }, '?authentication=ntlm&domain=CORP'],
+      ['sqlserver', '?sslmode=require', { applicationIntent: 'ReadOnly' }, '?sslmode=require&applicationIntent=ReadOnly'],
+      ['sqlserver', '?ApplicationIntent=ReadOnly', { applicationIntent: 'ReadOnly' }, '?ApplicationIntent=ReadOnly'],
       [
-        'merge sslmode field into a DSN that lacks it',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db', sslmode: 'require' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require',
+        'oracle', '',
+        { sslmode: 'require', wallet_location: '/opt/wallet', wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' },
+        '?sslmode=require&wallet_location=%2Fopt%2Fwallet&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb',
       ],
       [
-        'append sslmode with & when DSN already has query params',
-        { type: 'sqlserver', dsn: 'sqlserver://user:pass@localhost:1433/db?instanceName=ENV1', sslmode: 'require' },
-        'sqlserver://user:pass@localhost:1433/db?instanceName=ENV1&sslmode=require',
+        'oracle', '?sslmode=require&wallet_location=%2Fw',
+        { sslmode: 'require', wallet_location: '/w' }, '?sslmode=require&wallet_location=%2Fw',
       ],
       [
-        'not duplicate sslmode when DSN already specifies it',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db?sslmode=require', sslmode: 'require' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require',
+        'postgres', '', { sslmode: 'verify-ca', sslrootcert: '/etc/ssl/ca bundle.pem' },
+        '?sslmode=verify-ca&sslrootcert=%2Fetc%2Fssl%2Fca%20bundle.pem',
       ],
       [
-        'merge instanceName field into a SQL Server DSN that lacks it',
-        { type: 'sqlserver', dsn: 'sqlserver://sa:pass@localhost:1433/db', instanceName: 'ENV1' },
-        'sqlserver://sa:pass@localhost:1433/db?instanceName=ENV1',
+        'postgres', '', { sslmode: 'require', sslcert: '/etc/ssl/client cert.crt', sslkey: '/etc/ssl/client.key' },
+        '?sslmode=require&sslcert=%2Fetc%2Fssl%2Fclient%20cert.crt&sslkey=%2Fetc%2Fssl%2Fclient.key',
       ],
       [
-        'merge authentication and domain fields into a SQL Server DSN',
-        { type: 'sqlserver', dsn: 'sqlserver://user:pass@localhost:1433/db', authentication: 'ntlm', domain: 'CORP' },
-        'sqlserver://user:pass@localhost:1433/db?authentication=ntlm&domain=CORP',
+        'postgres', '?sslmode=require&sslcert=%2Fc.crt&sslkey=%2Fc.key',
+        { sslcert: '/c.crt', sslkey: '/c.key' }, '?sslmode=require&sslcert=%2Fc.crt&sslkey=%2Fc.key',
       ],
-      [
-        'merge applicationIntent field into a SQL Server DSN that lacks it',
-        { type: 'sqlserver', dsn: 'sqlserver://user:pass@localhost:1433/db?sslmode=require', applicationIntent: 'ReadOnly' },
-        'sqlserver://user:pass@localhost:1433/db?sslmode=require&applicationIntent=ReadOnly',
-      ],
-      [
-        'not duplicate applicationIntent when the DSN spells the key ApplicationIntent',
-        { type: 'sqlserver', dsn: 'sqlserver://user:pass@localhost:1433/db?ApplicationIntent=ReadOnly', applicationIntent: 'ReadOnly' },
-        'sqlserver://user:pass@localhost:1433/db?ApplicationIntent=ReadOnly',
-      ],
-      [
-        'merge Oracle wallet fields into an Oracle DSN',
-        { type: 'oracle', dsn: 'oracle://app:pass@adb:1522/svc', sslmode: 'require', wallet_location: '/opt/wallet', wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' },
-        'oracle://app:pass@adb:1522/svc?sslmode=require&wallet_location=%2Fopt%2Fwallet&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb',
-      ],
-      [
-        'not duplicate Oracle wallet params already present in the DSN',
-        { type: 'oracle', dsn: 'oracle://app:pass@adb:1522/svc?sslmode=require&wallet_location=%2Fw', sslmode: 'require', wallet_location: '/w' },
-        'oracle://app:pass@adb:1522/svc?sslmode=require&wallet_location=%2Fw',
-      ],
-      [
-        'merge sslrootcert field into a postgres DSN for verify-ca',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db', sslmode: 'verify-ca', sslrootcert: '/etc/ssl/ca bundle.pem' },
-        'postgres://user:pass@localhost:5432/db?sslmode=verify-ca&sslrootcert=' + encodeURIComponent('/etc/ssl/ca bundle.pem'),
-      ],
-      [
-        'merge sslcert and sslkey fields into a postgres DSN for require',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db', sslmode: 'require', sslcert: '/etc/ssl/client cert.crt', sslkey: '/etc/ssl/client.key' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=' +
-          encodeURIComponent('/etc/ssl/client cert.crt') +
-          '&sslkey=' +
-          encodeURIComponent('/etc/ssl/client.key'),
-      ],
-      [
-        'not duplicate sslcert/sslkey already present in the DSN',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=%2Fc.crt&sslkey=%2Fc.key', sslcert: '/c.crt', sslkey: '/c.key' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=%2Fc.crt&sslkey=%2Fc.key',
-      ],
-      [
-        'not merge sslcert/sslkey when sslmode is disable',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db', sslmode: 'disable', sslcert: '/c.crt', sslkey: '/c.key' },
-        'postgres://user:pass@localhost:5432/db?sslmode=disable',
-      ],
-      [
-        'not merge sslrootcert when sslmode is not a verify mode',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db', sslmode: 'require', sslrootcert: '/etc/ssl/ca.pem' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require',
-      ],
-      // SafeURL drops `?sslmode=`, but the raw presence check must still see it
-      // so we never produce an ambiguous `?sslmode=&sslmode=require`.
-      [
-        'not append a duplicate when the DSN has an empty-valued param',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db?sslmode=', sslmode: 'require' },
-        'postgres://user:pass@localhost:5432/db?sslmode=',
-      ],
-      [
-        'not produce "?&" when the DSN ends with a bare "?"',
-        { type: 'postgres', dsn: 'postgres://user:pass@localhost:5432/db?', sslmode: 'require' },
-        'postgres://user:pass@localhost:5432/db?sslmode=require',
-      ],
-      [
-        'not add sslmode to a SQLite DSN',
-        { type: 'sqlite', dsn: 'sqlite:///path/to/db.sqlite' },
-        'sqlite:///path/to/db.sqlite',
-      ],
-    ])('should %s', (_label, source, expectedDSN) => {
-      expect(buildDSNFromSource({ id: 'test', ...source })).toBe(expectedDSN);
+      ['postgres', '', { sslmode: 'disable', sslcert: '/c.crt', sslkey: '/c.key' }, '?sslmode=disable'],
+      ['postgres', '', { sslmode: 'require', sslrootcert: '/etc/ssl/ca.pem' }, '?sslmode=require'],
+      ['sqlite', '', { sslmode: 'require' }, ''],
+    ])('merges %s query "%s" with %j', (type, query, fields, expected) => {
+      const base = type === 'sqlite' ? 'sqlite:///path/to/db.sqlite' : `${type}://user:p%40ss@localhost/db`;
+      expect(buildDSNFromSource({ id: 'test', type, dsn: base + query, ...fields })).toBe(base + expected);
     });
 
     // DSNs built from connection parameters. Default ports per database type
@@ -1458,23 +1404,15 @@ ${toolField || 'description = "A tool"'}
   });
 
   describe('environment variable interpolation', () => {
-    // interpolateEnvVars recurses over every string in the parsed TOML, so the
-    // DSN cases below cover connection, SSH and tool fields as well.
-
-    it('should interpolate multiple variables in a single string', () => {
+    it.each(['postgres', 'mongodb+srv'])('interpolates credentials in a %s DSN', (scheme) => {
       vi.stubEnv('TEST_DB_USER', 'admin');
-      vi.stubEnv('TEST_DB_PASSWORD', 'p@ss');
-      const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://\${TEST_DB_USER}:\${TEST_DB_PASSWORD}@localhost:5432/testdb"
-`);
-
-      expect(result?.sources[0].dsn).toBe('postgres://admin:p@ss@localhost:5432/testdb');
+      vi.stubEnv('TEST_DB_PASSWORD', 'p%40ss');
+      const result = loadToml(`[[sources]]\nid = "db"\ndsn = "${scheme}://\${TEST_DB_USER}:\${TEST_DB_PASSWORD}@db.example.com/shop"`);
+      expect(result.sources[0].dsn).toBe(`${scheme}://admin:p%40ss@db.example.com/shop`);
     });
 
     it('should reject a source that references an unset variable', () => {
-      delete process.env.NONEXISTENT_VAR;
+      vi.stubEnv('NONEXISTENT_VAR', undefined);
       expect(() => loadToml(`
 [[sources]]
 id = "test_db"
@@ -1483,8 +1421,8 @@ dsn = "postgres://user:\${NONEXISTENT_VAR}@localhost:5432/testdb"
     });
 
     it('should name every unset variable of a source, not their values', () => {
-      delete process.env.MISSING_USER;
-      delete process.env.MISSING_PASSWORD;
+      vi.stubEnv('MISSING_USER', undefined);
+      vi.stubEnv('MISSING_PASSWORD', undefined);
       vi.stubEnv('TEST_DB_HOST', 'db.internal');
       expect(() => loadToml(`
 [[sources]]
@@ -1498,7 +1436,7 @@ password = "\${MISSING_PASSWORD}"
     });
 
     it('should identify a source without id by its position', () => {
-      delete process.env.NONEXISTENT_VAR;
+      vi.stubEnv('NONEXISTENT_VAR', undefined);
       expect(() => loadToml(`
 [[sources]]
 dsn = "postgres://user:\${NONEXISTENT_VAR}@localhost:5432/testdb"
@@ -1527,23 +1465,18 @@ dsn = "postgres://user:\${TEST_DB_PASSWORD}@localhost:5432/testdb"
       expect(result?.sources[0].dsn).toBe('postgres://user:pa${ss}word@localhost:5432/testdb');
     });
 
-    it('should report unset variables recursively', () => {
-      delete process.env.NONEXISTENT_VAR;
-      vi.stubEnv('TEST_SET_VAR', 'x');
-      expect(findUnresolvedEnvVars({ a: '${TEST_SET_VAR}', b: ['${NONEXISTENT_VAR}'], c: { d: '${NONEXISTENT_VAR}' }, e: 1 }))
-        .toEqual(['NONEXISTENT_VAR']);
+    it('reports missing names once across nested tables and arrays', () => {
+      vi.stubEnv('MISSING_NAME', undefined);
+      const config = sourceToml('postgres', 'nested = { names = ["${MISSING_NAME}"], again = "${MISSING_NAME}" }');
+      expect(() => loadToml(config)).toThrow(/unset environment variable\(s\): MISSING_NAME$/);
     });
 
-    it('should not affect non-string values', () => {
-      const result = interpolateEnvVars({ port: 5432, enabled: true, items: [1, 2] });
-      expect(result).toEqual({ port: 5432, enabled: true, items: [1, 2] });
-    });
-
-    it('should preserve Date objects from TOML datetime fields', () => {
-      const date = new Date('2024-01-01T00:00:00Z');
-      const result = interpolateEnvVars({ name: 'test', created: date });
-      expect((result as any).created).toBeInstanceOf(Date);
-      expect((result as any).created.toISOString()).toBe('2024-01-01T00:00:00.000Z');
+    it('preserves non-string TOML values and interpolates nested strings once', () => {
+      vi.stubEnv('ITEM', 'literal${other}');
+      const source = loadSource('nested = { port = 5432, enabled = true, items = ["${ITEM}"], created = 2024-01-01T00:00:00Z }').sources[0];
+      expect(source).toMatchObject({
+        nested: { port: 5432, enabled: true, items: ['literal${other}'], created: new Date('2024-01-01T00:00:00Z') },
+      });
     });
   });
 });

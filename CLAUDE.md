@@ -30,7 +30,9 @@ src/
 ├── access/              # Per-principal tool access over HTTP
 │   └── grants.ts        # Access sections + tool registry → effective grants and token digests
 ├── config/              # Reading configuration, and the configuration being served
-│   ├── toml-loader.ts   # TOML parsing and validation
+│   ├── toml-loader.ts   # TOML parsing, interpolation and tool validation
+│   ├── source-dsn.ts    # Source paths, DSN fields, conflict checks and connection strings
+│   ├── source-validation.ts # Per-source and engine-specific option checks
 │   ├── access-config.ts # Validation of [[principals]], [[groups]] and [[iam]]
 │   ├── prepare.ts       # A file → one complete Config, checked, with nothing connected
 │   ├── live.ts          # The one Config being served (sources with their connections, tools)
@@ -151,7 +153,7 @@ DBHub supports three configuration methods:
   ```
 - Key files:
   - `src/types/config.ts`: TypeScript interfaces for TOML structure
-  - `src/config/toml-loader.ts`: TOML parsing and validation
+  - `src/config/toml-loader.ts` parses TOML and checks tools. `source-dsn.ts` resolves connection fields and `source-validation.ts` checks source options.
   - `src/config/__tests__/toml-loader.test.ts`: Comprehensive test suite
 - Features:
   - Per-source settings: SSH tunnels, timeouts, SSL configuration

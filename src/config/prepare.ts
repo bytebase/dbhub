@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
-import { buildDSNFromSource } from "./toml-loader.js";
+import { buildDSNFromSource } from "./source-dsn.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "./live.js";
 import { inferDatabaseType } from "../connectors/databases.js";

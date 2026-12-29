@@ -10,6 +10,27 @@ describe("classifyConnectionError", () => {
     }
   });
 
+  it.each([
+    ["WRONGPASS invalid username-password pair or user is disabled."],
+    ["NOAUTH Authentication required."],
+    ["NOPERM User inspector has no permissions to run the 'set' command"],
+  ])("classifies %s as an authentication failure", (message) => {
+    expect(classifyConnectionError(new Error(message), "redis", "cache")?.code).toBe("AUTH_FAILED");
+  });
+
+  it("leaves other error replies, and the same words on another engine, alone", () => {
+    expect(classifyConnectionError(new Error("WRONGTYPE Operation against a key"), "redis", "cache")).toBeNull();
+    expect(classifyConnectionError(new Error("NOPERMISSION is not a prefix"), "redis", "cache")).toBeNull();
+    expect(classifyConnectionError(new Error("NOPERM x"), "postgres", "db")).toBeNull();
+  });
+
+  it("classifies the client's socket failures as unreachable", () => {
+    for (const name of ["ConnectionTimeoutError", "SocketClosedUnexpectedlyError", "SocketTimeoutError"]) {
+      const error = Object.assign(new Error("x"), { name });
+      expect(classifyConnectionError(error, "redis", "cache")?.code).toBe("SOURCE_UNREACHABLE");
+    }
+  });
+
   it("classifies postgres auth errors as AUTH_FAILED", () => {
     expect(classifyConnectionError({ code: "28P01" }, "postgres", "prod")?.code).toBe("AUTH_FAILED");
     expect(classifyConnectionError({ code: "28000" }, "postgres", "prod")?.code).toBe("AUTH_FAILED");

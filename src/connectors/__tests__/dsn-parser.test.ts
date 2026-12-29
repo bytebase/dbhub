@@ -11,7 +11,7 @@ import { MariaDBConnector } from '../mariadb/index.js';
 import { SQLServerConnector } from '../sqlserver/index.js';
 import { OracleConnector } from '../oracle/index.js';
 import { ClickHouseConnector } from '../clickhouse/index.js';
-import { buildDSNFromSource } from '../../config/toml-loader.js';
+import { buildDSNFromSource } from '../../config/source-dsn.js';
 
 /** Write a PEM fixture into a temp dir and return its path. */
 function writeTempPem(dir: string, name: string, pem: string): string {
