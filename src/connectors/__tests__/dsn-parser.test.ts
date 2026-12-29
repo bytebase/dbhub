@@ -281,15 +281,24 @@ describe.each([
     ['?sslmode=disable', { rejectUnauthorized: false }],
     ['?sslmode=verify-full', verifyFull],
   ])('requires TLS for IAM and preserves stronger verification for "%s"', async (query, ssl) => {
-    expect((await parser.parse(iamDsn(scheme) + query)).ssl).toStrictEqual(ssl);
+    const supplied = await parser.parse(iamDsn(scheme) + query);
+    const generated = await parser.parse(`${base}/db${query}`, { iamToken: 'generated/+?=' });
+    expect(supplied.ssl).toStrictEqual(ssl);
+    expect(generated.ssl).toStrictEqual(ssl);
+    expect(supplied.password).toBe(awsToken);
+    expect(generated.password).toBe('generated/+?=');
   });
 });
 
 it('configures the mysql2 cleartext plugin only for IAM and sends the NUL-terminated token', async () => {
   const parser = new MySQLConnector().dsnParser;
-  const config = await parser.parse(iamDsn('mysql'));
-  const plugin = config.authPlugins!.mysql_clear_password({} as any);
-  expect(plugin(Buffer.alloc(0))).toEqual(Buffer.from(awsToken + '\0'));
+  for (const config of [
+    await parser.parse(iamDsn('mysql')),
+    await parser.parse('mysql://user@localhost/db', { iamToken: 'generated/+?=' }),
+  ]) {
+    const plugin = config.authPlugins!.mysql_clear_password({} as any);
+    expect(plugin(Buffer.alloc(0))).toEqual(Buffer.from(config.password + '\0'));
+  }
   expect((await parser.parse('mysql://user:regularpassword@localhost/db')).authPlugins).toBeUndefined();
 });
 

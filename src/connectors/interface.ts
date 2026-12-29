@@ -153,6 +153,8 @@ export interface ExecuteOptions {
 export interface ConnectorConfig {
   /** Password resolved for each new physical connection (PostgreSQL). */
   password?: () => Promise<string>;
+  /** AWS IAM password for one MySQL or MariaDB pool. */
+  iamToken?: string;
   /**
    * Called by a connector whose connect() runs the init script on the server
    * (Oracle, ClickHouse), once it is connected and set up and just before the

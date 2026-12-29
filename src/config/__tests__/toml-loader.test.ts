@@ -575,6 +575,8 @@ wallet_password = "fieldSecret"
         ['non-string ssh_host_key_fingerprint (TOML array)', 'postgres', `${ssh}ssh_host_key_fingerprint = ["${SSH_FINGERPRINTS[0]}"]`, 'invalid ssh_host_key_fingerprint'],
         ['MD5 ssh_host_key_fingerprint', 'postgres', `${ssh}ssh_host_key_fingerprint = "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48"`, 'Invalid SSH host key fingerprint'],
         ['out-of-range ssh_port', 'postgres', `${ssh}ssh_key = "~/.ssh/id_rsa"\nssh_port = 99999`, 'invalid ssh_port'],
+        ['non-boolean aws_iam_auth', 'postgres', 'aws_iam_auth = "true"', 'invalid aws_iam_auth'],
+        ['blank aws_region', 'postgres', 'aws_iam_auth = true\naws_region = "  "', 'invalid aws_region'],
         ['non-string aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = 42', 'invalid aws_profile'],
         ['blank aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = "   "', 'invalid aws_profile'],
         ['aws_profile without aws_iam_auth', 'postgres', 'aws_profile = "development"', 'aws_profile requires aws_iam_auth = true'],
@@ -929,32 +931,22 @@ applicationIntent = "ReadOnly"
       });
     });
 
-    describe('AWS IAM auth validation', () => {
-      it('should accept aws_iam_auth for MySQL without password', () => {
-        const result = loadToml(`
+    it.each(['postgres', 'mysql', 'mariadb'])('allows passwordless IAM for %s', type => {
+      const result = loadToml(`
 [[sources]]
-id = "mysql_iam"
-type = "mysql"
-host = "mydb.abc123.eu-west-1.rds.amazonaws.com"
+id = "iam"
+type = "${type}"
+host = "db.example.com"
 database = "mydb"
 user = "dbuser@example.com"
 aws_iam_auth = true
 aws_region = "eu-west-1"
 aws_profile = "development"
 `);
-
-        expect(result?.sources[0]).toMatchObject({
-          id: 'mysql_iam',
-          type: 'mysql',
-          host: 'mydb.abc123.eu-west-1.rds.amazonaws.com',
-          database: 'mydb',
-          user: 'dbuser@example.com',
-          aws_iam_auth: true,
-          aws_region: 'eu-west-1',
-          aws_profile: 'development',
-        });
-        expect(result?.sources[0].password).toBeUndefined();
-      });
+      const source = result!.sources[0];
+      expect(source).toMatchObject({ type, aws_iam_auth: true, aws_region: 'eu-west-1', aws_profile: 'development' });
+      expect(source.password).toBeUndefined();
+      expect(buildDSNFromSource(source)).toContain('dbuser%40example.com:@db.example.com');
     });
   });
 

@@ -24,14 +24,14 @@ export function parseMySQLFamilyDsn(dsn: string, type: "mysql" | "mariadb", conf
       );
     }
 
-    const iam = url.password.includes("X-Amz-Credential");
+    const iam = config?.iamToken !== undefined || url.password.includes("X-Amz-Credential");
     const sslmode = readSslMode(dsn, type);
     const options = {
       host: url.hostname,
       port: url.port ? parseInt(url.port) : port,
       database,
       user: url.username,
-      password: url.password,
+      password: config?.iamToken ?? url.password,
       multipleStatements: true,
       ssl: tlsOptions(type, iam ? iamSslMode(sslmode) : sslmode),
       ...(config?.connectionTimeoutSeconds !== undefined && { connectTimeout: config.connectionTimeoutSeconds * 1000 }),

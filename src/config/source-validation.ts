@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { SourceConfig } from "../types/config.js";
-import { CONNECTOR_TYPES, DATABASES, isConnectorType, isCommandConnectorType, supportsAwsIam } from "../connectors/databases.js";
+import { resolveAwsIam } from "../connectors/aws-iam.js";
+import { CONNECTOR_TYPES, DATABASES, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
@@ -42,7 +43,7 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
     );
   }
 
-  validateAwsIam(source, prefix);
+  resolveAwsIam(source, prefix);
   validateConnectionOptions(source, prefix);
   validateSsh(source, prefix);
   if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed?.query.has("sslmode") ?? false);
@@ -61,25 +62,6 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
       );
     }
   }
-}
-
-function validateAwsIam(source: SourceConfig, prefix: string): void {
-  const { aws_iam_auth, aws_region, aws_profile } = source;
-  if (aws_iam_auth !== undefined && typeof aws_iam_auth !== "boolean") {
-    throw new Error(`${prefix} has invalid aws_iam_auth. Must be a boolean (true or false).`);
-  }
-  if (aws_region !== undefined && !nonEmpty(aws_region)) {
-    throw new Error(`${prefix} has invalid aws_region. Must be a non-empty string (e.g., "eu-west-1").`);
-  }
-  if (aws_profile !== undefined) {
-    if (!nonEmpty(aws_profile)) throw new Error(`${prefix} has invalid aws_profile. Must be a non-empty string.`);
-    if (!aws_iam_auth) throw new Error(`${prefix} aws_profile requires aws_iam_auth = true.`);
-  }
-  if (!aws_iam_auth) return;
-  if (!source.type || !supportsAwsIam(source.type)) {
-    throw new Error(`${prefix} has aws_iam_auth enabled, but this is only supported for postgres, mysql, and mariadb sources.`);
-  }
-  if (!aws_region) throw new Error(`${prefix} has aws_iam_auth enabled but aws_region is not specified.`);
 }
 
 function validateConnectionOptions(source: SourceConfig, prefix: string): void {
