@@ -8,6 +8,7 @@ import { fetchRequests } from '../../api/requests';
 import { fetchSources } from '../../api/sources';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
+import { parseUserAgent, sourceCounts } from '../../lib/request-history';
 import { Button } from '../ui/button';
 import LockIcon from '../icons/LockIcon';
 import { usePageData } from '../../hooks/use-page-data';
@@ -143,42 +144,68 @@ function formatDate(timestamp: string): string {
   });
 }
 
-function parseUserAgent(ua: string): string {
-  // Check for common browsers in order of specificity
-  // Edge (Chromium-based)
-  const edgeMatch = ua.match(/Edg(?:e|A|iOS)?\/(\d+)/);
-  if (edgeMatch) return `Edge ${edgeMatch[1]}`;
+interface RequestColumn {
+  label: string;
+  header?: StyleXStyles;
+  cell: StyleXStyles;
+  visible?: boolean;
+  title?: (request: Request) => string;
+  render: (request: Request) => React.ReactNode;
+}
 
-  // Opera
-  const operaMatch = ua.match(/(?:OPR|Opera)\/(\d+)/);
-  if (operaMatch) return `Opera ${operaMatch[1]}`;
-
-  // Chrome (must check after Edge/Opera since they include Chrome in UA)
-  const chromeMatch = ua.match(/Chrome\/(\d+)/);
-  if (chromeMatch && !ua.includes('Edg') && !ua.includes('OPR')) {
-    return `Chrome ${chromeMatch[1]}`;
-  }
-
-  // Safari (must check after Chrome since Chrome includes Safari in UA)
-  const safariMatch = ua.match(/Version\/(\d+(?:\.\d+)?)\s+Safari/);
-  if (safariMatch) return `Safari ${safariMatch[1]}`;
-
-  // Firefox
-  const firefoxMatch = ua.match(/Firefox\/(\d+)/);
-  if (firefoxMatch) return `Firefox ${firefoxMatch[1]}`;
-
-  // Claude Desktop / Electron apps
-  if (ua.includes('Claude')) return 'Claude Desktop';
-  if (ua.includes('Electron')) return 'Electron App';
-
-  // Cursor
-  if (ua.includes('Cursor')) return 'Cursor';
-
-  // Generic fallback - try to extract something useful
-  const genericMatch = ua.match(/^(\w+)\/[\d.]+/);
-  if (genericMatch) return genericMatch[1];
-
-  return ua.length > 20 ? ua.substring(0, 20) + '...' : ua;
+function requestColumns(toolReadonly: Record<string, boolean>, showPrincipal: boolean) {
+  const columns: RequestColumn[] = [
+    {
+      label: 'Time',
+      cell: [styles.cell, styles.nowrap, text.caption, text.tabular, text.muted],
+      render: ({ timestamp }) => `${formatDate(timestamp)} ${formatTime(timestamp)}`,
+    },
+    {
+      label: 'Tool',
+      cell: [styles.cell, styles.nowrap, text.sm],
+      render: ({ sourceId, toolName }) => (
+        <Link to={`/source/${sourceId}`} {...stylex.props(styles.toolLink, text.caption, text.mono)}>
+          {toolName}
+          {toolReadonly[toolName] && <LockIcon sx={styles.toolLock} />}
+        </Link>
+      ),
+    },
+    {
+      label: 'SQL',
+      header: styles.sqlHeader,
+      cell: [styles.controlCell, styles.sqlCell, text.code, text.mono],
+      render: ({ sql }) => (
+        <RequestTextDialog title="Executed SQL" content={sql} sx={[styles.sqlTrigger, text.truncate]}>
+          {sql}
+        </RequestTextDialog>
+      ),
+    },
+    {
+      label: 'Result',
+      cell: [styles.controlCell, text.sm],
+      render: ({ success, error, durationMs }) => (
+        <div {...stylex.props(styles.result)}>
+          <StatusBadge success={success} error={error} />
+          <span {...stylex.props(styles.nowrap, text.caption, text.tabular, text.muted)}>{durationMs}&nbsp;ms</span>
+        </div>
+      ),
+    },
+    {
+      label: 'Principal',
+      visible: showPrincipal,
+      cell: [styles.cell, styles.principalCell, text.caption, text.mono],
+      render: ({ principal }) => (
+        <span title={principal} {...stylex.props(styles.principal, text.truncate)}>{principal}</span>
+      ),
+    },
+    {
+      label: 'Client',
+      cell: [styles.cell, styles.nowrap, text.caption, text.muted],
+      title: ({ client }) => client,
+      render: ({ client }) => parseUserAgent(client),
+    },
+  ];
+  return columns.filter(column => column.visible !== false);
 }
 
 function RequestTextDialog({ title, content, children, sx }: {
@@ -265,12 +292,11 @@ export default function RequestView() {
 
   const { requests, sourceTypes, toolReadonly } = data;
 
-  // Get unique source IDs from requests
-  const sourceIds = [...new Set(requests.map((r) => r.sourceId))].sort();
+  const counts = sourceCounts(requests);
 
   // Shown only when access control is in use. Decided over every request, so
   // the table keeps its columns when the source filter changes.
-  const showPrincipal = requests.some((r) => r.principal !== undefined);
+  const columns = requestColumns(toolReadonly, requests.some(r => r.principal !== undefined));
 
   // Filter requests based on selected source
   const filteredRequests = selectedSource
@@ -300,8 +326,7 @@ export default function RequestView() {
               >
                 All ({requests.length})
               </button>
-              {sourceIds.map((sourceId) => {
-                const count = requests.filter((r) => r.sourceId === sourceId).length;
+              {counts.map(([sourceId, count]) => {
                 const dbType = sourceTypes[sourceId];
                 return (
                   <button
@@ -326,67 +351,21 @@ export default function RequestView() {
               <table {...stylex.props(styles.table)}>
               <thead>
                 <tr {...stylex.props(styles.headRow)}>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Time
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Tool
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.sqlHeader)}>
-                    SQL
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Result
-                  </th>
-                  {showPrincipal && (
-                    <th {...stylex.props(columnHeader, styles.nowrap)}>
-                      Principal
+                  {columns.map(column => (
+                    <th key={column.label} {...stylex.props(columnHeader, column.header ?? styles.nowrap)}>
+                      {column.label}
                     </th>
-                  )}
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Client
-                  </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
                 {filteredRequests.map((request) => (
                   <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
-                    <td {...stylex.props(styles.cell, styles.nowrap, text.caption, text.tabular, text.muted)}>
-                      {formatDate(request.timestamp)} {formatTime(request.timestamp)}
-                    </td>
-                    <td {...stylex.props(styles.cell, styles.nowrap, text.sm)}>
-                      <Link
-                        to={`/source/${request.sourceId}`}
-                        {...stylex.props(styles.toolLink, text.caption, text.mono)}
-                      >
-                        {request.toolName}
-                        {toolReadonly[request.toolName] && (
-                          <LockIcon sx={styles.toolLock} />
-                        )}
-                      </Link>
-                    </td>
-                    <td {...stylex.props(styles.controlCell, styles.sqlCell, text.code, text.mono)}>
-                      <RequestTextDialog title="Executed SQL" content={request.sql} sx={[styles.sqlTrigger, text.truncate]}>
-                        {request.sql}
-                      </RequestTextDialog>
-                    </td>
-                    <td {...stylex.props(styles.controlCell, text.sm)}>
-                      <div {...stylex.props(styles.result)}>
-                        <StatusBadge success={request.success} error={request.error} />
-                        <span {...stylex.props(styles.nowrap, text.caption, text.tabular, text.muted)}>{request.durationMs}&nbsp;ms</span>
-                      </div>
-                    </td>
-                    {showPrincipal && (
-                      <td {...stylex.props(styles.cell, styles.principalCell, text.caption, text.mono)}>
-                        {/* An ID can be 64 characters long. */}
-                        <span title={request.principal} {...stylex.props(styles.principal, text.truncate)}>
-                          {request.principal}
-                        </span>
+                    {columns.map(column => (
+                      <td key={column.label} title={column.title?.(request)} {...stylex.props(column.cell)}>
+                        {column.render(request)}
                       </td>
-                    )}
-                    <td title={request.client} {...stylex.props(styles.cell, styles.nowrap, text.caption, text.muted)}>
-                      {parseUserAgent(request.client)}
-                    </td>
+                    ))}
                   </tr>
                 ))}
               </tbody>
