@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { readToolInputs, toolQueryWriters } from '../tool-url';
+
+describe('Workbench tool URLs', () => {
+  it('restores the first value of each declared custom parameter, including empty strings', () => {
+    const query = new URLSearchParams('city=New+York&city=Bath&name=&stale=1&sql=SELECT+1');
+    const parameters = ['city', 'name', 'missing'].map(name => ({
+      name, type: 'string', required: false, description: '',
+    }));
+    const { params, sql } = readToolInputs(query, parameters);
+    expect(params).toEqual({ city: 'New York', name: '' });
+    expect(sql).toBe('SELECT 1');
+  });
+
+  it.each(['execute_sql', 'explain_sql'] as const)('%s preserves SQL whitespace and drops blank SQL', kind => {
+    const query = new URLSearchParams('keep=1&sql=old');
+    const inputs = readToolInputs(query, []);
+    toolQueryWriters[kind](query, { ...inputs, sql: ' SELECT 1\n' });
+    expect(query.toString()).toBe('keep=1&sql=+SELECT+1%0A');
+    toolQueryWriters[kind](query, { ...inputs, sql: ' \n' });
+    expect(query.toString()).toBe('keep=1');
+  });
+
+  it('replaces custom parameters, preserving reserved SQL and falsy values', () => {
+    const query = new URLSearchParams('old=1&sql=keep&name=clear');
+    const params = { count: 0, active: false, ids: ['a', 'b'], name: '', missing: undefined };
+    toolQueryWriters.custom(query, { ...readToolInputs(query, []), params });
+    expect(Object.fromEntries(query)).toEqual({ sql: 'keep', count: '0', active: 'false', ids: 'a,b' });
+  });
+
+  it('falls back to search defaults for unknown options and preserves an empty pattern', () => {
+    const query = new URLSearchParams('object_type=invalid&detail_level=bad&pattern=');
+    expect(readToolInputs(query, []).searchValues).toEqual({
+      object_type: 'table', detail_level: 'names', pattern: '', schema: '', table: '', limit: '100',
+    });
+  });
+
+  it.each([
+    ['object_type=table&detail_level=names&pattern=%25&limit=100', ''],
+    ['object_type=invalid&detail_level=bad&limit=+', ''],
+    ['object_type=schema&schema=db&table=t', 'object_type=schema'],
+    ['object_type=view&schema=+db+&table=t', 'object_type=view&schema=db'],
+    ['object_type=index&schema=db&table=+t+&limit=+20+', 'object_type=index&schema=db&table=t&limit=20'],
+    ['object_type=column&detail_level=full&pattern=&table=t', 'object_type=column&detail_level=full&pattern=&table=t'],
+    ['pattern=+abc%25&limit=bad', 'pattern=+abc%25&limit=bad'],
+  ])('normalizes search filters from %s without changing unrelated keys', (raw, expected) => {
+    const query = new URLSearchParams('keep=1&' + raw);
+    toolQueryWriters.search_objects(query, readToolInputs(query, []));
+    expect(query.toString()).toBe(expected ? 'keep=1&' + expected : 'keep=1');
+  });
+
+  it.each(['health_check', 'execute_command'] as const)('%s leaves the URL alone', kind => {
+    expect(toolQueryWriters[kind]).toBeNull();
+  });
+});
