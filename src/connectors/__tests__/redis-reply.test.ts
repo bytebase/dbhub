@@ -51,10 +51,12 @@ describe("Redis reply shaping", () => {
     expect(Object.keys(result as object)).toEqual(["__proto__", "a"]);
   });
 
-  it("returns each element of XINFO GROUPS as an object, and XINFO STREAM as one", () => {
-    expect(shapeReply("XINFO GROUPS", [[b("name"), b("workers"), b("pending"), "2"]]).result).toEqual([
-      { name: "workers", pending: 2 },
-    ]);
+  it.each(["XINFO GROUPS", "XINFO CONSUMERS"])("returns every %s element as an object", (command) => {
+    const reply = [[b("name"), b("a"), b("pending"), "2"], [b("name"), b("b")]];
+    expect(shapeReply(command, reply, 1)).toEqual({ result: [{ name: "a", pending: 2 }, { name: "b" }] });
+  });
+
+  it("converts only the top-level map of XINFO STREAM", () => {
     expect(shapeReply("XINFO STREAM", [b("length"), "1", b("first-entry"), [b("1-0"), [b("k"), b("v")]]]).result).toEqual({
       length: 1,
       "first-entry": ["1-0", ["k", "v"]],
@@ -67,9 +69,11 @@ describe("Redis reply shaping", () => {
   });
 
   describe("max_rows", () => {
-    it("trims a list to max_rows elements", () => {
-      expect(shapeReply("LRANGE", [b("a"), b("b"), b("c")], 2)).toEqual({ result: ["a", "b"], truncated: true });
-    });
+    it.each(["HKEYS", "HVALS", "LRANGE", "SMEMBERS", "ZRANGE", "XRANGE", "XREVRANGE", "SLOWLOG GET"])(
+      "trims %s to max_rows elements", (command) => {
+        expect(shapeReply(command, [b("a"), b("b"), b("c")], 2)).toEqual({ result: ["a", "b"], truncated: true });
+      }
+    );
 
     it("trims a map to max_rows fields", () => {
       expect(shapeReply("HGETALL", [b("a"), b("1"), b("b"), b("2"), b("c"), b("3")], 2)).toEqual({
@@ -83,10 +87,9 @@ describe("Redis reply shaping", () => {
       expect(shapeReply("HGETALL", [b("a"), b("1"), b("b"), b("2")], 2)).toEqual({ result: { a: "1", b: "2" } });
     });
 
-    it("leaves a scan reply whole: its cursor is only good for the whole batch", () => {
+    it.each(["SCAN", "HSCAN", "SSCAN", "ZSCAN"])("keeps the entire %s batch for its cursor", (command) => {
       const reply = [b("17"), [b("a"), b("1"), b("b"), b("2"), b("c"), b("3")]];
-      expect(shapeReply("HSCAN", reply, 1)).toEqual({ result: ["17", ["a", "1", "b", "2", "c", "3"]] });
-      expect(shapeReply("SCAN", [b("0"), [b("k1"), b("k2")]], 1)).toEqual({ result: ["0", ["k1", "k2"]] });
+      expect(shapeReply(command, reply, 1)).toEqual({ result: ["17", ["a", "1", "b", "2", "c", "3"]] });
     });
 
     it("leaves every other reply whole", () => {

@@ -21,57 +21,66 @@
 import { CommandInputError } from "../connectors/interface.js";
 import type { StatementClass } from "./statement-class.js";
 
-/** Commands whose subcommand is part of the name: SLOWLOG GET reads, SLOWLOG RESET does not. */
-const CONTAINER_COMMANDS: ReadonlySet<string> = new Set(["XINFO", "OBJECT", "MEMORY", "SLOWLOG"]);
+interface RedisCommandSpec {
+  /** Apply max_rows to elements or fields. Scan cursors require the entire batch. */
+  readonly capped?: true;
+  /** Redis sends maps as flat lists. Decode the reply (0) or each element (1), leaving deeper lists alone. */
+  readonly mapDepth?: 0 | 1;
+}
 
-/**
- * Every command a Redis source runs. redis-command-policy.test.ts has a row
- * per entry, typed so that one added here without a row fails typecheck.
- */
-export const REDIS_READ_COMMANDS = [
+/** The read allowlist. Each entry also has an independent example in redis-command-policy.test.ts. */
+const READS = {
   // Keyspace
-  "SCAN", "TYPE", "TTL", "PTTL", "EXISTS", "DBSIZE",
+  SCAN: {}, TYPE: {}, TTL: {}, PTTL: {}, EXISTS: {}, DBSIZE: {},
   // Strings
-  "GET", "MGET", "STRLEN", "GETRANGE",
+  GET: {}, MGET: {}, STRLEN: {}, GETRANGE: {},
   // Hashes
-  "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSCAN",
+  HGET: {}, HMGET: {},
+  HGETALL: { capped: true, mapDepth: 0 },
+  HKEYS: { capped: true },
+  HVALS: { capped: true },
+  HLEN: {}, HEXISTS: {}, HSCAN: {},
   // Lists
-  "LRANGE", "LLEN", "LINDEX",
+  LRANGE: { capped: true },
+  LLEN: {}, LINDEX: {},
   // Sets
-  "SMEMBERS", "SCARD", "SISMEMBER", "SSCAN",
+  SMEMBERS: { capped: true },
+  SCARD: {}, SISMEMBER: {}, SSCAN: {},
   // Sorted sets
-  "ZRANGE", "ZCARD", "ZSCORE", "ZRANK", "ZCOUNT", "ZSCAN",
+  ZRANGE: { capped: true },
+  ZCARD: {}, ZSCORE: {}, ZRANK: {}, ZCOUNT: {}, ZSCAN: {},
   // Streams
-  "XRANGE", "XREVRANGE", "XLEN", "XPENDING", "XINFO STREAM", "XINFO GROUPS", "XINFO CONSUMERS",
+  XRANGE: { capped: true },
+  XREVRANGE: { capped: true },
+  XLEN: {}, XPENDING: {},
+  "XINFO STREAM": { mapDepth: 0 },
+  "XINFO GROUPS": { mapDepth: 1 },
+  "XINFO CONSUMERS": { mapDepth: 1 },
   // JSON documents
-  "JSON.GET", "JSON.MGET", "JSON.TYPE", "JSON.OBJKEYS", "JSON.OBJLEN", "JSON.ARRLEN", "JSON.STRLEN",
+  "JSON.GET": {}, "JSON.MGET": {}, "JSON.TYPE": {}, "JSON.OBJKEYS": {},
+  "JSON.OBJLEN": {}, "JSON.ARRLEN": {}, "JSON.STRLEN": {},
   // One key's cost
-  "MEMORY USAGE", "OBJECT ENCODING", "OBJECT IDLETIME", "OBJECT FREQ",
+  "MEMORY USAGE": {}, "OBJECT ENCODING": {}, "OBJECT IDLETIME": {}, "OBJECT FREQ": {},
   // Server
-  "INFO", "SLOWLOG GET", "SLOWLOG LEN",
-] as const;
+  INFO: {},
+  "SLOWLOG GET": { capped: true },
+  "SLOWLOG LEN": {},
+} satisfies Record<string, RedisCommandSpec>;
 
-export type RedisReadCommand = (typeof REDIS_READ_COMMANDS)[number];
+export type RedisReadCommand = keyof typeof READS;
 
-const READ_COMMANDS: ReadonlySet<string> = new Set(REDIS_READ_COMMANDS);
+const READ_COMMANDS: ReadonlyMap<string, RedisCommandSpec> = new Map(Object.entries(READS));
+export const REDIS_READ_COMMANDS = Object.keys(READS) as readonly RedisReadCommand[];
+export const REDIS_ROW_CAPPED_COMMANDS = REDIS_READ_COMMANDS.filter(name => redisCommandSpec(name)?.capped);
 
-/**
- * The commands max_rows applies to: their reply is one list of elements, or
- * one map. The scan commands are left out on purpose. Their reply is a cursor
- * and a batch, and a caller that advances the cursor after a trimmed batch
- * would skip entries without knowing it.
- */
-export const REDIS_ROW_CAPPED_COMMANDS: ReadonlySet<string> = new Set<RedisReadCommand>([
-  "HGETALL",
-  "HKEYS",
-  "HVALS",
-  "LRANGE",
-  "SMEMBERS",
-  "ZRANGE",
-  "XRANGE",
-  "XREVRANGE",
-  "SLOWLOG GET",
-]);
+export function redisCommandSpec(name: string): RedisCommandSpec | undefined {
+  return READ_COMMANDS.get(name);
+}
+
+// The subcommand is part of the name: SLOWLOG GET reads, SLOWLOG RESET does not.
+const CONTAINER_COMMANDS = new Set(
+  REDIS_READ_COMMANDS.filter(name => name.includes(" ")).map(name => name.split(" ")[0])
+);
 
 /** An argument list as the tool's schema delivers it. */
 export type RedisArguments = ReadonlyArray<string | number>;
@@ -101,7 +110,7 @@ function assertRedisArguments(args: readonly unknown[]): asserts args is RedisAr
 
 /**
  * The command's name as the read list spells it: upper case, with the
- * subcommand for the four commands that hold subcommands. A bare `SLOWLOG`
+ * subcommand for commands that hold subcommands. A bare `SLOWLOG`
  * is its own name, which is not on the list.
  */
 export function redisCommandName(args: RedisArguments): string {

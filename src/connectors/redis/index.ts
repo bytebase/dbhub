@@ -17,7 +17,7 @@ import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
 import { parseRedisDsn, type ParsedRedisDsn } from "../../utils/redis-dsn.js";
 import { freshKeys, groupKeyNamespaces, type KeyNamespace, type SampledKey } from "./namespace-sample.js";
-import { convertReply, shapeReply, utf8 } from "./reply.js";
+import { convertMap, convertReply, shapeReply, utf8 } from "./reply.js";
 
 /** The client's default for the socket, used for the whole attempt when no connection_timeout is set. */
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
@@ -241,7 +241,7 @@ export class RedisConnector implements CommandConnector {
    * may not run INFO. The version is given because Redis 6.0 requires it.
    */
   private async serverMode(client: RedisClient): Promise<string | undefined> {
-    const hello = shapeReply("HGETALL", await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO", "3"])).result;
+    const hello = convertMap(await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO", "3"]));
     const mode = (hello as { mode?: unknown } | null)?.mode;
     return typeof mode === "string" ? mode : undefined;
   }
