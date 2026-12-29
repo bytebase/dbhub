@@ -518,39 +518,20 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
-    it("should handle SQLite data types correctly", async () => {
-      await sqliteTest.connector.executeSQL(
-        `
-        CREATE TABLE IF NOT EXISTS types_test (
-          id INTEGER PRIMARY KEY,
-          text_val TEXT,
-          int_val INTEGER,
-          real_val REAL,
-          blob_val BLOB,
-          null_val TEXT
-        )
-      `,
-        {}
-      );
-
-      await sqliteTest.connector.executeSQL(
-        `
-        INSERT INTO types_test (text_val, int_val, real_val, blob_val, null_val) 
-        VALUES ('test string', 42, 3.14159, X'48656C6C6F', NULL)
-      `,
-        {}
-      );
-
+    it("keeps BLOB bytes distinct from text, numbers and NULL", async () => {
       const result = await sqliteTest.connector.executeSQL(
-        "SELECT * FROM types_test ORDER BY id DESC LIMIT 1",
+        `CREATE TEMP TABLE types_test (bytes BLOB, text_val TEXT, int_val INTEGER, real_val REAL, missing TEXT);
+         INSERT INTO types_test VALUES (X'00FF48', '0x00ff48', 42, 3.14159, NULL);
+         SELECT * FROM types_test`,
         {}
       );
-
-      expect(result.resultSets[0].rows).toHaveLength(1);
-      expect(result.resultSets[0].rows[0].text_val).toBe("test string");
-      expect(result.resultSets[0].rows[0].int_val).toBe(BigInt(42));
-      expect(result.resultSets[0].rows[0].real_val).toBe(3.14159);
-      expect(result.resultSets[0].rows[0].null_val).toBeNull();
+      expect(result.resultSets.at(-1)!.rows).toEqual([{
+        bytes: new Uint8Array([0, 255, 72]),
+        text_val: "0x00ff48",
+        int_val: 42n,
+        real_val: 3.14159,
+        missing: null,
+      }]);
     });
 
     it("should return rows for value-reporting pragmas that no keyword list names", async () => {

@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import { createClient, RESP_TYPES } from "@redis/client";
 import {
   ConnectorRegistry,
@@ -14,11 +13,12 @@ import {
   type TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { hexBytes } from "../../utils/binary.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
 import { parseRedisDsn, type ParsedRedisDsn } from "../../utils/redis-dsn.js";
-import { groupKeyNamespaces, type KeyNamespace, type SampledKey } from "./namespace-sample.js";
-import { convertBytes, convertReply, shapeReply } from "./reply.js";
+import { freshKeys, groupKeyNamespaces, type KeyNamespace, type SampledKey } from "./namespace-sample.js";
+import { convertReply, shapeReply, utf8 } from "./reply.js";
 
 /** The client's default for the socket, used for the whole attempt when no connection_timeout is set. */
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
@@ -345,34 +345,28 @@ export class RedisConnector implements CommandConnector {
   private async takeKeySample(): Promise<KeySample> {
     const startedAt = Date.now();
     const totalKeys = Number(convertReply(await this.send(["DBSIZE"])));
-    const sampled = new Map<string, SampledKey>();
+    const seen = new Set<string>();
+    const sampled: SampledKey[] = [];
     let cursor = "0";
     let complete = false;
 
     do {
       const [next, batch] = (await this.send(["SCAN", cursor, "COUNT", SAMPLE_SCAN_COUNT])) as [Buffer, Buffer[]];
       cursor = next.toString();
-      // SCAN may return a key twice. Keys are told apart by their bytes: the
-      // name shown for the byte ff is the text of another possible key, "0xff".
-      const fresh = new Map<string, Buffer>();
-      for (const key of batch) {
-        const id = key.toString("hex");
-        if (!sampled.has(id)) {
-          fresh.set(id, key);
-        }
-      }
-      // One batch: the client writes them in one go and reads the replies in order
-      const types = await Promise.all([...fresh.values()].map((key) => this.send(["TYPE", key])));
-      [...fresh.entries()].forEach(([id, raw], index) => {
-        sampled.set(id, { key: convertBytes(raw), type: String(convertReply(types[index])), raw });
+      const fresh = freshKeys(batch, seen);
+      const types = await Promise.all(fresh.map((key) => this.send(["TYPE", key])));
+      fresh.forEach((raw, index) => {
+        const key = utf8(raw);
+        const type = String(convertReply(types[index]));
+        sampled.push(key === undefined ? { key: hexBytes(raw), raw, type } : { key, type });
       });
       complete = cursor === "0";
-    } while (!complete && sampled.size < SAMPLE_MAX_KEYS && Date.now() - startedAt < SAMPLE_MAX_MS);
+    } while (!complete && sampled.length < SAMPLE_MAX_KEYS && Date.now() - startedAt < SAMPLE_MAX_MS);
 
     return {
       takenAt: Date.now(),
-      namespaces: groupKeyNamespaces([...sampled.values()]),
-      sampledKeys: sampled.size,
+      namespaces: groupKeyNamespaces(sampled),
+      sampledKeys: sampled.length,
       totalKeys,
       complete,
       stale: false,
@@ -484,22 +478,21 @@ export class RedisConnector implements CommandConnector {
         fields.set(pairs[i].toString("hex"), pairs[i]);
       }
     }
-    // Text fields keep their names. A binary field is listed as its hex, with a
-    // suffix when that name is taken: by a text field, or by the label of another.
-    const raws = [...fields.values()];
-    const used = new Set(raws.filter((raw) => isUtf8(raw)).map((raw) => raw.toString("utf8")));
-    return raws.map((raw) => {
-      if (isUtf8(raw)) {
-        return { name: raw.toString("utf8"), binary: false };
-      }
-      const hex = convertBytes(raw);
-      let name = hex;
-      for (let n = 1; used.has(name); n++) {
-        name = n === 1 ? `${hex} (bytes)` : `${hex} (bytes ${n})`;
-      }
-      used.add(name);
-      return { name, binary: true };
+    // Reserve text names first, including names like "0xff" and "0xff (bytes)".
+    const used = new Set<string>();
+    const names = [...fields.values()].map((raw) => {
+      const text = utf8(raw);
+      if (text !== undefined) used.add(text);
+      return { name: text ?? hexBytes(raw), binary: text === undefined };
     });
+    for (const field of names) {
+      if (!field.binary) continue;
+      const hex = field.name;
+      for (let n = 1; used.has(field.name); n++) {
+        field.name = n === 1 ? `${hex} (bytes)` : `${hex} (bytes ${n})`;
+      }
+    }
+    return names;
   }
 
   async getViews(): Promise<string[]> {

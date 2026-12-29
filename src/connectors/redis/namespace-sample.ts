@@ -1,6 +1,6 @@
 /**
  * Groups sampled keys into namespaces, which search_objects lists where a
- * SQL engine has tables. Pure: the connector does the sampling.
+ * SQL engine has tables. The connector does the sampling.
  *
  * A key is split on ":". A segment becomes {id} when it looks like an
  * identifier, or when many distinct values follow the same prefix. Keys that
@@ -11,17 +11,11 @@
  * {id} stands for exactly one segment and a glob `*` does not.
  */
 
-import { isUtf8 } from "node:buffer";
-
 export interface SampledKey {
   key: string;
   /** What TYPE reports: string, hash, list, set, zset, stream, ReJSON-RL, ... */
   type: string;
-  /**
-   * The key's bytes, when `key` is only how they are shown: a key that is not
-   * UTF-8 is shown as hex, which is also the text of another possible key.
-   * Reads go by these bytes, and so does telling two keys apart.
-   */
+  /** Present only for non-UTF-8 keys. HSCAN needs the original bytes. */
   raw?: Buffer;
 }
 
@@ -48,31 +42,19 @@ function looksLikeId(segment: string): boolean {
   return /^\d+$/.test(segment) || UUID.test(segment) || /^[0-9a-f]{16,}$/i.test(segment);
 }
 
-/** Whether sending `key` as text reaches the key: not so when it is bytes shown as hex. */
-function isReadable(entry: SampledKey): boolean {
-  return entry.raw === undefined || isUtf8(entry.raw);
+/** SCAN may repeat a key within or across batches. Deduplicate before TYPE. */
+export function freshKeys(batch: Buffer[], seen: Set<string>): Buffer[] {
+  return batch.filter((key) => {
+    const id = key.toString("hex");
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
-/** What makes two sampled keys the same key. */
-function identity(entry: SampledKey): string {
-  return entry.raw ? `raw:${entry.raw.toString("hex")}` : `key:${entry.key}`;
-}
-
-/**
- * Group sampled keys into namespaces, largest first.
- * @param sample Keys with their types. A key given twice (SCAN may repeat one) is counted once.
- */
-
+/** Group the distinct keys returned by SCAN, largest namespace first. */
 export function groupKeyNamespaces(sample: readonly SampledKey[]): KeyNamespace[] {
-  const unique = new Map<string, SampledKey>();
-  for (const entry of sample) {
-    const id = identity(entry);
-    if (!unique.has(id)) {
-      unique.set(id, entry);
-    }
-  }
-
-  const shaped = [...unique.values()].map((entry) => ({
+  const shaped = sample.map((entry) => ({
     entry,
     segments: entry.key.split(":").map((segment) => (looksLikeId(segment) ? ID_PLACEHOLDER : segment)),
   }));
@@ -122,11 +104,12 @@ export function groupKeyNamespaces(sample: readonly SampledKey[]): KeyNamespace[
       for (const { type } of keys) {
         typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
       }
+      const readable = keys.find((entry) => entry.raw === undefined);
       return {
         name,
         types: [...typeCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type),
-        example: (keys.find(isReadable) ?? keys[0]).key,
-        exampleReadable: keys.some(isReadable),
+        example: (readable ?? keys[0]).key,
+        exampleReadable: readable !== undefined,
         keys,
       };
     })

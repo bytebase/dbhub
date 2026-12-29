@@ -1,3 +1,4 @@
+import { hexBytes } from "./binary.js";
 import { jsonInteger } from "./json-numbers.js";
 
 function replaceValue(this: Record<string, unknown>, key: string, value: unknown): unknown {
@@ -8,9 +9,7 @@ function replaceValue(this: Record<string, unknown>, key: string, value: unknown
     // Buffer.toJSON has already run. Check the original so a JSON document
     // shaped like { type: "Buffer", data: [...] } stays a document.
     const raw = this[key];
-    if (raw instanceof Uint8Array) {
-      return "0x" + Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("hex");
-    }
+    if (raw instanceof Uint8Array) return hexBytes(raw);
   }
   return value;
 }

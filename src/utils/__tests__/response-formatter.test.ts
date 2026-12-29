@@ -31,24 +31,28 @@ describe("tool response JSON", () => {
     });
   });
 
-  it("encodes only binary values as hex, respecting the byte range", () => {
-    const bytes = new Uint8Array([0, 72, 101, 108, 108, 111, 0]).subarray(1, 6);
-    const document = { type: "Buffer", data: [1, 2] };
-    const { content } = createToolSuccessResponse([
-      Buffer.from("Hello"),
-      bytes,
-      Buffer.alloc(0),
+  it("encodes only the visible bytes of buffers and typed arrays, even in nested rows", () => {
+    const bytes = new Uint8Array([1, 0, 255, 72, 2]);
+    const document = { type: "Buffer", data: [0, 255, 72] };
+    const row = {
+      slices: [Buffer.from(bytes).subarray(1, 4), bytes.subarray(1, 4)],
+      empty: Buffer.alloc(0),
+      text: Buffer.from("Hello"),
       document,
-      [1, 2],
-    ]);
-    expect(JSON.parse(content[0].text)).toEqual({
-      success: true,
-      data: ["0x48656c6c6f", "0x48656c6c6f", "0x", document, [1, 2]],
-    });
+      numbers: document.data,
+    };
+    const { content } = createToolSuccessResponse([row]);
+    expect(JSON.parse(content[0].text).data).toEqual([{
+      slices: ["0x00ff48", "0x00ff48"],
+      empty: "0x",
+      text: "0x48656c6c6f",
+      document,
+      numbers: document.data,
+    }]);
   });
 
-  it("keeps binary output proportional to its size", () => {
+  it("writes two hex digits per byte for large values", () => {
     const { content } = createToolSuccessResponse(Buffer.alloc(65536, 0xab));
-    expect(content[0].text.length).toBeLessThan(2 * 65536 + 200);
+    expect(JSON.parse(content[0].text).data).toBe("0x" + "ab".repeat(65536));
   });
 });

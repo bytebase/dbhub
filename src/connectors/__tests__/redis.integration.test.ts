@@ -111,8 +111,9 @@ describe("Redis connector", () => {
     await send("XADD", "events", "2-1", "kind", "login");
     await send("XGROUP", "CREATE", "events", "workers", "0");
     await send("JSON.SET", "doc:1", "$", `{"name":"ada","big":${BIG},"items":[1,2]}`);
-    await send("HSET", "bytes", Buffer.from([0xfe]), "a", Buffer.from([0xff]), "b", "0xff", "c");
-    // A key that is one byte, and the key that byte is shown as
+    await send("HSET", "bytes", Buffer.from([0xfe]), "a", Buffer.from([0xff]), "b", "0xff", "c", "0xff (bytes)", "d");
+    // Only one of these binary keys has a matching text key.
+    await send("HSET", Buffer.from([0xfd]), "f", "v");
     await send("HSET", Buffer.from([0xff]), "only", "field");
     await send("SET", "0xff", "text");
 
@@ -278,22 +279,19 @@ describe("Redis connector", () => {
       expect((await run("cache", ["JSON.GET", "doc:1", "$.big"])).data.result).toBe(`[${BIG}]`);
     });
 
-    it("returns a value that is not UTF-8 as hex", async () => {
-      expect((await run("cache", ["GET", "binary"])).data.result).toBe("0xff0048");
-    });
-
-    it("returns a missing key as null, in place", async () => {
-      expect((await run("cache", ["MGET", "greeting", "missing", "counter"])).data.result).toEqual(["hello", null, BIG]);
+    it("preserves text, non-UTF-8 bytes and missing values in order", async () => {
+      const { data } = await run("cache", ["MGET", "greeting", "binary", "missing", "counter"]);
+      expect(data.result).toEqual(["hello", "0xff0048", null, BIG]);
       expect((await run("cache", ["GET", "missing"])).data.result).toBeNull();
     });
 
     it("returns a hash as an object, and as a list when a field name is not UTF-8", async () => {
       expect((await run("cache", ["HGETALL", "user:2"])).data.result).toEqual({ name: "user2", age: "22" });
       const { result } = (await run("cache", ["HGETALL", "bytes"])).data;
-      expect(result).toHaveLength(6);
+      expect(result).toHaveLength(8);
       // The byte ff and the text "0xff" are two fields
       expect(result.filter((item: string) => item === "0xff")).toHaveLength(2);
-      expect(result).toEqual(expect.arrayContaining(["0xfe", "a", "b", "c"]));
+      expect(result).toEqual(expect.arrayContaining(["0xfe", "0xff (bytes)", "a", "b", "c", "d"]));
     });
   });
 
@@ -566,12 +564,16 @@ describe("Redis connector", () => {
       expect(byName["job:{id}"].row_count).toBeLessThan(5000 * 1.2);
     });
 
-    it("reads a key that is not UTF-8 by its bytes, and counts it apart from the key it is shown as", async () => {
+    it("reads binary keys by their bytes and offers text examples when available", async () => {
       const connector = manager.getConnector("cache");
-      // Both are listed under the name "0xff"
+      // The hash at byte ff and the string at text "0xff" share a display name.
       expect(await connector.getTableRowCount!("0xff", "0")).toBe(2);
-      // HSCAN went to the byte ff, not to the four characters
       expect((await connector.getTableSchema("0xff", "0")).map((column) => column.column_name)).toEqual(["only"]);
+      expect(await connector.getTableComment!("0xff", "0")).toMatch(/e\.g\. 0xff;/);
+      expect(await connector.getTableComment!("0xfd", "0")).toContain(
+        "e.g. 0xfd (bytes shown as hex; not a name to read it by)"
+      );
+      expect((await run("cache", ["TYPE", "0xfd"])).data.result).toBe("none");
     });
 
     it.each([
@@ -585,30 +587,13 @@ describe("Redis connector", () => {
       expect(result).toMatchObject({ success: false, code: "AUTH_FAILED" });
     });
 
-    it("lists fields that differ only in their bytes as separate columns", async () => {
-      // The fixture's fields: the bytes fe and ff, and the text "0xff"
+    it("reserves text names before labeling binary hash fields", async () => {
       const { data } = await search("cache", { object_type: "table", pattern: "bytes", detail_level: "full" });
-      expect(data.results[0].column_count).toBe(3);
-      expect(data.results[0].columns.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff", "0xff (bytes)"]);
-      const binary = data.results[0].columns.filter((column: any) => column.description);
-      expect(binary.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff (bytes)"]);
-    });
-
-    it("does not offer bytes shown as hex as a key to read", async () => {
-      await send("HSET", Buffer.from([0xfd]), "f", "v");
-      const connector = new RedisConnector();
-      await connector.connect(dsnFor(0));
-      try {
-        // Only the byte fd has this shape
-        expect(await connector.getTableComment!("0xfd", "0")).toContain(
-          "e.g. 0xfd (bytes shown as hex; not a name to read it by)"
-        );
-        // "0xff" is both the byte ff and a text key: the text key is the example
-        expect(await connector.getTableComment!("0xff", "0")).toMatch(/e\.g\. 0xff;/);
-        expect((await run("cache", ["TYPE", "0xfd"])).data.result).toBe("none");
-      } finally {
-        await connector.disconnect();
-      }
+      const { column_count, columns } = data.results[0];
+      expect(column_count).toBe(4);
+      expect(columns.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff", "0xff (bytes 2)", "0xff (bytes)"]);
+      const binary = columns.filter((column: any) => column.description);
+      expect(binary.map((column: any) => column.name).sort()).toEqual(["0xfe", "0xff (bytes 2)"]);
     });
 
     it("recovers when a sampled hash has become another type", async () => {
@@ -690,18 +675,6 @@ describe("Redis connector", () => {
         expect(await columns()).toEqual(["state"]);
         expect(await columns()).toEqual(["priority", "state"]);
       });
-    });
-
-    it("gives every field its own name, whatever text names are taken", async () => {
-      await send("HSET", "labels", Buffer.from([0xff]), "a", "0xff", "b", "0xff (bytes)", "c");
-      const connector = new RedisConnector();
-      await connector.connect(dsnFor(0));
-      try {
-        const names = (await connector.getTableSchema("labels", "0")).map((column) => column.column_name);
-        expect(names.sort()).toEqual(["0xff", "0xff (bytes 2)", "0xff (bytes)"]);
-      } finally {
-        await connector.disconnect();
-      }
     });
 
     it("returns no results for an empty database", async () => {

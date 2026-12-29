@@ -5,6 +5,7 @@
  */
 
 import { BSON } from "mongodb";
+import { isPaddedBase64 } from "../../utils/binary.js";
 import { jsonInteger } from "../../utils/json-numbers.js";
 import { CommandInputError } from "../interface.js";
 
@@ -45,32 +46,6 @@ function isDateInput(value: unknown): boolean {
   return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
 }
 
-/**
- * Padded base64, checked by a scan. A regular expression with a repeated
- * group overflows the stack on a value of a few megabytes, and a binary
- * field read from a document can be that large.
- */
-function isBase64(value: string): boolean {
-  if (value.length % 4 !== 0) {
-    return false;
-  }
-  let end = value.length;
-  if (end > 0 && value[end - 1] === "=") end--;
-  if (end > 0 && value[end - 1] === "=" && end === value.length - 1) end--;
-  for (let i = 0; i < end; i++) {
-    const code = value.charCodeAt(i);
-    const isAlphabet =
-      (code >= 65 && code <= 90) || // A-Z
-      (code >= 97 && code <= 122) || // a-z
-      (code >= 48 && code <= 57) || // 0-9
-      code === 43 || // +
-      code === 47; // /
-    if (!isAlphabet) {
-      return false;
-    }
-  }
-  return true;
-}
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
 
@@ -118,8 +93,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     // bson decodes base64 it cannot read to whatever it can salvage: "!" becomes empty.
     check: (value) =>
       isPlainObject(value) &&
-      typeof value.base64 === "string" &&
-      isBase64(value.base64) &&
+      isPaddedBase64(value.base64) &&
       typeof value.subType === "string" &&
       /^[0-9a-fA-F]{1,2}$/.test(value.subType),
     expects: '{"base64": "<padded base64>", "subType": "<one or two hex digits>"}',
