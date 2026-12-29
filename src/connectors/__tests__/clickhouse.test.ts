@@ -10,7 +10,6 @@ import {
   ClickHouseConnector,
   describeSummary,
   hasSettingsClause,
-  keepExactNumbers,
   splitKeyExpression,
 } from '../clickhouse/index.js';
 import type { ConnectorConfig } from '../interface.js';
@@ -1326,41 +1325,6 @@ describe.skipIf(certificate === null)('ClickHouseConnector over HTTPS', () => {
 
   it('speaks plain HTTP when no sslmode is given, which a TLS-only server does not answer', async () => {
     await expect(connector.connect(`clickhouse://default:pw@localhost:${port}/default`)).rejects.toThrow();
-  });
-});
-
-describe('keepExactNumbers', () => {
-  const parse = (text: string): unknown =>
-    JSON.parse(text, keepExactNumbers as (key: string, value: unknown) => unknown);
-
-  it.each([
-    ['a 64-bit integer past the safe range', '18446744073709551615', '18446744073709551615'],
-    ['the first integer a double skips', '9007199254740993', '9007199254740993'],
-    ['a decimal with more digits than a double holds', '12345678901234567890.12', '12345678901234567890.12'],
-    ['a negative one', '-99999999999999999.99', '-99999999999999999.99'],
-    ['a small decimal a double prints in exponent form', '0.0000001', '0.0000001'],
-  ])('keeps %s as text', (_label, literal, expected) => {
-    expect(parse(literal)).toBe(expected);
-  });
-
-  it.each([
-    ['a small integer', '42', 42],
-    ['an integer a double holds exactly, however large', '9007199254740992', 9007199254740992],
-    ['a float', '0.1', 0.1],
-    ['a float printed in full', '0.30000000000000004', 0.30000000000000004],
-    ['a large float printed without an exponent', '123456789012345680000', 123456789012345680000],
-    ['a decimal with trailing zeros', '1.50', 1.5],
-    ['zero in any spelling', '-0.00', -0],
-    ['exponent notation', '1e-7', 1e-7],
-  ])('leaves %s a number', (_label, literal, expected) => {
-    expect(parse(literal)).toBe(expected);
-  });
-
-  it('applies inside arrays and objects, and leaves strings alone', () => {
-    expect(parse('[[18446744073709551615, 1], {"a": 0.5, "b": "18446744073709551615"}]')).toEqual([
-      ['18446744073709551615', 1],
-      { a: 0.5, b: '18446744073709551615' },
-    ]);
   });
 });
 

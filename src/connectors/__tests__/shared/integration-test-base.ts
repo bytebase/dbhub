@@ -3,7 +3,7 @@ import { ConnectorRegistry, type Connector, type ConnectorConfig } from '../../i
 import { DATABASES } from '../../databases.js';
 import { ConnectorManager } from '../../manager.js';
 import { liveToolHandler } from '../../../__fixtures__/helpers.js';
-import { bigIntReplacer } from '../../../utils/response-formatter.js';
+import { createToolSuccessResponse } from '../../../utils/response-formatter.js';
 import { describeConnectStall, type ConnectStallConfig } from './connect-stall.js';
 
 export interface DatabaseTestConfig {
@@ -570,7 +570,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
         // Date reads TZ each time it converts, so this takes effect at once.
         process.env.TZ = hostTimezone;
         const result = await this.connector.executeSQL(sql, {});
-        const row = JSON.parse(JSON.stringify(result.resultSets[0].rows[0], bigIntReplacer));
+        const row = JSON.parse(createToolSuccessResponse(result.resultSets[0].rows[0]).content[0].text).data;
         values.push({ value: rowValue(row, 'v'), hostTimezone });
       }
       return values;
