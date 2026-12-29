@@ -115,6 +115,35 @@ describe('search_objects', () => {
       expect(db.getTables.mock.calls).toEqual([['a'], ['b'], ['c']]);
     });
 
+    it('counts tables only for schemas on the page', async () => {
+      db.getSchemas.mockResolvedValue(['public', 'private']);
+      const data = await search({ object_type: 'schema', detail_level: 'summary', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ name: 'public', table_count: 2 }] });
+      expect(db.getTables.mock.calls).toEqual([['public']]);
+    });
+
+    it('does not sample Redis fields for a namespace beyond the limit', async () => {
+      db = vi.mocked(createMockConnector('redis'));
+      db.getSchemas.mockResolvedValue(['0']);
+      db.getTables.mockResolvedValue(['cache', 'users']);
+      db.getTableIndexes.mockResolvedValue([]);
+      db.getTableSchema.mockResolvedValueOnce([]).mockRejectedValue(new Error('HSCAN denied'));
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ name: 'cache', columns: [] }] });
+      expect(db.getTableSchema.mock.calls).toEqual([['cache', '0']]);
+    });
+
+    it('does not fetch routine details for the extra match in the next schema', async () => {
+      db.getSchemas.mockResolvedValue(['a', 'b']);
+      db.getStoredProcedures.mockResolvedValue(['get_user']);
+      db.getStoredProcedureDetail.mockResolvedValue({
+        procedure_name: 'get_user', procedure_type: 'function', language: 'sql', parameter_list: '',
+      });
+      const data = await search({ object_type: 'function', detail_level: 'summary', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ schema: 'a', name: 'get_user' }] });
+      expect(db.getStoredProcedureDetail.mock.calls).toEqual([['get_user', 'a']]);
+    });
+
     it('stops before reading later tables once the page and probe are filled', async () => {
       const data = await search({ object_type: 'column', limit: 1 });
       expect(data).toMatchObject({ count: 1, truncated: true, results: [{ name: 'id', table: 'users' }] });
