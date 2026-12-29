@@ -7,7 +7,7 @@ import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import { getToolsForSource } from "../../api/tools.js";
 import { requestStore } from "../../requests/index.js";
-import { MONGODB_COMMAND_CLASSES } from "../../utils/mongodb-command-policy.js";
+import { MONGODB_COMMANDS } from "../../utils/mongodb-command-policy.js";
 import { describeConnectStall } from "./shared/connect-stall.js";
 
 /**
@@ -309,6 +309,17 @@ describe("MongoDB connector", () => {
       await seed.db("shop").collection("companies").deleteOne({ name: "Gamma" });
     });
 
+    it("reports successful deletes before a later operation fails", async () => {
+      await seed.db("shop").collection("scratch").insertOne({ k: 1 });
+      const result = await run("rw", {
+        delete: "scratch",
+        deletes: [{ q: { k: 1 }, limit: 1 }, { q: { $badOperator: 1 }, limit: 1 }],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/delete failed at operation 1/);
+      expect(result.error).toContain("Documents deleted by the operations that succeeded: 1.");
+    });
+
     it("says what an update's count counts, and which operation failed", async () => {
       await seed.db("shop").collection("batch").insertMany([{ g: 1, v: 1 }, { g: 1, v: 1 }, { g: 1, v: 2 }, { g: 1, v: 2 }]);
       const result = await run("rw", {
@@ -435,8 +446,8 @@ describe("MongoDB connector", () => {
     };
 
     it("covers every write command the policy names", () => {
-      const named = Object.entries(MONGODB_COMMAND_CLASSES)
-        .filter(([, cls]) => cls !== "read")
+      const named = [...MONGODB_COMMANDS]
+        .filter(([, spec]) => spec.kind !== "read")
         .map(([name]) => name);
       expect(Object.keys(writes)).toEqual(expect.arrayContaining(named));
     });
@@ -829,6 +840,7 @@ describe("MongoDB connector", () => {
   });
 
   describe("request trace", () => {
+    // Requests completed in the same millisecond can tie in the store's timestamp sort.
     it("records the command name and target, never the document", async () => {
       await run("rw", { find: "orders", filter: { status: "open-secret-filter" } });
       await run("rw", { createUser: "trace_user", pwd: "s3cret-password", roles: [] });
@@ -836,10 +848,10 @@ describe("MongoDB connector", () => {
       await run("rw", { listDatabases: 1 }, "admin");
 
       const requests = requestStore.getAll("rw");
-      expect(requests.map((request) => request.sql).reverse()).toEqual([
-        "find shop.orders",
+      expect(requests.map((request) => request.sql).sort()).toEqual([
         "createUser shop.trace_user",
         "explain find shop.orders",
+        "find shop.orders",
         "listDatabases admin",
       ]);
       expect(requests.every((request) => request.toolName === "execute_command_rw")).toBe(true);
@@ -871,9 +883,9 @@ describe("MongoDB connector", () => {
       expect(requests.every((request) => request.success === false)).toBe(true);
       expect(JSON.stringify(requests)).not.toContain("sentinel");
       expect(JSON.stringify(requests)).not.toContain("Beta");
-      expect(requests.map((request) => request.error).reverse()).toEqual([
-        "insert write error (code 11000)",
+      expect(requests.map((request) => request.error).sort()).toEqual([
         "ConversionFailure (code 241)",
+        "insert write error (code 11000)",
         "insert write error (code 11000)",
       ]);
       await seed.db("shop").collection("trace").drop();
