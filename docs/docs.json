@@ -168,6 +168,9 @@
     }
   },
   "integrations": {
+    "ga4": {
+      "measurementId": "G-VKS65PB3LY"
+    },
     "plausible": {
       "domain": "dbhub.ai"
     }
