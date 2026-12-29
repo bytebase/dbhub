@@ -1,153 +1,77 @@
 import { describe, expect, it } from "vitest";
-
 import { errorLine, errorText, fatalErrorText } from "../error-text.js";
 
-describe("errorText", () => {
-  it("is the message of an error", () => {
-    expect(errorText(new Error('password authentication failed for user "u"'))).toBe(
-      'password authentication failed for user "u"'
+describe("error text", () => {
+  it.each<[unknown, string]>([
+    [new Error("login failed"), "login failed"],
+    ["refused", "refused"],
+    [undefined, "undefined"],
+    [Object.assign(new Error(), { code: "ECONNRESET" }), "ECONNRESET"],
+    [Object.assign(new Error(), { code: 18 }), "18"],
+    [new RangeError(), "RangeError"],
+    [new Error("refused", { cause: { code: 18 } }), "refused"],
+  ])("uses the message, code or name (%s)", (error, expected) => {
+    expect(errorText(error)).toBe(expected);
+    expect(errorLine(error)).toBe(expected);
+  });
+
+  it("lists each refused address once, including when the driver already quotes some", () => {
+    const ipv6 = "connect ECONNREFUSED ::1:5432";
+    const ipv4 = "connect ECONNREFUSED 127.0.0.1:5432";
+    const cause = new AggregateError([new Error(ipv6), new Error(ipv4), new Error(ipv6)]);
+    expect(errorText(cause)).toBe(`${ipv6}; ${ipv4}`);
+    expect(errorText(new Error(`${ipv6}, ${ipv4}`, { cause }))).toBe(`${ipv6}, ${ipv4}`);
+    expect(errorText(new Error(`failed: ${ipv6}`, { cause }))).toBe(
+      `failed: ${ipv6} (cause: ${ipv4})`
     );
   });
 
-  it("is the text of a value that is not an error", () => {
-    expect(errorText("refused")).toBe("refused");
-    expect(errorText(undefined)).toBe("undefined");
+  it("keeps new information from up to three causes and stops on cycles", () => {
+    const root = new Error("refused");
+    const middle = new Error("connect refused", { cause: root });
+    const top = new Error("pool timeout", { cause: middle });
+    expect(errorText(top)).toBe("pool timeout (cause: connect refused)");
+    root.cause = top;
+    expect(errorText(root)).toBe("refused (cause: pool timeout; connect refused)");
+    const chain = ["four", "three", "two", "one", "top"].reduce<Error | undefined>(
+      (cause, message) => new Error(message, { cause }),
+      undefined
+    );
+    expect(errorText(chain)).toBe("top (cause: one; two; three)");
   });
 
-  // What Node reports for a host that refuses on every address it resolves to.
-  it("names the errors inside an AggregateError that has no message of its own", () => {
-    const refused = new AggregateError([
-      new Error("connect ECONNREFUSED ::1:5432"),
-      new Error("connect ECONNREFUSED 127.0.0.1:5432"),
-    ]);
-
-    expect(errorText(refused)).toBe("connect ECONNREFUSED ::1:5432; connect ECONNREFUSED 127.0.0.1:5432");
+  it("flattens messages for connection logs and keeps line breaks for startup failures", () => {
+    const message = "pool timeout\n\n    (pool connections: active=0 idle=0 limit=10)";
+    const error = Object.assign(
+      new Error(message, { cause: new Error("connect ECONNREFUSED ::1:3306") }),
+      {
+        code: "ER_GET_CONNECTION_TIMEOUT",
+        sql: "sensitive driver field",
+      }
+    );
+    expect(errorLine(error)).toBe(
+      "pool timeout (pool connections: active=0 idle=0 limit=10) (cause: connect ECONNREFUSED ::1:3306)"
+    );
+    expect(fatalErrorText(error)).toBe(`${message} (cause: connect ECONNREFUSED ::1:3306)`);
   });
 
-  it("says each inner message once", () => {
-    const refused = new AggregateError([new Error("timed out"), new Error("timed out")]);
+  it.each([TypeError, ReferenceError, RangeError])(
+    "keeps the stack of a %o only for a fatal error",
+    (Bug) => {
+      const error = new Bug("bug");
+      expect(fatalErrorText(error)).toBe(error.stack);
+      expect(errorLine(error)).toBe("bug");
+    }
+  );
 
-    expect(errorText(refused)).toBe("timed out");
-  });
-
-  it("falls back to the error code, then to the error's name", () => {
-    expect(errorText(Object.assign(new Error(""), { code: "ECONNRESET" }))).toBe("ECONNRESET");
-    expect(errorText(new RangeError(""))).toBe("RangeError");
-  });
-
-  // Drivers number their errors. The fallback must still be text, or the
-  // caller formatting it for a log line throws in place of the real error.
-  it("gives a numeric error code as text", () => {
-    const numbered = Object.assign(new Error(""), { code: 18 });
-
-    expect(errorText(numbered)).toBe("18");
-    expect(errorLine(numbered)).toBe("18");
-  });
-
-  describe("an error that wraps its cause", () => {
-    // What the mariadb pool rejects with when nothing listens on the port:
-    // the message is about the pool, and only the cause says why.
-    const poolTimeout = (): Error =>
-      Object.assign(
-        new Error(
-          "(conn:-1, no: 45028, SQLState: HY000) pool timeout: failed to retrieve a connection from pool after 10002ms\n" +
-            "    (pool connections: active=0 idle=0 limit=10)",
-          { cause: Object.assign(new Error("connect ECONNREFUSED ::1:3306"), { code: "ECONNREFUSED" }) }
-        ),
-        { code: "ER_GET_CONNECTION_TIMEOUT", errno: 45028 }
-      );
-
-    it("says what the cause said", () => {
-      expect(errorLine(poolTimeout())).toBe(
-        "(conn:-1, no: 45028, SQLState: HY000) pool timeout: failed to retrieve a connection from pool after 10002ms " +
-          "(pool connections: active=0 idle=0 limit=10) (cause: connect ECONNREFUSED ::1:3306)"
-      );
-    });
-
-    it("does not repeat a cause the message already quotes", () => {
-      const cause = new Error("ORA-01017: invalid username/password");
-      const wrapped = new Error(`Failed to connect to Oracle: ${cause.message}`, { cause });
-
-      expect(errorText(wrapped)).toBe("Failed to connect to Oracle: ORA-01017: invalid username/password");
-    });
-
-    // The MongoDB driver's shape for a refused localhost: the message joins
-    // the addresses with a comma, and the cause is Node's AggregateError.
-    it("does not repeat the errors inside a cause that the message already lists", () => {
-      const cause = new AggregateError([
-        new Error("connect ECONNREFUSED ::1:27017"),
-        new Error("connect ECONNREFUSED 127.0.0.1:27017"),
-      ]);
-      const wrapped = new Error("connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017", { cause });
-
-      expect(errorText(wrapped)).toBe("connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017");
-    });
-
-    it("follows a chain of causes, each said once", () => {
-      const root = new Error("connect ECONNREFUSED 10.0.0.5:3306");
-      const middle = new Error("Error during pool initialization", { cause: root });
-      const top = new Error("pool timeout", { cause: middle });
-
-      expect(errorText(top)).toBe(
-        "pool timeout (cause: Error during pool initialization; connect ECONNREFUSED 10.0.0.5:3306)"
-      );
-    });
-
-    it("stops at a cause that leads back to the error", () => {
-      const first = new Error("first");
-      const second = new Error("second", { cause: first });
-      first.cause = second;
-
-      expect(errorText(first)).toBe("first (cause: second)");
-    });
-
-    it("leaves out a cause that is not an error", () => {
-      expect(errorText(new Error("refused", { cause: { code: 18 } }))).toBe("refused");
-    });
-  });
-
-  it("does not throw for a value it cannot describe", () => {
-    const hostile = new Error("unused");
-    Object.defineProperty(hostile, "message", {
-      get: () => {
-        throw new Error("no message for you");
+  it("has a fallback for unreadable messages and values", () => {
+    const hostile = Object.defineProperty(new Error(), "message", {
+      get() {
+        throw new Error("unreadable");
       },
     });
-
-    expect(errorText(hostile)).toBe("an error that could not be described");
-    expect(errorText(Object.create(null))).toBe("an error that could not be described");
-  });
-});
-
-describe("errorLine", () => {
-  it("puts a message of several lines on one", () => {
-    expect(errorLine(new Error("Invalid TOML document:\n\n  3 | id = \n      ^"))).toBe("Invalid TOML document: 3 | id = ^");
-  });
-});
-
-describe("fatalErrorText", () => {
-  it("is the message alone for a wrong setting or a database that cannot be reached", () => {
-    const refused = Object.assign(new Error('password authentication failed for user "u"'), {
-      code: "28P01",
-      severity: "FATAL",
-      routine: "auth_failed",
-    });
-
-    expect(fatalErrorText(refused)).toBe('password authentication failed for user "u"');
-  });
-
-  it("keeps the lines of a message that has several", () => {
-    const message = "Failed to load TOML configuration from dbhub.toml:\n  3 | id = ";
-
-    expect(fatalErrorText(new Error(message))).toBe(message);
-  });
-
-  it.each([TypeError, ReferenceError, RangeError])("keeps the stack of a %o, which is a bug", (Bug) => {
-    const bug = new Bug("Cannot read properties of undefined (reading 'id')");
-
-    const text = fatalErrorText(bug);
-
-    expect(text).toContain("Cannot read properties of undefined (reading 'id')");
-    expect(text).toContain("error-text.test.ts");
+    for (const value of [hostile, Object.create(null)]) {
+      expect(errorText(value)).toBe("an error that could not be described");
+    }
   });
 });
