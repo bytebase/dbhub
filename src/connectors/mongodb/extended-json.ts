@@ -5,6 +5,7 @@
  */
 
 import { BSON } from "mongodb";
+import { jsonInteger } from "../../utils/json-numbers.js";
 import { CommandInputError } from "../interface.js";
 
 const { EJSON } = BSON;
@@ -220,11 +221,9 @@ export function decodeCommand(command: Record<string, unknown>): Record<string, 
   return decoded;
 }
 
-const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
-
 function exactInt64(value: bigint): unknown {
-  return value >= MIN_SAFE && value <= MAX_SAFE ? Number(value) : { $numberLong: value.toString() };
+  const integer = jsonInteger(value);
+  return typeof integer === "string" ? { $numberLong: integer } : integer;
 }
 
 /**

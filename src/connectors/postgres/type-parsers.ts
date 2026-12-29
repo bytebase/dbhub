@@ -1,5 +1,5 @@
 import pg from "pg";
-import { parseJsonColumn } from "../../utils/json-parser.js";
+import { parseJsonColumn } from "../../utils/json-numbers.js";
 
 /**
  * PostgreSQL type OIDs whose values DBHub returns as the server's verbatim
@@ -49,26 +49,16 @@ function parseJsonArray(entries: TextArray): unknown[] {
 }
 
 function parseJsonArrayColumn(value: string): unknown[] {
-  return parseJsonArray(pg.types.getTypeParser(TEXT_ARRAY_OID, "text")(value));
+  return parseJsonArray(parseTextArrayColumn(value));
 }
-
-// pg-types reads numeric[] elements with parseFloat, which drops digits past
-// float precision and trailing zeros. A scalar numeric is left as text, so its
-// array keeps the same text elements.
-const NUMERIC_ARRAY_OID: number = 1231;
 
 function parseTextArrayColumn(value: string): TextArray {
   return pg.types.getTypeParser(TEXT_ARRAY_OID, "text")(value);
 }
 
-/**
- * Arrays of built-in types that pg-types has no parser for. Their elements are
- * text, as the scalar of each type is, but without a parser the whole array
- * came back as its literal: `current_schemas(true)` read
- * `"{pg_catalog,public}"` and a range array `"{\"[1,5)\",\"[7,9)\"}"`. Each
- * uses `,` between elements, so the text[] parser splits them. box[] (`;`) and
- * circle[] (pg-types parses a circle into an object) are left out.
- */
+// Read comma-delimited arrays as text[] when pg-types would leave the
+// whole literal unsplit or round numeric elements. Exclude box[] (semicolon
+// delimiter) and circle[] (pg-types parses the scalar into an object).
 const TEXT_ELEMENT_ARRAY_OIDS: ReadonlySet<number> = new Set([
   1002, // "char"[]
   1003, // name[]
@@ -81,6 +71,7 @@ const TEXT_ELEMENT_ARRAY_OIDS: ReadonlySet<number> = new Set([
   1019, // path[]
   1027, // polygon[]
   1034, // aclitem[]
+  1231, // numeric[]: pg-types uses parseFloat, losing digits and trailing zeros
   143, // xml[]
   1561, // bit[]
   1563, // varbit[]
@@ -129,9 +120,7 @@ export const postgresTypeParsers: pg.CustomTypesConfig = {
       if (VERBATIM_DATE_TIME_OIDS.has(oid)) return passthrough;
       if (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) return parseJsonColumn;
       if (oid === 199 || oid === 3807) return parseJsonArrayColumn; // json[], jsonb[]
-      if (oid === NUMERIC_ARRAY_OID || TEXT_ELEMENT_ARRAY_OIDS.has(oid)) {
-        return parseTextArrayColumn;
-      }
+      if (TEXT_ELEMENT_ARRAY_OIDS.has(oid)) return parseTextArrayColumn;
     }
     return pg.types.getTypeParser(oid, format);
   },

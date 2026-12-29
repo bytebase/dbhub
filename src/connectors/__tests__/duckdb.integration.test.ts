@@ -12,7 +12,7 @@ import {
 import type { Connector } from "../interface.js";
 import { ConnectorManager } from "../manager.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
-import { bigIntReplacer } from "../../utils/response-formatter.js";
+import { createToolSuccessResponse } from "../../utils/response-formatter.js";
 
 /** A temporary DuckDB file; DuckDB is embedded, so no container is started. */
 class DuckDBTestFile implements TestContainer {
@@ -201,7 +201,7 @@ describe("DuckDB Connector Integration Tests", () => {
         {'k': ${blob}} AS struct, MAP {'k': ${blob}} AS map, '\\x00\\xFFH' AS text FROM range(2)`;
       for (const maxRows of [undefined, 1]) {
         const { rows } = (await c.executeSQL(sql, { maxRows })).resultSets[0];
-        expect(JSON.parse(JSON.stringify(rows[0], bigIntReplacer))).toEqual({
+        expect(JSON.parse(createToolSuccessResponse(rows[0]).content[0].text).data).toEqual({
           b: "0x00ff48",
           empty: "0x",
           missing: null,

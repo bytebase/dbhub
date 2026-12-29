@@ -13,6 +13,7 @@
  */
 
 import { isUtf8 } from "node:buffer";
+import { jsonInteger } from "../../utils/json-numbers.js";
 import { REDIS_ROW_CAPPED_COMMANDS } from "../../utils/redis-command-policy.js";
 
 /**
@@ -41,11 +42,7 @@ export function convertReply(reply: unknown): unknown {
   if (Buffer.isBuffer(reply)) {
     return convertBytes(reply);
   }
-  if (typeof reply === "string") {
-    // An integer reply. Beyond 2^53 it keeps every digit as a string.
-    const value = Number(reply);
-    return Number.isSafeInteger(value) ? value : reply;
-  }
+  if (typeof reply === "string") return jsonInteger(reply);
   if (typeof reply === "number") {
     // JSON has no infinity or NaN; Redis writes them as text
     return Number.isFinite(reply) ? reply : Number.isNaN(reply) ? "nan" : reply > 0 ? "inf" : "-inf";

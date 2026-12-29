@@ -49,15 +49,15 @@ describe('PostgreSQL type parsers', () => {
     }
   });
 
-  // node-postgres parses these with JSON.parse, which rounds integers above 2^53
   it.each([
-    ['json', 114, '{"id": 9007199254740993, "n": 1}', { id: '9007199254740993', n: 1 }],
-    ['jsonb', 3802, '{"id": 9007199254740993, "n": 1}', { id: '9007199254740993', n: 1 }],
-    ['json[]', 199, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
-    ['jsonb[]', 3807, '{"{\\"id\\": 9007199254740993}",NULL}', [{ id: '9007199254740993' }, null]],
-    ['a 2D jsonb[]', 3807, '{{1,2},{9007199254740993,4}}', [[1, 2], ['9007199254740993', 4]]],
-  ])('keeps large integers inside %s exact', (_type, oid, text, expected) => {
-    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
+    ["json", 114, 199],
+    ["jsonb", 3802, 3807],
+  ])("keeps large integers inside %s and its arrays exact", (_type, scalar, array) => {
+    const parse = postgresTypeParsers.getTypeParser(array, "text");
+    expect(postgresTypeParsers.getTypeParser(scalar, "text")('{"id": 9007199254740993, "n": 1}'))
+      .toEqual({ id: "9007199254740993", n: 1 });
+    expect(parse('{"{\\"id\\": 9007199254740993}",NULL}')).toEqual([{ id: "9007199254740993" }, null]);
+    expect(parse('{{1,2},{9007199254740993,4}}')).toEqual([[1, 2], ["9007199254740993", 4]]);
   });
 
   // pg-types parses numeric[] elements with parseFloat, while a scalar numeric stays text

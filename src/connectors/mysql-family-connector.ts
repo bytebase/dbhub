@@ -14,7 +14,7 @@ import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets, statementsOfResults } from "./mysql-family-results.js";
-import { parseJsonColumn } from "../utils/json-parser.js";
+import { parseJsonColumn } from "../utils/json-numbers.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
 import { appendSqlComment, checkSqlStatements } from "../utils/sql-comment.js";
