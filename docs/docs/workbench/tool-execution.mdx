@@ -47,3 +47,5 @@ In the Workbench, this renders as a form with a single input. The generated SQL 
 | Parameter | Description | Example |
 |-----------|-------------|---------|
 | `{param_name}` | Prefills the form field matching the parameter name (URL encoded) | `?emp_no=10001` |
+
+A tool that [takes a parameter from the caller's identity](/docs/tools/custom-tools#parameters-from-the-principal) has no form. The Workbench shows its SQL and says it needs a named principal, since an operator has no identity to fill in.

@@ -10,7 +10,7 @@ import { fileURLToPath } from "url";
 import { ConnectorManager } from "./connectors/manager.js";
 import { ConnectorRegistry } from "./connectors/interface.js";
 import { reloadConfig } from "./config/reload.js";
-import { describeAccess, digestToken, isGranted } from "./access/grants.js";
+import { describeAccess, digestToken } from "./access/grants.js";
 import { resolveTransport, resolvePort, resolveHost, resolveAllowedHosts, resolveAuthTokens, resolveOracleThick, resolveSourceConfigs, isDemoMode } from "./config/env.js";
 import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
@@ -203,20 +203,11 @@ See documentation for more details on configuring database connections.
         }
       );
 
-      // Register the live configuration's tools (both built-in and custom),
-      // with the definitions built when it was prepared
-      const live = connectorManager.config;
-      if (principal === undefined) {
-        return { server, tools: registerTools(server, live) };
-      }
-      // A principal gets the tools it is granted in the configuration that is
-      // live now, and nothing if that configuration no longer has it. A tool
-      // it lacks is not registered, so calling one is answered as a made-up
-      // name is.
-      return {
-        server,
-        tools: registerTools(server, live, (sourceId, toolName) => isGranted(live.access, principal, sourceId, toolName)),
-      };
+      // Register the caller's tools (built-in and custom) of the configuration
+      // that is live now. A principal that configuration no longer has gets
+      // nothing. A tool the caller lacks is not registered, so calling one is
+      // answered as a made-up name is.
+      return { server, tools: registerTools(server, connectorManager.config, principal) };
     };
 
     // Resolve transport type (for MCP server)
@@ -267,8 +258,9 @@ See documentation for more details on configuring database connections.
         console.error(line);
       }
       if (transportData.type !== "http") {
+        const served = config.access.summary.needPrincipal.length > 0 ? "every other tool" : "every tool";
         console.error(
-          "Access control: grants restrict HTTP callers only. This stdio server serves every tool to its client."
+          `Access control: grants restrict HTTP callers only. This stdio server serves ${served} to its client.`
         );
       }
     }

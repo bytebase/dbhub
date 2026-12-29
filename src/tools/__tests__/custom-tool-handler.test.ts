@@ -1,20 +1,21 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
-import { bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
+import { asPrincipal, bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
 import {
   buildZodSchemaFromParameters,
   createCustomToolHandler,
+  getCustomToolInputSchema,
 } from "../custom-tool-handler.js";
 import type { Connector } from "../../connectors/interface.js";
 import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
-import type { CustomToolConfig, ParameterConfig } from "../../types/config.js";
+import type { BoundParameterConfig, CallerParameterConfig, CustomToolConfig, ParameterConfig } from "../../types/config.js";
 
 const param = (
   name: string,
-  type: ParameterConfig["type"],
-  extra: Partial<ParameterConfig> = {}
-): ParameterConfig => ({ name, type, description: `${name} value`, ...extra });
+  type: CallerParameterConfig["type"],
+  extra: Partial<CallerParameterConfig> = {}
+): CallerParameterConfig => ({ name, type, description: `${name} value`, ...extra });
 
 const zodSchemaFor = (params: ParameterConfig[] | undefined) =>
   z.object(buildZodSchemaFromParameters(params));
@@ -175,6 +176,88 @@ describe("Custom Tool Handler", () => {
       expect(payload.code).toBe("SOURCE_UNREACHABLE");
       expect(payload.details.source_id).toBe(tool.source);
       expect(payload.error).not.toContain("SQL:");
+    });
+  });
+
+  describe("parameters taken from the principal", () => {
+    const actor: BoundParameterConfig = { name: "actor", type: "integer", from: "principal.claims.employee_id" };
+    const caller: BoundParameterConfig = { name: "caller", type: "string", from: "principal.id" };
+    const order = param("order_id", "integer");
+    const toolWith = (statement: string, parameters: ParameterConfig[]): CustomToolConfig => ({
+      name: "approve_order",
+      source: "orders",
+      description: "Approve an order",
+      statement,
+      parameters,
+    });
+    const setup = (
+      type: "postgres" | "mysql" | "sqlserver",
+      tool: CustomToolConfig,
+      executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] })
+    ) => {
+      const binding = bindTool(createMockConnector(type, tool.source, { executeSQL }), tool, {
+        grantedTo: ["alice"],
+        claims: { employee_id: 42 },
+      });
+      return { executeSQL, handler: createCustomToolHandler(binding) };
+    };
+
+    it.each([
+      ["after the caller's", "sqlserver", "EXEC dbo.ApproveOrder @OrderId = @p1, @UserId = @p2", [order, actor], { order_id: 123 }, [123, 42]],
+      ["before the caller's", "postgres", "SELECT approve($2, $1)", [actor, order], { order_id: 123 }, [42, 123]],
+      ["between positional ones", "mysql", "CALL approve(?, ?, ?)", [order, caller, param("note", "string", { required: false })], { order_id: 123 }, [123, "alice", null]],
+      ["with nothing from the caller", "postgres", "SELECT approve_all($1, $2)", [actor, caller], {}, [42, "alice"]],
+    ] as const)("binds them in parameter order: %s", async (_name, type, statement, parameters, args, values) => {
+      const tool = toolWith(statement, [...parameters]);
+      const { handler, executeSQL } = setup(type, tool);
+
+      expect(parseToolResponse(await handler(args, asPrincipal("alice"))).success).toBe(true);
+      expect(executeSQL).toHaveBeenCalledWith(statement, expect.anything(), values);
+    });
+
+    it("publishes and accepts the caller's parameters only", async () => {
+      const tool = toolWith("SELECT approve($1, $2)", [order, actor]);
+      expect(z.toJSONSchema(getCustomToolInputSchema(tool))).toMatchObject({
+        properties: { order_id: { type: "integer" } },
+        required: ["order_id"],
+        additionalProperties: false,
+      });
+      expect(JSON.stringify(z.toJSONSchema(getCustomToolInputSchema(tool)))).not.toMatch(/actor|employee_id/);
+
+      const { handler, executeSQL } = setup("postgres", tool);
+      const refused = parseToolResponse(await handler({ order_id: 123, actor: 7 }, asPrincipal("alice")));
+
+      expect(refused.error).toMatch(/^Parameter validation failed: .*actor/);
+      expect(executeSQL).not.toHaveBeenCalled();
+    });
+
+    it("still ignores an argument no parameter has, on a tool that needs no principal", async () => {
+      const { handler, executeSQL } = setup("postgres", toolWith("SELECT approve($1)", [order]));
+
+      expect((await handler({ order_id: 123, extra: 1 }, {})).isError).toBeFalsy();
+      expect(executeSQL).toHaveBeenCalledWith(expect.anything(), expect.anything(), [123]);
+    });
+
+    it("shows a database error with the bound value masked, in the response and the trace", async () => {
+      const failing = vi.fn().mockRejectedValue(new Error("Order 123 is already approved"));
+      const { handler } = setup("postgres", toolWith("SELECT approve($1, $2)", [order, actor]), failing);
+      const addSpy = vi.spyOn(requestStore, "add");
+
+      const response = parseToolResponse(await handler({ order_id: 123 }, asPrincipal("alice")));
+
+      const expected = 'Order 123 is already approved\n\nSQL: SELECT approve($1, $2)\nParameters: [123,"<bound>"]';
+      expect(response).toMatchObject({ code: "EXECUTION_ERROR", error: expected });
+      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ principal: "alice", error: expected }));
+    });
+
+    // No such call reaches a handler: the tool is not registered for the caller.
+    it("fails with PRINCIPAL_REQUIRED, and runs nothing, for a call by no principal", async () => {
+      const { handler, executeSQL } = setup("postgres", toolWith("SELECT approve($1, $2)", [order, actor]));
+
+      const response = parseToolResponse(await handler({ order_id: 123 }, {}));
+
+      expect(response.code).toBe("PRINCIPAL_REQUIRED");
+      expect(executeSQL).not.toHaveBeenCalled();
     });
   });
 

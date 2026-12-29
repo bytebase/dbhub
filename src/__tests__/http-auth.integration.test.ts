@@ -487,6 +487,141 @@ describe('HTTP with principals: who made each call', () => {
   });
 });
 
+describe('HTTP with a tool that takes a parameter from the principal', () => {
+  const OPERATOR = 'operator-token';
+  const TOOLS = `
+[[tools]]
+name = "execute_sql"
+source = "main"
+
+[[tools]]
+name = "approve_order"
+source = "main"
+description = "Approve an order"
+statement = "INSERT INTO audit (order_id, actor) SELECT ?, ? WHERE ? <> 13 RETURNING order_id, actor, typeof(actor) AS type"
+
+[[tools.parameters]]
+name = "order_id"
+type = "integer"
+description = "Order to approve"
+
+[[tools.parameters]]
+name = "actor"
+type = "integer"
+from = "principal.claims.employee_id"
+
+[[tools.parameters]]
+name = "checked_id"
+type = "integer"
+description = "The same order"
+
+[[tools]]
+name = "whoami"
+source = "main"
+description = "The caller"
+statement = "SELECT ? AS caller"
+
+[[tools.parameters]]
+name = "caller"
+type = "string"
+from = "principal.id"
+
+`;
+  const employee = (id: string, number: number): string =>
+    `[[principals]]\nid = "${id}"\ntoken = "${id}-token"\nclaims = { employee_id = ${number} }\n\n`;
+  const config = (aliceNumber: number): string =>
+    `${CONFIG}${TOOLS}${employee('alice', aliceNumber)}${employee('bob', 7)}` +
+    grant('main', ['approve_order', 'whoami'], ['alice', 'bob']);
+  let server: SpawnedHttpServer;
+
+  beforeAll(async () => {
+    server = await spawnHttpServer({ config: config(42), env: { DBHUB_AUTH_TOKEN: OPERATOR } });
+    const created = await callTool(server, '2026-07-28', OPERATOR, 'execute_sql', {
+      sql: 'CREATE TABLE audit (order_id INTEGER, actor)',
+    });
+    expect(created.message.result.isError, created.text).toBeFalsy();
+  }, 45000);
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  const rowsOf = (answer: McpAnswer): unknown[] =>
+    JSON.parse(answer.message.result.content[0].text).data.statements[0].rows;
+
+  it('says at startup which tools need a principal', () => {
+    expect(server.logs.join('')).toContain(
+      'Access control: approve_order, whoami need a named HTTP principal. Operator tokens and stdio do not list them.\n'
+    );
+  });
+
+  it('shows an operator every parameter over the API, with where a bound one comes from and no value', async () => {
+    const response = await fetch(`${server.baseUrl}/api/sources/main`, { headers: { Authorization: `Bearer ${OPERATOR}` } });
+    const body = await response.text();
+
+    expect(JSON.parse(body).tools.find((tool: { name: string }) => tool.name === 'approve_order').parameters).toEqual([
+      { name: 'order_id', type: 'integer', required: true, description: 'Order to approve' },
+      {
+        name: 'actor',
+        type: 'integer',
+        required: false,
+        description: 'Filled in by DBHub from principal.claims.employee_id',
+        from: 'principal.claims.employee_id',
+      },
+      { name: 'checked_id', type: 'integer', required: true, description: 'The same order' },
+    ]);
+    expect(body).not.toMatch(/\b42\b|alice/);
+  });
+
+  describe.each(ERAS)('with a %s client', (era) => {
+    it('lists the caller\'s own parameters only, and binds the principal\'s claim', async () => {
+      const tools = await listTools(server, era, 'alice-token');
+      expect(tools.map((tool) => tool.name)).toEqual(['approve_order', 'whoami']);
+      expect(Object.keys(tools[0].inputSchema.properties)).toEqual(['order_id', 'checked_id']);
+      expect(tools[0].inputSchema.additionalProperties).toBe(false);
+      expect(JSON.stringify(tools)).not.toMatch(/actor|employee_id|principal/);
+
+      const args = { order_id: 123, checked_id: 123 };
+      const [alice, bob] = await Promise.all([
+        callTool(server, era, 'alice-token', 'approve_order', args),
+        callTool(server, era, 'bob-token', 'approve_order', args),
+      ]);
+      expect(rowsOf(alice)).toEqual([{ order_id: 123, actor: 42, type: 'integer' }]);
+      expect(rowsOf(bob)).toEqual([{ order_id: 123, actor: 7, type: 'integer' }]);
+    });
+
+    it('binds the principal\'s ID, for a tool the caller gives nothing', async () => {
+      expect(rowsOf(await callTool(server, era, 'bob-token', 'whoami'))).toEqual([{ caller: 'bob' }]);
+    });
+
+    it('refuses a call that supplies the bound parameter', async () => {
+      const answer = await callTool(server, era, 'alice-token', 'approve_order', {
+        order_id: 123,
+        checked_id: 123,
+        actor: 99,
+      });
+
+      expect(answer.message.result.isError).toBe(true);
+      expect(answer.text).toContain('actor');
+      const written = await callTool(server, era, OPERATOR, 'execute_sql', { sql: 'SELECT 1 FROM audit WHERE actor = 99' });
+      expect(rowsOf(written)).toEqual([]);
+    });
+
+    it('neither lists it for an operator nor runs it, before and after a reload', async () => {
+      for (const number of [43, 42]) {
+        expect(await toolNames(server, era, OPERATOR)).toEqual(['execute_sql']);
+        const refused = await callTool(server, era, OPERATOR, 'approve_order', { order_id: 1, checked_id: 1 });
+        expect(refused.message.error).toEqual({ code: -32602, message: 'Tool approve_order not found' });
+
+        expect(await server.reload(config(number))).toBe('reloaded');
+        // An in-memory source the reload left alone, with its table.
+        const answer = await callTool(server, era, 'alice-token', 'approve_order', { order_id: 5, checked_id: 5 });
+        expect(rowsOf(answer)).toMatchObject([{ actor: number }]);
+      }
+    });
+  });
+});
+
 describe('HTTP with principals, across reloads of the configuration file', () => {
   const MAIN = '[[sources]]\nid = "main"\ndsn = "sqlite:///:memory:"\n\n';
   const BOTH_TOOLS = grant('main', ['execute_sql', 'search_objects'], ['alice']);

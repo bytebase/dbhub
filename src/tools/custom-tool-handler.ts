@@ -14,10 +14,14 @@ import {
   toStatementsPayload,
   type ToolBinding,
 } from "../utils/tool-handler-helpers.js";
+import { resolveBoundParameter } from "../access/grants.js";
+import { getPrincipalId } from "../utils/client-identifier.js";
+import { isBoundParameter, needsPrincipal } from "./builtin-tools.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 
 /**
- * Build a Zod schema from parameter definitions
+ * Build a Zod schema from the parameters the caller supplies. One DBHub fills
+ * in from the principal is left out.
  * Returns a plain object with Zod schemas (MCP SDK format)
  * @param parameters Parameter configurations from TOML
  * @returns Plain object with Zod type definitions
@@ -32,6 +36,7 @@ export function buildZodSchemaFromParameters(
   const schemaShape: Record<string, z.ZodTypeAny> = {};
 
   for (const param of parameters) {
+    if (isBoundParameter(param)) continue;
     let fieldSchema: z.ZodTypeAny;
 
     // Build base schema based on type
@@ -59,7 +64,7 @@ export function buildZodSchemaFromParameters(
         break;
       }
       default:
-        throw new Error(`Unsupported parameter type: ${param.type}`);
+        throw new Error(`Unsupported parameter type: ${(param as ParameterConfig).type}`);
     }
 
     // Add enum constraint if allowed_values is specified
@@ -104,7 +109,10 @@ const customToolInputSchemas = new WeakMap<CustomToolConfig, z.ZodObject<Record<
 export function getCustomToolInputSchema(toolConfig: CustomToolConfig): z.ZodObject<Record<string, z.ZodTypeAny>> {
   let schema = customToolInputSchemas.get(toolConfig);
   if (!schema) {
-    schema = z.object(buildZodSchemaFromParameters(toolConfig.parameters));
+    const shape = buildZodSchemaFromParameters(toolConfig.parameters);
+    // Strict where DBHub fills in a parameter: a caller that tries to supply
+    // it is told so, not ignored.
+    schema = needsPrincipal(toolConfig) ? z.strictObject(shape) : z.object(shape);
     customToolInputSchemas.set(toolConfig, schema);
   }
   return schema;
@@ -122,6 +130,9 @@ export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) 
 
   return async (args: any, extra: any) => {
     let paramValues: unknown[] = [];
+    // The caller is not shown what DBHub filled in.
+    const shownValues = () =>
+      paramValues.map((value, index) => (isBoundParameter(toolConfig.parameters![index]) ? "<bound>" : value));
 
     return runToolRequest(
       {
@@ -134,7 +145,7 @@ export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) 
             error instanceof z.ZodError
               ? `Parameter validation failed: ${error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`
               : // Add SQL context to execution errors for debugging
-                `${(error as Error).message}\n\nSQL: ${toolConfig.statement}\nParameters: ${JSON.stringify(paramValues)}`;
+                `${(error as Error).message}\n\nSQL: ${toolConfig.statement}\nParameters: ${JSON.stringify(shownValues())}`;
           return { message, code: "EXECUTION_ERROR", tracked: message };
         },
       },
@@ -169,8 +180,21 @@ export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) 
           );
         }
 
-        // 5. Map parameters to array format for SQL execution
-        paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs);
+        // 5. Map parameters to array format for SQL execution. Bound ones are
+        // read from the access state that is live now that the connection is
+        // ready: the one the call was just cleared to run under.
+        const { access } = binding.manager.configIfLive ?? {};
+        const principal = getPrincipalId(extra);
+        paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs, (param) => {
+          const value = resolveBoundParameter(access, principal, param);
+          if (value === undefined) {
+            throw new ToolError(
+              `Tool '${binding.name}' takes parameter '${param.name}' from a named HTTP principal, and this call has no value for it.`,
+              "PRINCIPAL_REQUIRED"
+            );
+          }
+          return value;
+        });
 
         // 6. Execute SQL with parameters
         const result = await connector.executeSQL(

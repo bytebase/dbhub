@@ -155,7 +155,7 @@ export interface components {
              */
             type: string;
             /**
-             * @description Whether the parameter is required
+             * @description Whether the caller must supply the parameter. False when `from` is set
              * @example true
              */
             required: boolean;
@@ -164,6 +164,11 @@ export interface components {
              * @example SQL query or multiple SQL statements to execute (separated by semicolons)
              */
             description: string;
+            /**
+             * @description Set on a custom tool's parameter that DBHub fills in from the named principal making the call. It says where the value comes from, never the value. Only a named HTTP principal can call such a tool
+             * @example principal.claims.employee_id
+             */
+            from?: string;
         };
         Error: {
             /**

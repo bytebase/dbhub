@@ -74,6 +74,64 @@ describe("ToolRegistry", () => {
     );
   });
 
+  describe("a parameter taken from the principal", () => {
+    const approve = (parameter: Record<string, unknown>) => ({
+      name: "approve",
+      source: "db1",
+      description: "Approve an order",
+      statement: "SELECT approve($1)",
+      parameters: [{ name: "actor", type: "string", ...parameter } as unknown as ParameterConfig],
+    });
+    const register = (parameter: Record<string, unknown>) => new ToolRegistry({ sources, tools: [approve(parameter)] });
+    const LABEL = "Tool 'approve', parameter 'actor'";
+
+    it.each([
+      { from: "principal.id" },
+      { from: "principal.claims.email" },
+      { from: "principal.claims.employee_id", type: "integer" },
+    ])("takes %j, and lists the tool as one that needs a principal", (parameter) => {
+      expect(register(parameter).getToolsNeedingPrincipal().map((tool) => tool.name)).toEqual(["approve"]);
+    });
+
+    it("does not list a tool whose parameters all come from the caller", () => {
+      expect(register({ description: "Who approves" }).getToolsNeedingPrincipal()).toEqual([]);
+    });
+
+    it.each(["principal", "principal.token", "principal.claims", "principal.claims.", "principal.claims.a-b", "principal.claims.a.b", "PRINCIPAL.ID", "", 42])(
+      "rejects from = %j",
+      (from) => {
+        expect(() => register({ from })).toThrow(
+          `${LABEL} has invalid 'from'. Use "principal.id" or "principal.claims.<name>".`
+        );
+      }
+    );
+
+    it.each([
+      ["principal.id", "integer", "'string'"],
+      ["principal.claims.employee_id", "float", "'string' or 'integer'"],
+      ["principal.claims.employee_id", "array", "'string' or 'integer'"],
+    ])("rejects %s as %s", (from, type, types) => {
+      expect(() => register({ from, type })).toThrow(`${LABEL}: a value from "${from}" must have type ${types}`);
+    });
+
+    it.each([["description", "Who"], ["default", "alice"], ["required", false], ["allowed_values", ["alice"]]])(
+      "rejects %s beside from",
+      (field, value) => {
+        expect(() => register({ from: "principal.id", [field]: value })).toThrow(
+          `${LABEL}: '${field}' cannot be used with 'from'. A parameter with 'from' has only name, type, from.`
+        );
+      }
+    );
+
+    // Loaded as an ordinary parameter, it would let the caller choose the identity.
+    it("rejects a mistyped from, as it does any field it does not know", () => {
+      expect(() => register({ form: "principal.id", description: "Who approves" })).toThrow(
+        `${LABEL}: unknown field 'form'. Its fields are name, type, description, required, default, allowed_values, ` +
+          "or name, type, from for a value taken from the principal."
+      );
+    });
+  });
+
   it.each([...ALL_BUILTIN_TOOL_NAMES])(
     "rejects a custom tool whose name collides with the %s naming pattern",
     (name) => {

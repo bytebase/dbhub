@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { AccessConfig } from "../types/config.js";
+import type { AccessConfig, BoundParameterConfig } from "../types/config.js";
+import { isBoundParameter } from "../tools/builtin-tools.js";
 import type { ToolRegistry } from "../tools/registry.js";
 
 /**
@@ -17,6 +18,11 @@ export interface AccessState {
   readonly grants: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>;
   /** Whose token each digest is. Tokens are not kept, and not with the grants. */
   readonly tokens: ReadonlyArray<{ readonly digest: Buffer; readonly principal: string }>;
+  /**
+   * Principal ID, then claim name, for parameters with `from`. Each principal
+   * granted a tool has every claim it takes, with the type it declares.
+   */
+  readonly claims: ReadonlyMap<string, ReadonlyMap<string, string | number>>;
   readonly summary: AccessSummary;
 }
 
@@ -27,9 +33,12 @@ export interface AccessSummary {
   readonly rules: number;
   /** Principals that can call nothing, in file order. */
   readonly withoutGrant: readonly string[];
+  /** Tools that take a parameter from the principal, which no other caller has. */
+  readonly needPrincipal: readonly string[];
 }
 
 const GROUP_PREFIX = "group:";
+const CLAIM_PREFIX = "principal.claims.";
 
 /** The SHA-256 digest a token is compared by. */
 export function digestToken(token: string): Buffer {
@@ -44,14 +53,22 @@ export function digestToken(token: string): Buffer {
 export const NO_PRINCIPALS: AccessState = Object.freeze({
   grants: new Map(),
   tokens: Object.freeze([]),
-  summary: Object.freeze({ principals: 0, groups: 0, rules: 0, withoutGrant: Object.freeze([]) }),
+  claims: new Map(),
+  summary: Object.freeze({
+    principals: 0,
+    groups: 0,
+    rules: 0,
+    withoutGrant: Object.freeze([]),
+    needPrincipal: Object.freeze([]),
+  }),
 });
 
 /**
  * Build the access state of a configuration from its file's access sections,
  * which the loader has checked for shape and references. This checks what the
  * loader could not: that each granted tool is one its source has, by the
- * registry built from the same file, and what involves the operator tokens.
+ * registry built from the same file, that each principal has the claims its
+ * granted tools take, and what involves the operator tokens.
  *
  * Throws on the first problem. Like the loader, it names an entry by its
  * place and quotes no value from these sections.
@@ -113,9 +130,34 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
     }
   });
 
+  const claims = new Map(
+    access.principals.map((principal) => [principal.id, new Map(Object.entries(principal.claims ?? {}))])
+  );
+  const toolsNeedingPrincipal = registry.getToolsNeedingPrincipal();
+  access.principals.forEach(({ id }, index) => {
+    for (const tool of toolsNeedingPrincipal) {
+      if (!grants.get(id)!.get(tool.source)?.has(tool.name)) {
+        continue;
+      }
+      for (const param of tool.parameters!.filter(isBoundParameter)) {
+        const value = valueFrom(param, id, claims.get(id)!);
+        if (hasDeclaredType(param, value)) {
+          continue;
+        }
+        const problem =
+          value === undefined ? "is missing" : `must be ${param.type === "integer" ? "an integer" : "a string"}`;
+        throw new Error(
+          `[[principals]] entry ${index + 1}: claim '${param.from.slice(CLAIM_PREFIX.length)}' ${problem}. ` +
+            `Tool '${tool.name}' on source '${tool.source}' needs it.`
+        );
+      }
+    }
+  });
+
   return Object.freeze({
     grants,
     tokens: Object.freeze(tokens),
+    claims,
     summary: Object.freeze({
       principals: access.principals.length,
       groups: access.groups.length,
@@ -123,6 +165,7 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
       withoutGrant: Object.freeze(
         access.principals.map((principal) => principal.id).filter((id) => grants.get(id)!.size === 0)
       ),
+      needPrincipal: Object.freeze(toolsNeedingPrincipal.map((tool) => tool.name)),
     }),
   });
 }
@@ -141,11 +184,42 @@ export function isGranted(
   return access?.grants.get(principal)?.get(sourceId)?.has(toolName) === true;
 }
 
+function valueFrom(
+  param: BoundParameterConfig,
+  principal: string,
+  claims: ReadonlyMap<string, string | number>
+): string | number | undefined {
+  return param.from === "principal.id" ? principal : claims.get(param.from.slice(CLAIM_PREFIX.length));
+}
+
+function hasDeclaredType(param: BoundParameterConfig, value: string | number | undefined): boolean {
+  return typeof value === (param.type === "integer" ? "number" : "string");
+}
+
+/**
+ * The value a bound parameter takes for a principal: its ID or one of its
+ * claims. Undefined when the access state has no principal by that ID, or no
+ * value of the parameter's type, which a configuration that loaded rules out
+ * for a principal granted the tool.
+ */
+export function resolveBoundParameter(
+  access: AccessState | undefined,
+  principal: string | undefined,
+  param: BoundParameterConfig
+): string | number | undefined {
+  const claims = principal === undefined ? undefined : access?.claims.get(principal);
+  if (principal === undefined || claims === undefined) {
+    return undefined;
+  }
+  const value = valueFrom(param, principal, claims);
+  return hasDeclaredType(param, value) ? value : undefined;
+}
+
 const counted = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /** The lines that report an access state at startup and after a reload. */
 export function describeAccess(access: AccessState): string[] {
-  const { principals, groups, rules, withoutGrant } = access.summary;
+  const { principals, groups, rules, withoutGrant, needPrincipal } = access.summary;
   if (principals === 0) {
     return [
       "Access control: the configuration has no principal left. HTTP authentication stays on until DBHub is restarted.",
@@ -154,5 +228,11 @@ export function describeAccess(access: AccessState): string[] {
   return [
     `Access control: ${counted(principals, "principal")}, ${counted(groups, "group")}, ${counted(rules, "grant")}`,
     ...withoutGrant.map((id) => `Access control: principal '${id}' has no grant and can call no tool.`),
+    ...(needPrincipal.length > 0
+      ? [
+          `Access control: ${needPrincipal.join(", ")} ${needPrincipal.length === 1 ? "needs" : "need"} a named HTTP principal. ` +
+            `Operator tokens and stdio do not list ${needPrincipal.length === 1 ? "it" : "them"}.`,
+        ]
+      : []),
   ];
 }

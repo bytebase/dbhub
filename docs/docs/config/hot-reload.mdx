@@ -31,7 +31,7 @@ Only a change to a source's own settings touches its connection.
 | Edit | Connection | Takes effect |
 | --- | --- | --- |
 | `max_rows`, a custom tool's SQL or parameters, a tool added or removed | Kept | Next call |
-| A principal, group or `[[iam]]` rule added, changed or removed | Kept | Next request |
+| A principal, its claims, a group or an `[[iam]]` rule added, changed or removed | Kept | Next request |
 | A tool's `readonly` | Kept, except as noted below | Next call |
 | Any setting under `[[sources]]` | Closed, and a new one opened | Next call |
 | A source added | Opened | Next call |
@@ -60,7 +60,7 @@ With one source, the built-in tools are named `execute_sql` and `search_objects`
 
 ## When the New File Is Wrong
 
-A file DBHub cannot load changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, a custom tool the server cannot register, and an [access rule](/docs/config/access-control) that names a source, tool, principal or group the file does not have.
+A file DBHub cannot load changes nothing. That covers invalid TOML, a missing required field, an unset `${VAR}`, two sources whose ids produce the same tool name, a custom tool the server cannot register, and an [access rule](/docs/config/access-control) that names a source, tool, principal or group the file does not have, or grants a tool to a principal without a [claim the tool needs](/docs/tools/custom-tools#parameters-from-the-principal).
 
 ```
 Detected change in /etc/dbhub/dbhub.toml, reloading configuration...

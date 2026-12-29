@@ -91,16 +91,32 @@ export interface SourceConfig extends ConnectionParams, SSHConfig {
 }
 
 /**
- * Custom tool parameter configuration
+ * Custom tool parameter the caller supplies
  */
-export interface ParameterConfig {
+export interface CallerParameterConfig {
   name: string;
   type: "string" | "integer" | "float" | "boolean" | "array";
   description: string;
   required?: boolean; // Defaults to true
   default?: any; // Makes parameter optional if set
   allowed_values?: any[]; // Enum constraint
+  from?: undefined; // Set on a bound parameter only
 }
+
+/**
+ * Custom tool parameter DBHub fills in from the principal making the call.
+ * The caller neither sees nor supplies it.
+ */
+export interface BoundParameterConfig {
+  name: string;
+  type: "string" | "integer";
+  from: "principal.id" | `principal.claims.${string}`;
+}
+
+/**
+ * Custom tool parameter configuration
+ */
+export type ParameterConfig = CallerParameterConfig | BoundParameterConfig;
 
 /**
  * Built-in tool configuration for execute_sql
@@ -188,6 +204,8 @@ export interface PrincipalConfig {
   id: string;
   token: string;
   description?: string;
+  /** What other systems know this principal by, for parameters with `from`. Grants nothing. */
+  claims?: Record<string, string | number>;
 }
 
 /** A `[[groups]]` entry: a flat list of principal ids. */

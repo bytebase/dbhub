@@ -1,16 +1,32 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
+  BoundParameterConfig,
+  CustomToolConfig,
   ParameterConfig,
   SourceConfig,
   TomlConfig,
   ToolConfig,
   UnvalidatedToolConfig,
 } from "../types/config.js";
-import { ALL_BUILTIN_TOOL_NAMES, defaultBuiltinTools, isBuiltinToolName, type BuiltinToolName } from "./builtin-tools.js";
+import {
+  ALL_BUILTIN_TOOL_NAMES,
+  defaultBuiltinTools,
+  isBoundParameter,
+  isBuiltinToolName,
+  needsPrincipal,
+  type BuiltinToolName,
+} from "./builtin-tools.js";
+import { CLAIM_NAME_PATTERN } from "../config/access-config.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
+
+const CALLER_PARAMETER_FIELDS = ["name", "type", "description", "required", "default", "allowed_values"];
+const BOUND_PARAMETER_FIELDS = ["name", "type", "from"];
+
+const PRINCIPAL_ID = "principal.id";
+const CLAIM_PREFIX = "principal.claims.";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
@@ -88,17 +104,55 @@ export class ToolRegistry {
     }
   }
 
+  /**
+   * A field nothing reads must not load. A mistyped `from` (`form =
+   * "principal.id"`) would otherwise leave an ordinary parameter, and let the
+   * caller choose the identity.
+   */
+  private rejectUnknownParameterFields(param: ParameterConfig, label: string): void {
+    const bound = isBoundParameter(param);
+    const allowed = bound ? BOUND_PARAMETER_FIELDS : CALLER_PARAMETER_FIELDS;
+    const unknown = Object.keys(param).find((field) => !allowed.includes(field));
+    if (unknown === undefined) return;
+    throw new Error(
+      bound
+        ? `${label}: '${unknown}' cannot be used with 'from'. A parameter with 'from' has only ${BOUND_PARAMETER_FIELDS.join(", ")}.`
+        : `${label}: unknown field '${unknown}'. Its fields are ${CALLER_PARAMETER_FIELDS.join(", ")}, ` +
+          `or ${BOUND_PARAMETER_FIELDS.join(", ")} for a value taken from the principal.`
+    );
+  }
+
+  private validateBoundParameter(param: BoundParameterConfig, label: string): void {
+    const from: unknown = param.from;
+    const isClaim =
+      typeof from === "string" &&
+      from.startsWith(CLAIM_PREFIX) &&
+      CLAIM_NAME_PATTERN.test(from.slice(CLAIM_PREFIX.length));
+    if (from !== PRINCIPAL_ID && !isClaim) {
+      throw new Error(`${label} has invalid 'from'. Use "${PRINCIPAL_ID}" or "${CLAIM_PREFIX}<name>".`);
+    }
+    const types = isClaim ? ["string", "integer"] : ["string"];
+    if (!types.includes(param.type)) {
+      throw new Error(`${label}: a value from "${from}" must have type ${types.map((type) => `'${type}'`).join(" or ")}`);
+    }
+  }
+
   private validateParameter(toolName: string, param: ParameterConfig): void {
     if (!param.name?.trim()) {
       throw new Error(`Tool '${toolName}' has parameter missing 'name' field`);
     }
     const label = `Tool '${toolName}', parameter '${param.name}'`;
+    this.rejectUnknownParameterFields(param, label);
     if (!param.type) {
       throw new Error(`${label} missing 'type' field`);
     }
     const validTypes = ["string", "integer", "float", "boolean", "array"];
     if (!validTypes.includes(param.type)) {
       throw new Error(`${label} has invalid type '${param.type}'. Valid types: ${validTypes.join(", ")}`);
+    }
+    if (isBoundParameter(param)) {
+      this.validateBoundParameter(param, label);
+      return;
     }
     if (!param.description?.trim()) {
       throw new Error(`${label} missing 'description' field`);
@@ -169,6 +223,11 @@ export class ToolRegistry {
     for (const param of toolConfig.parameters ?? []) {
       this.validateParameter(toolConfig.name, param);
     }
+  }
+
+  /** The tools that take a parameter from the principal making the call, source by source. */
+  getToolsNeedingPrincipal(): CustomToolConfig[] {
+    return [...this.toolsBySource.values()].flat().filter(needsPrincipal);
   }
 
   getEnabledToolConfigs(sourceId: string): readonly ToolConfig[] {

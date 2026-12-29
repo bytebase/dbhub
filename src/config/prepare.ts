@@ -61,6 +61,13 @@ function prepareAccess(file: ConfigInput, tools: ToolRegistry, live?: Config): A
   if (file.access) {
     return buildAccessState(file.access, tools, file.operatorTokens ?? []);
   }
+  const [unusable] = tools.getToolsNeedingPrincipal();
+  if (unusable) {
+    throw new Error(
+      `Tool '${unusable.name}' on source '${unusable.source}' takes a parameter from the principal, ` +
+        `but the file has no [[principals]], so nobody could call it. Add the principals that may, or remove the tool.`
+    );
+  }
   return live?.access ? NO_PRINCIPALS : undefined;
 }
 

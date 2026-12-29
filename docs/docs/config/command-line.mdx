@@ -132,7 +132,7 @@ This page covers command-line flags and environment variables. For TOML configur
 <ParamField path="--auth-token" type="string" env="DBHUB_AUTH_TOKEN">
   Comma-separated list of bearer tokens required on every HTTP request. Only used when `--transport=http`. Unset by default — auth is off unless you configure this, or define a principal in the TOML file. Env: `DBHUB_AUTH_TOKEN`.
 
-  These are **operator tokens**: each one reaches every tool of every source, the Workbench and its API. To give a caller its own token and only some of the tools, define it as a principal instead. See [Access Control](/docs/config/access-control).
+  These are **operator tokens**: each one reaches every tool of every source, the Workbench and its API. The exception is a custom tool that [takes a parameter from the principal](/docs/tools/custom-tools#parameters-from-the-principal), which only a named principal can call. To give a caller its own token and only some of the tools, define it as a principal instead. See [Access Control](/docs/config/access-control).
 
   Clients must send a matching token as `Authorization: Bearer <token>`; requests without one get `401 Unauthorized` with a `WWW-Authenticate: Bearer` header. `/healthz` is exempt so uptime monitors don't need a token.
 
