@@ -175,10 +175,11 @@ function rethrowSampleFailure(connector: Connector, error: unknown): void {
 async function searchSchemas(
   connector: Connector,
   pattern: string,
+  schemaFilter: string | undefined,
   detailLevel: DetailLevel,
   limit: number
 ): Promise<any[]> {
-  const schemas = await resolveDefaultSchemas(connector);
+  const schemas = schemaFilter ? [schemaFilter] : await resolveDefaultSchemas(connector);
   const regex = likePatternToRegex(pattern);
   const matched = schemas.filter((schema: string) => regex.test(schema)).slice(0, limit);
 
@@ -726,7 +727,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         // Route to appropriate search function
         switch (object_type) {
           case "schema":
-            results = await searchSchemas(connector, pattern, detail_level, probeLimit);
+            results = await searchSchemas(connector, pattern, schema, detail_level, probeLimit);
             break;
           case "table":
             results = await searchTables(connector, pattern, schema, detail_level, probeLimit);
