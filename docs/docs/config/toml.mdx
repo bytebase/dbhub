@@ -910,7 +910,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   </Warning>
 
   <Note>
-  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`.
+  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`. An `array` parameter is bound as JSON text; read its elements with `json_each(?)` (for example, `WHERE id IN (SELECT value FROM json_each(?))`).
   </Note>
 
   **Basic Parameter:**
