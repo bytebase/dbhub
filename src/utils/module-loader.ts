@@ -1,3 +1,5 @@
+import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, type ConnectorType } from "../connectors/databases.js";
+
 // Matches the package name from Node.js ERR_MODULE_NOT_FOUND messages:
 //   Cannot find package 'pg' imported from ...
 //   Cannot find module 'mysql2/promise' ...
@@ -43,24 +45,8 @@ export function isModuleNotFound(err: unknown): boolean {
   return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
 }
 
-export interface ConnectorModule {
-  load: () => Promise<unknown>;
-  name: string;
-  driver: string;
-  /** DSN schemes this connector handles (e.g. ["postgres", "postgresql"]). */
-  schemes?: string[];
-}
-
-interface SkippedConnector {
-  name: string;
-  /** The package that could not be resolved: the driver itself or one of its dependencies. */
-  missing: string;
-  schemes: string[];
-}
-
-// Connectors skipped by loadConnectors, kept so a source that needs one can fail
-// with the actual cause instead of a bare "No connector found".
-const skippedConnectors: SkippedConnector[] = [];
+// Track the missing package, including transitive dependencies, for startup errors.
+const skippedConnectors = new Map<ConnectorType, string>();
 
 /**
  * Return the npx cache directory (".../_npx") when the given script path lives
@@ -84,12 +70,12 @@ export function getMissingDriverHint(
   scriptPath: string | undefined = process.argv[1]
 ): string | null {
   const scheme = dsn.split("://", 1)[0].toLowerCase();
-  const skipped = skippedConnectors.find((c) => c.schemes.includes(scheme));
-  if (!skipped) {
-    return null;
-  }
+  const type = connectorTypeForScheme(scheme);
+  if (!type) return null;
+  const missing = skippedConnectors.get(type);
+  if (!missing) return null;
 
-  const cause = `The ${skipped.name} connector was skipped at startup because the package "${skipped.missing}" is not installed.`;
+  const cause = `The ${DATABASES[type].name} connector was skipped at startup because the package "${missing}" is not installed.`;
   const npxCacheDir = getNpxCacheDir(scriptPath);
   if (npxCacheDir) {
     // Some npm releases (seen on 11.6.2, not on 11.16.0) drop optional driver
@@ -100,7 +86,7 @@ export function getMissingDriverHint(
       `or upgrade npm (npm install -g npm@latest).`
     );
   }
-  return `${cause} Install it next to DBHub (for a global install: npm install -g ${skipped.missing}) and restart.`;
+  return `${cause} Install it next to DBHub (for a global install: npm install -g ${missing}) and restart.`;
 }
 
 /**
@@ -108,16 +94,17 @@ export function getMissingDriverHint(
  * is not installed.
  */
 export async function loadConnectors(
-  connectorModules: ConnectorModule[]
+  load: (type: ConnectorType) => Promise<unknown>
 ): Promise<void> {
-  skippedConnectors.length = 0;
+  skippedConnectors.clear();
   await Promise.all(
-    connectorModules.map(async ({ load, name, driver, schemes = [] }) => {
+    CONNECTOR_TYPES.map(async (type) => {
+      const { name, driver } = DATABASES[type];
       try {
-        await load();
+        await load(type);
       } catch (err) {
         if (isDriverNotInstalled(err, driver)) {
-          skippedConnectors.push({ name, missing: driver, schemes });
+          skippedConnectors.set(type, driver);
           console.error(
             `Skipping ${name} connector: driver package "${driver}" not installed.`
           );
@@ -126,7 +113,7 @@ export async function loadConnectors(
           const msg = err instanceof Error ? err.message : String(err);
           const match = msg.match(MISSING_MODULE_RE);
           const missing = match ? match[1] : "unknown";
-          skippedConnectors.push({ name, missing, schemes });
+          skippedConnectors.set(type, missing);
           console.error(
             `Skipping ${name} connector: required dependency "${missing}" not installed.`
           );

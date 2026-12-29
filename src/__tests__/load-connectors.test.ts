@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, expectTypeOf, vi, afterEach } from "vitest";
+import type { components } from "../api/openapi.js";
+import { CONNECTOR_TYPES, type ConnectorType } from "../connectors/databases.js";
 import {
   getMissingDriverHint,
   getNpxCacheDir,
@@ -56,54 +58,52 @@ describe("isModuleNotFound", () => {
 });
 
 describe("loadConnectors", () => {
-  it("should log and continue when a driver is missing", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    await loadConnectors([
-      { load: () => Promise.reject(missingModule("pg")), name: "PostgreSQL", driver: "pg" },
-    ]);
-
-    expect(errorSpy).toHaveBeenCalledWith(
-      'Skipping PostgreSQL connector: driver package "pg" not installed.'
-    );
+  it("loads every database advertised by the API", async () => {
+    expectTypeOf<ConnectorType>().toEqualTypeOf<components["schemas"]["DataSource"]["type"]>();
+    const loaded: ConnectorType[] = [];
+    await loadConnectors(async (type) => { loaded.push(type); });
+    expect(loaded).toEqual(CONNECTOR_TYPES);
   });
 
-  it("should rethrow non-driver errors", async () => {
-    const runtimeErr = new Error("Unexpected syntax error");
-
-    await expect(
-      loadConnectors([
-        { load: () => Promise.reject(runtimeErr), name: "PostgreSQL", driver: "pg" },
-      ])
-    ).rejects.toThrow("Unexpected syntax error");
+  it("rethrows runtime errors", async () => {
+    await expect(loadConnectors(async () => {
+      throw new Error("Unexpected syntax error");
+    })).rejects.toThrow("Unexpected syntax error");
   });
 
-  it("should log, continue and later name a missing transitive dependency (CJS MODULE_NOT_FOUND)", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  it.each([
+    ["postgres", "postgresql", "PostgreSQL", "pg"],
+    ["mongodb", "mongodb+srv", "MongoDB", "mongodb"],
+    ["redis", "rediss", "Redis", "@redis/client"],
+  ])("reports a missing %s driver for either scheme", async (type, alias, name, driver) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await loadConnectors(async (id) => {
+      if (id === type) throw missingModule(driver);
+    });
+    expect(log).toHaveBeenCalledWith(`Skipping ${name} connector: driver package "${driver}" not installed.`);
+    const hint = getMissingDriverHint(`${alias}://localhost/db`, "/opt/dbhub/dist/index.js");
+    expect(hint).toContain(`npm install -g ${driver}`);
+    expect(hint).not.toContain("npx");
 
-    await loadConnectors([
-      {
-        load: () => Promise.reject(missingTransitive()),
-        name: "SQL Server",
-        driver: "mssql",
-        schemes: ["sqlserver"],
-      },
-    ]);
+    const npx = getMissingDriverHint(`${type}://user:pass@localhost/db`, "/home/me/.npm/_npx/abc/node_modules/.bin/dbhub");
+    expect(npx).toContain(`the package "${driver}" is not installed`);
+    expect(npx).toContain("Delete the npx cache directory (/home/me/.npm/_npx)");
+    expect(npx).not.toContain("pass");
+    expect(getMissingDriverHint("mysql://localhost/db")).toBeNull();
+    expect(getMissingDriverHint("not-a-dsn")).toBeNull();
+  });
 
-    expect(errorSpy).toHaveBeenCalledWith(
+  it("names the missing transitive dependency", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await loadConnectors(async (type) => {
+      if (type === "sqlserver") throw missingTransitive();
+    });
+    expect(log).toHaveBeenCalledWith(
       'Skipping SQL Server connector: required dependency "@azure/core-client" not installed.'
     );
     expect(getMissingDriverHint("sqlserver://localhost/db", "/opt/dbhub/dist/index.js")).toContain(
       'the package "@azure/core-client" is not installed'
     );
-  });
-
-  it("should load all connectors when drivers are available", async () => {
-    let loaded = 0;
-    await loadConnectors([
-      { load: async () => { loaded++; }, name: "TestDB", driver: "test-driver" },
-    ]);
-    expect(loaded).toBe(1);
   });
 });
 
@@ -122,46 +122,5 @@ describe("getNpxCacheDir", () => {
   it("should return null outside an npx cache", () => {
     expect(getNpxCacheDir("/usr/local/lib/node_modules/@bytebase/dbhub/dist/index.js")).toBeNull();
     expect(getNpxCacheDir(undefined)).toBeNull();
-  });
-});
-
-describe("getMissingDriverHint", () => {
-  beforeEach(async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    await loadConnectors([
-      {
-        load: () => Promise.reject(missingModule("pg")),
-        name: "PostgreSQL",
-        driver: "pg",
-        schemes: ["postgres", "postgresql"],
-      },
-      { load: () => Promise.resolve(), name: "MySQL", driver: "mysql2", schemes: ["mysql"] },
-    ]);
-  });
-
-  it("should point npx users at the npx cache", () => {
-    const hint = getMissingDriverHint(
-      "postgres://user:pass@localhost:5432/db",
-      "/home/me/.npm/_npx/abc123/node_modules/.bin/dbhub"
-    );
-
-    expect(hint).toContain('the package "pg" is not installed');
-    expect(hint).toContain("Delete the npx cache directory (/home/me/.npm/_npx)");
-    expect(hint).not.toContain("pass");
-  });
-
-  it("should suggest installing the driver outside npx", () => {
-    const hint = getMissingDriverHint(
-      "postgresql://localhost/db",
-      "/usr/local/lib/node_modules/@bytebase/dbhub/dist/index.js"
-    );
-
-    expect(hint).toContain("npm install -g pg");
-    expect(hint).not.toContain("npx");
-  });
-
-  it("should return null for a DSN whose connector loaded", () => {
-    expect(getMissingDriverHint("mysql://localhost/db")).toBeNull();
-    expect(getMissingDriverHint("not-a-dsn")).toBeNull();
   });
 });

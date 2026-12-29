@@ -14,9 +14,10 @@ import {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { toNullableNumber } from "../health-check-utils.js";
 import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
@@ -103,14 +104,7 @@ class PostgresDSNParser implements DSNParser {
     const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
     const queryTimeoutSeconds = config?.queryTimeoutSeconds;
     const poolMaxConnections = config?.poolMaxConnections;
-    // Basic validation
-    if (!this.isValidDSN(dsn)) {
-      const obfuscatedDSN = obfuscateDSNPassword(dsn);
-      const expectedFormat = this.getSampleDSN();
-      throw new Error(
-        `Invalid PostgreSQL DSN format.\nProvided: ${obfuscatedDSN}\nExpected: ${expectedFormat}`
-      );
-    }
+    assertDSNScheme(dsn, "postgres");
 
     try {
       // Use the SafeURL helper instead of the built-in URL
@@ -119,7 +113,7 @@ class PostgresDSNParser implements DSNParser {
 
       const poolConfig: pg.PoolConfig = {
         host: url.hostname,
-        port: url.port ? parseInt(url.port) : 5432,
+        port: url.port ? parseInt(url.port) : DATABASES.postgres.port,
         database: url.database,
         user: url.username,
         password: config?.password ?? url.password,
@@ -263,18 +257,6 @@ class PostgresDSNParser implements DSNParser {
       );
     }
   }
-
-  getSampleDSN(): string {
-    return "postgres://postgres:password@localhost:5432/postgres?sslmode=require";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    try {
-      return dsn.startsWith('postgres://') || dsn.startsWith('postgresql://');
-    } catch (error) {
-      return false;
-    }
-  }
 }
 
 /**
@@ -282,7 +264,7 @@ class PostgresDSNParser implements DSNParser {
  */
 export class PostgresConnector implements Connector {
   id: ConnectorType = "postgres";
-  name = "PostgreSQL";
+  name = DATABASES[this.id].name;
   dsnParser = new PostgresDSNParser();
 
   private pool: pg.Pool | null = null;

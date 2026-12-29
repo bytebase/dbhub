@@ -4,7 +4,7 @@ import toml from "@iarna/toml";
 import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { validateAccessConfig } from "./access-config.js";
-import { parseConnectionInfoFromDSN, getDefaultPortForType, resolveSourceType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
+import { parseConnectionInfoFromDSN, resolveSourceType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
@@ -29,7 +29,7 @@ import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
-import { isSqlConnectorType } from "../connectors/interface.js";
+import { CONNECTOR_TYPES, getDefaultPortForType, isConnectorType, isSqlConnectorType, supportsAwsIam } from "../connectors/databases.js";
 import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
 import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js";
 
@@ -751,15 +751,11 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
     );
   }
 
-  // Validate type if provided
-  if (source.type) {
-    const validTypes = ["postgres", "mysql", "mariadb", "sqlserver", "sqlite", "oracle", "clickhouse", "duckdb", "mongodb", "redis"];
-    if (!validTypes.includes(source.type)) {
-      throw new Error(
-        `Configuration file ${configPath}: source '${source.id}' has invalid type '${source.type}'. ` +
-          `Valid types: ${validTypes.join(", ")}`
-      );
-    }
+  if (source.type && !isConnectorType(source.type)) {
+    throw new Error(
+      `Configuration file ${configPath}: source '${source.id}' has invalid type '${source.type}'. ` +
+        `Valid types: ${CONNECTOR_TYPES.join(", ")}`
+    );
   }
 
   // Validate AWS IAM auth fields
@@ -804,8 +800,7 @@ function validateSourceConfig(source: SourceConfig, configPath: string): void {
   }
 
   if (source.aws_iam_auth === true) {
-    const validIamTypes = ["postgres", "mysql", "mariadb"];
-    if (!source.type || !validIamTypes.includes(source.type)) {
+    if (!source.type || !supportsAwsIam(source.type)) {
       throw new Error(
         `Configuration file ${configPath}: source '${source.id}' has aws_iam_auth enabled, ` +
           `but this is only supported for postgres, mysql, and mariadb sources.`
@@ -1720,9 +1715,7 @@ export function buildDSNFromSource(source: SourceConfig): string {
 
   // For other databases, require host, user, database
   // Password is optional for passwordless authentication methods and AWS IAM auth
-  const isAwsIamPasswordless =
-    source.aws_iam_auth === true &&
-    ["postgres", "mysql", "mariadb"].includes(source.type);
+  const isAwsIamPasswordless = source.aws_iam_auth === true && supportsAwsIam(source.type);
   // ClickHouse's `default` user has no password out of the box.
   const passwordRequired =
     source.authentication !== "azure-active-directory-access-token" &&

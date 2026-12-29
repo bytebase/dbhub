@@ -4,7 +4,7 @@ import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "./toml-loader.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "./live.js";
-import { getDatabaseTypeFromDSN } from "../utils/dsn-obfuscate.js";
+import { inferDatabaseType } from "../connectors/databases.js";
 import { DUCKDB_DSN_PREFIX, buildDuckdbDSN, parseDuckdbDsn } from "../utils/duckdb-dsn.js";
 import { omni } from "../utils/omni-runtime.js";
 import { assertPostgresParserLoaded } from "../utils/postgres-sql.js";
@@ -77,7 +77,7 @@ function prepareAccess(file: ConfigInput, tools: ToolRegistry, live?: Config): A
  * parsers required by the configured sources.
  */
 function prepareSources(sources: SourceConfig[]): void {
-  const types = sources.map((source) => getDatabaseTypeFromDSN(buildDSNFromSource(source)));
+  const types = sources.map((source) => inferDatabaseType(buildDSNFromSource(source)));
   if (types.includes("mysql") || types.includes("mariadb")) omni.prepare();
   if (types.includes("postgres")) {
     assertPostgresParserLoaded();

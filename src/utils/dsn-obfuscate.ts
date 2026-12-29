@@ -1,10 +1,16 @@
-import type { ConnectorType } from '../connectors/interface.js';
+import { DATABASES, connectorTypeForDSN, inferDatabaseType, type ConnectorType, type SqlConnectorType } from '../connectors/databases.js';
 import type { SourceConfig } from '../types/config.js';
 import { SafeURL } from './safe-url.js';
 import { parseSqliteDsnPath } from './sqlite-dsn.js';
 import { duckdbDsnDatabase, obfuscateDuckdbDsn } from './duckdb-dsn.js';
-import { REDIS_DEFAULT_PORT } from './redis-dsn.js';
-import { MONGODB_DEFAULT_PORT, mongodbHostLabel, obfuscateMongodbDsn, parseMongodbDsn } from './mongodb-dsn.js';
+import { mongodbHostLabel, obfuscateMongodbDsn, parseMongodbDsn } from './mongodb-dsn.js';
+
+export function assertDSNScheme(dsn: string, type: SqlConnectorType): void {
+  if (connectorTypeForDSN(dsn) !== type) {
+    const { name, sampleDSN } = DATABASES[type];
+    throw new Error(`Invalid ${name} DSN format.\nProvided: ${obfuscateDSNPassword(dsn)}\nExpected: ${sampleDSN}`);
+  }
+}
 
 /**
  * Parsed connection information from a DSN string
@@ -31,7 +37,7 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
   }
 
   try {
-    const type = getDatabaseTypeFromDSN(dsn);
+    const type = inferDatabaseType(dsn);
     if (typeof type === 'undefined') {
       return null;
     }
@@ -154,7 +160,7 @@ export function obfuscateDSNPassword(dsn: string): string {
   }
 
   try {
-    const type = getDatabaseTypeFromDSN(dsn);
+    const type = inferDatabaseType(dsn);
 
     // SQLite has no password to obfuscate
     if (type === 'sqlite') {
@@ -227,69 +233,10 @@ export function obfuscateDSNPassword(dsn: string): string {
 }
 
 /**
- * Extracts the database type from a DSN string
- * @param dsn The DSN string to analyze
- * @returns The database type or undefined if cannot be determined
- */
-export function getDatabaseTypeFromDSN(dsn: string): ConnectorType | undefined {
-  if (!dsn) {
-    return undefined;
-  }
-
-  const protocol = dsn.split(':')[0];
-  return protocolToConnectorType(protocol);
-}
-
-/**
  * A source's database type: the configured one, or the one its DSN scheme
  * names. The loader fills in `type` only from a DSN it can parse, so a lazy
  * source with a malformed one is served without it.
  */
 export function resolveSourceType(source: Readonly<SourceConfig>): ConnectorType | undefined {
-  return source.type ?? (source.dsn ? getDatabaseTypeFromDSN(source.dsn) : undefined);
-}
-
-/**
- * Maps a protocol string to a ConnectorType
- */
-function protocolToConnectorType(protocol: string): ConnectorType | undefined {
-  const mapping: Record<string, ConnectorType> = {
-    'postgres': 'postgres',
-    'postgresql': 'postgres',
-    'mysql': 'mysql',
-    'mariadb': 'mariadb',
-    'sqlserver': 'sqlserver',
-    'sqlite': 'sqlite',
-    'oracle': 'oracle',
-    'clickhouse': 'clickhouse',
-    'duckdb': 'duckdb',
-    'mongodb': 'mongodb',
-    'mongodb+srv': 'mongodb',
-    'redis': 'redis',
-    'rediss': 'redis'
-  };
-  return mapping[protocol];
-}
-
-/**
- * Get the default port for a database type
- * @param type The database connector type
- * @param sslmode The source's sslmode, for the one type whose port depends on it:
- *   ClickHouse serves HTTP on 8123 and HTTPS on 8443
- * @returns The default port or undefined for SQLite and DuckDB
- */
-export function getDefaultPortForType(type: ConnectorType, sslmode?: string): number | undefined {
-  const ports: Record<ConnectorType, number | undefined> = {
-    'postgres': 5432,
-    'mysql': 3306,
-    'mariadb': 3306,
-    'sqlserver': 1433,
-    'oracle': 1521,
-    'clickhouse': sslmode === 'require' || sslmode === 'verify-full' ? 8443 : 8123,
-    'sqlite': undefined,
-    'duckdb': undefined,
-    'mongodb': MONGODB_DEFAULT_PORT,
-    'redis': REDIS_DEFAULT_PORT,
-  };
-  return ports[type];
+  return source.type ?? (source.dsn ? inferDatabaseType(source.dsn) : undefined);
 }

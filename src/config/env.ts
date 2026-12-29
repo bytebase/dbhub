@@ -6,6 +6,7 @@ import { fileURLToPath } from "url";
 import type { SSHTunnelConfig } from "../types/ssh.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath } from "../utils/ssh-config-parser.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
+import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, isConnectorType } from "../connectors/databases.js";
 import type { SourceConfig } from "../types/config.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-obfuscate.js";
@@ -172,102 +173,33 @@ export function isDemoMode(): boolean {
  * Returns the constructed DSN or null if required variables are missing
  */
 export function buildDSNFromEnvParams(): { dsn: string; source: string } | null {
-  // Check for required environment variables
-  const dbType = process.env.DB_TYPE;
-  const dbHost = process.env.DB_HOST;
-  const dbUser = process.env.DB_USER;
-  const dbPassword = process.env.DB_PASSWORD;
-  const dbName = process.env.DB_NAME;
-  const dbPort = process.env.DB_PORT;
+  const { DB_TYPE, DB_HOST, DB_USER, DB_PASSWORD, DB_NAME, DB_PORT } = process.env;
+  if (!DB_TYPE || !DB_NAME) return null;
 
-  // For SQLite and DuckDB, only DB_TYPE and DB_NAME are required
-  if (dbType?.toLowerCase() === 'sqlite' || dbType?.toLowerCase() === 'duckdb') {
-    if (!dbName) {
-      return null;
-    }
-  } else {
-    // For other databases, require all essential parameters
-    if (!dbType || !dbHost || !dbUser || !dbPassword || !dbName) {
-      return null;
-    }
+  const source = "individual environment variables";
+  const type = DB_TYPE.toLowerCase();
+  if (type === "sqlite") {
+    return { dsn: buildSqliteDSN(resolveSqliteFilePath(DB_NAME)), source };
+  }
+  if (type === "duckdb") {
+    const database = isDuckdbRemoteTarget(DB_NAME) ? DB_NAME : resolveSqliteFilePath(DB_NAME);
+    return { dsn: buildDuckdbDSN(database), source };
   }
 
-  // Validate supported database types
-  const supportedTypes = ['postgres', 'postgresql', 'mysql', 'mariadb', 'sqlserver', 'sqlite', 'oracle', 'clickhouse', 'duckdb', 'mongodb', 'redis'];
-  if (!supportedTypes.includes(dbType.toLowerCase())) {
-    throw new Error(`Unsupported DB_TYPE: ${dbType}. Supported types: ${supportedTypes.join(', ')}`);
+  if (!DB_HOST || !DB_USER || !DB_PASSWORD) return null;
+
+  // Only postgresql is interchangeable with its canonical name. rediss and
+  // mongodb+srv carry connection options and require a complete DSN.
+  const protocol = type === DATABASES.postgres.alias ? "postgres" : type;
+  if (!isConnectorType(protocol)) {
+    const supported = [...CONNECTOR_TYPES, DATABASES.postgres.alias];
+    throw new Error(`Unsupported DB_TYPE: ${DB_TYPE}. Supported types: ${supported.join(", ")}`);
   }
 
-  // SQLite is a file, not a network endpoint: DB_NAME is its path (relative to
-  // the working directory unless absolute). Handled before the port logic so a
-  // DB_HOST / DB_PORT / DB_USER left over in the environment cannot turn it
-  // into a network-style DSN.
-  if (dbType.toLowerCase() === 'sqlite') {
-    return {
-      dsn: buildSqliteDSN(resolveSqliteFilePath(dbName as string)),
-      source: 'individual environment variables'
-    };
-  }
-
-  // DuckDB: DB_NAME is a local path (relative to the working directory unless
-  // absolute), ":memory:", or a remote target such as "quack:host:9494".
-  if (dbType.toLowerCase() === 'duckdb') {
-    const database = dbName as string;
-    return {
-      dsn: buildDuckdbDSN(isDuckdbRemoteTarget(database) ? database : resolveSqliteFilePath(database)),
-      source: 'individual environment variables'
-    };
-  }
-
-  // Determine default port based on database type
-  let port = dbPort;
-  if (!port) {
-    switch (dbType.toLowerCase()) {
-      case 'postgres':
-      case 'postgresql':
-        port = '5432';
-        break;
-      case 'mysql':
-      case 'mariadb':
-        port = '3306';
-        break;
-      case 'sqlserver':
-        port = '1433';
-        break;
-      case 'oracle':
-        port = '1521';
-        break;
-      case 'clickhouse':
-        // The HTTP interface; DB_* variables carry no sslmode, so never 8443.
-        port = '8123';
-        break;
-      case 'mongodb':
-        port = '27017';
-        break;
-      case 'redis':
-        port = '6379';
-        break;
-      default:
-        throw new Error(`Unknown database type for port determination: ${dbType}`);
-    }
-  }
-
-  // At this point, dbUser, dbPassword, and dbName are guaranteed to be non-null due to earlier checks.
-  const user: string = dbUser as string;
-  const password: string = dbPassword as string;
-  const dbNameStr: string = dbName as string;
-  const encodedUser = encodeURIComponent(user);
-  const encodedPassword = encodeURIComponent(password);
-  const encodedDbName = encodeURIComponent(dbNameStr);
-
-  // Construct DSN
-  const protocol = dbType.toLowerCase() === 'postgresql' ? 'postgres' : dbType.toLowerCase();
-  const dsn = `${protocol}://${encodedUser}:${encodedPassword}@${bracketIPv6(dbHost as string)}:${port}/${encodedDbName}`;
-
-  return {
-    dsn,
-    source: 'individual environment variables'
-  };
+  const port = DB_PORT || DATABASES[protocol].port;
+  const credentials = `${encodeURIComponent(DB_USER)}:${encodeURIComponent(DB_PASSWORD)}`;
+  const dsn = `${protocol}://${credentials}@${bracketIPv6(DB_HOST)}:${port}/${encodeURIComponent(DB_NAME)}`;
+  return { dsn, source };
 }
 
 /**
@@ -870,29 +802,8 @@ export async function resolveSourceConfigs(): Promise<{
       }
     }
 
-    // Map protocol to database type
-    let dbType: SourceConfig["type"];
-    if (protocol === 'postgresql' || protocol === 'postgres') {
-      dbType = 'postgres';
-    } else if (protocol === 'mysql') {
-      dbType = 'mysql';
-    } else if (protocol === 'mariadb') {
-      dbType = 'mariadb';
-    } else if (protocol === 'sqlserver') {
-      dbType = 'sqlserver';
-    } else if (protocol === 'sqlite') {
-      dbType = 'sqlite';
-    } else if (protocol === 'oracle') {
-      dbType = 'oracle';
-    } else if (protocol === 'clickhouse') {
-      dbType = 'clickhouse';
-    } else if (protocol === 'duckdb') {
-      dbType = 'duckdb';
-    } else if (protocol === 'mongodb') {
-      dbType = 'mongodb';
-    } else if (protocol === 'redis' || protocol === 'rediss') {
-      dbType = 'redis';
-    } else {
+    const dbType = connectorTypeForScheme(protocol);
+    if (!dbType) {
       throw new Error(`Unsupported database type in DSN: ${protocol}`);
     }
 

@@ -13,9 +13,10 @@ import {
   type TableColumn,
   type TableIndex,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
-import { isRedisDsn, parseRedisDsn, type ParsedRedisDsn } from "../../utils/redis-dsn.js";
+import { parseRedisDsn, type ParsedRedisDsn } from "../../utils/redis-dsn.js";
 import { groupKeyNamespaces, type KeyNamespace, type SampledKey } from "./namespace-sample.js";
 import { convertBytes, convertReply, shapeReply } from "./reply.js";
 
@@ -96,17 +97,9 @@ class RedisDSNParser implements DSNParser {
       return parseRedisDsn(dsn);
     } catch (error) {
       throw new Error(
-        `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${this.getSampleDSN()}`
+        `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${DATABASES.redis.sampleDSN}`
       );
     }
-  }
-
-  getSampleDSN(): string {
-    return "redis://user:password@localhost:6379/0";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return isRedisDsn(dsn);
   }
 }
 
@@ -135,7 +128,7 @@ function connectTimeoutError(timeoutMs: number): Error {
  */
 export class RedisConnector implements CommandConnector {
   id = "redis" as const;
-  name = "Redis";
+  name = DATABASES[this.id].name;
   dsnParser = new RedisDSNParser();
 
   private target: ParsedRedisDsn | null = null;

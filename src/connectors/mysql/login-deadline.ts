@@ -1,4 +1,5 @@
 import net from "node:net";
+import { DATABASES } from "../databases.js";
 
 /** What mysql2 hands its `stream` option: the settings of the connection it is opening. */
 interface StreamRequest {
@@ -61,7 +62,7 @@ export class LoginDeadline {
     if (config.socketPath) {
       return net.connect(config.socketPath);
     }
-    const socket = net.connect(config.port ?? 3306, config.host);
+    const socket = net.connect(config.port ?? DATABASES.mysql.port, config.host);
     if (config.enableKeepAlive) {
       socket.on("connect", () => socket.setKeepAlive(true, config.keepAliveInitialDelay));
     }

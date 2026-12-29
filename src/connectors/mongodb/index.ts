@@ -30,6 +30,7 @@ import {
   type TableColumn,
   type TableIndex,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
@@ -72,8 +73,8 @@ const COMMAND_BSON_OPTIONS = { useBigInt64: true, bsonRegExp: true } as const;
 
 class MongoDBDSNParser implements DSNParser {
   async parse(dsn: string): Promise<ParsedMongodbDsn> {
-    if (!this.isValidDSN(dsn)) {
-      throw new Error(`Invalid MongoDB DSN. Expected format: ${this.getSampleDSN()}`);
+    if (!isMongodbDsn(dsn)) {
+      throw new Error(`Invalid MongoDB DSN. Expected format: ${DATABASES.mongodb.sampleDSN}`);
     }
     let parsed: ParsedMongodbDsn;
     try {
@@ -90,14 +91,6 @@ class MongoDBDSNParser implements DSNParser {
       );
     }
     return parsed;
-  }
-
-  getSampleDSN(): string {
-    return "mongodb://user:password@localhost:27017/dbname";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return isMongodbDsn(dsn);
   }
 }
 
@@ -138,7 +131,7 @@ export function createMongoClient(
 
 export class MongoDBConnector implements CommandConnector {
   id = "mongodb" as const;
-  name = "MongoDB";
+  name = DATABASES[this.id].name;
   dsnParser = new MongoDBDSNParser();
 
   private client: MongoClient | null = null;

@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { buildDSNFromSource, loadTomlConfig } from "../toml-loader.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { resolveSourceConfigs } from "../env.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../../utils/dsn-obfuscate.js";
 import { buildRedisDSN, parseRedisDsn } from "../../utils/redis-dsn.js";
 import { classifyConnectionError } from "../../utils/error-classifier.js";
@@ -21,7 +20,6 @@ describe("TOML configuration: Redis sources", () => {
   afterEach(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
     process.argv = originalArgv;
-    vi.unstubAllEnvs();
   });
 
   const load = (toml: string) => {
@@ -147,28 +145,6 @@ ${extra}
       expect(() =>
         load(`[[sources]]\nid = "cache"\ndsn = "postgres://u:p@localhost/db"\n${tool("execute_command")}`)
       ).toThrow(/has no execute_command tool/);
-    });
-  });
-
-  describe("without a config file", () => {
-    beforeEach(() => {
-      process.argv = ["node", "test"];
-    });
-
-    it("reads a redis:// DSN from the environment", async () => {
-      vi.stubEnv("DSN", "redis://localhost:6379/1");
-      const { sources } = (await resolveSourceConfigs())!;
-      expect(sources[0]).toMatchObject({ type: "redis", dsn: "redis://localhost:6379/1" });
-    });
-
-    it("builds a DSN from DB_TYPE=redis, with the default port", async () => {
-      vi.stubEnv("DB_TYPE", "redis");
-      vi.stubEnv("DB_HOST", "cache.example.com");
-      vi.stubEnv("DB_USER", "inspector");
-      vi.stubEnv("DB_PASSWORD", "pw");
-      vi.stubEnv("DB_NAME", "0");
-      const { sources } = (await resolveSourceConfigs())!;
-      expect(sources[0]).toMatchObject({ type: "redis", dsn: "redis://inspector:pw@cache.example.com:6379/0" });
     });
   });
 

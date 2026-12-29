@@ -13,11 +13,12 @@ import {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { computeHitRatioPct, toNullableNumber } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { isDriverNotInstalled } from "../../utils/module-loader.js";
 import { SafeURL } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
@@ -69,14 +70,7 @@ export class SQLServerDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<sql.config> {
     const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
     const queryTimeoutSeconds = config?.queryTimeoutSeconds;
-    // Basic validation
-    if (!this.isValidDSN(dsn)) {
-      const obfuscatedDSN = obfuscateDSNPassword(dsn);
-      const expectedFormat = this.getSampleDSN();
-      throw new Error(
-        `Invalid SQL Server DSN format.\nProvided: ${obfuscatedDSN}\nExpected: ${expectedFormat}`
-      );
-    }
+    assertDSNScheme(dsn, "sqlserver");
 
     try {
       // Inspect the same raw query as SafeURL before it drops empty/malformed
@@ -141,7 +135,7 @@ export class SQLServerDSNParser implements DSNParser {
       // Base configuration
       const config: sql.config = {
         server: url.hostname,
-        port: url.port ? parseInt(url.port) : 1433, // Default SQL Server port
+        port: url.port ? parseInt(url.port) : DATABASES.sqlserver.port,
         database: url.database,
         options: {
           // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
@@ -240,18 +234,6 @@ export class SQLServerDSNParser implements DSNParser {
       );
     }
   }
-
-  getSampleDSN(): string {
-    return "sqlserver://username:password@localhost:1433/database?sslmode=disable&instanceName=INSTANCE1";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    try {
-      return dsn.startsWith('sqlserver://');
-    } catch (error) {
-      return false;
-    }
-  }
 }
 
 /**
@@ -259,7 +241,7 @@ export class SQLServerDSNParser implements DSNParser {
  */
 export class SQLServerConnector implements Connector {
   id: ConnectorType = "sqlserver";
-  name = "SQL Server";
+  name = DATABASES[this.id].name;
   dsnParser = new SQLServerDSNParser();
 
   private connection?: sql.ConnectionPool;

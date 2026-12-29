@@ -11,10 +11,7 @@
  */
 
 import { bracketIPv6 } from "./safe-url.js";
-
-export const MONGODB_DSN_PREFIXES = ["mongodb://", "mongodb+srv://"] as const;
-
-export const MONGODB_DEFAULT_PORT = 27017;
+import { DATABASES, connectorTypeForDSN } from "../connectors/databases.js";
 
 export interface MongodbHost {
   host: string;
@@ -34,7 +31,7 @@ export interface ParsedMongodbDsn {
 }
 
 export function isMongodbDsn(dsn: string): boolean {
-  return MONGODB_DSN_PREFIXES.some((prefix) => dsn.startsWith(prefix));
+  return connectorTypeForDSN(dsn) === "mongodb";
 }
 
 function decodeLoosely(value: string): string {
@@ -56,10 +53,10 @@ function splitMongodbDsn(dsn: string): {
   query: string;
   hasQuery: boolean;
 } {
-  const prefix = MONGODB_DSN_PREFIXES.find((candidate) => dsn.startsWith(candidate));
-  if (!prefix) {
+  if (!isMongodbDsn(dsn)) {
     throw new Error("a MongoDB connection string starts with mongodb:// or mongodb+srv://");
   }
+  const prefix = dsn.slice(0, dsn.indexOf("://") + 3);
   const rest = dsn.substring(prefix.length);
   const queryStart = rest.indexOf("?");
   const beforeQuery = queryStart === -1 ? rest : rest.substring(0, queryStart);
@@ -109,7 +106,7 @@ export function parseMongodbDsn(dsn: string): ParsedMongodbDsn {
     throw new Error("the connection string names no host");
   }
   const parsed: ParsedMongodbDsn = {
-    srv: scheme === "mongodb+srv://",
+    srv: scheme === `${DATABASES.mongodb.alias}://`,
     hosts: hostList.split(",").map(parseHost),
     query,
   };
@@ -230,5 +227,5 @@ export function buildMongodbDSN(params: {
     credentials += "@";
   }
   const database = params.database ? encodeURIComponent(params.database) : "";
-  return `mongodb://${credentials}${bracketIPv6(params.host)}:${params.port ?? MONGODB_DEFAULT_PORT}/${database}`;
+  return `mongodb://${credentials}${bracketIPv6(params.host)}:${params.port ?? DATABASES.mongodb.port}/${database}`;
 }

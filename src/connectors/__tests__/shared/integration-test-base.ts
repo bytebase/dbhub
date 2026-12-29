@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import type { Connector, ConnectorConfig } from '../../interface.js';
+import { ConnectorRegistry, type Connector, type ConnectorConfig } from '../../interface.js';
+import { DATABASES } from '../../databases.js';
 import { ConnectorManager } from '../../manager.js';
 import { liveToolHandler } from '../../../__fixtures__/helpers.js';
 import { bigIntReplacer } from '../../../utils/response-formatter.js';
@@ -315,11 +316,9 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
 
   createConnectionTests(): void {
     describe('Connection', () => {
-      it('should validate DSN format', () => {
-        const sampleDSN = this.connector.dsnParser.getSampleDSN();
-        expect(sampleDSN).toContain('://');
-        expect(this.connector.dsnParser.isValidDSN(sampleDSN)).toBe(true);
-        expect(this.connector.dsnParser.isValidDSN('invalid-dsn')).toBe(false);
+      it('routes the sample DSN to this connector', () => {
+        const sampleDSN = DATABASES[this.connector.id].sampleDSN;
+        expect(ConnectorRegistry.getConnectorForDSN(sampleDSN)?.id).toBe(this.connector.id);
       });
     });
   }

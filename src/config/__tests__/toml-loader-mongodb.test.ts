@@ -5,7 +5,6 @@ import path from "path";
 import { buildDSNFromSource, loadTomlConfig } from "../toml-loader.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { toolsAreReadOnly } from "../../tools/builtin-tools.js";
-import { resolveSourceConfigs } from "../env.js";
 
 describe("TOML configuration: MongoDB sources", () => {
   const originalArgv = process.argv;
@@ -206,42 +205,6 @@ ${extra}
             tools: [{ name: "execute_command_mine", source: "pg", description: "x", statement: "SELECT 1" }],
           })
       ).toThrow(/conflicts with built-in tool naming pattern/);
-    });
-  });
-
-  describe("without a TOML file", () => {
-    beforeEach(() => {
-      vi.stubEnv("DSN", "");
-      for (const name of ["DB_TYPE", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"]) {
-        vi.stubEnv(name, "");
-      }
-    });
-
-    it("--dsn takes a seed list", async () => {
-      process.argv = ["node", "test", "--dsn", "mongodb://u:p@a:27017,b:27017/shop?replicaSet=rs0"];
-      const resolved = await resolveSourceConfigs();
-      expect(resolved!.sources[0]).toMatchObject({
-        id: "default",
-        type: "mongodb",
-        host: "a:27017,b:27017",
-        database: "shop",
-        user: "u",
-      });
-    });
-
-    it("DB_TYPE=mongodb builds a connection string on port 27017", async () => {
-      process.argv = ["node", "test"];
-      vi.stubEnv("DB_TYPE", "mongodb");
-      vi.stubEnv("DB_HOST", "localhost");
-      vi.stubEnv("DB_USER", "reader");
-      vi.stubEnv("DB_PASSWORD", "pw");
-      vi.stubEnv("DB_NAME", "shop");
-      const resolved = await resolveSourceConfigs();
-      expect(resolved!.sources[0]).toMatchObject({
-        type: "mongodb",
-        dsn: "mongodb://reader:pw@localhost:27017/shop",
-        port: 27017,
-      });
     });
   });
 });

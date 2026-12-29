@@ -8,8 +8,7 @@
  */
 
 import { SafeURL, bracketIPv6 } from "./safe-url.js";
-
-export const REDIS_DEFAULT_PORT = 6379;
+import { DATABASES, connectorTypeForDSN } from "../connectors/databases.js";
 
 export interface ParsedRedisDsn {
   host: string;
@@ -22,7 +21,7 @@ export interface ParsedRedisDsn {
 }
 
 export function isRedisDsn(dsn: string): boolean {
-  return /^rediss?:\/\//i.test(dsn);
+  return connectorTypeForDSN(dsn) === "redis";
 }
 
 /** Read a Redis DSN, throwing on one the connector could not connect with as written. */
@@ -42,7 +41,7 @@ export function parseRedisDsn(dsn: string): ParsedRedisDsn {
   if (path !== "" && !/^\d+$/.test(path)) {
     throw new Error(`the path must be a logical database number (e.g. /0), not "${path}"`);
   }
-  const port = url.port ? Number(url.port) : REDIS_DEFAULT_PORT;
+  const port = url.port ? Number(url.port) : DATABASES.redis.port;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("the port is not a number between 1 and 65535");
   }
@@ -58,7 +57,7 @@ export function parseRedisDsn(dsn: string): ParsedRedisDsn {
     host: url.hostname,
     port,
     database: path === "" ? 0 : Number(path),
-    tls: url.protocol.toLowerCase() === "rediss:",
+    tls: url.protocol.toLowerCase() === `${DATABASES.redis.alias}:`,
     ...(url.username ? { user: url.username } : {}),
     ...(url.password ? { password: url.password } : {}),
   };
@@ -78,5 +77,5 @@ export function buildRedisDSN(params: {
     credentials = `${encodeURIComponent(params.user ?? "")}:${encodeURIComponent(params.password ?? "")}@`;
   }
   const database = params.database ? `/${encodeURIComponent(params.database)}` : "";
-  return `redis://${credentials}${bracketIPv6(params.host)}:${params.port ?? REDIS_DEFAULT_PORT}${database}`;
+  return `redis://${credentials}${bracketIPv6(params.host)}:${params.port ?? DATABASES.redis.port}${database}`;
 }

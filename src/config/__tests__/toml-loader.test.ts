@@ -371,6 +371,7 @@ dsn = "postgres://user:pass@localhost:5432/ambient"
       ],
       ['a source without id', '[[sources]]\ndsn = "postgres://user:pass@localhost:5432/db"', "each source must have an 'id' field"],
       ['a source without DSN or connection params', '[[sources]]\nid = "invalid"\ndescription = "x"', 'must have either'],
+      ['a DSN alias as a type', '[[sources]]\nid = "invalid"\ntype = "postgresql"\nhost = "localhost"', "invalid type 'postgresql'"],
       ['an invalid database type', '[[sources]]\nid = "invalid"\ntype = "db2"\nhost = "localhost"', "invalid type 'db2'"],
     ])('should throw error for %s', (_label, toml, message) => {
       expect(() => loadToml(toml)).toThrow(message);

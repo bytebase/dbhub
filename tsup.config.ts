@@ -1,6 +1,7 @@
 import { defineConfig } from 'tsup';
 import fs from 'fs';
 import path from 'path';
+import { DATABASES } from './src/connectors/databases';
 
 export default defineConfig({
   entry: ['src/index.ts'],
@@ -22,15 +23,7 @@ export default defineConfig({
   // dependency trees out of the bundle.
   external: [
     'libpg-query', // Preserve the WASM loader and its adjacent binary.
-    'pg',
-    'mysql2',
-    'mariadb',
-    'mssql',
-    'oracledb',
-    '@clickhouse/client',
-    '@duckdb/node-api', // Native addon (platform-specific binary package).
-    'mongodb',
-    '@redis/client',
+    ...Object.values(DATABASES).map(db => db.driver),
     '@aws-sdk/credential-providers',
     '@aws-sdk/rds-signer',
     '@azure/identity',
