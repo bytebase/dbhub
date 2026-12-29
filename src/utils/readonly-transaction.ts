@@ -207,6 +207,9 @@ function parseFlag(raw: unknown): 0 | 1 | undefined {
  * rolled back either way, so the connection returns to the pool clean.
  *
  * @param conn Pool connection; must be the same connection the callback queries on.
+ *   The connector bounds each statement sent on it, as it bounds the caller's
+ *   (see query-timeout.ts): the first one here is the first to find a pooled
+ *   connection dead, and nothing else ends that wait.
  * @param readonly Whether read-only enforcement is active for this execution.
  * @param backstop The server's backstop form: detectReadOnlyBackstop on MySQL,
  *   MARIADB_READ_ONLY_BACKSTOP on MariaDB.

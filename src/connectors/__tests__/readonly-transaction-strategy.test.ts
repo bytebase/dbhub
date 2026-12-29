@@ -3,6 +3,7 @@ import { fakeMysqlProbe } from "./shared/fake-mysql-probe.js";
 import {
   CLIENT_QUERY_TIMEOUT_GRACE_MS,
   MAX_QUERY_TIMEOUT_SECONDS,
+  isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import {
   READ_ONLY_OPEN,
@@ -417,8 +418,8 @@ describe("readonly transaction strategy", () => {
         vi.useFakeTimers();
         const answer = conn.query.getMockImplementation()!;
         conn.query.mockImplementation(async (arg: any) => {
-          if (arg === SESSION_ROLLBACK) {
-            statements.push(arg);
+          if ((arg.sql ?? arg) === SESSION_ROLLBACK) {
+            statements.push(SESSION_ROLLBACK);
             return new Promise(() => {});
           }
           return answer(arg);
@@ -429,6 +430,52 @@ describe("readonly transaction strategy", () => {
         await settled;
 
         expect(statements).toEqual([BATCH, SESSION_ROLLBACK]);
+        expect(conn.destroy).toHaveBeenCalledTimes(1);
+        expect(conn.release).not.toHaveBeenCalled();
+      });
+    });
+
+    // A pooled connection whose network went away: the server answers nothing,
+    // and neither it nor the driver ends the wait.
+    describe.each([
+      ["MySQL", MYSQL_VERSION, asMysql, connectMysql, READ_FLAG, READ_ONLY_COMMIT],
+      ["TiDB", TIDB_VERSION, asMysql, connectMysql, undefined, TIDB_CLOSE],
+      ["MariaDB", MARIADB_VERSION, asMariadb, connectMariadb, MARIADB_READ_FLAG, MARIADB_COMMIT],
+    ] as const)("%s, when a statement around a read-only query is never answered", (_name, version, wrap, connect, readFlag, close) => {
+      const guard = [readFlag, readFlag ? READ_ONLY_OPEN : TIDB_OPEN, close].filter((sql) => sql !== undefined);
+
+      it.each(guard)("gives up at the query_timeout fallback and destroys the connection: %s", async (unanswered) => {
+        const { pool, conn, statements } = makeFakePool(version, wrap);
+        const connector = await connect(pool, { queryTimeoutSeconds: 1 });
+        const killerConn = { query: vi.fn(async () => asMysql([])), release: vi.fn(), destroy: vi.fn() };
+        pool.getConnection = vi.fn().mockResolvedValueOnce(conn).mockResolvedValueOnce(killerConn);
+        vi.useFakeTimers();
+        const answer = conn.query.getMockImplementation()!;
+        conn.query.mockImplementation(async (arg: any) => {
+          if ((arg.sql ?? arg) === unanswered) {
+            statements.push(unanswered);
+            // mysql2 ends the wait only when the statement carries a `timeout`,
+            // and mariadb never does.
+            return new Promise((_, reject) => {
+              if (arg.timeout !== undefined) {
+                setTimeout(() => reject(Object.assign(new Error("Query inactivity timeout"), {
+                  code: "PROTOCOL_SEQUENCE_TIMEOUT",
+                })), arg.timeout);
+              }
+            });
+          }
+          return answer(arg);
+        });
+
+        let failure: unknown;
+        void connector.executeSQL("SELECT 1", { readonly: true }).catch((error) => (failure = error));
+        await vi.advanceTimersByTimeAsync(1000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 1);
+        expect(failure).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(isClientSideTimeout(failure)).toBe(true);
+        // Nothing is sent after it: a ROLLBACK would wait behind it.
+        expect(statements.at(-1)).toBe(unanswered);
         expect(conn.destroy).toHaveBeenCalledTimes(1);
         expect(conn.release).not.toHaveBeenCalled();
       });

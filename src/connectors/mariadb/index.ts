@@ -372,7 +372,8 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       // Engine-level read-only backstop (shared with MySQL); see
       // withReadOnlyTransaction for the semantics.
       return await withReadOnlyTransaction(
-        conn,
+        // The same deadline as on the query below.
+        { query: (statement) => withClientQueryDeadline(conn.query(statement), this.clientQueryTimeoutMs) },
         options.readonly,
         MARIADB_READ_ONLY_BACKSTOP,
         () =>

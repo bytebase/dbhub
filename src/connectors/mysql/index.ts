@@ -615,7 +615,10 @@ export class MySQLConnector extends MySQLFamilyConnector {
       // Engine-level read-only backstop (shared with MariaDB); see
       // withReadOnlyTransaction for the semantics and the TiDB/Doris caveats.
       return await withReadOnlyTransaction(
-        conn,
+        // The same mysql2 timer as on the query below. It starts when the
+        // statement is sent, so the setup of a new connection, queued ahead of
+        // it, keeps its own limit (see setUpEveryConnection).
+        { query: (statement) => conn.query({ sql: statement, timeout }) },
         options.readonly,
         this.readOnlyBackstop,
         () =>
