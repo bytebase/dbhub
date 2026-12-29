@@ -5,8 +5,10 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '../
 import { layout, text } from '../../styles';
 import { colors, media } from '../../tokens.stylex';
 import {
+  DEFAULT_SEARCH_OBJECTS_VALUES,
   DETAIL_LEVEL_OPTIONS,
   OBJECT_TYPE_OPTIONS,
+  SEARCH_LIMIT,
   getSearchFilters,
   type SearchObjectsErrors,
   type SearchObjectsValues,
@@ -127,7 +129,7 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
             inputSx={styles.input}
           />
           <p id={`${patternId}-hint`} {...stylex.props(text.caption, text.muted)}>
-            SQL LIKE pattern (<code>%</code> = any chars, <code>_</code> = one char, default <code>%</code>).
+            SQL LIKE pattern (<code>%</code> = any chars, <code>_</code> = one char, default <code>{DEFAULT_SEARCH_OBJECTS_VALUES.pattern}</code>).
           </p>
         </div>
 
@@ -141,12 +143,12 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
             name="limit"
             type="number"
             inputMode="numeric"
-            min={1}
-            max={1000}
+            min={SEARCH_LIMIT.min}
+            max={SEARCH_LIMIT.max}
             step={1}
             value={values.limit}
             onChange={(event) => onChange({ ...values, limit: event.currentTarget.value })}
-            placeholder="100"
+            placeholder={DEFAULT_SEARCH_OBJECTS_VALUES.limit}
             autoComplete="off"
             aria-describedby={[`${limitId}-hint`, errors.limit && `${limitId}-error`].filter(Boolean).join(' ')}
             aria-invalid={errors.limit ? true : undefined}
@@ -154,7 +156,7 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
             inputSx={styles.input}
           />
           <p id={`${limitId}-hint`} {...stylex.props(text.caption, text.muted)}>
-            Max 1000 (default 100).
+            Max {SEARCH_LIMIT.max} (default {DEFAULT_SEARCH_OBJECTS_VALUES.limit}).
           </p>
           {errors.limit && (
             <p id={`${limitId}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>

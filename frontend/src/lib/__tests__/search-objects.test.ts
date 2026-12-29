@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SEARCH_OBJECTS_VALUES,
+  DETAIL_LEVEL_OPTIONS,
+  OBJECT_TYPE_OPTIONS,
   buildSearchObjectsArgs,
   isSearchDetailLevel,
   isSearchObjectType,
@@ -8,6 +10,28 @@ import {
 } from '../search-objects';
 
 describe('Workbench object search', () => {
+  it('preserves the presentation order and labels of both menus', () => {
+    expect(OBJECT_TYPE_OPTIONS.map(option => option.label)).toEqual([
+      'Schema', 'Table', 'View', 'Column', 'Procedure', 'Function', 'Index',
+    ]);
+    expect(DETAIL_LEVEL_OPTIONS.map(option => option.label)).toEqual([
+      'Names (minimal)', 'Summary (metadata)', 'Full (all details)',
+    ]);
+  });
+
+  it('uses the default pattern and lets the server supply an omitted limit', () => {
+    const values = { ...DEFAULT_SEARCH_OBJECTS_VALUES, limit: ' ', pattern: ' ' };
+    expect(validateSearchObjects(values)).toEqual({});
+    expect(buildSearchObjectsArgs(values)).toEqual({ object_type: 'table', detail_level: 'names', pattern: '%' });
+  });
+
+  it.each([
+    ['0', false], ['1', true], ['1000', true], ['1001', false], ['1.5', false], ['abc', false],
+  ] as const)('checks the limit %s', (limit, valid) => {
+    const values = { ...DEFAULT_SEARCH_OBJECTS_VALUES, limit };
+    expect(validateSearchObjects(values)).toEqual(valid ? {} : { limit: 'Enter a whole number between 1 and 1000.' });
+  });
+
   it.each([
     ['schema', {}],
     ['table', { schema: 'app' }],
