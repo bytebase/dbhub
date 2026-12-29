@@ -94,10 +94,11 @@ export abstract class MySQLFamilyIntegrationTest<
           binary: "UNHEX('48656c6c6f')",
           nullDate: 'CAST(NULL AS DATE)',
         },
-        knownGaps: {
-          timestamp: 'an ISO 8601 instant, read in the host timezone or the `timezone` option',
-          timestampMicros: 'an ISO 8601 instant with milliseconds only',
-        },
+        knownGaps: () => ({
+          // Both drivers read DATETIME in the host timezone by default.
+          timestamp: new Date(2024, 2, 1, 12, 34, 56).toISOString(),
+          timestampMicros: new Date(2024, 2, 1, 12, 34, 56, 123).toISOString(),
+        }),
       },
       sessionState: [
         {

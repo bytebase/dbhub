@@ -358,16 +358,14 @@ describe("MongoDB connector", () => {
       await seed.db("shop").collection("batch").drop();
     });
 
-    it("stores a date at the end of the Date range and refuses one past it", async () => {
-      const past = await run("rw", { insert: "dates", documents: [{ at: { $date: { $numberLong: "8640000000000001" } } }] });
-      expect(past).toMatchObject({ success: false, code: "INVALID_INPUT" });
-      expect(past.error).toContain("documents[0].at");
-      // Nothing was written: the invalid date would have been stored as the epoch
-      expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
-
+    it("round-trips leap day and the last representable date", async () => {
       const end = { _id: "end", at: { $date: { $numberLong: "8640000000000000" } } };
-      expect((await run("rw", { insert: "dates", documents: [end] })).success).toBe(true);
-      expect((await run("rw", { find: "dates", filter: { _id: "end" } })).data.rows).toEqual([end]);
+      const leap = { _id: "leap", at: { $date: "2024-02-29" } };
+      expect((await run("rw", { insert: "dates", documents: [end, leap] })).success).toBe(true);
+      expect((await run("rw", { find: "dates", sort: { _id: 1 } })).data.rows).toEqual([
+        end,
+        { _id: "leap", at: { $date: "2024-02-29T00:00:00Z" } },
+      ]);
       await seed.db("shop").collection("dates").drop();
     });
 
@@ -382,28 +380,15 @@ describe("MongoDB connector", () => {
     });
 
     it.each([
-      ["February 29 in a common year", "2025-02-29"],
-      ["April 31", "2025-04-31T12:00:00Z"],
-    ])("refuses %s, which would be stored as the day after", async (_label, date) => {
-      const result = await run("rw", { insert: "dates", documents: [{ at: { $date: date } }] });
-      expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
-      expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
-    });
-
-    it("stores leap day in a leap year", async () => {
-      await run("rw", { insert: "dates", documents: [{ _id: "leap", at: { $date: "2024-02-29" } }] });
-      expect((await run("rw", { find: "dates", filter: { _id: "leap" } })).data.rows).toEqual([
-        { _id: "leap", at: { $date: "2024-02-29T00:00:00Z" } },
-      ]);
-      await seed.db("shop").collection("dates").drop();
-    });
-
-    it.each([
+      ["a date past the Date range", { $date: { $numberLong: "8640000000000001" } }],
+      ["February 29 in a common year", { $date: "2025-02-29" }],
+      ["April 31", { $date: "2025-04-31T12:00:00Z" }],
       ["base64 that is not base64", { $binary: { base64: "!", subType: "00" } }],
       ["a double in hexadecimal", { $numberDouble: "0x1a" }],
     ])("refuses %s, which the decoder would change silently", async (_label, value) => {
       const result = await run("rw", { insert: "dates", documents: [{ value }] });
       expect(result).toMatchObject({ success: false, code: "INVALID_INPUT" });
+      expect(result.error).toContain("documents[0].value");
       expect(await seed.db("shop").collection("dates").countDocuments()).toBe(0);
     });
 

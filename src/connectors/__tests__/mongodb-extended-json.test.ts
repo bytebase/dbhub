@@ -94,39 +94,20 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded.min).toBe(-9223372036854775808n);
     });
 
-    it("decodes both ends of the Date range, and each accepted date form", () => {
-      const decoded = decodeCommand({
-        find: "c",
-        filter: {
-          max: { $date: { $numberLong: "8640000000000000" } },
-          min: { $date: { $numberLong: "-8640000000000000" } },
-          numeric: { $date: 86400000 },
-          dateOnly: { $date: "2024-03-01" },
-          zulu: { $date: "2024-03-01T12:34:56.123Z" },
-          offset: { $date: "2024-03-01T12:34:56+02:00" },
-        },
-      }).filter as Record<string, Date>;
-      expect(decoded.max.getTime()).toBe(8640000000000000);
-      expect(decoded.min.getTime()).toBe(-8640000000000000);
-      expect(decoded.numeric.getTime()).toBe(86400000);
-      expect(decoded.dateOnly.toISOString()).toBe("2024-03-01T00:00:00.000Z");
-      expect(decoded.zulu.toISOString()).toBe("2024-03-01T12:34:56.123Z");
-      expect(decoded.offset.toISOString()).toBe("2024-03-01T10:34:56.000Z");
-    });
-
-    it("accepts leap day in a leap year, and the last day of each month length", () => {
-      const filter = {
-        leap: { $date: "2024-02-29" },
-        century: { $date: "2000-02-29T00:00:00Z" },
-        thirty: { $date: "2025-04-30T23:59:59.999Z" },
-        thirtyOne: { $date: "2025-12-31T23:00:00-05:00" },
-      };
-      const decoded = decodeCommand({ find: "c", filter }).filter as Record<string, Date>;
-      expect(decoded.leap.toISOString()).toBe("2024-02-29T00:00:00.000Z");
-      expect(decoded.century.toISOString()).toBe("2000-02-29T00:00:00.000Z");
-      expect(decoded.thirty.toISOString()).toBe("2025-04-30T23:59:59.999Z");
-      // The offset carries it into the next year, which is what was asked for
-      expect(decoded.thirtyOne.toISOString()).toBe("2026-01-01T04:00:00.000Z");
+    it.each([
+      [{ $numberLong: "8640000000000000" }, "+275760-09-13T00:00:00.000Z"],
+      [{ $numberLong: "-8640000000000000" }, "-271821-04-20T00:00:00.000Z"],
+      [86400000, "1970-01-02T00:00:00.000Z"],
+      ["2024-03-01", "2024-03-01T00:00:00.000Z"],
+      ["2024-03-01T12:34:56.123Z", "2024-03-01T12:34:56.123Z"],
+      ["2024-03-01T12:34:56+02:00", "2024-03-01T10:34:56.000Z"],
+      ["2024-02-29", "2024-02-29T00:00:00.000Z"],
+      ["2000-02-29T00:00:00Z", "2000-02-29T00:00:00.000Z"],
+      ["2025-04-30T23:59:59.999Z", "2025-04-30T23:59:59.999Z"],
+      ["2025-12-31T23:00:00-05:00", "2026-01-01T04:00:00.000Z"],
+    ])("decodes $date %j as %s", (value, iso) => {
+      const decoded = decodeCommand({ find: "c", filter: { at: { $date: value } } });
+      expect(decoded.filter).toEqual({ at: new Date(iso) });
     });
 
     it("decodes both ends of the $timestamp range", () => {
@@ -198,6 +179,8 @@ describe("MongoDB Extended JSON", () => {
       ["a $date one millisecond before the Date range", { $date: { $numberLong: "-8640000000000001" } }, "filter.a[0].b"],
       ["a numeric $date past the Date range", { $date: 8640000000000001 }, "filter.a[0].b"],
       ["a fractional numeric $date", { $date: 1.5 }, "filter.a[0].b"],
+      ["a $date with an invalid time", { $date: "2024-03-01T25:00:00Z" }, "filter.a[0].b"],
+      ["a $date with fractional epoch text", { $date: { $numberLong: "0.1" } }, "filter.a[0].b"],
       // Read in the host's own timezone
       ["a $date with a time and no zone", { $date: "2024-03-01T12:00:00" }, "filter.a[0].b"],
       ["a $date that is not ISO-8601", { $date: "March 1, 2024" }, "filter.a[0].b"],

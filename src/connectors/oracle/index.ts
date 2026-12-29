@@ -423,23 +423,10 @@ export class OracleConnector implements Connector {
     return Number(text);
   }
 
-  /**
-   * See fetchTypeHandler. Receives the driver's Date for a DATE or TIMESTAMP
-   * and returns the stored value as `YYYY-MM-DD HH:MM:SS[.mmm]`. Public for
-   * unit testing.
-   *
-   * The driver builds that Date from the stored year, month, ... in the
-   * host's timezone, so serialized as an instant it is off by the host's UTC
-   * offset: on a host in Asia/Tokyo `DATE '2024-03-01'` came back as
-   * `2024-02-29T15:00:00.000Z`. Reading the same fields back in the host's
-   * timezone undoes that whatever the timezone is. Two limits are the
-   * driver's: it keeps milliseconds only, and a time the host's timezone
-   * skips for daylight saving reads one hour later.
-   */
-  static formatWallClock<T>(value: T | null): string | null {
-    if (!(value instanceof Date)) {
-      return null;
-    }
+  // The driver constructs DATE and TIMESTAMP in the host zone. Read the
+  // same local fields back, retaining the milliseconds the driver provides.
+  private static formatWallClock(value: unknown): string | null {
+    if (!(value instanceof Date)) return null;
     const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
     const year = value.getFullYear();
     const date = `${year < 0 ? "-" : ""}${pad(Math.abs(year), 4)}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;

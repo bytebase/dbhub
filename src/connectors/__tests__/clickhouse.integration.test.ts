@@ -62,9 +62,9 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
           binary: null,
           nullDate: 'CAST(NULL AS Nullable(Date))',
         },
-        knownGaps: {
-          instant: "the time of day in the column's timezone, without the offset",
-        },
+        knownGaps: () => ({
+          instant: '2024-03-01 12:34:56',
+        }),
       },
       // No session: each statement is its own HTTP request.
       sessionState: [

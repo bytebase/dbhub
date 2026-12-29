@@ -19,18 +19,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INTEGER_STRING = /^-?\d+$/;
-// The range of a JavaScript Date, in milliseconds either side of the epoch.
-// Outside it the decoded date is invalid, and BSON writes that as the epoch.
-const MAX_DATE_MS = 8_640_000_000_000_000n;
 // An ISO-8601 date, or a date and time with its zone. A time without a zone
 // would be read in the server host's own timezone.
 const ISO_DATE = /^([+-]?\d{4,6})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;
 const DECIMAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const MAX_UINT32 = 0xffffffff;
-
-function isDateMilliseconds(value: bigint): boolean {
-  return value >= -MAX_DATE_MS && value <= MAX_DATE_MS;
-}
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -39,21 +32,17 @@ function daysInMonth(year: number, month: number): number {
   return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
-/**
- * An ISO-8601 date string that names a real calendar day. `Date.parse` takes
- * "2025-02-29" and rolls it forward to March 1, so the day is checked against
- * the year and month as written, before any zone offset applies.
- */
-function isIsoDateString(value: string): boolean {
+// JS rolls February 30 into March. Check the day as written, before any
+// offset applies. The Date constructor below checks the time and range.
+function isDateInput(value: unknown): boolean {
+  if (typeof value === "number") return Number.isInteger(value);
+  if (typeof value !== "string") {
+    return isPlainObject(value) && Object.keys(value).length === 1 && isIntegerString(value.$numberLong);
+  }
   const match = ISO_DATE.exec(value);
-  if (!match) {
-    return false;
-  }
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    return false;
-  }
-  return !Number.isNaN(Date.parse(value));
+  if (!match) return false;
+  const [, year, month, day] = match.map(Number);
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
 }
 
 /**
@@ -102,13 +91,7 @@ const WRAPPERS: Record<string, { check: (value: unknown) => boolean; expects: st
     expects: "a 24-character hex string",
   },
   $date: {
-    check: (value) =>
-      (typeof value === "string" && isIsoDateString(value)) ||
-      (typeof value === "number" && Number.isInteger(value) && isDateMilliseconds(BigInt(value))) ||
-      (isPlainObject(value) &&
-        Object.keys(value).length === 1 &&
-        isIntegerString(value.$numberLong) &&
-        isDateMilliseconds(BigInt(value.$numberLong))),
+    check: isDateInput,
     expects:
       'an ISO-8601 date, or date and time with its zone ("2024-03-01T12:00:00Z"), ' +
       'or {"$numberLong": "<milliseconds since the epoch>"} within 8,640,000,000,000,000 either side of it',
@@ -167,11 +150,12 @@ function decodeWrapper(key: string, wrapper: Record<string, unknown>, path: stri
   if (!check(value)) {
     fail();
   }
-  // Built here, from the value just checked. bson's canonical decoder refuses
-  // the plain numeric form, and its date parsing is the leniency checked for.
   if (key === "$date") {
-    if (typeof value === "string") return new Date(value);
-    return new Date(Number(typeof value === "number" ? value : (value as { $numberLong: string }).$numberLong));
+    // All valid Date milliseconds fit in a safe integer. BSON would silently
+    // write an invalid Date as the epoch, so reject it before serialization.
+    const input = isPlainObject(value) ? Number(value.$numberLong) : value;
+    const date = new Date(input as string | number);
+    return Number.isNaN(date.getTime()) ? fail() : date;
   }
   // useBigInt64 below reads a part beyond 2^31 as a bigint, which Timestamp refuses.
   if (key === "$timestamp") {
