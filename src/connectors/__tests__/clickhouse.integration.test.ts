@@ -888,23 +888,12 @@ describe('ClickHouse Connector Integration Tests', () => {
       // A read through the primary key, so the mark cache has been consulted.
       await clickhouseTest.connector.executeSQL('SELECT count() FROM events WHERE tenant_id = 1', {});
 
-      const health = await clickhouseTest.connector.getHealthCheck!();
-
-      expect(health.connections).toBeDefined();
-      expect(health.connections!.total).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.active).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.idle).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.idleInTransaction).toBe(0);
-      expect(health.connections!.idleInTransactionAborted).toBeUndefined();
-      expect(health.connections!.longestIdleInTransactionSeconds).toBeNull();
-      // The server's default.
-      expect(health.connections!.maxConnections).toBe(4096);
-
-      expect(health.bufferCache).toBeDefined();
-      expect(health.bufferCache!.blocksHit + health.bufferCache!.blocksRead).toBeGreaterThan(0);
-      expect(health.bufferCache!.hitRatioPct).toBeGreaterThanOrEqual(0);
-      expect(health.bufferCache!.hitRatioPct).toBeLessThanOrEqual(100);
-      expect(health.notes).toEqual([MARK_CACHE_NOTE]);
+      const { connections, reads, notes } = await clickhouseTest.checkHealth();
+      expect(connections.idle_in_transaction).toBe(0);
+      expect(connections.longest_idle_in_transaction_seconds).toBeNull();
+      expect(connections.max_connections).toBe(4096);
+      expect(reads).toBeGreaterThan(0);
+      expect(notes).toEqual([MARK_CACHE_NOTE]);
     });
 
     it('should count a query another connection is running, and not its own', async () => {
@@ -926,12 +915,12 @@ describe('ClickHouse Connector Integration Tests', () => {
         const busy = await clickhouseTest.connector.getHealthCheck!();
         await running;
 
-        expect(idle.connections).toMatchObject({ total: 0, active: 0, idle: 0, longestActiveQuerySeconds: null });
+        expect(idle.connections).toMatchObject({ total: 0, active: 0, idle: 0, longest_active_query_seconds: null });
         // The other connection counts for as long as its request runs: the
         // server does not count an HTTP connection between requests.
         expect(busy.connections).toMatchObject({ total: 1, active: 1, idle: 0 });
-        expect(busy.connections!.longestActiveQuerySeconds).toBeGreaterThan(0.5);
-        expect(busy.connections!.longestActiveQuerySeconds).toBeLessThan(3);
+        expect(busy.connections!.longest_active_query_seconds).toBeGreaterThan(0.5);
+        expect(busy.connections!.longest_active_query_seconds).toBeLessThan(3);
       } finally {
         await other.disconnect();
       }
@@ -943,8 +932,8 @@ describe('ClickHouse Connector Integration Tests', () => {
         await connector.connect(clickhouseTest.dsnFor('ro1_monitor', 'ro1pass'));
         const health = await connector.getHealthCheck!();
 
-        expect(health.connections).toMatchObject({ idleInTransaction: 0, maxConnections: 4096 });
-        expect(health.bufferCache).toBeDefined();
+        expect(health.connections).toMatchObject({ idle_in_transaction: 0, max_connections: 4096 });
+        expect(health.buffer_cache).toBeDefined();
         expect(health.notes).toEqual([MARK_CACHE_NOTE]);
       } finally {
         await connector.disconnect();

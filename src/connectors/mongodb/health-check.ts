@@ -84,10 +84,10 @@ export function healthFromServerStatus(status: Record<string, unknown>): HealthC
       active,
       idle: total - active,
       // Transactions that are open with no command running in them.
-      idleInTransaction: counter(section(status, "transactions"), "currentInactive") ?? 0,
-      maxConnections: available !== undefined ? current + available : null,
-      longestIdleInTransactionSeconds: null,
-      longestActiveQuerySeconds: null,
+      idle_in_transaction: counter(section(status, "transactions"), "currentInactive") ?? 0,
+      max_connections: available !== undefined ? current + available : null,
+      longest_idle_in_transaction_seconds: null,
+      longest_active_query_seconds: null,
     };
     notes.push(DURATIONS_NOTE);
   } else {
@@ -98,10 +98,10 @@ export function healthFromServerStatus(status: Record<string, unknown>): HealthC
   const requested = counter(cache, "pages requested from the cache");
   const read = counter(cache, "pages read into cache");
   if (requested !== undefined && read !== undefined) {
-    result.bufferCache = {
-      hitRatioPct: computeHitRatioPct(requested, read),
-      blocksHit: Math.max(0, requested - read),
-      blocksRead: read,
+    result.buffer_cache = {
+      hit_ratio_pct: computeHitRatioPct(requested, read),
+      blocks_hit: Math.max(0, requested - read),
+      blocks_read: read,
     };
   } else if (!isMongos) {
     notes.push(NO_CACHE_NOTE);

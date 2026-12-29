@@ -3,60 +3,14 @@ import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handl
 
 export const healthCheckInputSchema = z.object({});
 
-/**
- * Create a health_check tool handler
- * @param binding - The tool and the source this handler is bound to
- * @returns A handler function bound to that tool and source
- */
 export function createHealthCheckToolHandler(binding: ToolBinding) {
-  return async (_args: any, extra: any) =>
-    runToolRequest(
-      {
-        binding,
-        sql: "",
-        extra,
-      },
-      async (connect, effectiveSourceId) => {
-        const connector = await connect();
-
-        if (!connector.getHealthCheck) {
-          throw new ToolError(
-            `health_check is not supported for '${connector.id}' sources yet`,
-            "UNSUPPORTED"
-          );
-        }
-
-        const health = await connector.getHealthCheck();
-
-        return {
-          source_id: effectiveSourceId,
-          ...(health.connections
-            ? {
-                connections: {
-                  total: health.connections.total,
-                  active: health.connections.active,
-                  idle: health.connections.idle,
-                  idle_in_transaction: health.connections.idleInTransaction,
-                  ...(health.connections.idleInTransactionAborted !== undefined
-                    ? { idle_in_transaction_aborted: health.connections.idleInTransactionAborted }
-                    : {}),
-                  max_connections: health.connections.maxConnections,
-                  longest_idle_in_transaction_seconds: health.connections.longestIdleInTransactionSeconds,
-                  longest_active_query_seconds: health.connections.longestActiveQuerySeconds,
-                },
-              }
-            : {}),
-          ...(health.bufferCache
-            ? {
-                buffer_cache: {
-                  hit_ratio_pct: health.bufferCache.hitRatioPct,
-                  blocks_hit: health.bufferCache.blocksHit,
-                  blocks_read: health.bufferCache.blocksRead,
-                },
-              }
-            : {}),
-          ...(health.notes && health.notes.length > 0 ? { notes: health.notes } : {}),
-        };
+  return (_args: unknown, extra: unknown) =>
+    runToolRequest({ binding, sql: "", extra }, async (connect, sourceId) => {
+      const connector = await connect();
+      if (!connector.getHealthCheck) {
+        throw new ToolError(`health_check is not supported for '${connector.id}' sources yet`, "UNSUPPORTED");
       }
-    );
+      const { connections, buffer_cache, notes } = await connector.getHealthCheck();
+      return { source_id: sourceId, connections, buffer_cache, notes: notes?.length ? notes : undefined };
+    });
 }

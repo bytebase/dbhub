@@ -92,10 +92,6 @@ export interface StoredProcedure {
 }
 
 /**
- * Options for SQL execution
- * This interface allows passing execution-specific options to connectors
- */
-/**
  * Connection/session pool state, as seen by the database itself (not the
  * driver-side pool DBHub holds).
  */
@@ -104,28 +100,29 @@ export interface HealthCheckConnections {
   total: number;
   active: number;
   idle: number;
-  idleInTransaction: number;
+  idle_in_transaction: number;
   /** Sessions in Postgres's "idle in transaction (aborted)" state; omitted on engines with no equivalent concept */
-  idleInTransactionAborted?: number;
+  idle_in_transaction_aborted?: number;
   /** Configured connection ceiling, when the engine exposes one */
-  maxConnections: number | null;
+  max_connections: number | null;
   /** Longest-running idle-in-transaction session, in seconds; null if none */
-  longestIdleInTransactionSeconds: number | null;
+  longest_idle_in_transaction_seconds: number | null;
   /** Longest-running active query, in seconds; null if none */
-  longestActiveQuerySeconds: number | null;
+  longest_active_query_seconds: number | null;
 }
 
 /** Buffer/page cache hit ratio for the connected database */
 export interface HealthCheckBufferCache {
   /** Percentage of reads served from cache, 0-100; null if no reads recorded yet */
-  hitRatioPct: number | null;
-  blocksHit: number;
-  blocksRead: number;
+  hit_ratio_pct: number | null;
+  blocks_hit: number;
+  blocks_read: number;
 }
 
+/** Metrics in the health_check response. Unavailable sections may be omitted. */
 export interface HealthCheckResult {
   connections?: HealthCheckConnections;
-  bufferCache?: HealthCheckBufferCache;
+  buffer_cache?: HealthCheckBufferCache;
   /** Caveats about reduced visibility (e.g. a metric degraded because the connected user lacks a privilege) */
   notes?: string[];
 }
