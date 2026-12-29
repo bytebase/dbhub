@@ -69,6 +69,16 @@ describe('PostgreSQL type parsers', () => {
     expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
   });
 
+  // pg-types has no parser for these arrays, so they came back as the literal text
+  it.each([
+    ['name[]', 1003, '{pg_catalog,"my schema",NULL}', ['pg_catalog', 'my schema', null]],
+    ['aclitem[]', 1034, '{postgres=arwdDxtm/postgres,=r/postgres}', ['postgres=arwdDxtm/postgres', '=r/postgres']],
+    ['int4range[]', 3905, '{"[1,5)","[7,9)"}', ['[1,5)', '[7,9)']],
+    ['a 2D bit[]', 1561, '{{101,010},{111,000}}', [['101', '010'], ['111', '000']]],
+  ])('returns the elements of %s as an array', (_type, oid, text, expected) => {
+    expect(postgresTypeParsers.getTypeParser(oid, 'text')(text)).toEqual(expected);
+  });
+
   it('delegates every other type to the default pg-types parsers', () => {
     expect(postgresTypeParsers.getTypeParser(OID_INT4, 'text')('42')).toBe(42);
     expect(postgresTypeParsers.getTypeParser(OID_TIME, 'text')('12:00:00.123456')).toBe('12:00:00.123456');
