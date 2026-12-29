@@ -105,20 +105,6 @@ export function trackToolRequest(
 }
 
 /**
- * If `error` is a recognized connection/access failure for the source, return
- * its message and code; otherwise return null so the caller falls back to its
- * generic error handling.
- */
-function tryClassifyConnectionError(
-  error: unknown,
-  source: Source,
-  stage: FailureStage
-): { message: string; code: string } | null {
-  const { id, type } = source.config;
-  return type ? classifyConnectionError(error, type, id, stage) : null;
-}
-
-/**
  * The SQL dialect of the connector a SQL tool is running on. The loader keeps
  * SQL tools off document sources, so the refusal is a backstop.
  */
@@ -320,32 +306,26 @@ export async function runToolRequest<T>(
   } catch (thrown) {
     // Drivers echo the SQL they were sent, tag included.
     const error = withoutSqlComment(thrown, attribution.sqlComment);
-    errorMessage = (error as Error).message;
-
     if (error instanceof ToolError || error instanceof OmniError) {
       outcome = error.code;
+      errorMessage = error.message;
       return createToolErrorResponse(error.message, error.code);
     }
 
-    if (request.traceError) {
-      errorMessage = request.traceError(error);
+    // Use the command's redacted trace even for classified connection failures.
+    const message = (error as Error).message;
+    errorMessage = request.traceError ? request.traceError(error) : message;
+    const { type } = source.config;
+    const connection = type ? classifyConnectionError(error, type, sourceId, stage) : null;
+    if (connection) {
+      outcome = connection.code;
+      return createToolErrorResponse(connection.message, outcome, { source_id: sourceId });
     }
 
-    // A connection/access failure is not a problem with the request itself —
-    // classify and return it cleanly, ahead of any tool-specific shaping.
-    const classified = tryClassifyConnectionError(error, source, stage);
-    if (classified) {
-      outcome = classified.code;
-      return createToolErrorResponse(classified.message, classified.code, { source_id: sourceId });
-    }
-
-    const described = request.describeError?.(error) ?? {
-      message: (error as Error).message,
-      code: "EXECUTION_ERROR",
-    };
-    outcome = described.code;
-    errorMessage = described.tracked ?? errorMessage;
-    return createToolErrorResponse(described.message, described.code);
+    const described = request.describeError?.(error);
+    outcome = described?.code ?? "EXECUTION_ERROR";
+    errorMessage = described?.tracked ?? errorMessage;
+    return createToolErrorResponse(described?.message ?? message, outcome);
   } finally {
     trackToolRequest(
       { sourceId, toolName: name, sql: request.sql },
