@@ -225,62 +225,60 @@ export class PostgresConnector implements Connector {
     }
   }
 
-  async getSchemas(): Promise<string[]> {
+  // Keep the checkout error listener installed across every query in a lookup,
+  // including the optional routine definition and the health check's three reads.
+  private async withCatalogClient<T>(read: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await this.acquireClient();
     try {
-      const result = await client.query(`
-        SELECT schema_name
-        FROM information_schema.schemata
-        WHERE schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-          -- Every backend that has used a temporary table leaves a pg_temp_N /
-          -- pg_toast_temp_N pair behind; they are never dropped.
-          AND schema_name !~ '^pg_(toast_)?temp_[0-9]+$'
-        ORDER BY schema_name
-      `);
-
-      return result.rows.map((row) => row.schema_name);
+      return await read(client);
     } finally {
       client.release();
     }
   }
 
-  async getTables(schema?: string): Promise<string[]> {
-    const client = await this.acquireClient();
-    try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
-      const schemaToUse = schema || this.defaultSchema;
+  private catalogRows<Row extends pg.QueryResultRow>(text: string, values?: string[]): Promise<Row[]> {
+    return this.withCatalogClient(async (client) => (await client.query<Row>(text, values)).rows);
+  }
 
-      // 'FOREIGN' covers foreign tables (postgres_fdw, file_fdw, ...). They are
-      // queryable like base tables and information_schema.columns already
-      // describes them, so they must be discoverable here too (#418).
-      const result = await client.query(
-        `
+  async getSchemas(): Promise<string[]> {
+    const rows = await this.catalogRows<{ schema_name: string }>(`
+      SELECT schema_name
+      FROM information_schema.schemata
+      WHERE schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        -- Every backend that has used a temporary table leaves a pg_temp_N /
+        -- pg_toast_temp_N pair behind; they are never dropped.
+        AND schema_name !~ '^pg_(toast_)?temp_[0-9]+$'
+      ORDER BY schema_name
+    `);
+
+    return rows.map((row) => row.schema_name);
+  }
+
+  async getTables(schema?: string): Promise<string[]> {
+    // 'FOREIGN' covers foreign tables (postgres_fdw, file_fdw, ...). They are
+    // queryable like base tables and information_schema.columns already
+    // describes them, so they must be discoverable here too (#418).
+    const rows = await this.catalogRows<{ table_name: string }>(
+      `
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = $1
         AND table_type IN ('BASE TABLE', 'FOREIGN')
         ORDER BY table_name
       `,
-        [schemaToUse]
-      );
+      [schema || this.defaultSchema]
+    );
 
-      return result.rows.map((row) => row.table_name);
-    } finally {
-      client.release();
-    }
+    return rows.map((row) => row.table_name);
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    const client = await this.acquireClient();
-    try {
-      const schemaToUse = schema || this.defaultSchema;
-
-      // information_schema leaves materialized views out, so they are read from
-      // pg_class. Like information_schema, a grant on a single column is enough
-      // to list one: has_any_column_privilege also holds for a grant on the
-      // whole relation.
-      const result = await client.query(
-        `
+    // information_schema leaves materialized views out, so they are read from
+    // pg_class. Like information_schema, a grant on a single column is enough
+    // to list one: has_any_column_privilege also holds for a grant on the
+    // whole relation.
+    const rows = await this.catalogRows<{ table_name: string }>(
+      `
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = $1
@@ -294,25 +292,19 @@ export class PostgresConnector implements Connector {
         AND has_any_column_privilege(c.oid, 'SELECT')
         ORDER BY table_name
       `,
-        [schemaToUse]
-      );
+      [schema || this.defaultSchema]
+    );
 
-      return result.rows.map((row) => row.table_name);
-    } finally {
-      client.release();
-    }
+    return rows.map((row) => row.table_name);
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    const client = await this.acquireClient();
-    try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
-      const schemaToUse = schema || this.defaultSchema;
-
-      // Walk indkey positionally: INCLUDE columns follow indnkeyatts, and
-      // expression keys have attnum 0 (no matching pg_attribute row).
-      const result = await client.query(
-        `
+    // Walk indkey positionally: INCLUDE columns follow indnkeyatts, and
+    // expression keys have attnum 0 (no matching pg_attribute row).
+    const rows = await this.catalogRows<
+      Omit<TableIndex, "included_columns"> & { included_columns: string[] | null }
+    >(
+      `
         SELECT
           i.relname as index_name,
           array_agg(
@@ -335,28 +327,23 @@ export class PostgresConnector implements Connector {
         GROUP BY i.oid, i.relname, ix.indisunique, ix.indisprimary
         ORDER BY i.relname
       `,
-        [tableName, schemaToUse]
-      );
+      [tableName, schema || this.defaultSchema]
+    );
 
-      return result.rows.map((row) => ({
-        index_name: row.index_name,
-        column_names: row.column_names,
-        ...(row.included_columns?.length ? { included_columns: row.included_columns } : {}),
-        is_unique: row.is_unique,
-        is_primary: row.is_primary,
-      }));
-    } finally {
-      client.release();
-    }
+    return rows.map((row) => ({
+      index_name: row.index_name,
+      column_names: row.column_names,
+      ...(row.included_columns?.length ? { included_columns: row.included_columns } : {}),
+      is_unique: row.is_unique,
+      is_primary: row.is_primary,
+    }));
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    const client = await this.acquireClient();
-    try {
-      // information_schema supplies defaults, nullability and column visibility,
-      // but omits materialized views. Only those get an explicit SELECT check.
-      const result = await client.query(
-        `
+    // information_schema supplies defaults, nullability and column visibility,
+    // but omits materialized views. Only those get an explicit SELECT check.
+    return this.catalogRows<TableColumn>(
+      `
         SELECT
           a.attname AS column_name,
           CASE
@@ -379,26 +366,17 @@ export class PostgresConnector implements Connector {
             OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))
         ORDER BY a.attnum
       `,
-        [schema || this.defaultSchema, tableName]
-      );
-      return result.rows;
-    } finally {
-      client.release();
-    }
+      [schema || this.defaultSchema, tableName]
+    );
   }
 
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    const client = await this.acquireClient();
-    try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
-      const schemaToUse = schema || this.defaultSchema;
-
-      // Autovacuum never analyzes a partitioned table itself, only its
-      // partitions, so the parent's reltuples stays -1 unless someone runs
-      // ANALYZE on it by hand. Add up the leaf partitions instead, walking
-      // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
-      const result = await client.query(
-        `
+    // Autovacuum never analyzes a partitioned table itself, only its
+    // partitions, so the parent's reltuples stays -1 unless someone runs
+    // ANALYZE on it by hand. Add up the leaf partitions instead, walking
+    // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
+    const rows = await this.catalogRows<{ count: string | null }>(
+      `
         SELECT (CASE WHEN c.relkind = 'p' THEN (
             WITH RECURSIVE tree AS (
               SELECT c.oid
@@ -415,26 +393,16 @@ export class PostgresConnector implements Connector {
         AND n.nspname = $2
         AND c.relkind IN ('r','p','m','f')
       `,
-        [tableName, schemaToUse]
-      );
+      [tableName, schema || this.defaultSchema]
+    );
 
-      if (result.rows.length > 0 && result.rows[0].count !== null) {
-        const count = Number(result.rows[0].count);
-        return count >= 0 ? count : null;
-      }
-      return null;
-    } finally {
-      client.release();
-    }
+    const count = toNullableNumber(rows[0]?.count);
+    return count !== null && count >= 0 ? count : null;
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    const client = await this.acquireClient();
-    try {
-      const schemaToUse = schema || this.defaultSchema;
-
-      const result = await client.query(
-        `
+    const rows = await this.catalogRows<{ table_comment: string | null }>(
+      `
         SELECT obj_description(c.oid) as table_comment
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -442,21 +410,14 @@ export class PostgresConnector implements Connector {
         AND n.nspname = $2
         AND c.relkind IN ('r','p','m','f','v')
       `,
-        [tableName, schemaToUse]
-      );
+      [tableName, schema || this.defaultSchema]
+    );
 
-      if (result.rows.length > 0) {
-        return result.rows[0].table_comment || null;
-      }
-      return null;
-    } finally {
-      client.release();
-    }
+    return rows[0]?.table_comment || null;
   }
 
   async getHealthCheck(): Promise<HealthCheckResult> {
-    const client = await this.acquireClient();
-    try {
+    return this.withCatalogClient(async (client) => {
       const [connectionsResult, maxConnectionsResult, bufferCacheResult] = await Promise.all([
         client.query(`
           SELECT
@@ -496,48 +457,34 @@ export class PostgresConnector implements Connector {
           blocks_read: Number(cache.blks_read),
         },
       };
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]> {
-    const client = await this.acquireClient();
-    try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
-      const schemaToUse = schema || this.defaultSchema;
+    let typeFilter = "";
+    if (routineType === "function") {
+      typeFilter = " AND routine_type = 'FUNCTION'";
+    } else if (routineType === "procedure") {
+      typeFilter = " AND routine_type = 'PROCEDURE'";
+    }
 
-      // Build query with optional routine type filter
-      const params: string[] = [schemaToUse];
-      let typeFilter = "";
-      if (routineType === "function") {
-        typeFilter = " AND routine_type = 'FUNCTION'";
-      } else if (routineType === "procedure") {
-        typeFilter = " AND routine_type = 'PROCEDURE'";
-      }
-
-      // information_schema.routines has a row per overload; list each name once.
-      const result = await client.query(
-        `
+    // information_schema.routines has a row per overload; list each name once.
+    const rows = await this.catalogRows<{ routine_name: string }>(
+      `
         SELECT DISTINCT
           routine_name
         FROM information_schema.routines
         WHERE routine_schema = $1${typeFilter}
         ORDER BY routine_name
       `,
-        params
-      );
+      [schema || this.defaultSchema]
+    );
 
-      return result.rows.map((row) => row.routine_name);
-    } finally {
-      client.release();
-    }
+    return rows.map((row) => row.routine_name);
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
-    const client = await this.acquireClient();
-    try {
-      // Use the configured default schema (from search_path config, defaults to 'public')
+    return this.withCatalogClient(async (client) => {
       const schemaToUse = schema || this.defaultSchema;
 
       // Match the visible overload using PostgreSQL's own specific_name builder.
@@ -602,9 +549,7 @@ export class PostgresConnector implements Connector {
         return_type: procedure.return_type !== "void" ? procedure.return_type : undefined,
         definition: definition || undefined,
       };
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /** Fetch by position so repeated column names survive. */

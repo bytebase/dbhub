@@ -1,0 +1,180 @@
+import sql from "mssql";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SQLServerConnector } from "../sqlserver/index.js";
+import { createSearchDatabaseObjectsToolHandler } from "../../tools/search-objects.js";
+import { bindTool, parseToolResponse } from "../../tools/__tests__/helpers.js";
+
+vi.mock("../manager.js");
+
+// Use real node-mssql requests so the tests see the bound names and SQL types.
+async function catalog(...answers: (Record<string, unknown>[] | Error)[]) {
+  const requests: sql.Request[] = [];
+  vi.spyOn(sql.ConnectionPool.prototype, "connect").mockImplementation(async function (
+    this: sql.ConnectionPool
+  ) {
+    return this;
+  });
+  const query = async function (this: sql.Request) {
+    requests.push(this);
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return { recordset: answer };
+  };
+  vi.spyOn(sql.Request.prototype, "query").mockImplementation(query as never);
+
+  const connector = new SQLServerConnector();
+  await connector.connect("sqlserver://user:pass@localhost:1433/db");
+  return { connector, requests };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("SQL Server catalog", () => {
+  it("omits catalog and fixed role schemas from search_objects", async () => {
+    const schemas = [
+      "db_accessadmin",
+      "db_backupoperator",
+      "db_datareader",
+      "db_datawriter",
+      "db_ddladmin",
+      "db_denydatareader",
+      "db_denydatawriter",
+      "db_owner",
+      "db_securityadmin",
+      "dbo",
+      "guest",
+      "INFORMATION_SCHEMA",
+      "sales",
+      "sys",
+    ];
+    const { connector } = await catalog(schemas.map((SCHEMA_NAME) => ({ SCHEMA_NAME })));
+    const search = createSearchDatabaseObjectsToolHandler(
+      bindTool(connector, { name: "search_objects", source: "default" })
+    );
+    const result = parseToolResponse(
+      await search({ object_type: "schema", pattern: "%", detail_level: "names" }, null)
+    );
+    expect(result.data.results.map((r: { name: string }) => r.name)).toEqual([
+      "dbo",
+      "guest",
+      "sales",
+    ]);
+  });
+
+  it.each([
+    ["getTables", undefined, "dbo", "BASE TABLE"],
+    ["getViews", "", "dbo", "VIEW"],
+    ["getTables", "販売", "販売", "BASE TABLE"],
+    ["getViews", "販売", "販売", "VIEW"],
+  ] as const)("%s binds schema %j as Unicode", async (method, schema, expected, type) => {
+    const { connector, requests } = await catalog([{ TABLE_NAME: "注文" }]);
+    expect(await connector[method](schema)).toEqual(["注文"]);
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(
+      expect.stringContaining(`TABLE_TYPE = '${type}'`)
+    );
+    expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: expected });
+  });
+
+  it("keeps INCLUDE columns separate from ordered key columns", async () => {
+    const pk = { index_name: "PK_orders", is_unique: true, is_primary_key: true, is_included: 0 };
+    const cover = { index_name: "ix_cover", is_unique: false, is_primary_key: false };
+    const { connector } = await catalog([
+      { ...pk, column_name: "region", key_ordinal: 1 },
+      { ...pk, column_name: "id", key_ordinal: 2 },
+      { ...cover, column_name: "customer_id", key_ordinal: 1, is_included: 0 },
+      { ...cover, column_name: "placed_at", key_ordinal: 2, is_included: 0 },
+      { ...cover, column_name: "total", key_ordinal: 0, is_included: 1 },
+      { ...cover, column_name: "status", key_ordinal: 0, is_included: 1 },
+    ]);
+    expect(await connector.getTableIndexes("orders", "sales")).toEqual([
+      {
+        index_name: "PK_orders",
+        column_names: ["region", "id"],
+        is_unique: true,
+        is_primary: true,
+      },
+      {
+        index_name: "ix_cover",
+        column_names: ["customer_id", "placed_at"],
+        included_columns: ["total", "status"],
+        is_unique: false,
+        is_primary: false,
+      },
+    ]);
+  });
+
+  it("omits the function return row and preserves parameter order and lengths", async () => {
+    const { connector, requests } = await catalog(
+      [{ procedure_name: "add_tax", ROUTINE_TYPE: "FUNCTION", return_data_type: "decimal" }],
+      [
+        { ORDINAL_POSITION: 0, PARAMETER_NAME: "", PARAMETER_MODE: "OUT", DATA_TYPE: "decimal" },
+        {
+          ORDINAL_POSITION: 1,
+          PARAMETER_NAME: "@price",
+          PARAMETER_MODE: "IN",
+          DATA_TYPE: "decimal",
+        },
+        {
+          ORDINAL_POSITION: 2,
+          PARAMETER_NAME: "@region",
+          PARAMETER_MODE: "IN",
+          DATA_TYPE: "nvarchar",
+          CHARACTER_MAXIMUM_LENGTH: 8,
+        },
+      ],
+      [{ definition: "CREATE FUNCTION sales.add_tax ..." }]
+    );
+    expect(await connector.getStoredProcedureDetail("add_tax", "sales")).toEqual({
+      procedure_name: "add_tax",
+      procedure_type: "function",
+      language: "sql",
+      parameter_list: "@price IN decimal, @region IN nvarchar(8)",
+      return_type: "decimal",
+      definition: "CREATE FUNCTION sales.add_tax ...",
+    });
+    expect(requests).toHaveLength(3);
+    expect(new Set(requests).size).toBe(1);
+    expect(requests[0].parameters).toMatchObject({
+      schema: { type: sql.NVarChar, value: "sales" },
+      procedureName: { type: sql.NVarChar, value: "add_tax" },
+    });
+  });
+
+  it.each([
+    ["getSchemas", "schemas"],
+    ["getTables", "tables"],
+    ["getViews", "views"],
+    ["getTableIndexes", "indexes for table orders"],
+    ["getTableSchema", "schema for table orders"],
+    ["getStoredProcedures", "stored procedures"],
+    ["getStoredProcedureDetail", "stored procedure details"],
+  ] as const)("%s reports the failed lookup", async (method, target) => {
+    await expect(new SQLServerConnector()[method]("orders")).rejects.toThrow(
+      /^Not connected to SQL Server database$/
+    );
+    const { connector } = await catalog(new Error("denied"));
+    await expect(connector[method]("orders")).rejects.toThrow(`Failed to get ${target}: denied`);
+  });
+
+  it("stops after a missing routine and reports the resolved schema", async () => {
+    const { connector, requests } = await catalog([]);
+    await expect(connector.getStoredProcedureDetail("missing")).rejects.toThrow(
+      "Failed to get stored procedure details: Stored procedure 'missing' not found in schema 'dbo'"
+    );
+    expect(requests).toHaveLength(1);
+  });
+
+  it("treats a missing comment as optional but requires a connection", async () => {
+    const { connector, requests } = await catalog(new Error("denied"));
+    expect(await connector.getTableComment("注文")).toBeNull();
+    expect(requests[0].parameters).toMatchObject({
+      schema: { type: sql.NVarChar, value: "dbo" },
+      tableName: { type: sql.NVarChar, value: "注文" },
+    });
+    await expect(new SQLServerConnector().getTableComment("orders")).rejects.toThrow(
+      "Not connected to SQL Server database"
+    );
+  });
+});
