@@ -193,7 +193,7 @@ DBHub never prints a token.
 - A name is a letter followed by letters, digits or underscores.
 - A value is a nonblank string or an integer. Write an ID with leading zeros, or one beyond 9007199254740991, as a string.
 - A claim grants nothing, and does not change the principal's ID in logs.
-- Claims are not secrets. SQL can return them or write them to database logs.
+- Claims are not secrets. SQL can return them or write them to database logs. DBHub rejects a file with a claim that contains a principal's or an operator's token.
 
 ## How a Call Is Decided
 

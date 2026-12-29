@@ -939,6 +939,10 @@ describe("configuration reload", () => {
       it.each([
         ["a claim has the wrong type", () => APP + APPROVE + employee("alice", "43") + employee("bob", 7) + MAY_APPROVE],
         ["no principal is left", () => APP + APPROVE],
+        [
+          "a claim holds a token",
+          () => `${APP + APPROVE + employee("alice", 43)}${principal("bob")}claims = { employee_id = 7, email = "alice-token" }\n${MAY_APPROVE}`,
+        ],
       ])("keeps the claims it had when a file is rejected because %s", async (_name, rejected) => {
         await startWith(APP + APPROVE + employee("alice", 42) + employee("bob", 7) + MAY_APPROVE);
 

@@ -223,6 +223,18 @@ export class ToolRegistry {
     for (const param of toolConfig.parameters ?? []) {
       this.validateParameter(toolConfig.name, param);
     }
+
+    // The input schema would show the caller, and accept, a name that is
+    // meant to be hidden.
+    const parameters = toolConfig.parameters ?? [];
+    const boundNames = new Set(parameters.filter(isBoundParameter).map((param) => param.name));
+    const shared = parameters.find((param) => !isBoundParameter(param) && boundNames.has(param.name));
+    if (shared) {
+      throw new Error(
+        `Tool '${toolConfig.name}', parameter '${shared.name}': a parameter the caller supplies ` +
+          `cannot share its name with one that has 'from'. Rename one of them.`
+      );
+    }
   }
 
   /** The tools that take a parameter from the principal making the call, source by source. */

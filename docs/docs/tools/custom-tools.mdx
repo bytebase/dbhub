@@ -291,7 +291,7 @@ members = ["alice"]
 
 Alice's client sees one parameter and calls `approve_order` with `{"order_id": 123}`. DBHub binds `123` to `@p1` and `42` to `@p2`. A call that also passes `actor` fails.
 
-A parameter with `from` has `name`, `type` and `from`, and no other field.
+A parameter with `from` has `name`, `type` and `from`, and no other field. A parameter the caller supplies cannot have the same name.
 
 | `from` | `type` | Value |
 | --- | --- | --- |

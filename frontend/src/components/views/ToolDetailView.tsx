@@ -312,9 +312,10 @@ export default function ToolDetailView() {
 
   // Get SQL with values substituted for preview
   const getSqlPreview = useCallback((): string => {
+    // No form to fill in, so show the statement as it is configured. A value
+    // in the URL must not pass for the bound one.
+    if (needsPrincipal) return tool?.statement ?? '';
     let sqlText = transformedStatement();
-    // No form to fill in, and a value in the URL must not pass for the bound one.
-    if (needsPrincipal) return sqlText;
 
     Object.entries(parseParameterValues(tool?.parameters ?? [], params)).forEach(([name, value]) => {
       if (value !== undefined && value !== '') {

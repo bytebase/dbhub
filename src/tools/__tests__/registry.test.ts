@@ -123,6 +123,21 @@ describe("ToolRegistry", () => {
       }
     );
 
+    it("rejects a caller's parameter with the name of a bound one, in either order", () => {
+      const bound = { name: "actor", type: "string", from: "principal.id" } as const;
+      const caller = { name: "actor", type: "integer", description: "Who approves" } as const;
+      const withBoth = (parameters: ParameterConfig[]) =>
+        new ToolRegistry({ sources, tools: [{ ...approve({}), statement: "SELECT approve($1, $2)", parameters }] });
+
+      for (const parameters of [[bound, caller], [caller, bound]]) {
+        expect(() => withBoth(parameters)).toThrow(
+          `${LABEL}: a parameter the caller supplies cannot share its name with one that has 'from'. Rename one of them.`
+        );
+      }
+      // Files that repeat a name among the caller's own parameters load as before.
+      expect(() => withBoth([caller, caller])).not.toThrow();
+    });
+
     // Loaded as an ordinary parameter, it would let the caller choose the identity.
     it("rejects a mistyped from, as it does any field it does not know", () => {
       expect(() => register({ form: "principal.id", description: "Who approves" })).toThrow(

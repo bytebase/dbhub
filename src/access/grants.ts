@@ -88,6 +88,19 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
     });
   }
 
+  // SQL can return a claim to the caller. `email = "${DBHUB_AUTH_TOKEN}"`
+  // would hand a principal the operator's credential.
+  access.principals.forEach(({ claims }, index) => {
+    for (const [name, value] of Object.entries(claims ?? {})) {
+      if (typeof value === "string" && bearerTokens.some((token) => value.includes(token))) {
+        throw new Error(
+          `[[principals]] entry ${index + 1}: claim '${name}' contains a bearer token. ` +
+            `SQL can return a claim to the caller. Use a value without it.`
+        );
+      }
+    }
+  });
+
   const operatorDigests = operatorTokens.map(digestToken);
   const tokens = access.principals.map((principal, index) => {
     const digest = digestToken(principal.token);

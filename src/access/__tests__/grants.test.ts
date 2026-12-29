@@ -253,6 +253,29 @@ describe("effective grants", () => {
       );
     });
 
+    // SQL can return a claim to the caller that has it.
+    it.each<[string, string, string[]]>([
+      ["an operator token", "operator-secret-42", ["operator-secret-42"]],
+      ["an operator token within other text", "id:operator-secret-42@example.com", ["operator-secret-42"]],
+      ["the principal's own token", "bob-token", []],
+      ["the token of another principal, defined after it", "carol-token", []],
+    ])("rejects a claim that contains %s, without printing it", (_name, value, operatorTokens) => {
+      vi.stubEnv("CLAIM_VALUE", value);
+      const toml =
+        POSTGRES +
+        principal("alice") +
+        principal("bob", "bob-token", 'claims = { employee_id = 7, email = "${CLAIM_VALUE}" }') +
+        principal("carol");
+
+      // Whether or not a tool takes the claim.
+      expect(() => stateOf(toml, operatorTokens)).toThrow(
+        new Error(
+          "[[principals]] entry 2: claim 'email' contains a bearer token. " +
+            "SQL can return a claim to the caller. Use a value without it."
+        )
+      );
+    });
+
     it("rejects a principal whose token is also an operator token, without printing it", () => {
       const toml = POSTGRES + principal("alice") + principal("bob", "shared-with-operators");
 
