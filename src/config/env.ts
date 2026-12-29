@@ -555,166 +555,82 @@ export function resolveId(): { id: string; source: string } | null {
   return null;
 }
 
-/**
- * Resolve SSH tunnel configuration from command line args or environment variables
- * Returns SSH config or null if no SSH options are provided
- */
+/** Command-line SSH options override the environment, then the matching Host stanza. */
 export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } | null {
-  // Get command line arguments
   const args = parseCommandLineArgs();
+  const sources: string[] = [];
 
-  // Check if any SSH options are provided
-  const hasSSHArgs = args["ssh-host"] || process.env.SSH_HOST;
-  if (!hasSSHArgs) {
-    return null;
-  }
-
-  // Build SSH config from command line and environment variables
-  let config: Partial<SSHTunnelConfig> = {};
-  let sources: string[] = [];
-  let sshConfigHost: string | undefined;
-
-  // SSH Host (required)
-  if (args["ssh-host"]) {
-    sshConfigHost = args["ssh-host"];
-    config.host = args["ssh-host"];
-    sources.push("ssh-host from command line");
-  } else if (process.env.SSH_HOST) {
-    sshConfigHost = process.env.SSH_HOST;
-    config.host = process.env.SSH_HOST;
-    sources.push("SSH_HOST from environment");
-  }
-
-  // Check if the host looks like an SSH config alias
-  if (sshConfigHost && looksLikeSSHAlias(sshConfigHost)) {
-    // Try to parse SSH config for this host, default to ~/.ssh/config
-    const sshConfigPath = getDefaultSSHConfigPath();
-    console.error(`Attempting to parse SSH config for host '${sshConfigHost}' from: ${sshConfigPath}`);
-    const sshConfigData = parseSSHConfig(sshConfigHost, sshConfigPath);
-    if (sshConfigData) {
-      // Use SSH config as base, but allow command line/env to override
-      config = { ...sshConfigData };
-      sources.push(`SSH config for host '${sshConfigHost}'`);
-      
-      // The host from SSH config has already been set, no need to override
+  function option(flag: string, env: string): string | undefined {
+    if (args[flag]) {
+      sources.push(`${flag} from command line`);
+      return args[flag];
+    }
+    if (process.env[env]) {
+      sources.push(`${env} from environment`);
+      return process.env[env];
     }
   }
 
-  // SSH Port (optional, default: 22)
-  if (args["ssh-port"]) {
-    config.port = parseInt(args["ssh-port"], 10);
-    sources.push("ssh-port from command line");
-  } else if (process.env.SSH_PORT) {
-    config.port = parseInt(process.env.SSH_PORT, 10);
-    sources.push("SSH_PORT from environment");
-  }
-
-  // SSH User (required)
-  if (args["ssh-user"]) {
-    config.username = args["ssh-user"];
-    sources.push("ssh-user from command line");
-  } else if (process.env.SSH_USER) {
-    config.username = process.env.SSH_USER;
-    sources.push("SSH_USER from environment");
-  }
-
-  // SSH Password (optional)
-  if (args["ssh-password"]) {
-    config.password = args["ssh-password"];
-    sources.push("ssh-password from command line");
-  } else if (process.env.SSH_PASSWORD) {
-    config.password = process.env.SSH_PASSWORD;
-    sources.push("SSH_PASSWORD from environment");
-  }
-
-  // SSH Private Key (optional)
-  if (args["ssh-key"]) {
-    config.privateKey = expandHomeDir(args["ssh-key"]);
-    config.privateKeyDiscovered = false;
-    sources.push("ssh-key from command line");
-  } else if (process.env.SSH_KEY) {
-    config.privateKey = expandHomeDir(process.env.SSH_KEY);
-    config.privateKeyDiscovered = false;
-    sources.push("SSH_KEY from environment");
-  }
-
-  // SSH Key Passphrase (optional)
-  if (args["ssh-passphrase"]) {
-    config.passphrase = args["ssh-passphrase"];
-    sources.push("ssh-passphrase from command line");
-  } else if (process.env.SSH_PASSPHRASE) {
-    config.passphrase = process.env.SSH_PASSPHRASE;
-    sources.push("SSH_PASSPHRASE from environment");
-  }
-
-  // SSH Agent socket (optional) - SSH_AUTH_SOCK is the standard environment
-  // variable and is read by the tunnel itself when no socket is configured
-  const cliAgent = requireFlagValue("ssh-agent", args, "~/.ssh/agent.sock");
-  if (cliAgent) {
-    config.agent = expandHomeDir(cliAgent);
-    sources.push("ssh-agent from command line");
-  }
-
-  // SSH ProxyJump (optional) - for multi-hop SSH connections
-  if (args["ssh-proxy-jump"]) {
-    config.proxyJump = args["ssh-proxy-jump"];
-    sources.push("ssh-proxy-jump from command line");
-  } else if (process.env.SSH_PROXY_JUMP) {
-    config.proxyJump = process.env.SSH_PROXY_JUMP;
-    sources.push("SSH_PROXY_JUMP from environment");
-  }
-
-  const parseNonNegativeInteger = (value: string, name: string): number => {
+  function keepalive(flag: string, env: string): number | undefined {
+    const value = option(flag, env);
+    if (value === undefined) return;
     const parsed = Number(value);
     if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`Invalid value for ${name}: "${value}". Expected a non-negative integer.`);
+      throw new Error(`Invalid value for ${args[flag] ? flag : env}: "${value}". Expected a non-negative integer.`);
     }
     return parsed;
-  };
-
-  // SSH Keepalive Interval (optional) - seconds between keepalive packets
-  if (args["ssh-keepalive-interval"]) {
-    config.keepaliveInterval = parseNonNegativeInteger(args["ssh-keepalive-interval"], "ssh-keepalive-interval");
-    sources.push("ssh-keepalive-interval from command line");
-  } else if (process.env.SSH_KEEPALIVE_INTERVAL) {
-    config.keepaliveInterval = parseNonNegativeInteger(process.env.SSH_KEEPALIVE_INTERVAL, "SSH_KEEPALIVE_INTERVAL");
-    sources.push("SSH_KEEPALIVE_INTERVAL from environment");
   }
 
-  // SSH Keepalive Count Max (optional) - max missed keepalive responses
-  if (args["ssh-keepalive-count-max"]) {
-    config.keepaliveCountMax = parseNonNegativeInteger(args["ssh-keepalive-count-max"], "ssh-keepalive-count-max");
-    sources.push("ssh-keepalive-count-max from command line");
-  } else if (process.env.SSH_KEEPALIVE_COUNT_MAX) {
-    config.keepaliveCountMax = parseNonNegativeInteger(process.env.SSH_KEEPALIVE_COUNT_MAX, "SSH_KEEPALIVE_COUNT_MAX");
-    sources.push("SSH_KEEPALIVE_COUNT_MAX from environment");
+  const host = option("ssh-host", "SSH_HOST");
+  if (!host) return null;
+  let alias = null;
+  if (looksLikeSSHAlias(host)) {
+    const path = getDefaultSSHConfigPath();
+    console.error(`Attempting to parse SSH config for host '${host}' from: ${path}`);
+    alias = parseSSHConfig(host, path);
+    if (alias) sources.push(`SSH config for host '${host}'`);
   }
 
-  // SSH host key fingerprints (optional) - pin the server's host key. A bare flag
-  // or an empty SSH_HOST_KEY_FINGERPRINT (e.g. a secret that failed to inject) is
-  // an error rather than silently leaving the tunnel unverified.
-  const cliHostKeyFingerprint = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
-  if (cliHostKeyFingerprint) {
-    config.hostKeyFingerprints = parseHostKeyFingerprints(cliHostKeyFingerprint);
-    sources.push("ssh-host-key-fingerprint from command line");
-  } else if (process.env.SSH_HOST_KEY_FINGERPRINT !== undefined) {
-    config.hostKeyFingerprints = parseHostKeyFingerprints(process.env.SSH_HOST_KEY_FINGERPRINT);
-    sources.push("SSH_HOST_KEY_FINGERPRINT from environment");
+  const port = option("ssh-port", "SSH_PORT");
+  const username = option("ssh-user", "SSH_USER") ?? alias?.username;
+  const password = option("ssh-password", "SSH_PASSWORD");
+  const key = option("ssh-key", "SSH_KEY");
+  const privateKey = key ? expandHomeDir(key) : alias?.privateKey;
+  const passphrase = option("ssh-passphrase", "SSH_PASSPHRASE");
+  const agent = requireFlagValue("ssh-agent", args, "~/.ssh/agent.sock");
+  if (agent) sources.push("ssh-agent from command line");
+  const proxyJump = option("ssh-proxy-jump", "SSH_PROXY_JUMP") ?? alias?.proxyJump;
+  const keepaliveInterval = keepalive("ssh-keepalive-interval", "SSH_KEEPALIVE_INTERVAL");
+  const keepaliveCountMax = keepalive("ssh-keepalive-count-max", "SSH_KEEPALIVE_COUNT_MAX");
+
+  // An empty pin must fail validation even when a missing environment secret supplied it.
+  const cliPin = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
+  const pin = cliPin ?? process.env.SSH_HOST_KEY_FINGERPRINT;
+  const hostKeyFingerprints = pin === undefined ? undefined : parseHostKeyFingerprints(pin);
+  if (hostKeyFingerprints) {
+    sources.push(cliPin ? "ssh-host-key-fingerprint from command line" : "SSH_HOST_KEY_FINGERPRINT from environment");
   }
 
-  // Validate required fields
-  if (!config.host || !config.username) {
-    throw new Error("SSH tunnel configuration requires at least --ssh-host and --ssh-user");
-  }
-
-  // Validate authentication method
-  if (!config.password && !config.privateKey && !config.agent && !process.env.SSH_AUTH_SOCK) {
+  if (!username) throw new Error("SSH tunnel configuration requires at least --ssh-host and --ssh-user");
+  if (!password && !privateKey && !agent && !process.env.SSH_AUTH_SOCK) {
     throw new Error("SSH tunnel configuration requires either --ssh-password or --ssh-key (or an SSH agent via --ssh-agent or SSH_AUTH_SOCK) for authentication");
   }
-
   return {
-    config: config as SSHTunnelConfig,
-    source: sources.join(", ")
+    config: {
+      host: alias?.host ?? host,
+      port: port ? parseInt(port, 10) : alias?.port,
+      username,
+      password,
+      privateKey,
+      privateKeyDiscovered: key ? false : alias?.privateKeyDiscovered,
+      passphrase,
+      agent: agent && expandHomeDir(agent),
+      proxyJump,
+      keepaliveInterval,
+      keepaliveCountMax,
+      hostKeyFingerprints,
+    },
+    source: sources.join(", "),
   };
 }
 
