@@ -296,7 +296,7 @@ describe("splitSQLStatements", () => {
       ["does not treat -- as a comment unless followed by whitespace/control/EOL", "mariadb", "SELECT 1--1;DROP TABLE t", 2],
       ["treats '-- ' (whitespace) as a comment, swallowing the rest of the line", "mysql", "SELECT 1 -- c;DROP TABLE t", 1],
       // An unsupported comment boundary must never be used for splicing.
-      ["declines to split at an ambiguous ASCII DEL", "mysql", "SELECT 1 --\x7Fc;DROP TABLE t", 0],
+      ["keeps a semicolon in a DEL line comment", "mysql", "SELECT 1 --\x7Fc;DROP TABLE t", 1],
       ["keeps -- as an always-comment (dialect difference)", "postgres", "SELECT 1--1;DROP TABLE t", 1],
     ])("%s (%s)", (_label, dialect, sql, statementCount) => {
       expect(splitSQLStatements(sql, dialect)).toHaveLength(statementCount);
@@ -319,18 +319,17 @@ describe("dropCommentOnlyStatements", () => {
 });
 
 describe("batch readings", () => {
-  it("splits and strips a batch as each reading of the dialect sees it", () => {
+  it("splits and identifies the first tokens in a batch as each reading of the dialect sees it", () => {
     // By default a string from 'C: to don', then a comment as a statement of
     // its own. With NO_BACKSLASH_ESCAPES the string ends at the backslash.
     const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
 
     const readings = mysqlResultReadings(sql, "mysql");
-    const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 
     expect(readings[0]!.statements).toEqual([String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't`, "-- note"]);
-    expect(readings[0]!.stripped.map(squeeze)).toEqual(["SELECT t", ""]);
+    expect(readings[0]!.firstTokens).toEqual(["select", ""]);
     expect(readings[1]!.statements).toEqual([String.raw`SELECT 'C:\' AS path`, "SELECT 2 AS n -- don't; -- note"]);
-    expect(readings[1]!.stripped.map(squeeze)).toEqual(["SELECT AS path", "SELECT 2 AS n"]);
+    expect(readings[1]!.firstTokens).toEqual(["select", "select"]);
   });
 
   it.each([

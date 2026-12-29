@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { z } from "zod";
@@ -25,6 +26,7 @@ const facts = z
     analyze: z.boolean(),
     into: z.boolean(),
     calls: z.array(z.string()),
+    limit: z.object({ sql: z.string().optional(), parameter: z.int().nonnegative().optional() }).optional(),
   })
   .refine(({ form, target, analyze }) => {
     // Traversal can reject a plan after collecting facts about its target.
@@ -48,6 +50,8 @@ export interface OmniSegment {
 }
 const segmentNumbers = z.array(z.number().int().nonnegative());
 const lexical = z.object({
+  first: z.string(),
+  definition: z.enum(["view", "routine"]).optional(),
   complete: z.boolean(),
   spans: z.array(z.tuple([z.number().int().nonnegative(), z.number().int().positive(), z.int().min(0).max(3)])),
 });
@@ -185,8 +189,8 @@ export class OmniRuntime {
     throw new OmniError("MySQL/MariaDB SQL analysis failed. No SQL was executed.");
   }
 
-  inspect(dialect: OmniDialect, sql: string, mode = 0): OmniFacts | null {
-    return this.call("inspectSQL", dialect, sql, (raw) => (raw === "parseError" ? null : facts.parse(JSON.parse(raw))), mode);
+  inspect(dialect: OmniDialect, sql: string, mode = 0, cap = 0): OmniFacts | null {
+    return this.call("inspectSQL", dialect, sql, (raw) => (raw === "parseError" ? null : facts.parse(JSON.parse(raw))), mode, cap);
   }
 
   lex(dialect: OmniDialect, sql: string, mode = 0) {
@@ -202,25 +206,12 @@ export class OmniRuntime {
     }, mode);
   }
 
-  limit(dialect: OmniDialect, sql: string, cap: number, mode = 0) {
-    if (!Number.isSafeInteger(cap) || cap <= 0) return { sql, probeApplied: true };
-    return this.call("inspectSQL", dialect, sql, (raw) => {
-      if (raw === "parseError") return { sql, probeApplied: true };
-      if (raw === "parameterLimit") return "parameterLimit" as const;
-      if (raw === "notSelect") return { sql, probeApplied: false };
-      // An existing LIMIT can already equal the extra-row probe.
-      return { sql: raw, probeApplied: true };
-    }, mode, cap);
-  }
-
   /**
    * Split returns ranges even for text the parser rejects. Return null
    * for unsafe or oversized input.
    */
   split(dialect: OmniDialect, sql: string, mode = 0): OmniSegment[] | null {
-    // Servers also accept control characters after --. Omni only
-    // recognizes space, tab, CR and LF here. Keep ambiguous SQL intact.
-    if (/--[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(sql)) return null;
+    if (sql.includes("\0")) return null;
     return this.call("splitSQL", dialect, sql, (raw) => {
       if (raw === "tooLarge") return null;
       const numbers = segmentNumbers.parse(JSON.parse(raw));
@@ -235,3 +226,49 @@ export class OmniRuntime {
 }
 
 export const omni = new OmniRuntime();
+
+// Policy, tagging and execution ask the same questions about a batch.
+// Keep only the current tool call's answers. Bound the number of retained
+// replies even for scripts with many statements or quoting modes.
+class Analysis {
+  constructor(readonly cap: number) {}
+  readonly tokens = new Map<string, ReturnType<OmniRuntime["lex"]>>();
+  readonly segments = new Map<string, OmniSegment[] | null>();
+  readonly facts = new Map<string, OmniFacts | null>();
+}
+
+const analysis = new AsyncLocalStorage<Analysis>();
+
+export async function withMySQLAnalysis<T>(maxRows: number | undefined, run: () => Promise<T>): Promise<T> {
+  const cap = maxRows ? maxRows + 1 : 0;
+  const call = new Analysis(Number.isSafeInteger(cap) && cap > 0 ? cap : 0);
+  try {
+    return await analysis.run(call, run);
+  } finally {
+    // Driver timers can outlive the call.
+    call.tokens.clear();
+    call.segments.clear();
+    call.facts.clear();
+  }
+}
+
+function reuse<T>(map: Map<string, T> | undefined, key: string, read: () => T): T {
+  if (map?.has(key)) return map.get(key)!;
+  const value = read();
+  if (map && map.size < 8 && key.length <= 256 * 1024) map.set(key, value);
+  return value;
+}
+
+export function lexMySQL(dialect: OmniDialect, sql: string, mode = 0) {
+  return reuse(analysis.getStore()?.tokens, `${dialect}:${mode}:${sql}`, () => omni.lex(dialect, sql, mode));
+}
+
+export function splitMySQL(dialect: OmniDialect, sql: string, mode = 0) {
+  return reuse(analysis.getStore()?.segments, `${dialect}:${mode}:${sql}`, () => omni.split(dialect, sql, mode));
+}
+
+export function inspectMySQL(dialect: OmniDialect, sql: string, mode = 0, cap = analysis.getStore()?.cap ?? 0) {
+  return reuse(analysis.getStore()?.facts, `${dialect}:${mode}:${cap}:${sql}`, () =>
+    omni.inspect(dialect, sql, mode, cap)
+  );
+}

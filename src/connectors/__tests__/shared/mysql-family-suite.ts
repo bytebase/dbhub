@@ -377,6 +377,29 @@ export abstract class MySQLFamilyIntegrationTest<
         ]);
       });
 
+      it('binds markers adjacent to comments without asking the driver to scan again', async () => {
+        for (const comment of ['/* ? */', '# ?\n', '-- ?\n', '--\x7f ?\n']) {
+          const sql = 'SELECT ?' + comment + ' AS a, ? AS b';
+          const result = await this.connector.executeSQL(sql, { sqlComment, maxRows: 2 }, [11, 22]);
+          expect(result.resultSets[0].rows).toEqual([{ a: 11, b: 22 }]);
+          expect(result.resultSets[0].sql).toBe(sql.trim());
+        }
+      });
+
+      it('caps only the outer count in tagged batches with duplicate columns', async () => {
+        const first = "SELECT '😀?' AS label";
+        const second = 'SELECT ? AS a, ? AS a LIMIT ? OFFSET ?';
+        const third = SELF + ' LIMIT ?, ?';
+        const values = [11, 22, 33, 0, 0, 44];
+        const { resultSets } = await this.connector.executeSQL(
+          [first, second, third].join(';  '), { maxRows: 2, sqlComment }, values
+        );
+        expect(resultSets.map((set) => set.sql)).toEqual([first, second, third]);
+        expect(resultSets[1].rows).toEqual([{ a: 11, a_1: 22 }]);
+        expect(resultSets[2].rows[0].q).toContain('LIMIT 0, 3');
+        expect(values).toEqual([11, 22, 33, 0, 0, 44]);
+      });
+
       it('caps a bound LIMIT on the server and preserves smaller counts', async () => {
         const sql = 'SELECT id FROM users ORDER BY id LIMIT ? -- how many?';
         const small = await this.connector.executeSQL(sql, { maxRows: 2, sqlComment }, [1]);
@@ -389,7 +412,7 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(large.resultSets[0].sql).toBe(sql);
 
         const seen = await this.connector.executeSQL(SELF + ' LIMIT ?', { maxRows: 2 }, [10000000]);
-        expect(seen.resultSets[0].rows[0].q).toContain('LIMIT 10000000\n) AS subq LIMIT 3');
+        expect(seen.resultSets[0].rows[0].q).toBe(SELF + ' LIMIT 3');
       });
 
       it('allows default-mode double quoted literals on read-only calls', async () => {

@@ -5,6 +5,7 @@ import { classifySQL } from "../sql-access-policy.js";
 describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) => {
   it.each<[string, string[], string]>([
     ["SELECT 1", ["SELECT 1"], ""],
+    ["SELECT 1 --\x7fc; SELECT 2", ["SELECT 1 --\x7fc; SELECT 2"], ""],
     ["  SELECT 1 ;  \n", ["SELECT 1"], ";  \n"],
     ["SELECT 1;   SELECT 2 -- two\n;", ["SELECT 1", "SELECT 2 -- two"], ";"],
     ["SELECT 'a;b', \"c;d\", `e;f` -- g;h\n; SELECT 2 /* ; */ # ;", ["SELECT 'a;b', \"c;d\", `e;f` -- g;h", "SELECT 2 /* ; */ # ;"], ""],
@@ -44,13 +45,19 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     'SELECT "a\\" -- "; DROP TABLE victim\n',
     "SELECT 1 /*M! ; SELECT 2 */",
     "SELECT 1 /*!99999 /* x */ ; SELECT 2 */",
-    "SELECT 1 --\x7fc; SELECT 2",
+    "SELECT 1 --\x00c; SELECT 2",
     // The mysql client's own command. The servers reject it.
     "SELECT 1;\nDELIMITER $$\nSELECT 2$$",
     "DELIMITER $$\nSELECT 1$$\nDELIMITER ;",
     "SELECT 1; DELIMITER $$",
   ])("does not settle the statements of %j", (sql) => {
     expect(readMySQLBatch(sql, dialect)).toBeUndefined();
+  });
+
+  it("distinguishes quoted control bytes from comments and later statements", () => {
+    expect(classifySQL("SELECT '--\x7f' AS label", dialect)).toBe("read");
+    expect(classifySQL("SELECT 1 --\x01 ; DELETE FROM t", dialect)).toBe("read");
+    expect(classifySQL("SELECT 1 --\x7f ;\n; DELETE FROM t", dialect)).not.toBe("read");
   });
 
   it("does not settle a batch past the splitter's size limit", () => {

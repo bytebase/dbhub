@@ -14,7 +14,7 @@ import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
 import { classifyConnectionError, type FailureStage } from "./error-classifier.js";
-import { OmniError } from "./omni-runtime.js";
+import { OmniError, withMySQLAnalysis } from "./omni-runtime.js";
 import { isOmniDialect, mysqlDenialReason } from "./mysql-sql.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
@@ -190,7 +190,8 @@ export async function runToolRequest(
 
   try {
     assertUnchanged();
-    const data = await body({ connect, sourceId, principal, attribution: { toolName: name, sqlComment } });
+    const run = () => body({ connect, sourceId, principal, attribution: { toolName: name, sqlComment } });
+    const data = isOmniDialect(source.config.type) ? await withMySQLAnalysis(tool.max_rows, run) : await run();
     return createToolSuccessResponse(data);
   } catch (error) {
     failure = describeFailure(request, stage, error, sqlComment);

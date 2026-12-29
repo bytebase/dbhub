@@ -174,22 +174,18 @@ describe("MySQL and MariaDB", () => {
   });
 
   it.each([
-    "SELECT * FROM t LIMIT ?",
-    "SELECT * FROM t LIMIT ? OFFSET ?",
-    "SELECT * FROM t LIMIT ?, ? -- count?",
-  ])("caps a parameterized count on the server for %s", (sql) => {
+    ["SELECT * FROM t LIMIT ?", "LIMIT "],
+    ["SELECT * FROM t LIMIT ? OFFSET ?", "LIMIT "],
+    ["SELECT * FROM t LIMIT ?, ? -- count?", ", "],
+    ["SELECT '😀;' FROM t LIMIT ?; -- done", "LIMIT "],
+  ])("identifies just the outer count marker for %s", (sql, before) => {
     for (const dialect of ["mysql", "mariadb"] as const) {
       expect(limitRows(sql, 10, dialect)).toEqual({
-        sql: "SELECT * FROM (" + sql + "\n) AS subq LIMIT 11",
+        sql,
         probeApplied: true,
-        wrapped: true,
+        limitParameter: sql.indexOf(before) + before.length,
       });
     }
-  });
-
-  it("keeps the statement delimiter outside a wrapped parameterized limit", () => {
-    const sql = "SELECT ';' FROM t LIMIT ?; -- done";
-    expect(limitRows(sql, 2, "mysql").sql).toBe("SELECT * FROM (SELECT ';' FROM t LIMIT ?\n) AS subq LIMIT 3; -- done");
   });
 
   it.each([

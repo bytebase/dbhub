@@ -15,6 +15,7 @@ import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets, statementsOfResults } from "./mysql-family-results.js";
 import { parseJsonColumn } from "../utils/json-numbers.js";
+import { requireMySQLLex } from "../utils/mysql-lex.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
 import { checkSqlStatements } from "../utils/sql-comment.js";
@@ -45,6 +46,46 @@ export function castMySQLColumn(field: MySQLField, next: () => unknown): any {
     return text === null ? null : parseJsonColumn(text);
   }
   return next();
+}
+
+interface ParameterBinding {
+  parameters?: unknown[];
+  escape(value: unknown): string;
+}
+
+// Driver text formatters disagree about markers next to comments. Let Omni
+// identify markers in the final batch and let the connection escape each value.
+function bindParameters(
+  sql: string,
+  dialect: OmniDialect,
+  binding: ParameterBinding,
+  limits?: ReadonlyMap<number, number>
+): string {
+  const { parameters, escape } = binding;
+  if (!parameters?.length) return sql;
+  const reading = requireMySQLLex(sql, dialect);
+  const offsets = reading.parameters;
+  if (!reading.complete || reading.conditionalParameter || offsets.length !== parameters.length) {
+    throw new Error("MySQL parameter count mismatch after rewriting SQL.");
+  }
+  const parts: string[] = [];
+  let start = 0;
+  let matched = 0;
+  for (const [i, offset] of offsets.entries()) {
+    let value = parameters[i];
+    const cap = limits?.get(offset);
+    if (cap !== undefined) {
+      matched++;
+      // Leave invalid counts for the server to diagnose.
+      if (typeof value === "number" && Number.isInteger(value) && value > cap) value = cap;
+      if (typeof value === "bigint" && value > BigInt(cap)) value = cap;
+    }
+    parts.push(sql.slice(start, offset), escape(value));
+    start = offset + 1;
+  }
+  if (matched !== (limits?.size ?? 0)) throw new Error("Missing LIMIT parameter after rewriting SQL.");
+  parts.push(sql.slice(start));
+  return parts.join("");
 }
 
 /**
@@ -125,7 +166,8 @@ export abstract class MySQLFamilyConnector implements Connector {
   protected async executeStatements(
     sql: string,
     options: ExecuteOptions,
-    runQuery: (processedSQL: string) => Promise<[results: unknown, fields: unknown]>
+    runQuery: (processedSQL: string) => Promise<[results: unknown, fields: unknown]>,
+    binding?: ParameterBinding
   ): Promise<SQLResult> {
     const dialect = this.id;
     let query: ReturnType<MySQLFamilyConnector["prepareStatements"]> | undefined;
@@ -142,7 +184,10 @@ export abstract class MySQLFamilyConnector implements Connector {
 
     // If sql_mode can change the split, send the SQL untouched. The number
     // of results may still tell us which statements the server saw.
-    const [results, fields] = await runQuery(query?.sql ?? sql);
+    const processed = query?.sql ?? sql;
+    const [results, fields] = await runQuery(
+      binding ? bindParameters(processed, dialect, binding, query?.limits) : processed
+    );
     const resultSets = parseQueryResultSets(results, fields);
     let texts = query?.texts;
     if (!query && available) {
@@ -172,19 +217,25 @@ export abstract class MySQLFamilyConnector implements Connector {
     // Do not change statements stored in a routine.
     const limitable = options.maxRows && !checks?.definesRoutine;
     const probes: boolean[] = [];
+    const limits = new Map<number, number>();
+    let position = 0;
     const processedSQL = statements.map(({ raw, text }) => {
       const rewrite = limitable
         ? limitRows(text, options.maxRows, dialect)
         : { sql: text, probeApplied: true };
       probes.push(rewrite.probeApplied);
+      if (rewrite.limitParameter !== undefined && options.maxRows) {
+        limits.set(position + raw.indexOf(text) + rewrite.limitParameter, options.maxRows + 1);
+      }
 
       // Split has already excluded the delimiter. Any trailing semicolon
       // here is part of a comment or routine and must stay there.
       const rewritten = sqlComment ? `${rewrite.sql}\n/*${sqlComment}*/` : rewrite.sql;
-      if (rewritten === text) return raw;
-      return raw.replace(text, () => rewritten);
+      const output = rewritten === text ? raw : raw.replace(text, () => rewritten);
+      position += output.length + 1; // Include the separator before the next statement.
+      return output;
     }).join(";") + tail;
 
-    return { sql: processedSQL, texts, probes };
+    return { sql: processedSQL, texts, probes, limits };
   }
 }

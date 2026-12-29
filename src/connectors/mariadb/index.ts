@@ -239,27 +239,20 @@ export class MariaDBConnector extends MySQLFamilyConnector {
         options.readonly,
         MARIADB_READ_ONLY_BACKSTOP,
         () =>
-          this.executeStatements(sql, options, (processedSQL) => {
-            // Use dedicated connection. Rows are fetched positionally
-            // (rowsAsArray) with the column metadata alongside (metaAsArray:
-            // `[rows, meta]`, per statement for a batch), which is what
-            // executeStatements expects.
-            // Pass parameters if provided
-            // Bounded by the client-side fallback deadline, which trails the
-            // server-side max_statement_time (see query-timeout.ts).
-            const queryOptions = {
-              sql: processedSQL,
-              rowsAsArray: true,
-              metaAsArray: true,
-              typeCast: castMySQLColumn,
-            };
-            return withClientQueryDeadline(
-              parameters && parameters.length > 0
-                ? conn.query(queryOptions, parameters)
-                : conn.query(queryOptions),
+          this.executeStatements(
+            sql,
+            options,
+            (text) => withClientQueryDeadline(
+              conn.query({
+                sql: text,
+                rowsAsArray: true,
+                metaAsArray: true,
+                typeCast: castMySQLColumn,
+              }),
               this.clientQueryTimeoutMs
-            ) as Promise<[any, any]>;
-          })
+            ) as Promise<[any, any]>,
+            { parameters, escape: (value) => conn.escape(value) }
+          )
       );
     } catch (error) {
       if (mustDiscardConnection(error)) {

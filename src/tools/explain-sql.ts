@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { readMySQLBatch } from "../utils/mysql-batch.js";
+import { isOmniDialect, requireMySQLLex } from "../utils/mysql-lex.js";
+import { classifyMySQL } from "../utils/mysql-sql.js";
+import { inspectMySQL, type OmniDialect } from "../utils/omni-runtime.js";
 import type { SqlConnectorType } from "../connectors/interface.js";
 import { explainAnalyzeKeyword, readExplainOptionList } from "../utils/allowed-keywords.js";
 import { nonExecutingExplainOptions, parsePostgresSQL, parsePostgresSQLWithError } from "../utils/postgres-sql.js";
@@ -59,10 +63,28 @@ function postgresExplain(sql: string): string {
   return plan;
 }
 
+function mysqlExplain(sql: string, dialect: OmniDialect): string {
+  const batch = readMySQLBatch(sql, dialect);
+  if (batch?.statements.length !== 1) invalid(SINGLE_STATEMENT);
+  const { text } = batch.statements[0];
+  const { first } = requireMySQLLex(text, dialect);
+  if (first === "explain") invalid(NESTED_EXPLAIN);
+  if (first === "analyze" || first === "analyse") invalid(NO_ANALYZE);
+
+  const plan = `EXPLAIN ${text}`;
+  const facts = inspectMySQL(dialect, plan);
+  if (facts?.analyze) invalid(NO_ANALYZE);
+  if (facts?.form !== "plan" || classifyMySQL(plan, dialect) !== "read") {
+    invalid("requires a valid non-executing EXPLAIN plan");
+  }
+  return plan;
+}
+
 function explainStatement(sql: string, dialect: SqlConnectorType): string {
   if (dialect === "postgres") return postgresExplain(sql);
+  if (isOmniDialect(dialect)) return mysqlExplain(sql, dialect);
 
-  // Check every possible interpretation of quotes, including MySQL's NO_BACKSLASH_ESCAPES.
+  // Check every possible interpretation of quotes.
   const variants = splitSQLStatementVariants(sql, dialect);
   if (variants.some((statements) => statements.length !== 1)) invalid(SINGLE_STATEMENT);
   for (const statement of new Set(variants.flat())) {

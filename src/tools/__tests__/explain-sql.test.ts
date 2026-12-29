@@ -54,6 +54,18 @@ describe('explain_sql', () => {
     expect(executeSQL).toHaveBeenCalledExactlyOnceWith(`${prefix} ${sql}`, options);
   });
 
+  it.each(['mysql', 'mariadb'] as const)('uses the %s batch boundaries for plans', async (dialect) => {
+    const { executeSQL, explain } = setup(dialect);
+    for (const tail of ['-- note', '/* note */', '# note']) {
+      expect((await explain('SELECT 1; ' + tail)).isError).toBeFalsy();
+      expect(executeSQL).toHaveBeenLastCalledWith('EXPLAIN SELECT 1', options);
+    }
+    for (const sql of ['SELECT 1; DELETE FROM t', '/*! ANALYZE */ SELECT 1', 'ANALYZE SELECT 1', 'SELECT (']) {
+      expect((await explain(sql)).isError).toBe(true);
+    }
+    expect(executeSQL).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['mysql', 'mariadb'] as const)('rejects oversized %s lexer replies before dispatch', async (dialect) => {
     const { executeSQL, explain } = setup(dialect);
     const items = "'',".repeat(45_000) + "''";

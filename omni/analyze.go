@@ -16,15 +16,22 @@ import (
 const maxSQL = 100 * 1024
 const maxReply = 512 * 1024
 
-// Only facts cross the bridge. The function restrictions and the decision
-// about an executing plan live in DBHub's TypeScript policy.
+// A SELECT can be rewritten immediately or capped at binding time.
+type rowLimit struct {
+	SQL       string `json:"sql,omitempty"`
+	Parameter *int   `json:"parameter,omitempty"`
+}
+
+// The function restrictions and the decision about an executing plan
+// live in DBHub's TypeScript policy.
 type facts struct {
 	tooDeep bool
-	Form    string   `json:"form"`
-	Target  string   `json:"target"`
-	Analyze bool     `json:"analyze"`
-	Into    bool     `json:"into"`
-	Calls   []string `json:"calls"`
+	Form    string    `json:"form"`
+	Target  string    `json:"target"`
+	Analyze bool      `json:"analyze"`
+	Into    bool      `json:"into"`
+	Calls   []string  `json:"calls"`
+	Limit   *rowLimit `json:"limit,omitempty"`
 }
 
 // Reviewed nodes below a read or a plan. The artifact tests snapshot every
@@ -186,7 +193,7 @@ func inspect(dialect, sql string, mode, cap int) string {
 		f = collect(list.Items[0], my.Inspect)
 		if cap > 0 {
 			stmt, _ := list.Items[0].(*my.SelectStmt)
-			return rewrite(sql, f, stmt, cap, mysqlLimit.RewriteSelect)
+			f.Limit = rewrite(sql, f, stmt, cap, mysqlLimit.RewriteSelect)
 		}
 	case "mariadb":
 		list, err := maria.ParseWithOptions(sql, maria.ParseOptions{Lex: mariaMode(mode), MaxNestingDepth: limit})
@@ -196,12 +203,18 @@ func inspect(dialect, sql string, mode, cap int) string {
 		f = collect(list.Items[0], ma.Inspect)
 		if cap > 0 {
 			stmt, _ := list.Items[0].(*ma.SelectStmt)
-			return rewrite(sql, f, stmt, cap, mariaLimit.RewriteSelect)
+			f.Limit = rewrite(sql, f, stmt, cap, mariaLimit.RewriteSelect)
 		}
 	default:
 		return "parseError"
 	}
 	data, err := json.Marshal(f)
+	// Escaping SQL for JSON can expand a long string beyond the bridge
+	// budget. Keep the policy facts and cap rows locally in that case.
+	if len(data) > maxReply && f.Limit != nil {
+		f.Limit = nil
+		data, err = json.Marshal(f)
+	}
 	if err != nil || len(data) > maxReply {
 		return "analysisError"
 	}
@@ -210,18 +223,18 @@ func inspect(dialect, sql string, mode, cap int) string {
 
 // The full walk catches INTO on the last operand of a UNION too.
 // RewriteSelect walks recursively, so leave deep trees for local capping.
-func rewrite[T any](sql string, f facts, stmt *T, cap int, apply func(string, *T, int) (string, error)) string {
+func rewrite[T any](sql string, f facts, stmt *T, cap int, apply func(string, *T, int) (string, error)) *rowLimit {
 	if f.Into || f.Form == "unknown" {
-		return "parseError"
+		return nil
 	}
 	if stmt == nil {
-		return "notSelect"
+		return nil
 	}
 	if f.Form != "select" || f.tooDeep {
-		return "parseError"
+		return nil
 	}
 	// A marker has no value until the driver binds it. Ask the host to
-	// cap the outer result without changing the count or parameter order.
+	// cap only the outer count, leaving offsets and nested queries alone.
 	var count any
 	switch s := any(stmt).(type) {
 	case *my.SelectStmt:
@@ -233,13 +246,23 @@ func rewrite[T any](sql string, f facts, stmt *T, cap int, apply func(string, *T
 			count = s.Limit.Count
 		}
 	}
-	switch count.(type) {
-	case *my.ParamMarkerExpr, *ma.ParamMarkerExpr:
-		return "parameterLimit"
+	switch c := count.(type) {
+	case *my.ParamMarkerExpr:
+		return boundLimit(sql, c.Loc.Start)
+	case *ma.ParamMarkerExpr:
+		return boundLimit(sql, c.Loc.Start)
 	}
 	out, err := apply(sql, stmt, cap)
 	if err != nil || len(out) > maxReply {
-		return "parseError"
+		return nil
 	}
-	return out
+	return &rowLimit{SQL: out}
+}
+
+func boundLimit(sql string, start int) *rowLimit {
+	if start < 0 || start >= len(sql) || sql[start] != '?' {
+		return nil
+	}
+	offset := utf16Offsets(sql)(start)
+	return &rowLimit{Parameter: &offset}
 }
