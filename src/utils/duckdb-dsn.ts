@@ -40,6 +40,8 @@
  * cannot silently connect without credentials.
  */
 
+import { splitQuery } from "./safe-url.js";
+import { MASK, redactQuery } from "./credential-redaction.js";
 import {
   SQLITE_DSN_PREFIX,
   SQLITE_MEMORY_PATH,
@@ -100,14 +102,8 @@ export type DuckDBTarget =
       token?: string;
     };
 
-/** Split a DuckDB DSN into what follows `duckdb://` and its query string. */
-function splitDsn(dsn: string): { body: string; params: URLSearchParams; rawQuery: string } {
-  const rest = dsn.substring(DUCKDB_DSN_PREFIX.length);
-  const queryStart = rest.indexOf("?");
-  const body = queryStart === -1 ? rest : rest.substring(0, queryStart);
-  const rawQuery = queryStart === -1 ? "" : rest.substring(queryStart + 1);
-  // URLSearchParams reads `+` as a space; a literal `+` (base64 tokens) is kept.
-  return { body, params: new URLSearchParams(rawQuery.replace(/\+/g, "%2B")), rawQuery };
+function splitDuckdbDsn(dsn: string) {
+  return splitQuery(dsn.slice(DUCKDB_DSN_PREFIX.length));
 }
 
 /** Whether a DSN body (what follows `duckdb://`) names a remote target. */
@@ -126,7 +122,9 @@ export function parseDuckdbDsn(dsn: string, baseDir: string = process.cwd()): Du
   if (!dsn.startsWith(DUCKDB_DSN_PREFIX)) {
     throw new Error(`not a DuckDB DSN (expected it to start with "${DUCKDB_DSN_PREFIX}")`);
   }
-  const { body, params } = splitDsn(dsn);
+  const { body, query } = splitDuckdbDsn(dsn);
+  // Quack tokens can contain literal '+' characters.
+  const params = new URLSearchParams(query.slice(1).replace(/\+/g, "%2B"));
 
   for (const key of params.keys()) {
     if (!KNOWN_PARAMS.has(key)) {
@@ -197,8 +195,8 @@ export function normalizeDuckdbDsn(dsn: string, baseDir: string = process.cwd())
   if (target.kind !== "file") {
     return dsn;
   }
-  const { rawQuery } = splitDsn(dsn);
-  return buildDuckdbDSN(target.path) + (rawQuery ? `?${rawQuery}` : "");
+  const { query } = splitDuckdbDsn(dsn);
+  return buildDuckdbDSN(target.path) + (query === "?" ? "" : query);
 }
 
 /**
@@ -227,7 +225,7 @@ export function buildDuckdbDSN(database: string): string {
  * remote target with any credential in it masked (see redactDuckdbTarget).
  */
 export function duckdbDsnDatabase(dsn: string): string | undefined {
-  const { body } = splitDsn(dsn);
+  const { body } = splitDuckdbDsn(dsn);
   if (remoteScheme(body)) {
     try {
       return redactDuckdbTarget(decodeURIComponent(body));
@@ -245,34 +243,6 @@ export function duckdbDsnDatabase(dsn: string): string | undefined {
   }
 }
 
-/** Parameter names whose value is a credential. */
-const SECRET_PARAM = /token|password|passwd|pwd|secret|signature|credential|key|auth|sig$/i;
-
-const MASK = "********";
-
-/** Decode a query parameter name the way the DSN parser does, or keep it as written. */
-function decodeParamName(name: string): string {
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    return name;
-  }
-}
-
-/** Mask the values of credential-bearing `name=value` pairs of a query string. */
-function maskQuery(query: string): string {
-  return query
-    .split("&")
-    .map((pair) => {
-      const eq = pair.indexOf("=");
-      if (eq === -1 || !SECRET_PARAM.test(decodeParamName(pair.substring(0, eq)))) {
-        return pair;
-      }
-      return `${pair.substring(0, eq)}=${MASK}`;
-    })
-    .join("&");
-}
-
 /**
  * Mask credentials a remote ATTACH target can carry itself: URL userinfo
  * (`https://user:pass@host`), a query string of its own (a signed URL), and
@@ -281,11 +251,8 @@ function maskQuery(query: string): string {
  * shaped like a credential is masked.
  */
 export function redactDuckdbTarget(target: string): string {
-  let redacted = maskUserinfo(target);
-  const queryStart = redacted.indexOf("?");
-  if (queryStart !== -1) {
-    redacted = `${redacted.substring(0, queryStart)}?${maskQuery(redacted.substring(queryStart + 1))}`;
-  }
+  const { body, query } = splitQuery(maskUserinfo(target));
+  const redacted = body + redactQuery(query, "duckdb");
   // libpq-style `key=value` settings: a value is quoted (with `\'` escapes)
   // or runs to the next whitespace, `&` and `;` included.
   return redacted.replace(
@@ -297,7 +264,7 @@ export function redactDuckdbTarget(target: string): string {
 /**
  * Mask the password of every URL authority (`scheme://user:pass@host`), or
  * the whole userinfo when it has no password (`scheme://TOKEN@host`). The
- * authority ends at the first `/`, `?` or `#`, and its userinfo at the last
+ * authority ends at the first `/` or `?`, and its userinfo at the last
  * `@` before that, so a password holding `@` is masked whole and an `@` in
  * the path is left alone. Resolving a mistyped URL as a relative file path
  * can collapse :// to :/ on POSIX or :\ on Windows.
@@ -305,52 +272,28 @@ export function redactDuckdbTarget(target: string): string {
 function maskUserinfo(text: string): string {
   // Require at least two scheme characters before a single separator so
   // a drive prefix such as C:\ does not consume an embedded URL.
-  const authorityPattern = /(\/\/|(?<=[a-z0-9+.-]{2}):[/\\]{1,2})([^/?#\s]*)/gi;
+  const authorityPattern = /(\/\/|(?<=[a-z0-9+.-]{2}):[/\\]{1,2})([^/?\s]*)/gi;
   return text.replace(authorityPattern, (whole, prefix: string, authority: string) => {
     const at = authority.lastIndexOf("@");
     if (at === -1) {
       return whole;
     }
-    const userinfo = authority.substring(0, at);
-    const colon = userinfo.indexOf(":");
-    if (colon === -1) {
-      // The whole userinfo can be the credential (`https://TOKEN@host`).
-      return `${prefix}${MASK}${authority.substring(at)}`;
-    }
-    return `${prefix}${userinfo.substring(0, colon + 1)}${MASK}${authority.substring(at)}`;
+    // No colon means the entire userinfo may be a token.
+    const colon = authority.slice(0, at).indexOf(":");
+    return prefix + authority.slice(0, colon + 1) + MASK + authority.slice(at);
   });
 }
 
-/**
- * Mask credentials in a DuckDB DSN for logging: credential-bearing query
- * parameters (names decoded as the parser decodes them) and any credential
- * inside a remote target.
- */
+/** A DuckDB target can contain a second URL, even inside a local path. */
 export function obfuscateDuckdbDsn(dsn: string): string {
-  const queryStart = dsn.indexOf("?");
-  const head = queryStart === -1 ? dsn : dsn.substring(0, queryStart);
-  const body = head.substring(DUCKDB_DSN_PREFIX.length);
-  let safeHead = head;
-  if (head.startsWith(DUCKDB_DSN_PREFIX) && remoteScheme(body)) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(body);
-    } catch {
-      // Undecodable: an encoded credential could hide in it, so show nothing.
-      return `${DUCKDB_DSN_PREFIX}${MASK}`;
-    }
-    const redacted = redactDuckdbTarget(decoded);
-    safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;
-  } else if (head.startsWith(DUCKDB_DSN_PREFIX)) {
-    // A local or malformed body can still carry something credential-shaped.
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(body);
-    } catch {
-      decoded = body;
-    }
-    const redacted = redactDuckdbTarget(decoded);
-    safeHead = redacted === decoded ? head : DUCKDB_DSN_PREFIX + redacted;
+  const { body, query } = splitDuckdbDsn(dsn);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(body);
+  } catch {
+    // An undecodable target may hide an encoded credential.
+    return DUCKDB_DSN_PREFIX + MASK;
   }
-  return queryStart === -1 ? safeHead : `${safeHead}?${maskQuery(dsn.substring(queryStart + 1))}`;
+  const safe = redactDuckdbTarget(decoded);
+  return DUCKDB_DSN_PREFIX + (safe === decoded ? body : safe) + redactQuery(query, "duckdb");
 }

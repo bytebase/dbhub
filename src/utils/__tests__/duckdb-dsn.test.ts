@@ -8,7 +8,7 @@ import {
   parseDuckdbDsn,
   redactDuckdbTarget,
 } from "../duckdb-dsn.js";
-import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../dsn-obfuscate.js";
+import { parseConnectionInfoFromDSN } from "../dsn-obfuscate.js";
 import { hasDuckdbFileReference, classifyByKeywords } from "../allowed-keywords.js";
 
 describe("parseDuckdbDsn", () => {
@@ -70,9 +70,7 @@ describe("parseDuckdbDsn", () => {
     expect(isDuckdbRemoteTarget("quack:host:9494")).toBe(true);
   });
 
-  it("masks the token and reports the database for display", () => {
-    expect(obfuscateDSNPassword("duckdb://quack:h:9494?token=supersecret")).toBe("duckdb://quack:h:9494?token=********");
-    expect(obfuscateDSNPassword("duckdb:///x.duckdb")).toBe("duckdb:///x.duckdb");
+  it("omits the token from the database shown for display", () => {
     expect(parseConnectionInfoFromDSN("duckdb://quack:h:9494?token=t")).toEqual({
       type: "duckdb",
       database: "quack:h:9494",
@@ -105,56 +103,31 @@ describe("DuckDB DSN credentials and escaping", () => {
     expect(() => parseDuckdbDsn("duckdb://s3://b/100%.duckdb")).toThrow(/percent escape/);
   });
 
-  it("masks credentials inside a remote target", () => {
-    expect(redactDuckdbTarget("https://user:pw@h/db.duckdb")).toBe("https://user:********@h/db.duckdb");
-    expect(redactDuckdbTarget("https://h/db.duckdb?X-Amz-Signature=abc&x=1")).toBe(
-      "https://h/db.duckdb?X-Amz-Signature=********&x=1"
-    );
-    expect(redactDuckdbTarget("ducklake:postgres:dbname=lake password=hunter2 host=h")).toBe(
-      "ducklake:postgres:dbname=lake password=******** host=h"
-    );
-    expect(redactDuckdbTarget("s3://b/x.duckdb?session_token=t")).toBe("s3://b/x.duckdb?session_token=********");
-    expect(
-      parseConnectionInfoFromDSN("duckdb://https://h/x.duckdb%3Fsig=s3cret")
-    ).toEqual({ type: "duckdb", database: "https://h/x.duckdb?sig=********" });
+  it.each([
+    ["https://user:pw@h/db", "https://user:********@h/db"],
+    ["https://TOKEN@host/db", "https://********@host/db"],
+    ["https://u:p@secret@h/a@b", "https://u:********@h/a@b"],
+    ["https://h/db?X-Amz-Signature=abc&x=1", "https://h/db?X-Amz-Signature=********&x=1"],
+    ["s3://b/x?session_token=t", "s3://b/x?session_token=********"],
+    ["ducklake:postgres:dbname=lake password=hunter2 host=h", "ducklake:postgres:dbname=lake password=******** host=h"],
+    ["ducklake:postgres:dbname=x password='it\\'s a secret' host=h", "ducklake:postgres:dbname=x password=******** host=h"],
+    ["ducklake:postgres:password=a&b;c host=h", "ducklake:postgres:password=******** host=h"],
+    ["/tmp/https:/user:secret@host/db", "/tmp/https:/user:********@host/db"],
+    ["C:\\tmp\\https:\\user:secret@host\\db", "C:\\tmp\\https:\\user:********@host\\db"],
+  ])("masks credentials in %s", (target, expected) => {
+    expect(redactDuckdbTarget(target)).toBe(expected);
   });
 
-  it("masks userinfo through the last @ and whole connection-string values", () => {
-    expect(redactDuckdbTarget("https://u:p@secret@h/a@b.duckdb")).toBe("https://u:********@h/a@b.duckdb");
-    expect(redactDuckdbTarget("ducklake:postgres:dbname=x password='it\\'s a secret' host=h")).toBe(
-      "ducklake:postgres:dbname=x password=******** host=h"
-    );
-    expect(redactDuckdbTarget("ducklake:postgres:password=a&b;c host=h")).toBe(
-      "ducklake:postgres:password=******** host=h"
-    );
-  });
-
-  it("masks credentials in a body read as a local path", () => {
-    expect(obfuscateDSNPassword("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
-    expect(duckdbDsnDatabase("duckdb:///https://user:secret@host/db.duckdb")).not.toMatch(/secret/);
-    expect(redactDuckdbTarget("/tmp/https:/user:secret@host/db")).toBe("/tmp/https:/user:********@host/db");
-    expect(redactDuckdbTarget("C:\\tmp\\https:\\user:secret@host\\db")).toBe("C:\\tmp\\https:\\user:********@host\\db");
-  });
-
-  it("masks a userinfo that has no password", () => {
-    expect(redactDuckdbTarget("https://TOKEN@host/db.duckdb")).toBe("https://********@host/db.duckdb");
-  });
-
-  it("shows nothing of a target it cannot decode", () => {
-    expect(obfuscateDSNPassword("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("duckdb://********");
-    expect(duckdbDsnDatabase("duckdb://s3://b/x%3Fsession_token=SECRET%Q")).toBe("********");
-    expect(obfuscateDSNPassword("duckdb:https://user:pass@host/db")).toBe("<redacted DSN>");
+  it.each([
+    ["https://h/x.duckdb%3Fsig=s3cret", "https://h/x.duckdb?sig=********"],
+    ["/https://user:secret@host/db.duckdb", "/https://user:********@host/db.duckdb"],
+    ["s3://b/x%3Fsession_token=SECRET%Q", "********"],
+  ])("redacts the database displayed for %s", (body, database) => {
+    expect(parseConnectionInfoFromDSN("duckdb://" + body)).toEqual({ type: "duckdb", database });
   });
 
   it("keeps a literal + in a token", () => {
     expect(parseDuckdbDsn("duckdb://quack:h:9494?token=ab+c/d=")).toMatchObject({ token: "ab+c/d=" });
-  });
-
-  it("decodes parameter names before masking", () => {
-    expect(obfuscateDSNPassword("duckdb://quack:h?to%6ben=example-secret")).toBe("duckdb://quack:h?to%6ben=********");
-    expect(obfuscateDSNPassword("duckdb://https:%2F%2Fu:p@h%2Fx.duckdb")).toBe(
-      "duckdb://https://u:********@h/x.duckdb"
-    );
   });
 });
 

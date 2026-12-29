@@ -27,6 +27,7 @@
 
 import { homedir } from "os";
 import path from "path";
+import { splitQuery } from "./safe-url.js";
 
 export const SQLITE_DSN_PREFIX = "sqlite://";
 export const SQLITE_MEMORY_PATH = ":memory:";
@@ -62,14 +63,6 @@ function overridesRoot(afterSlash: string): boolean {
     WINDOWS_DRIVE_PATH.test(afterSlash) ||
     EXPLICITLY_RELATIVE_PATH.test(afterSlash)
   );
-}
-
-/** Split a SQLite DSN into its path part and its query string (with the `?`). */
-function splitQuery(dsn: string): { body: string; query: string } {
-  const queryStart = dsn.indexOf("?");
-  return queryStart === -1
-    ? { body: dsn, query: "" }
-    : { body: dsn.substring(0, queryStart), query: dsn.substring(queryStart) };
 }
 
 /**
