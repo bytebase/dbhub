@@ -129,6 +129,18 @@ describe("Custom Tool Handler", () => {
       expect(connector.executeSQL).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["DELETE FROM users WHERE id = $1", "Only read-only SQL operations are allowed"],
+      ["SELECT * FORM users WHERE id = $1", "Its statement could not be parsed as PostgreSQL"],
+    ])("names the custom tool and source when refusing %s", async (statement, reason) => {
+      const connector = createMockConnector("postgres", tool.source);
+      const handler = createCustomToolHandler(bindTool(connector, { ...tool, statement }));
+      const result = parseToolResponse(await handler({ id: 7 }, {}));
+      expect(result.code).toBe("READONLY_VIOLATION");
+      expect(result.error).toContain(`Tool 'get_user' cannot execute in readonly mode for source 'prod'. ${reason}`);
+      expect(connector.executeSQL).not.toHaveBeenCalled();
+    });
+
     it("passes the tool's name, statement tag and limits to the connector", async () => {
       const executeSQL = vi.fn().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
       const response = await run(executeSQL);

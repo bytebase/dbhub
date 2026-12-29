@@ -103,11 +103,10 @@ export function sqlVerdict(
   sql: string,
   connectorType: SqlConnectorType
 ): AccessVerdict {
-  if (isOmniDialect(connectorType)) {
-    if (Object.values(policy).every((verdict) => verdict === "allow")) return "allow";
-    if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES) {
-      throw new OmniError("Read-only SQL exceeds 100 KiB (102,400 UTF-8 bytes).", "INVALID_INPUT");
-    }
+  // An unrestricted tool has the same verdict for every statement, even unparseable SQL.
+  if (Object.values(policy).every((verdict) => verdict === "allow")) return "allow";
+  if (isOmniDialect(connectorType) && Buffer.byteLength(sql) > MAX_MYSQL_BYTES) {
+    throw new OmniError("Read-only SQL exceeds 100 KiB (102,400 UTF-8 bytes).", "INVALID_INPUT");
   }
   return policy[classifySQL(sql, connectorType)];
 }

@@ -51,8 +51,8 @@ function unambiguousReading(sql: string, dialect: OmniDialect): string | undefin
 }
 
 // Only explain a denial. Recheck quoting with the scanner without invoking WASM again.
-export function mysqlDenialReason(sql: string | undefined, dialect: OmniDialect): string {
-  if (sql !== undefined && unambiguousReading(sql, dialect) === undefined) {
+export function mysqlDenialReason(sql: string, dialect: OmniDialect): string {
+  if (unambiguousReading(sql, dialect) === undefined) {
     return "Quoting is ambiguous across SQL modes. Use single-quoted strings and double embedded single quotes ('') instead of using backslash escapes.";
   }
   return "The SQL is not a supported read or could not be parsed.";

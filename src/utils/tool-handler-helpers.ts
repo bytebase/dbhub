@@ -6,6 +6,7 @@
 import {
   isSqlConnectorType,
   type Connector,
+  type ExecuteOptions,
   type SqlConnectorType,
   type SQLResultSet,
 } from "../connectors/interface.js";
@@ -13,6 +14,7 @@ import type { ConnectorManager } from "../connectors/manager.js";
 import { isGranted } from "../access/grants.js";
 import type { Source } from "../config/live.js";
 import type { ToolConfig } from "../types/config.js";
+import { isReadOnlyPolicy, policyFromReadonly, sqlVerdict } from "./sql-access-policy.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
@@ -32,55 +34,45 @@ export interface RequestMetadata {
   sql: string;
 }
 
-/**
- * Shapes a connector's per-statement result sets into the tool response's
- * `statements` field. Shared by execute_sql and custom tools so their output
- * contracts can't silently diverge (e.g. one gaining a field the other doesn't).
- */
-export function toStatementsPayload(
-  resultSets: SQLResultSet[]
-): Array<{ sql?: string; rows: any[]; count: number; truncated?: boolean }> {
-  return resultSets.map((set) => ({
-    sql: set.sql,
-    rows: set.rows,
-    count: set.rowCount,
-    // Only present when a max_rows cap actually cut off rows, so consumers
-    // can tell a capped result from a table with exactly max_rows rows
-    // (and complete results don't pay the extra tokens).
-    ...(set.truncated ? { truncated: true } : {}),
-  }));
-}
-
-/**
- * For a read-only denial: the parser's error when the SQL was refused because
- * it could not be read, rather than because it writes. PostgreSQL only. Without it a
- * typo reads as a blocked write and gives the caller nothing to correct.
- */
-export function unparsedSQLReason(sql: string, connectorType: SqlConnectorType): string | null {
-  return connectorType === "postgres" ? postgresSyntaxError(sql) : null;
-}
-
-/**
- * Create a readonly violation error message
- * @param toolName Tool name for error message
- * @param sourceId Source ID for error message
- * @param connectorType Database connector type
- * @param statement The tool's SQL, to say so when it was refused as unparseable
- * @returns Formatted error message
- */
-export function createReadonlyViolationMessage(
-  toolName: string,
-  sourceId: string,
-  connectorType: SqlConnectorType,
-  statement?: string
-): string {
-  const prefix = `Tool '${toolName}' cannot execute in readonly mode for source '${sourceId}'.`;
-  if (isOmniDialect(connectorType)) return `${prefix} ${mysqlDenialReason(statement, connectorType)}`;
-  const unparsed = statement === undefined ? null : unparsedSQLReason(statement, connectorType);
-  if (unparsed) {
-    return `${prefix} Its statement could not be parsed as PostgreSQL, so it was not run: ${unparsed}`;
+/** Check the whole batch and derive the driver's read-only flag from the same policy. */
+export function checkedSqlOptions(
+  tool: ToolConfig,
+  sql: string,
+  dialect: SqlConnectorType,
+  attribution: ToolAttribution
+): ExecuteOptions {
+  const policy = policyFromReadonly(tool.readonly);
+  if (sqlVerdict(policy, sql, dialect) === "deny") {
+    throw new ToolError(readonlyViolationMessage(tool, sql, dialect), "READONLY_VIOLATION");
   }
-  return `${prefix} Only read-only SQL operations are allowed: ${readOnlyRules[connectorType].keywords.join(", ")}`;
+  return { readonly: isReadOnlyPolicy(policy), maxRows: tool.max_rows, ...attribution };
+}
+
+function readonlyViolationMessage(tool: ToolConfig, sql: string, dialect: SqlConnectorType): string {
+  const builtin = tool.name === "execute_sql";
+  const prefix = builtin
+    ? "Read-only mode is enabled"
+    : `Tool '${tool.name}' cannot execute in readonly mode for source '${tool.source}'`;
+  if (isOmniDialect(dialect)) return `${prefix}. ${mysqlDenialReason(sql, dialect)}`;
+
+  // A syntax error should tell the caller what to correct.
+  const syntaxError = dialect === "postgres" && postgresSyntaxError(sql);
+  if (syntaxError) {
+    const subject = builtin ? ", and this SQL" : ". Its statement";
+    return `${prefix}${subject} could not be parsed as PostgreSQL, so it was not run: ${syntaxError}`;
+  }
+  const allowed = builtin ? "the following" : "read-only";
+  return `${prefix}. Only ${allowed} SQL operations are allowed: ${readOnlyRules[dialect].keywords.join(", ")}`;
+}
+
+/** One entry per statement. Only include truncated when the row cap cut off rows. */
+export function toStatementsPayload(resultSets: SQLResultSet[]) {
+  return resultSets.map(({ sql, rows, rowCount, truncated }) => ({
+    sql,
+    rows,
+    count: rowCount,
+    ...(truncated ? { truncated: true } : {}),
+  }));
 }
 
 /**
