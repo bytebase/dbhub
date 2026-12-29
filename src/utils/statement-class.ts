@@ -11,15 +11,15 @@
  *   named classes because an unclassifiable statement must be treated at
  *   least as cautiously as any known one
  */
-export type StatementClass = "read" | "dml" | "ddl" | "admin" | "unknown";
-
-const CLASS_SEVERITY: Record<StatementClass, number> = {
+const CLASS_SEVERITY = {
   read: 0,
   dml: 1,
   ddl: 2,
   admin: 3,
   unknown: 4,
 };
+
+export type StatementClass = keyof typeof CLASS_SEVERITY;
 
 /** The more privileged of two classes. */
 export function stricterClass(a: StatementClass, b: StatementClass): StatementClass {

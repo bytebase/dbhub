@@ -11,7 +11,6 @@ import {
   type RedisReadCommand,
 } from "../redis-command-policy.js";
 import { CommandInputError } from "../../connectors/interface.js";
-import { policyFromReadonly } from "../sql-access-policy.js";
 
 /**
  * One example per command on the read list. Typed by RedisReadCommand, so a
@@ -143,12 +142,9 @@ describe("Redis command policy", () => {
     expect(classifyRedisCommand(lower(args))).toBe("read");
   });
 
-  const readOnly = policyFromReadonly(true);
   it.each(WAYS_AROUND)("denies %s in either case", (_label, args) => {
     for (const command of [args, lower(args)]) {
-      const cls = classifyRedisCommand(command);
-      expect(cls).toBe("unknown");
-      expect(readOnly[cls]).toBe("deny");
+      expect(classifyRedisCommand(command)).toBe("unknown");
     }
   });
 

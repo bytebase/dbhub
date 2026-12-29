@@ -8,7 +8,7 @@ import {
   type KnownMongodbCommand,
 } from "../mongodb-command-policy.js";
 import { CommandInputError } from "../../connectors/interface.js";
-import { policyFromReadonly, type StatementClass } from "../sql-access-policy.js";
+import type { StatementClass } from "../statement-class.js";
 import { mongodbCommandInputSchema } from "../../tools/command-engines.js";
 
 type Command = Record<string, unknown>;
@@ -41,7 +41,7 @@ const COMMANDS: Record<KnownMongodbCommand, Command> = {
 };
 
 /** Ways around read-only mode: each must be denied, and for the class shown. */
-const WAYS_AROUND: Array<[string, Command, StatementClass]> = [
+const WAYS_AROUND: Array<[string, Command, Exclude<StatementClass, "read">]> = [
   ["an unknown command", { compact: "orders" }, "unknown"],
   ["a command DBHub has never heard of", { someFutureCommand: 1 }, "unknown"],
   ["a lowercased alias of a write", { findandmodify: "orders", remove: true }, "unknown"],
@@ -89,14 +89,8 @@ const WAYS_AROUND: Array<[string, Command, StatementClass]> = [
 ];
 
 describe("MongoDB command policy", () => {
-  const readOnly = policyFromReadonly(true);
-  const readWrite = policyFromReadonly(false);
-
-  it.each(Object.entries(COMMANDS))("classifies %s and applies both access modes", (name, command) => {
-    const cls = classifyCommand(command);
-    expect(cls).toBe(MONGODB_COMMAND_CLASSES[name as KnownMongodbCommand]);
-    expect(readOnly[cls]).toBe(cls === "read" ? "allow" : "deny");
-    expect(readWrite[cls]).toBe("allow");
+  it.each(Object.entries(COMMANDS))("classifies %s", (name, command) => {
+    expect(classifyCommand(command)).toBe(MONGODB_COMMAND_CLASSES[name as KnownMongodbCommand]);
   });
 
   it("reads exactly eight commands in read-only mode", () => {
@@ -113,9 +107,7 @@ describe("MongoDB command policy", () => {
   });
 
   it.each(WAYS_AROUND)("denies %s in read-only mode", (_label, command, expected) => {
-    const cls = classifyCommand(command);
-    expect(cls).toBe(expected);
-    expect(readOnly[cls]).toBe("deny");
+    expect(classifyCommand(command)).toBe(expected);
   });
 
   it("does not mistake a value for a key", () => {

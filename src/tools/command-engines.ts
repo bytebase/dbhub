@@ -14,7 +14,7 @@ import {
   redisDenyMessage,
   redisTraceError,
 } from "../utils/redis-command-policy.js";
-import { policyFromReadonly, type StatementClass } from "../utils/sql-access-policy.js";
+import type { StatementClass } from "../utils/statement-class.js";
 
 export const mongodbCommandInputSchema = z.object({
   command: z
@@ -112,6 +112,6 @@ export function commandEngineFor(db: string): CommandEngine {
 }
 
 /** The handler and the advertised read-only hint must agree, including on Redis. */
-export function commandPolicy(engine: CommandEngine, readonly?: boolean) {
-  return policyFromReadonly(!engine.hasWriteMode || readonly);
+export function isCommandReadOnly(engine: CommandEngine, readonly?: boolean): boolean {
+  return !engine.hasWriteMode || readonly === true;
 }

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { statSync } from "node:fs";
 import { OmniError, OmniRuntime, omni } from "../omni-runtime.js";
-import { classifySQL, policyFromReadonly, sqlVerdict } from "../sql-access-policy.js";
+import { classifySQL, isSqlAllowed } from "../sql-access-policy.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,8 +41,8 @@ describe("Omni read-only gate", () => {
       expect(classifySQL(sql, "mysql")).toBe("unknown");
     const sized = (n: number) => "SELECT 'é'; SELECT 2" + " ".repeat(n - 21);
     expect(Buffer.byteLength(sized(102401))).toBe(102401);
-    expect(() => sqlVerdict(policyFromReadonly(true), sized(102401), "mysql")).toThrow(OmniError);
-    expect(sqlVerdict(policyFromReadonly(false), sized(102401), "mysql")).toBe("allow");
+    expect(() => isSqlAllowed(sized(102401), "mysql", true)).toThrow(OmniError);
+    expect(isSqlAllowed(sized(102401), "mysql", false)).toBe(true);
     expect(parse).not.toHaveBeenCalled();
     for (const bytes of [102399, 102400]) expect(classifySQL(sized(bytes), "mysql")).toBe("read");
     expect(parse).toHaveBeenCalledTimes(4);

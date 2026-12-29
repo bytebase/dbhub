@@ -60,7 +60,7 @@ export function mysqlDenialReason(sql: string, dialect: OmniDialect): string {
 
 // Both drivers send the whole batch. Classify the statements the connector
 // finds in it (readMySQLBatch), which are the same under every session mode.
-export function classifyMySQL(sql: string, dialect: OmniDialect, single = false): StatementClass {
+export function classifyMySQL(sql: string, dialect: OmniDialect): StatementClass {
   if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES || sql.includes("\0")) return "unknown";
   const reading = unambiguousReading(sql, dialect);
   if (reading === undefined) return "unknown";
@@ -68,7 +68,7 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
   // ones. Reject them before dropping comment-only pieces.
   if (/\/\*m?!|(?:^|;)\s*delimiter\b/im.test(reading)) return "unknown";
   const batch = readMySQLBatch(sql, dialect);
-  if (!batch || (single && batch.statements.length !== 1)) return "unknown";
+  if (!batch) return "unknown";
 
   let result: StatementClass = "read";
   for (const { text, pieces } of batch.statements) {
@@ -81,7 +81,7 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
 
     // Omni sometimes joins statements after a column named begin or an IF()
     // inside CASE (bytebase/omni#2431, #2438). Check each scanner piece.
-    if (single || pieces.length < 2) return "unknown";
+    if (pieces.length < 2) return "unknown";
     for (const piece of dropCommentOnlyStatements(pieces, dialect)) {
       const part = omni.inspect(dialect, piece);
       if (!part) return "unknown";

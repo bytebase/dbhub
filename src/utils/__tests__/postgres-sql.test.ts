@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { classifyPostgresSQL, isPostgresSelect, postgresSyntaxError } from "../postgres-sql.js";
-import { policyFromReadonly, sqlVerdict } from "../sql-access-policy.js";
+import { isSqlAllowed } from "../sql-access-policy.js";
 import { splitSQLStatements } from "../sql-parser.js";
 
 describe("PostgreSQL AST classification", () => {
   it.each([
+    ["WITH t AS (SELECT 1) SELECT * FROM t", "read"],
+    ["EXPLAIN SELECT 1", "read"],
+    ["UPDATE users SET name = 'x'", "dml"],
+    ["DELETE FROM users", "dml"],
+    ["CREATE TABLE t (id INT)", "ddl"],
+    ["ALTER TABLE users ADD COLUMN x INT", "ddl"],
+    ["TRUNCATE TABLE users", "ddl"],
+    ["REVOKE SELECT ON users FROM reader", "admin"],
+    ["SELECT * FROM ts_stat($q$SELECT to_tsvector(set_config('search_path', 'x', false))$q$)", "admin"],
+    ["SELECT to_tsvector('a b')", "read"],
     ["WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", "dml"],
     ["SELECT * FROM (WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d) x", "dml"],
     ["WITH x AS (SELECT 1) UPDATE t SET a = 1", "dml"],
@@ -72,8 +82,8 @@ describe("PostgreSQL AST classification", () => {
 
   it("denies parse failures only when the policy requires read-only", () => {
     const sql = "SELECT * FROM `t`";
-    expect(sqlVerdict(policyFromReadonly(true), sql, "postgres")).toBe("deny");
-    expect(sqlVerdict(policyFromReadonly(false), sql, "postgres")).toBe("allow");
+    expect(isSqlAllowed(sql, "postgres", true)).toBe(false);
+    expect(isSqlAllowed(sql, "postgres", false)).toBe(true);
   });
 
   // The connector sends each piece splitSQLStatements produces as its own

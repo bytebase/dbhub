@@ -14,7 +14,7 @@ import type { ConnectorManager } from "../connectors/manager.js";
 import { isGranted } from "../access/grants.js";
 import type { Source } from "../config/live.js";
 import type { ToolConfig } from "../types/config.js";
-import { isReadOnlyPolicy, policyFromReadonly, sqlVerdict } from "./sql-access-policy.js";
+import { isSqlAllowed } from "./sql-access-policy.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { requestStore } from "../requests/index.js";
 import { getClientIdentifier, getClientName, getPrincipalId } from "./client-identifier.js";
@@ -41,11 +41,11 @@ export function checkedSqlOptions(
   dialect: SqlConnectorType,
   attribution: ToolAttribution
 ): ExecuteOptions {
-  const policy = policyFromReadonly(tool.readonly);
-  if (sqlVerdict(policy, sql, dialect) === "deny") {
+  const readonly = tool.readonly === true;
+  if (!isSqlAllowed(sql, dialect, readonly)) {
     throw new ToolError(readonlyViolationMessage(tool, sql, dialect), "READONLY_VIOLATION");
   }
-  return { readonly: isReadOnlyPolicy(policy), maxRows: tool.max_rows, ...attribution };
+  return { readonly, maxRows: tool.max_rows, ...attribution };
 }
 
 function readonlyViolationMessage(tool: ToolConfig, sql: string, dialect: SqlConnectorType): string {

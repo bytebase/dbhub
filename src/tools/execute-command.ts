@@ -1,7 +1,7 @@
 import { CommandInputError, isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
 import type { BuiltinToolConfig } from "../types/config.js";
 import { runToolRequest, ToolError, type ToolBinding, type ToolResponse } from "../utils/tool-handler-helpers.js";
-import { COMMAND_ENGINES, commandPolicy, type Command } from "./command-engines.js";
+import { COMMAND_ENGINES, isCommandReadOnly, type Command } from "./command-engines.js";
 
 function unsupported(id: string, type = "not configured"): never {
   throw new ToolError(`Source '${id}' is ${type}, which has no execute_command tool. Use execute_sql.`, "UNSUPPORTED");
@@ -22,8 +22,7 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinTool
         const connector = await connect();
         if (!isCommandConnector(connector)) unsupported(connector.getId(), connector.name);
 
-        const policy = commandPolicy(engine, tool.readonly);
-        if (policy[cls] === "deny") {
+        if (isCommandReadOnly(engine, tool.readonly) && cls !== "read") {
           throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");
         }
 

@@ -28,7 +28,7 @@ import {
   splitSQLStatements,
   stripCommentsAndStrings,
 } from "../../utils/sql-parser.js";
-import { isReadOnlySQL } from "../../utils/allowed-keywords.js";
+import { classifyByKeywords } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { expandHomeDir } from "../../utils/home-dir.js";
@@ -988,7 +988,7 @@ export class OracleConnector implements Connector {
     // explained statement is never executed, but in read-only mode it must
     // still be a read statement so this path cannot become a side channel for
     // parsing DML/DDL under a read-only tool.
-    if (readonly && !isReadOnlySQL(innerQuery, "oracle")) {
+    if (readonly && classifyByKeywords(innerQuery, "oracle") !== "read") {
       throw new Error("Read-only mode: EXPLAIN is only allowed for read statements");
     }
 
