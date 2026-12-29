@@ -45,6 +45,9 @@ interface SessionTag {
   action: string;
 }
 
+type CatalogQuery = <Row>(sql: string, binds?: oracledb.BindParameters) => Promise<Row[]>;
+type CatalogRead<T> = (query: CatalogQuery) => Promise<T>;
+
 // What DBMS_APPLICATION_INFO documents for an action. Recent servers keep 64
 // bytes, but an older client library refuses a longer value outright.
 const MAX_ACTION_BYTES = 32;
@@ -294,15 +297,9 @@ export class OracleConnector implements Connector {
     return result.rows ?? [];
   }
 
-  /** Run one catalog query on a short-lived pooled connection. */
-  private query<T>(
-    tag: SessionTag,
-    sql: string,
-    binds: oracledb.BindParameters = {}
-  ): Promise<T[]> {
-    return this.withConnection(tag, (connection) =>
-      OracleConnector.fetchRows<T>(connection, sql, binds)
-    );
+  /** Single-statement probes for connect and health_check. */
+  private query<T>(tag: SessionTag, sql: string): Promise<T[]> {
+    return this.withConnection(tag, (connection) => OracleConnector.fetchRows<T>(connection, sql));
   }
 
   /**
@@ -380,13 +377,34 @@ export class OracleConnector implements Connector {
     return schema ? OracleConnector.foldIdentifier(schema) : this.defaultSchema;
   }
 
-  async getSchemas(): Promise<string[]> {
+  private tableBinds(tableName: string, schema?: string) {
+    return { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) };
+  }
+
+  /** Run a search_objects lookup on one tagged session. A null target marks optional metadata. */
+  private readCatalog<T>(action: keyof Connector, target: string, read: CatalogRead<T>): Promise<T>;
+  private readCatalog<T>(action: keyof Connector, target: null, read: CatalogRead<T>): Promise<T | null>;
+  private async readCatalog<T>(
+    action: keyof Connector,
+    target: string | null,
+    read: CatalogRead<T>
+  ): Promise<T | null> {
     try {
+      return await this.withConnection({ module: "search_objects", action }, (connection) =>
+        read((sql, binds) => OracleConnector.fetchRows(connection, sql, binds))
+      );
+    } catch (error) {
+      if (target === null) return null;
+      throw new Error(`Failed to get ${target}: ${(error as Error).message}`);
+    }
+  }
+
+  async getSchemas(): Promise<string[]> {
+    return this.readCatalog("getSchemas", "schemas", async (query) => {
       // Every Oracle user is a schema; the ~35 Oracle-maintained accounts
       // (SYS, SYSTEM, XDB, ...) are noise for schema exploration, so list only
       // application users plus the session's own schema.
-      const rows = await this.query<{ USERNAME: string }>(
-        { module: "search_objects", action: "getSchemas" },
+      const rows = await query<{ USERNAME: string }>(
         `SELECT username
          FROM all_users
          WHERE oracle_maintained = 'N' OR username = :current_schema
@@ -394,9 +412,7 @@ export class OracleConnector implements Connector {
         { current_schema: this.schemaOrDefault() }
       );
       return rows.map((row) => row.USERNAME);
-    } catch (error) {
-      throw new Error(`Failed to get schemas: ${(error as Error).message}`);
-    }
+    });
   }
 
   async getDefaultSchema(): Promise<string | null> {
@@ -404,9 +420,8 @@ export class OracleConnector implements Connector {
   }
 
   async getTables(schema?: string): Promise<string[]> {
-    try {
-      const rows = await this.query<{ TABLE_NAME: string }>(
-        { module: "search_objects", action: "getTables" },
+    return this.readCatalog("getTables", "tables", async (query) => {
+      const rows = await query<{ TABLE_NAME: string }>(
         `SELECT table_name
          FROM all_tables
          WHERE owner = :schema
@@ -418,27 +433,22 @@ export class OracleConnector implements Connector {
         { schema: this.schemaOrDefault(schema) }
       );
       return rows.map((row) => row.TABLE_NAME);
-    } catch (error) {
-      throw new Error(`Failed to get tables: ${(error as Error).message}`);
-    }
+    });
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    try {
-      const rows = await this.query<{ VIEW_NAME: string }>(
-        { module: "search_objects", action: "getViews" },
+    return this.readCatalog("getViews", "views", async (query) => {
+      const rows = await query<{ VIEW_NAME: string }>(
         `SELECT view_name FROM all_views WHERE owner = :schema ORDER BY view_name`,
         { schema: this.schemaOrDefault(schema) }
       );
       return rows.map((row) => row.VIEW_NAME);
-    } catch (error) {
-      throw new Error(`Failed to get views: ${(error as Error).message}`);
-    }
+    });
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    try {
-      const rows = await this.query<{
+    return this.readCatalog("getTableSchema", `schema for table ${tableName}`, async (query) => {
+      const rows = await query<{
         COLUMN_NAME: string;
         DATA_TYPE: string;
         DATA_LENGTH: number | null;
@@ -449,7 +459,6 @@ export class OracleConnector implements Connector {
         DATA_DEFAULT: string | null;
         DESCRIPTION: string | null;
       }>(
-        { module: "search_objects", action: "getTableSchema" },
         `SELECT c.column_name,
                 c.data_type,
                 c.data_length,
@@ -467,7 +476,7 @@ export class OracleConnector implements Connector {
          WHERE c.owner = :schema
            AND c.table_name = :table_name
          ORDER BY c.column_id`,
-        { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) }
+        this.tableBinds(tableName, schema)
       );
 
       return rows.map((row) => ({
@@ -478,9 +487,7 @@ export class OracleConnector implements Connector {
         column_default: row.DATA_DEFAULT?.trim() || null,
         description: row.DESCRIPTION || null,
       }));
-    } catch (error) {
-      throw new Error(`Failed to get schema for table ${tableName}: ${(error as Error).message}`);
-    }
+    });
   }
 
   /**
@@ -516,15 +523,14 @@ export class OracleConnector implements Connector {
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    try {
-      const rows = await this.query<{
+    return this.readCatalog("getTableIndexes", `indexes for table ${tableName}`, async (query) => {
+      const rows = await query<{
         INDEX_NAME: string;
         UNIQUENESS: string;
         IS_PRIMARY: number;
         COLUMN_NAME: string;
         COLUMN_EXPRESSION: string | null;
       }>(
-        { module: "search_objects", action: "getTableIndexes" },
         `SELECT i.index_name,
                 i.uniqueness,
                 CASE WHEN pk.constraint_name IS NOT NULL THEN 1 ELSE 0 END AS is_primary,
@@ -552,7 +558,7 @@ export class OracleConnector implements Connector {
          WHERE i.table_owner = :schema
            AND i.table_name = :table_name
          ORDER BY i.index_name, ic.column_position`,
-        { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) }
+        this.tableBinds(tableName, schema)
       );
 
       return groupIndexColumns(rows, (row) => ({
@@ -561,9 +567,7 @@ export class OracleConnector implements Connector {
         isUnique: row.UNIQUENESS === "UNIQUE",
         isPrimary: Number(row.IS_PRIMARY) === 1,
       }));
-    } catch (error) {
-      throw new Error(`Failed to get indexes for table ${tableName}: ${(error as Error).message}`);
-    }
+    });
   }
 
   /**
@@ -584,32 +588,26 @@ export class OracleConnector implements Connector {
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    try {
-      const rows = await this.query<{ COMMENTS: string | null }>(
-        { module: "search_objects", action: "getTableComment" },
+    return this.readCatalog("getTableComment", null, async (query) => {
+      const rows = await query<{ COMMENTS: string | null }>(
         `SELECT comments FROM all_tab_comments WHERE owner = :schema AND table_name = :table_name`,
-        { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) }
+        this.tableBinds(tableName, schema)
       );
       return rows[0]?.COMMENTS || null;
-    } catch {
-      return null;
-    }
+    });
   }
 
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    try {
+    return this.readCatalog("getTableRowCount", null, async (query) => {
       // Optimizer statistics; NULL until the table has been analyzed, which
       // search_objects reports as an unknown count rather than a stale one.
-      const rows = await this.query<{ NUM_ROWS: number | null }>(
-        { module: "search_objects", action: "getTableRowCount" },
+      const rows = await query<{ NUM_ROWS: number | null }>(
         `SELECT num_rows FROM all_tables WHERE owner = :schema AND table_name = :table_name`,
-        { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) }
+        this.tableBinds(tableName, schema)
       );
       const numRows = rows[0]?.NUM_ROWS;
       return numRows === null || numRows === undefined ? null : Number(numRows);
-    } catch {
-      return null;
-    }
+    });
   }
 
   async getHealthCheck(): Promise<HealthCheckResult> {
@@ -685,89 +683,79 @@ export class OracleConnector implements Connector {
   }
 
   async getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]> {
-    try {
+    return this.readCatalog("getStoredProcedures", "stored procedures", async (query) => {
       const typeFilter =
         routineType === "function"
           ? "object_type = 'FUNCTION'"
           : routineType === "procedure"
             ? "object_type = 'PROCEDURE'"
             : "object_type IN ('PROCEDURE', 'FUNCTION')";
-      const rows = await this.query<{ OBJECT_NAME: string }>(
-        { module: "search_objects", action: "getStoredProcedures" },
+      const rows = await query<{ OBJECT_NAME: string }>(
         `SELECT object_name FROM all_objects WHERE owner = :schema AND ${typeFilter} ORDER BY object_name`,
         { schema: this.schemaOrDefault(schema) }
       );
       return rows.map((row) => row.OBJECT_NAME);
-    } catch (error) {
-      throw new Error(`Failed to get stored procedures: ${(error as Error).message}`);
-    }
+    });
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
-    try {
-      const schemaToUse = this.schemaOrDefault(schema);
-      const name = OracleConnector.foldIdentifier(procedureName);
+    return this.readCatalog("getStoredProcedureDetail", "stored procedure details", async (query) => {
+      const binds = {
+        schema: this.schemaOrDefault(schema),
+        name: OracleConnector.foldIdentifier(procedureName),
+      };
+      const objects = await query<{ OBJECT_TYPE: string }>(
+        `SELECT object_type
+         FROM all_objects
+         WHERE owner = :schema AND object_name = :name
+           AND object_type IN ('PROCEDURE', 'FUNCTION')`,
+        binds
+      );
+      if (objects.length === 0) {
+        throw new Error(`Stored procedure '${procedureName}' not found in schema '${binds.schema}'`);
+      }
+      const objectType = objects[0].OBJECT_TYPE;
+      const isFunction = objectType === "FUNCTION";
 
-      const tag: SessionTag = { module: "search_objects", action: "getStoredProcedureDetail" };
-      return await this.withConnection(tag, async (connection) => {
-        const objects = await OracleConnector.fetchRows<{ OBJECT_TYPE: string }>(
-          connection,
-          `SELECT object_type
-           FROM all_objects
+      const [args, source] = await Promise.all([
+        // Standalone routines only (package_name IS NULL). Position 0 with
+        // no argument name is a function's return value.
+        query<{
+          ARGUMENT_NAME: string | null;
+          POSITION: number;
+          IN_OUT: string;
+          DATA_TYPE: string | null;
+        }>(
+          `SELECT argument_name, position, in_out, data_type
+           FROM all_arguments
            WHERE owner = :schema AND object_name = :name
-             AND object_type IN ('PROCEDURE', 'FUNCTION')`,
-          { schema: schemaToUse, name }
-        );
-        if (objects.length === 0) {
-          throw new Error(`Stored procedure '${procedureName}' not found in schema '${schemaToUse}'`);
-        }
-        const objectType = objects[0].OBJECT_TYPE;
-        const isFunction = objectType === "FUNCTION";
+             AND package_name IS NULL AND data_level = 0
+           ORDER BY position`,
+          binds
+        ),
+        query<{ TEXT: string }>(
+          `SELECT text FROM all_source
+           WHERE owner = :schema AND name = :name AND type = :object_type
+           ORDER BY line`,
+          { ...binds, object_type: objectType }
+        ),
+      ]);
 
-        const [args, source] = await Promise.all([
-          // Standalone routines only (package_name IS NULL). Position 0 with
-          // no argument name is a function's return value.
-          OracleConnector.fetchRows<{
-            ARGUMENT_NAME: string | null;
-            POSITION: number;
-            IN_OUT: string;
-            DATA_TYPE: string | null;
-          }>(
-            connection,
-            `SELECT argument_name, position, in_out, data_type
-             FROM all_arguments
-             WHERE owner = :schema AND object_name = :name
-               AND package_name IS NULL AND data_level = 0
-             ORDER BY position`,
-            { schema: schemaToUse, name }
-          ),
-          OracleConnector.fetchRows<{ TEXT: string }>(
-            connection,
-            `SELECT text FROM all_source
-             WHERE owner = :schema AND name = :name AND type = :object_type
-             ORDER BY line`,
-            { schema: schemaToUse, name, object_type: objectType }
-          ),
-        ]);
+      const returnType = args.find((arg) => arg.POSITION === 0 && arg.ARGUMENT_NAME === null)?.DATA_TYPE;
+      const parameterList = args
+        .filter((arg) => arg.ARGUMENT_NAME !== null)
+        .map((arg) => `${arg.ARGUMENT_NAME} ${arg.IN_OUT} ${arg.DATA_TYPE ?? ""}`.trim())
+        .join(", ");
 
-        const returnType = args.find((arg) => arg.POSITION === 0 && arg.ARGUMENT_NAME === null)?.DATA_TYPE;
-        const parameterList = args
-          .filter((arg) => arg.ARGUMENT_NAME !== null)
-          .map((arg) => `${arg.ARGUMENT_NAME} ${arg.IN_OUT} ${arg.DATA_TYPE ?? ""}`.trim())
-          .join(", ");
-
-        return {
-          procedure_name: name,
-          procedure_type: isFunction ? "function" : "procedure",
-          language: "plsql",
-          parameter_list: parameterList,
-          return_type: isFunction ? returnType ?? undefined : undefined,
-          definition: source.length > 0 ? source.map((row) => row.TEXT).join("") : undefined,
-        };
-      });
-    } catch (error) {
-      throw new Error(`Failed to get stored procedure details: ${(error as Error).message}`);
-    }
+      return {
+        procedure_name: binds.name,
+        procedure_type: isFunction ? "function" : "procedure",
+        language: "plsql",
+        parameter_list: parameterList,
+        return_type: isFunction ? returnType ?? undefined : undefined,
+        definition: source.length > 0 ? source.map((row) => row.TEXT).join("") : undefined,
+      };
+    });
   }
 
   /**

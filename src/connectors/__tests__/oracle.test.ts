@@ -43,16 +43,14 @@ describe('OracleConnector session tags', () => {
    * of size one would (node-oracledb does not reset module/action on release),
    * and the tag that session carried for each statement run after connecting.
    */
-  async function connectRecording(): Promise<{
-    connector: OracleConnector;
-    pool: { getConnection: ReturnType<typeof vi.fn> };
-    seen: Array<{ module?: string; action?: string }>;
-  }> {
+  async function connectRecording() {
     const seen: Array<{ module?: string; action?: string }> = [];
-    const connection: Record<string, any> = {
-      execute: vi.fn(async () => {
+    const connection = {
+      module: '',
+      action: '',
+      execute: vi.fn(async (_sql: string, _binds: unknown) => {
         seen.push({ module: connection.module, action: connection.action });
-        return { rows: [] };
+        return { rows: [] as Record<string, unknown>[] };
       }),
       commit: vi.fn(async () => {}),
       rollback: vi.fn(async () => {}),
@@ -66,7 +64,7 @@ describe('OracleConnector session tags', () => {
 
     const connector = new OracleConnector();
     await connector.connect('oracle://app:secret@db/FREEPDB1');
-    return { connector, pool, seen };
+    return { connector, pool, connection, seen };
   }
 
   it('sets module and action on every checkout of a reused pooled connection', async () => {
@@ -83,6 +81,70 @@ describe('OracleConnector session tags', () => {
       { module: 'search_objects', action: 'getTables' },
       { module: 'execute_sql', action: 'executeSQL' },
     ]);
+  });
+
+  it.each([
+    ['getSchemas', 'schemas'],
+    ['getTables', 'tables'],
+    ['getViews', 'views'],
+    ['getTableSchema', 'schema for table orders'],
+    ['getTableIndexes', 'indexes for table orders'],
+    ['getStoredProcedures', 'stored procedures'],
+    ['getStoredProcedureDetail', 'stored procedure details'],
+    ['getTableComment', null],
+    ['getTableRowCount', null],
+  ] as const)('tags %s and releases the session on failure', async (action, target) => {
+    const { connector, connection } = await connectRecording();
+    connection.close.mockClear();
+    connection.execute.mockRejectedValueOnce(new Error('catalog unavailable'));
+
+    const lookup = connector[action]('orders');
+    if (target === null) {
+      await expect(lookup).resolves.toBeNull();
+    } else {
+      await expect(lookup).rejects.toThrow(`Failed to get ${target}: catalog unavailable`);
+    }
+    expect(connection).toMatchObject({ module: 'search_objects', action });
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['getTableSchema', 'getTableIndexes', 'getTableComment', 'getTableRowCount'] as const)(
+    'binds folded identifiers and preserves mixed case for %s', async (action) => {
+      const { connector, connection } = await connectRecording();
+      await connector[action]('orders');
+      await connector[action]('OrderItems', 'sales');
+      await connector[action]('orders', 'SalesApp');
+      expect(connection.execute.mock.calls.slice(1).map(([, binds]) => binds)).toEqual([
+        { schema: 'APP', table_name: 'ORDERS' },
+        { schema: 'SALES', table_name: 'OrderItems' },
+        { schema: 'SalesApp', table_name: 'ORDERS' },
+      ]);
+    }
+  );
+
+  it('reads the routine type, arguments and source on one tagged session', async () => {
+    const { connector, connection, pool } = await connectRecording();
+    pool.getConnection.mockClear();
+    connection.close.mockClear();
+    connection.execute.mockResolvedValueOnce({ rows: [{ OBJECT_TYPE: 'FUNCTION' }] });
+
+    await connector.getStoredProcedureDetail('order_count', 'SalesApp');
+
+    expect(pool.getConnection).toHaveBeenCalledTimes(1);
+    expect(connection).toMatchObject({ module: 'search_objects', action: 'getStoredProcedureDetail' });
+    expect(connection.execute.mock.calls.slice(1).map(([, binds]) => binds)).toEqual([
+      { schema: 'SalesApp', name: 'ORDER_COUNT' },
+      { schema: 'SalesApp', name: 'ORDER_COUNT' },
+      { schema: 'SalesApp', name: 'ORDER_COUNT', object_type: 'FUNCTION' },
+    ]);
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the requested name and resolved schema in a missing routine error', async () => {
+    const { connector } = await connectRecording();
+    await expect(connector.getStoredProcedureDetail('missing')).rejects.toThrow(
+      "Failed to get stored procedure details: Stored procedure 'missing' not found in schema 'APP'"
+    );
   });
 
   it('reports the calling tool as the action of the statements it runs', async () => {
