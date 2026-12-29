@@ -1,21 +1,29 @@
-export const OBJECT_TYPE_OPTIONS = [
-  { value: 'schema', label: 'Schema', showSchema: false, showTable: false },
-  { value: 'table', label: 'Table', showSchema: true, showTable: false },
-  { value: 'view', label: 'View', showSchema: true, showTable: false },
-  { value: 'column', label: 'Column', showSchema: true, showTable: true },
-  { value: 'procedure', label: 'Procedure', showSchema: true, showTable: false },
-  { value: 'function', label: 'Function', showSchema: true, showTable: false },
-  { value: 'index', label: 'Index', showSchema: true, showTable: true },
-] as const;
+import {
+  SEARCH_DEFAULTS,
+  SEARCH_DETAIL_LEVELS,
+  SEARCH_LIMIT,
+  SEARCH_OBJECT_TYPES,
+} from '../../../src/tools/search-options';
 
-export const DETAIL_LEVEL_OPTIONS = [
-  { value: 'names', label: 'Names (minimal)' },
-  { value: 'summary', label: 'Summary (metadata)' },
-  { value: 'full', label: 'Full (all details)' },
-] as const;
+export { SEARCH_LIMIT };
 
-type SearchObjectType = typeof OBJECT_TYPE_OPTIONS[number]['value'];
-type SearchDetailLevel = typeof DETAIL_LEVEL_OPTIONS[number]['value'];
+type SearchObjectType = typeof SEARCH_OBJECT_TYPES[number];
+type SearchDetailLevel = typeof SEARCH_DETAIL_LEVELS[number];
+
+export const OBJECT_TYPE_OPTIONS = SEARCH_OBJECT_TYPES.map(value => ({
+  value,
+  label: value[0].toUpperCase() + value.slice(1),
+  showSchema: value !== 'schema',
+  showTable: value === 'column' || value === 'index',
+}));
+
+const detailLabels: Record<SearchDetailLevel, string> = {
+  names: 'Names (minimal)',
+  summary: 'Summary (metadata)',
+  full: 'Full (all details)',
+};
+
+export const DETAIL_LEVEL_OPTIONS = SEARCH_DETAIL_LEVELS.map(value => ({ value, label: detailLabels[value] }));
 
 export interface SearchObjectsValues {
   object_type: SearchObjectType;
@@ -33,11 +41,11 @@ export interface SearchObjectsErrors {
 
 export const DEFAULT_SEARCH_OBJECTS_VALUES: SearchObjectsValues = {
   object_type: 'table',
-  detail_level: 'names',
-  pattern: '%',
+  detail_level: SEARCH_DEFAULTS.detail_level,
+  pattern: SEARCH_DEFAULTS.pattern,
   schema: '',
   table: '',
-  limit: '100',
+  limit: String(SEARCH_DEFAULTS.limit),
 };
 
 export function isSearchObjectType(value: string | null): value is SearchObjectType {
@@ -71,8 +79,8 @@ export function validateSearchObjects(values: SearchObjectsValues): SearchObject
   const trimmedLimit = values.limit.trim();
   if (trimmedLimit !== '') {
     const parsed = Number(trimmedLimit);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
-      errors.limit = 'Enter a whole number between 1 and 1000.';
+    if (!Number.isInteger(parsed) || parsed < SEARCH_LIMIT.min || parsed > SEARCH_LIMIT.max) {
+      errors.limit = `Enter a whole number between ${SEARCH_LIMIT.min} and ${SEARCH_LIMIT.max}.`;
     }
   }
 
@@ -82,7 +90,7 @@ export function validateSearchObjects(values: SearchObjectsValues): SearchObject
 export function buildSearchObjectsArgs(values: SearchObjectsValues): Record<string, unknown> {
   const args: Record<string, unknown> = {
     object_type: values.object_type,
-    pattern: values.pattern.trim() || '%',
+    pattern: values.pattern.trim() || SEARCH_DEFAULTS.pattern,
     detail_level: values.detail_level,
   };
 

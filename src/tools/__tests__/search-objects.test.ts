@@ -97,6 +97,21 @@ describe('search_objects', () => {
     );
   });
 
+  describe('input schema', () => {
+    it('requires an object type and defaults the optional search fields', () => {
+      expect(searchDatabaseObjectsInputSchema.safeParse({}).success).toBe(false);
+      expect(searchDatabaseObjectsInputSchema.parse({ object_type: 'index' })).toEqual({
+        object_type: 'index', pattern: '%', detail_level: 'names', limit: 100,
+      });
+    });
+
+    it.each([
+      [0, false], [1, true], [1000, true], [1001, false], [1.5, false],
+    ] as const)('checks the limit %s', (limit, valid) => {
+      expect(searchDatabaseObjectsInputSchema.safeParse({ object_type: 'table', limit }).success).toBe(valid);
+    });
+  });
+
   describe('limits', () => {
     it.each([[2, true], [3, false]] as const)('reports truncation at limit %i only if another match exists', async (limit, truncated) => {
       db.getSchemas.mockResolvedValue(['public', 'other', 'private', 'prod']);

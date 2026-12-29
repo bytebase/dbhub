@@ -2,12 +2,11 @@ import { z } from "zod";
 import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
-
-const DEFAULTS = { pattern: "%", detail_level: "names", limit: 100 } as const;
+import { SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
 
 export const searchDatabaseObjectsInputSchema = z.object({
   object_type: z
-    .enum(["schema", "table", "view", "column", "procedure", "function", "index"])
+    .enum(SEARCH_OBJECT_TYPES)
     .describe("Object type to search"),
   pattern: z
     .string()
@@ -22,14 +21,14 @@ export const searchDatabaseObjectsInputSchema = z.object({
     .optional()
     .describe("Filter to table (requires schema; column/index only)"),
   detail_level: z
-    .enum(["names", "summary", "full"])
+    .enum(SEARCH_DETAIL_LEVELS)
     .default(DEFAULTS.detail_level)
     .describe("Detail: names (minimal), summary (metadata), full (all)"),
   limit: z
     .number()
     .int()
-    .positive()
-    .max(1000)
+    .gt(SEARCH_LIMIT.min - 1) // Keep the exclusive lower bound in the MCP schema.
+    .max(SEARCH_LIMIT.max)
     .default(DEFAULTS.limit)
     .describe("Max results"),
 });
@@ -227,7 +226,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
     );
   }
 
-  if (!searchDatabaseObjectsInputSchema.shape.object_type.options.includes(type)) {
+  if (!SEARCH_OBJECT_TYPES.includes(type)) {
     throw new ToolError(`Unsupported object_type: ${type}`, "INVALID_OBJECT_TYPE");
   }
 
