@@ -1,146 +1,99 @@
 import { z } from "zod";
+import type { SqlConnectorType } from "../connectors/interface.js";
+import { explainAnalyzeKeyword, readExplainOptionList } from "../utils/allowed-keywords.js";
+import { nonExecutingExplainOptions, parsePostgresSQL, parsePostgresSQLWithError } from "../utils/postgres-sql.js";
 import {
+  dropCommentOnlyStatements,
   LEADING_SQL_NOISE,
+  splitSQLStatements,
   splitSQLStatementVariants,
   stripCommentsAndStringsVariants,
 } from "../utils/sql-parser.js";
-import {
-  explainAnalyzeKeyword,
-  nonExecutingExplainOptions,
-  readExplainOptionList,
-} from "../utils/allowed-keywords.js";
-import { validatePostgresExplain } from "../utils/postgres-sql.js";
-import type { SqlConnectorType } from "../connectors/interface.js";
 import { requireSqlDialect, runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
 export const explainSqlInputSchema = z.object({
   sql: z.string().describe("Single SQL statement to explain (no trailing semicolon-separated statements)"),
 });
 
-/**
- * Build the dialect-appropriate EXPLAIN statement for a given connector type.
- * Deliberately never emits ANALYZE (or any variant that executes the target
- * statement) - explain_sql is meant to always be side-effect free, regardless
- * of the source's readonly/write configuration.
- */
-function buildExplainStatement(connectorType: SqlConnectorType, sql: string): string {
-  // Bare EXPLAIN on SQLite returns raw VDBE bytecode, not a query plan.
-  // EXPLAIN QUERY PLAN is the human-readable form.
-  if (connectorType === "sqlite") {
-    return `EXPLAIN QUERY PLAN ${sql}`;
+const SINGLE_STATEMENT = "only supports a single SQL statement";
+const NESTED_EXPLAIN = "input must not itself start with EXPLAIN";
+const NO_ANALYZE = "does not support ANALYZE (it must never execute the statement)";
+
+function invalid(reason: string): never {
+  throw new ToolError(`explain_sql ${reason}`, "INVALID_INPUT");
+}
+
+// Even ANALYZE false is outside the tool's contract. Unknown options might execute the target.
+function checkOptions(names: string[], dialect: SqlConnectorType): void {
+  const unsupported = names.find((name) => !nonExecutingExplainOptions.has(name));
+  if (unsupported === undefined) return;
+  // PostgreSQL normalizes ANALYSE and reports the first invalid option.
+  if (dialect === "postgres" ? unsupported === "analyze" : names.some((name) => explainAnalyzeKeyword.test(name))) {
+    invalid(NO_ANALYZE);
   }
-  // ClickHouse's bare plan only names the steps. `indexes = 1` adds, for each
-  // table read, the parts and granules its keys and skipping indexes leave to
-  // scan, which is the cost that matters there. It is still analysis only.
-  // Added for a query; input that opens with an EXPLAIN kind or settings of
-  // its own (`PIPELINE ...`, `ESTIMATE ...`, `actions = 1 ...`) is left as is.
-  if (
-    connectorType === "clickhouse" &&
-    /^(?:select|with|\()/i.test(sql.replace(LEADING_SQL_NOISE, ""))
-  ) {
+  const qualifier = dialect === "postgres" ? "" : ", written unquoted";
+  invalid(`only accepts these EXPLAIN options${qualifier}: ${[...nonExecutingExplainOptions].join(", ")}`);
+}
+
+function postgresExplain(sql: string): string {
+  const plan = `EXPLAIN ${sql}`;
+  const outcome = parsePostgresSQLWithError(plan);
+  if ("error" in outcome || outcome.parsed.stmts?.length !== 1) {
+    // Parse the original input only to diagnose an EXPLAIN supplied by the caller.
+    if (parsePostgresSQL(sql)?.stmts?.some(({ stmt }) => stmt && "ExplainStmt" in stmt)) {
+      invalid(NESTED_EXPLAIN);
+    }
+    if ("error" in outcome) invalid(`requires valid PostgreSQL EXPLAIN syntax: ${outcome.error.message}`);
+    invalid(SINGLE_STATEMENT);
+  }
+
+  // The connector must also see a single statement when it splits the plan.
+  const pieces = dropCommentOnlyStatements(splitSQLStatements(plan, "postgres"), "postgres");
+  if (pieces.length !== 1) invalid(SINGLE_STATEMENT);
+  const node = outcome.parsed.stmts[0].stmt;
+  if (!node || !("ExplainStmt" in node)) invalid("requires an EXPLAIN statement");
+  const names = (node.ExplainStmt.options ?? []).map((option) =>
+    "DefElem" in option ? option.DefElem.defname ?? "" : ""
+  );
+  checkOptions(names, "postgres");
+  return plan;
+}
+
+function explainStatement(sql: string, dialect: SqlConnectorType): string {
+  if (dialect === "postgres") return postgresExplain(sql);
+
+  // Check every possible interpretation of quotes, including MySQL's NO_BACKSLASH_ESCAPES.
+  const variants = splitSQLStatementVariants(sql, dialect);
+  if (variants.some((statements) => statements.length !== 1)) invalid(SINGLE_STATEMENT);
+  for (const statement of new Set(variants.flat())) {
+    for (const reading of stripCommentsAndStringsVariants(statement, dialect)) {
+      const text = reading.trim();
+      if (/^explain\b/i.test(text)) invalid(NESTED_EXPLAIN);
+      if (explainAnalyzeKeyword.test(text)) invalid(NO_ANALYZE);
+      const list = readExplainOptionList(text);
+      if (list) checkOptions(list.options.map(({ name }) => name), dialect);
+    }
+  }
+
+  if (dialect === "sqlite") return `EXPLAIN QUERY PLAN ${sql}`;
+  // Keep an explicit ClickHouse plan kind or settings intact.
+  if (dialect === "clickhouse" && /^(?:select|with|\()/i.test(sql.replace(LEADING_SQL_NOISE, ""))) {
     return `EXPLAIN indexes = 1 ${sql}`;
   }
   return `EXPLAIN ${sql}`;
 }
 
-const ANALYZE_NOT_SUPPORTED =
-  "explain_sql does not support ANALYZE (it must never execute the statement)";
-
-/**
- * Reject input that could turn the tool's own EXPLAIN prefix into something
- * that actually executes the statement (e.g. a leading ANALYZE combining with
- * our prefix to form "EXPLAIN ANALYZE ..."), or that smuggles multiple
- * statements past the single EXPLAIN we emit.
- */
-function validateExplainInput(sql: string, connectorType: SqlConnectorType): string | null {
-  if (connectorType === "postgres") return validatePostgresExplain(sql);
-  // Every reading of the dialect's string syntax must see one statement, since
-  // the server's setting (e.g. MySQL NO_BACKSLASH_ESCAPES) is not known here.
-  const variants = splitSQLStatementVariants(sql, connectorType);
-  if (variants.some((statements) => statements.length !== 1)) {
-    return "explain_sql only supports a single SQL statement";
-  }
-
-  for (const [statement] of variants) {
-    for (const cleaned of stripCommentsAndStringsVariants(statement, connectorType)) {
-      const error = validateCleanedExplainInput(cleaned.trim());
-      if (error) {
-        return error;
-      }
-    }
-  }
-  return null;
-}
-
-function validateCleanedExplainInput(cleaned: string): string | null {
-  if (/^explain\b/i.test(cleaned)) {
-    return "explain_sql input must not itself start with EXPLAIN";
-  }
-  if (explainAnalyzeKeyword.test(cleaned)) {
-    return ANALYZE_NOT_SUPPORTED;
-  }
-
-  // PostgreSQL's EXPLAIN accepts a parenthesized option list immediately
-  // after EXPLAIN (e.g. EXPLAIN (ANALYZE, VERBOSE) SELECT ...). Input
-  // starting with such a "(...)" block combines with our EXPLAIN prefix into
-  // a form that actually executes the statement. Matching ANALYZE alone is
-  // not enough: PostgreSQL also honours a quoted option name ("analyze"),
-  // which the stripping above has blanked out. So a leading option list is
-  // only accepted when every option in it is one known not to execute.
-  const optionList = readExplainOptionList(cleaned);
-  if (optionList?.options.some(({ name }) => explainAnalyzeKeyword.test(name))) {
-    return ANALYZE_NOT_SUPPORTED;
-  }
-  if (optionList?.options.some(({ name }) => !nonExecutingExplainOptions.has(name))) {
-    return (
-      "explain_sql only accepts these EXPLAIN options, written unquoted: " +
-      [...nonExecutingExplainOptions].join(", ")
-    );
-  }
-
-  return null;
-}
-
-/**
- * Create an explain_sql tool handler
- * @param binding - The tool and the source this handler is bound to
- * @returns A handler function bound to that tool and source
- */
 export function createExplainSqlToolHandler(binding: ToolBinding) {
-  return async (args: any, extra: any) => {
-    const { sql } = args as { sql: string };
-
-    return runToolRequest(
-      {
-        binding,
-        sql,
-        extra,
-      },
-      async (connect, effectiveSourceId, attribution) => {
-        const connector = await connect();
-
-        const dialect = requireSqlDialect(connector);
-
-        const validationError = validateExplainInput(sql, dialect);
-        if (validationError) {
-          throw new ToolError(validationError, "INVALID_INPUT");
-        }
-
-        // Always readonly: plain EXPLAIN never executes the target statement
-        // on any supported engine, so this is safe regardless of the source's
-        // own execute_sql readonly/max_rows configuration.
-        const explainStatement = buildExplainStatement(dialect, sql);
-        const result = await connector.executeSQL(explainStatement, { readonly: true, ...attribution });
-
-        // explain_sql only ever accepts a single statement (validateExplainInput
-        // above rejects anything else), so exactly one result set comes back.
-        return {
-          rows: result.resultSets[0].rows,
-          count: result.resultSets[0].rowCount,
-          source_id: effectiveSourceId,
-          ...(result.messages && result.messages.length > 0 ? { messages: result.messages } : {}),
-        };
-      }
-    );
-  };
+  return ({ sql }: z.infer<typeof explainSqlInputSchema>, extra: unknown) =>
+    runToolRequest({ binding, sql, extra }, async (connect, sourceId, attribution) => {
+      const connector = await connect();
+      const plan = explainStatement(sql, requireSqlDialect(connector));
+      const { resultSets: [result], messages } = await connector.executeSQL(plan, { readonly: true, ...attribution });
+      return {
+        rows: result.rows,
+        count: result.rowCount,
+        source_id: sourceId,
+        ...(messages?.length ? { messages } : {}),
+      };
+    });
 }

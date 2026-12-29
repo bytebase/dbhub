@@ -1,5 +1,5 @@
 import { classifyMySQL, isOmniDialect } from "./mysql-sql.js";
-import { classifyPostgresSQL, postgresExplainOptions } from "./postgres-sql.js";
+import { classifyPostgresSQL, nonExecutingExplainOptions } from "./postgres-sql.js";
 import { SqlConnectorType } from "../connectors/interface.js";
 import { readOnlyRules, sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
 import {
@@ -196,15 +196,6 @@ const sqlitePragmaBarePattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)$/;
  * than whitespace because `ANALYZE(SELECT 1)` is the keyword too.
  */
 export const explainAnalyzeKeyword = /^analy[sz]e\b/i;
-
-/**
- * EXPLAIN options that only shape the plan output. ANALYZE is deliberately
- * absent: it is the option that executes the statement. A name that is not
- * listed is treated as one that might, which covers options added later or by
- * an extension, and a quoted name (`"analyze"`), which PostgreSQL honours but
- * stripCommentsAndStrings has already blanked out.
- */
-export const nonExecutingExplainOptions: ReadonlySet<string> = postgresExplainOptions;
 
 /**
  * A parenthesis that opens a query rather than an EXPLAIN option list, as in
