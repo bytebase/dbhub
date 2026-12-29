@@ -8,11 +8,12 @@ import {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { castMySQLJson, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
 import { SafeURL } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
 import {
   withReadOnlyTransaction,
@@ -81,14 +82,7 @@ class MariadbDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<mariadb.ConnectionConfig> {
     const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
     const queryTimeoutSeconds = config?.queryTimeoutSeconds;
-    // Basic validation
-    if (!this.isValidDSN(dsn)) {
-      const obfuscatedDSN = obfuscateDSNPassword(dsn);
-      const expectedFormat = this.getSampleDSN();
-      throw new Error(
-        `Invalid MariaDB DSN format.\nProvided: ${obfuscatedDSN}\nExpected: ${expectedFormat}`
-      );
-    }
+    assertDSNScheme(dsn, "mariadb");
 
     try {
       // Use the SafeURL helper instead of the built-in URL
@@ -100,7 +94,7 @@ class MariadbDSNParser implements DSNParser {
 
       const connectionConfig: mariadb.ConnectionConfig = {
         host: url.hostname,
-        port: url.port ? parseInt(url.port) : 3306,
+        port: url.port ? parseInt(url.port) : DATABASES.mariadb.port,
         database,
         user: url.username,
         password: url.password,
@@ -162,18 +156,6 @@ class MariadbDSNParser implements DSNParser {
       throw new Error(
         `Failed to parse MariaDB DSN: ${error instanceof Error ? error.message : String(error)}`
       );
-    }
-  }
-
-  getSampleDSN(): string {
-    return "mariadb://root:password@localhost:3306/db?sslmode=require";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    try {
-      return dsn.startsWith('mariadb://');
-    } catch (error) {
-      return false;
     }
   }
 }
@@ -257,7 +239,7 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
   id = "mariadb" as const;
-  name = "MariaDB";
+  name = DATABASES[this.id].name;
   dsnParser = new MariadbDSNParser();
 
   private pool: mariadb.Pool | null = null;

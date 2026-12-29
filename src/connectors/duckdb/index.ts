@@ -47,11 +47,11 @@ import {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { DATABASES } from "../databases.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
 import {
-  DUCKDB_DSN_PREFIX,
   DuckDBTarget,
   isDuckdbRemoteTarget,
   parseDuckdbDsn,
@@ -70,11 +70,7 @@ const READ_ONLY_STATEMENT_TYPES = new Set(["SELECT", "EXPLAIN"]);
 
 class DuckDBDSNParser implements DSNParser {
   async parse(dsn: string, _config?: ConnectorConfig): Promise<DuckDBTarget> {
-    if (!this.isValidDSN(dsn)) {
-      throw new Error(
-        `Invalid DuckDB DSN format.\nProvided: ${obfuscateDSNPassword(dsn)}\nExpected: ${this.getSampleDSN()}`
-      );
-    }
+    assertDSNScheme(dsn, "duckdb");
     try {
       return parseDuckdbDsn(dsn);
     } catch (error) {
@@ -82,14 +78,6 @@ class DuckDBDSNParser implements DSNParser {
         `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-  }
-
-  getSampleDSN(): string {
-    return "duckdb:///path/to/database.duckdb";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return typeof dsn === "string" && dsn.startsWith(DUCKDB_DSN_PREFIX);
   }
 }
 
@@ -284,7 +272,7 @@ class SanitizedError extends Error {}
 
 export class DuckDBConnector implements Connector {
   id: ConnectorType = "duckdb";
-  name = "DuckDB";
+  name = DATABASES[this.id].name;
   dsnParser = new DuckDBDSNParser();
 
   private instance: DuckDBInstance | null = null;

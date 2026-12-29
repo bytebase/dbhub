@@ -7,15 +7,13 @@ import {
   obfuscateMongodbDsn,
   parseMongodbDsn,
 } from "../mongodb-dsn.js";
-import { getDatabaseTypeFromDSN, obfuscateDSNPassword, parseConnectionInfoFromDSN, REDACTED_DSN } from "../dsn-obfuscate.js";
+import { obfuscateDSNPassword, parseConnectionInfoFromDSN, REDACTED_DSN } from "../dsn-obfuscate.js";
 
 describe("MongoDB connection strings", () => {
   it("recognizes both schemes and nothing else", () => {
     expect(isMongodbDsn("mongodb://localhost/db")).toBe(true);
     expect(isMongodbDsn("mongodb+srv://cluster0.example.net/db")).toBe(true);
     expect(isMongodbDsn("postgres://localhost/db")).toBe(false);
-    expect(getDatabaseTypeFromDSN("mongodb://localhost/db")).toBe("mongodb");
-    expect(getDatabaseTypeFromDSN("mongodb+srv://cluster0.example.net/db")).toBe("mongodb");
   });
 
   it("reads a single host", () => {

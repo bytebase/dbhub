@@ -13,10 +13,11 @@ import {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { computeHitRatioPct, toNullableNumber } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import {
   LEADING_SQL_NOISE,
@@ -92,11 +93,7 @@ export interface OracleConnectionConfig {
  */
 export class OracleDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<OracleConnectionConfig> {
-    if (!this.isValidDSN(dsn)) {
-      throw new Error(
-        `Invalid Oracle DSN format.\nProvided: ${obfuscateDSNPassword(dsn)}\nExpected: ${this.getSampleDSN()}`
-      );
-    }
+    assertDSNScheme(dsn, "oracle");
 
     try {
       const url = new SafeURL(dsn);
@@ -132,7 +129,7 @@ export class OracleDSNParser implements DSNParser {
       const sslmode = sslmodes.at(-1);
 
       const host = url.hostname;
-      const port = url.port ? parseInt(url.port, 10) : 1521;
+      const port = url.port ? parseInt(url.port, 10) : DATABASES.oracle.port;
       const service = url.database;
       if (!host) {
         throw new Error("Oracle DSN must include a host");
@@ -203,14 +200,6 @@ export class OracleDSNParser implements DSNParser {
       );
     }
   }
-
-  getSampleDSN(): string {
-    return "oracle://username:password@localhost:1521/FREEPDB1?sslmode=disable";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return dsn.startsWith("oracle://");
-  }
 }
 
 /**
@@ -226,7 +215,7 @@ export class OracleDSNParser implements DSNParser {
  */
 export class OracleConnector implements Connector {
   id: ConnectorType = "oracle";
-  name = "Oracle";
+  name = DATABASES[this.id].name;
   dsnParser = new OracleDSNParser();
 
   private pool?: oracledb.Pool;

@@ -2,6 +2,7 @@
  * Configuration types for TOML-based multi-database setup
  */
 
+import type { ConnectorType } from "../connectors/databases.js";
 import type { BuiltinToolName } from "../tools/builtin-tools.js";
 import type { SessionSettings } from "../utils/session-settings.js";
 
@@ -43,7 +44,7 @@ export interface SSHConfig {
  * Database connection parameters (alternative to DSN)
  */
 export interface ConnectionParams {
-  type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb" | "redis";
+  type: ConnectorType;
   host?: string;
   port?: number;
   database?: string;

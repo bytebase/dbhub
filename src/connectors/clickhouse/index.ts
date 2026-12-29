@@ -22,10 +22,11 @@ import {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
+import { DATABASES, getDefaultPortForType } from "../databases.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword, getDefaultPortForType } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
@@ -59,11 +60,7 @@ export interface ClickHouseConnectionConfig {
  */
 export class ClickHouseDSNParser implements DSNParser {
   async parse(dsn: string, _config?: ConnectorConfig): Promise<ClickHouseConnectionConfig> {
-    if (!this.isValidDSN(dsn)) {
-      throw new Error(
-        `Invalid ClickHouse DSN format.\nProvided: ${obfuscateDSNPassword(dsn)}\nExpected: ${this.getSampleDSN()}`
-      );
-    }
+    assertDSNScheme(dsn, "clickhouse");
 
     try {
       const url = new SafeURL(dsn);
@@ -104,14 +101,6 @@ export class ClickHouseDSNParser implements DSNParser {
         `Failed to parse ClickHouse DSN: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-  }
-
-  getSampleDSN(): string {
-    return "clickhouse://default:password@localhost:8123/default?sslmode=disable";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return dsn.startsWith("clickhouse://");
   }
 }
 
@@ -412,7 +401,7 @@ export function describeSummary(summary: QuerySummary): string | undefined {
  */
 export class ClickHouseConnector implements Connector {
   id: ConnectorType = "clickhouse";
-  name = "ClickHouse";
+  name = DATABASES[this.id].name;
   dsnParser = new ClickHouseDSNParser();
 
   private client?: ClickHouseClient;

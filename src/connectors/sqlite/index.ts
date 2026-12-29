@@ -24,14 +24,14 @@ import {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { objectRows } from "../../utils/result-columns.js";
 import {
-  SQLITE_DSN_PREFIX,
   SQLITE_MEMORY_PATH,
   resolveSqliteDsnPath,
 } from "../../utils/sqlite-dsn.js";
@@ -52,14 +52,7 @@ import {
  */
 class SQLiteDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<{ dbPath: string }> {
-    // Basic validation
-    if (!this.isValidDSN(dsn)) {
-      const obfuscatedDSN = obfuscateDSNPassword(dsn);
-      const expectedFormat = this.getSampleDSN();
-      throw new Error(
-        `Invalid SQLite DSN format.\nProvided: ${obfuscatedDSN}\nExpected: ${expectedFormat}`
-      );
-    }
+    assertDSNScheme(dsn, "sqlite");
 
     try {
       return { dbPath: resolveSqliteDsnPath(dsn) };
@@ -68,14 +61,6 @@ class SQLiteDSNParser implements DSNParser {
         `Failed to parse SQLite DSN: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-  }
-
-  getSampleDSN(): string {
-    return "sqlite:///path/to/database.db";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    return typeof dsn === "string" && dsn.startsWith(SQLITE_DSN_PREFIX);
   }
 }
 
@@ -132,7 +117,7 @@ type BatchTransaction = { own: boolean; closed: boolean };
 
 export class SQLiteConnector implements Connector {
   id: ConnectorType = "sqlite";
-  name = "SQLite";
+  name = DATABASES[this.id].name;
   dsnParser = new SQLiteDSNParser();
 
   private db: SqliteDatabase | null = null;

@@ -3,6 +3,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import pg from 'pg';
+import { ConnectorRegistry } from '../interface.js';
+import { connectorTypeForDSN, getDefaultPortForType } from '../databases.js';
 import { PostgresConnector } from '../postgres/index.js';
 import { MySQLConnector } from '../mysql/index.js';
 import { MariaDBConnector } from '../mariadb/index.js';
@@ -17,6 +19,35 @@ function writeTempPem(dir: string, name: string, pem: string): string {
   fs.writeFileSync(file, pem);
   return file;
 }
+
+describe('DSN routing and defaults', () => {
+  it('uses the registered connector for both PostgreSQL schemes', () => {
+    const postgres = ConnectorRegistry.getConnectorForDSN('postgres://localhost/db');
+    expect(postgres?.id).toBe('postgres');
+    expect(ConnectorRegistry.getConnectorForDSN('postgresql://localhost/db')).toBe(postgres);
+  });
+
+  it('redacts credentials when reporting a mismatched scheme', async () => {
+    await expect(new PostgresConnector().dsnParser.parse('mysql://u:secret@db/test')).rejects.toThrow(
+      'Invalid PostgreSQL DSN format.\nProvided: mysql://u:******@db/test\nExpected: postgres://'
+    );
+  });
+
+  it('recognizes mixed-case Redis schemes without relaxing other drivers', () => {
+    expect(connectorTypeForDSN('REDISS://localhost/0')).toBe('redis');
+    expect(connectorTypeForDSN('POSTGRES://localhost/db')).toBeUndefined();
+  });
+
+  it.each(['invalid-dsn', 'postgres:localhost/db', 'constructor://localhost/db'])('rejects %s', (dsn) => {
+    expect(ConnectorRegistry.getConnectorForDSN(dsn)).toBeNull();
+  });
+
+  it('ignores sslmode for databases without a separate TLS port', () => {
+    expect(getDefaultPortForType('postgres', 'require')).toBe(5432);
+    expect(getDefaultPortForType('sqlite', 'require')).toBeUndefined();
+    expect(getDefaultPortForType('duckdb', 'require')).toBeUndefined();
+  });
+});
 
 describe('DSN Parser - IPv6 hosts', () => {
   it.each([

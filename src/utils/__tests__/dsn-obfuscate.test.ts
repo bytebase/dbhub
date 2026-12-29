@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   obfuscateDSNPassword,
   REDACTED_DSN,
-  getDatabaseTypeFromDSN,
-  getDefaultPortForType,
   parseConnectionInfoFromDSN,
 } from '../dsn-obfuscate.js';
 
@@ -70,17 +68,6 @@ describe('DSN Obfuscation Utilities', () => {
     });
   });
 
-  describe('getDatabaseTypeFromDSN', () => {
-    // The scheme-to-type mapping of every supported scheme is asserted through
-    // parseConnectionInfoFromDSN below, which returns it as `type`.
-    it.each([
-      ['db2://user:pass@localhost:50000/db', 'unknown protocol'],
-      ['', 'empty DSN'],
-    ])('should return undefined for %s', (dsn) => {
-      expect(getDatabaseTypeFromDSN(dsn)).toBeUndefined();
-    });
-  });
-
   describe('parseConnectionInfoFromDSN', () => {
     it.each([
       ['postgres://pguser:secret@db.example.com:5433/mydb', { type: 'postgres', host: 'db.example.com', port: 5433, database: 'mydb', user: 'pguser' }],
@@ -104,22 +91,10 @@ describe('DSN Obfuscation Utilities', () => {
     it.each([
       ['', 'empty'],
       ['not-a-valid-dsn', 'invalid'],
+      ['db2://localhost/db', 'unknown protocol'],
+      ['constructor://localhost/db', 'inherited property'],
     ])('should return null for %s DSN', (dsn) => {
       expect(parseConnectionInfoFromDSN(dsn)).toBeNull();
     });
-  });
-});
-
-describe('getDefaultPortForType', () => {
-  it('gives ClickHouse its HTTP port, or its HTTPS port when the sslmode asks for TLS', () => {
-    expect(getDefaultPortForType('clickhouse')).toBe(8123);
-    expect(getDefaultPortForType('clickhouse', 'disable')).toBe(8123);
-    expect(getDefaultPortForType('clickhouse', 'require')).toBe(8443);
-    expect(getDefaultPortForType('clickhouse', 'verify-full')).toBe(8443);
-  });
-
-  it('ignores sslmode for databases with one port', () => {
-    expect(getDefaultPortForType('postgres', 'require')).toBe(5432);
-    expect(getDefaultPortForType('sqlite', 'require')).toBeUndefined();
   });
 });

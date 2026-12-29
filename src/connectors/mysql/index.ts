@@ -13,11 +13,12 @@ import {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
+import { DATABASES } from "../databases.js";
 import { castMySQLJson, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
 import { SafeURL } from "../../utils/safe-url.js";
-import { obfuscateDSNPassword } from "../../utils/dsn-obfuscate.js";
+import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
@@ -72,14 +73,7 @@ class MySQLDSNParser implements DSNParser {
     const timezone = config?.timezone;
     const charset = config?.charset;
     const collation = config?.collation;
-    // Basic validation
-    if (!this.isValidDSN(dsn)) {
-      const obfuscatedDSN = obfuscateDSNPassword(dsn);
-      const expectedFormat = this.getSampleDSN();
-      throw new Error(
-        `Invalid MySQL DSN format.\nProvided: ${obfuscatedDSN}\nExpected: ${expectedFormat}`
-      );
-    }
+    assertDSNScheme(dsn, "mysql");
 
     try {
       // Use the SafeURL helper instead of the built-in URL
@@ -91,7 +85,7 @@ class MySQLDSNParser implements DSNParser {
 
       const config: mysql.PoolOptions = {
         host: url.hostname,
-        port: url.port ? parseInt(url.port) : 3306,
+        port: url.port ? parseInt(url.port) : DATABASES.mysql.port,
         database,
         user: url.username,
         password: url.password,
@@ -166,18 +160,6 @@ class MySQLDSNParser implements DSNParser {
       throw new Error(
         `Failed to parse MySQL DSN: ${error instanceof Error ? error.message : String(error)}`
       );
-    }
-  }
-
-  getSampleDSN(): string {
-    return "mysql://root:password@localhost:3306/mysql?sslmode=require";
-  }
-
-  isValidDSN(dsn: string): boolean {
-    try {
-      return dsn.startsWith('mysql://');
-    } catch (error) {
-      return false;
     }
   }
 }
@@ -464,7 +446,7 @@ function isRefusedByServer(error: unknown): boolean {
  */
 export class MySQLConnector extends MySQLFamilyConnector {
   id = "mysql" as const;
-  name = "MySQL";
+  name = DATABASES[this.id].name;
   dsnParser = new MySQLDSNParser();
 
   private pool: mysql.Pool | null = null;

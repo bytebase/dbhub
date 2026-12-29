@@ -1,45 +1,15 @@
 import type { SessionSettings } from "../utils/session-settings.js";
 
-/**
- * The connectors that speak SQL. SQL-only tables (read-only rules, dialect
- * scanners, the parameter mapper, the identifier quoter) are keyed by this
- * type, so a document database cannot be handed to them by mistake.
- */
-export const SQL_CONNECTOR_TYPES = [
-  "postgres",
-  "mysql",
-  "mariadb",
-  "sqlite",
-  "sqlserver",
-  "oracle",
-  "clickhouse",
-  "duckdb",
-] as const;
+import { DATABASES, connectorTypeForDSN, isCommandConnectorType, type ConnectorType, type CommandConnectorType } from "./databases.js";
 
-export type SqlConnectorType = (typeof SQL_CONNECTOR_TYPES)[number];
+export {
+  isSqlConnectorType,
+  isCommandConnectorType,
+  type ConnectorType,
+  type SqlConnectorType,
+  type CommandConnectorType,
+} from "./databases.js";
 
-/** The engines that take commands instead of SQL, through execute_command. */
-export const COMMAND_CONNECTOR_TYPES = ["mongodb", "redis"] as const;
-
-export type CommandConnectorType = (typeof COMMAND_CONNECTOR_TYPES)[number];
-
-/**
- * Type definition for supported database connector types
- */
-export type ConnectorType = SqlConnectorType | CommandConnectorType;
-
-export function isSqlConnectorType(type: string | undefined): type is SqlConnectorType {
-  return (SQL_CONNECTOR_TYPES as readonly string[]).includes(type as string);
-}
-
-export function isCommandConnectorType(type: string | undefined): type is CommandConnectorType {
-  return (COMMAND_CONNECTOR_TYPES as readonly string[]).includes(type as string);
-}
-
-/**
- * Database Connector Interface
- * This defines the contract that all database connectors must implement.
- */
 /**
  * An informational (non-error) message emitted by the database during query
  * execution, e.g. SQL Server STATISTICS TIME/IO and PRINT output, or
@@ -252,24 +222,8 @@ export interface DSNParser {
    * Parse a connection string into connector-specific configuration
    * @param dsn - Database connection string
    * @param config - Optional database-specific configuration options
-   * Example DSN formats:
-   * - PostgreSQL: "postgres://user:password@localhost:5432/dbname?sslmode=disable"
-   * - MariaDB: "mariadb://user:password@localhost:3306/dbname"
-   * - MySQL: "mysql://user:password@localhost:3306/dbname"
-   * - SQLite: "sqlite:///path/to/database.db" or "sqlite:///:memory:"
-   * - ClickHouse: "clickhouse://user:password@localhost:8123/dbname"
    */
   parse(dsn: string, config?: ConnectorConfig): Promise<any>;
-
-  /**
-   * Generate a sample DSN string for this connector type
-   */
-  getSampleDSN(): string;
-
-  /**
-   * Check if a DSN is valid for this connector
-   */
-  isValidDSN(dsn: string): boolean;
 }
 
 export interface Connector {
@@ -453,17 +407,9 @@ export class ConnectorRegistry {
     ConnectorRegistry.connectors.set(connector.id, connector);
   }
 
-  /**
-   * Get connector for a DSN string
-   * Tries to find a connector that can handle the given DSN format
-   */
   static getConnectorForDSN(dsn: string): Connector | null {
-    for (const connector of ConnectorRegistry.connectors.values()) {
-      if (connector.dsnParser.isValidDSN(dsn)) {
-        return connector;
-      }
-    }
-    return null;
+    const type = connectorTypeForDSN(dsn);
+    return type ? ConnectorRegistry.connectors.get(type) ?? null : null;
   }
 
   /**
@@ -471,8 +417,8 @@ export class ConnectorRegistry {
    */
   static getAllSampleDSNs(): { [key in ConnectorType]?: string } {
     const samples: { [key in ConnectorType]?: string } = {};
-    for (const [id, connector] of ConnectorRegistry.connectors.entries()) {
-      samples[id] = connector.dsnParser.getSampleDSN();
+    for (const id of ConnectorRegistry.connectors.keys()) {
+      samples[id] = DATABASES[id].sampleDSN;
     }
     return samples;
   }

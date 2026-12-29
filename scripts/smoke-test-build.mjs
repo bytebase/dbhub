@@ -10,22 +10,18 @@
 import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { tsImport } from "tsx/esm/api";
 
 const distDir = join(import.meta.dirname, "..", "dist");
 
-// Find connector chunk files (e.g. postgres-B7YSSZMH.js, mysql-I35IQ2GH.js).
-// Keep this list in step with src/connectors/*/.
+// Only load the definitions through tsx. Import the built chunks with plain Node.
+const { CONNECTOR_TYPES } = await tsImport("../src/connectors/databases.ts", import.meta.url);
 const files = await readdir(distDir);
-const connectorFiles = files.filter(
-  (f) =>
-    f.endsWith(".js") &&
-    /^(postgres|mysql|mariadb|sqlite|sqlserver|oracle|clickhouse|duckdb|mongodb|redis|demo-loader)-/.test(f)
-);
-
-if (connectorFiles.length === 0) {
-  console.error("No connector chunks found in dist/ — was the build run?");
-  process.exit(1);
-}
+const connectorFiles = [...CONNECTOR_TYPES, "demo-loader"].map((name) => {
+  const file = files.find((f) => f.startsWith(`${name}-`) && f.endsWith(".js"));
+  if (!file) throw new Error(`Missing ${name} chunk in dist/`);
+  return file;
+});
 
 let passed = 0;
 let failed = 0;

@@ -1,5 +1,6 @@
 import type { SourceConfig } from "../types/config.js";
-import { parseConnectionInfoFromDSN, getDefaultPortForType } from "./dsn-obfuscate.js";
+import { getDefaultPortForType } from "../connectors/databases.js";
+import { parseConnectionInfoFromDSN } from "./dsn-obfuscate.js";
 import { redactDuckdbTarget } from "./duckdb-dsn.js";
 
 /**

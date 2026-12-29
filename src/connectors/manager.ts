@@ -3,11 +3,8 @@ import { SSHTunnel } from "../utils/ssh-tunnel.js";
 import type { SSHTunnelConfig, SSHTunnelInfo } from "../types/ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "../config/toml-loader.js";
-import {
-  getDatabaseTypeFromDSN,
-  getDefaultPortForType,
-  obfuscateDSNPassword,
-} from "../utils/dsn-obfuscate.js";
+import { inferDatabaseType, getDefaultPortForType, supportsAwsIam } from "./databases.js";
+import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";
 import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
 import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
@@ -602,7 +599,7 @@ export class ConnectorManager {
    * Get default port for a database based on DSN protocol
    */
   private getDefaultPort(dsn: string): number {
-    const type = getDatabaseTypeFromDSN(dsn);
+    const type = inferDatabaseType(dsn);
     if (!type) {
       return 0;
     }
@@ -729,8 +726,7 @@ export class ConnectorManager {
       return dsn;
     }
 
-    const supportedIamTypes = ["postgres", "mysql", "mariadb"];
-    if (!source.type || !supportedIamTypes.includes(source.type)) {
+    if (!source.type || !supportsAwsIam(source.type)) {
       throw new Error(
         `Source '${source.id}': aws_iam_auth is only supported for postgres, mysql, and mariadb`
       );

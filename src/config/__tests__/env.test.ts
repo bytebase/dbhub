@@ -80,7 +80,7 @@ describe('Environment Configuration Tests', () => {
     errorSpy.mockRestore();
   });
 
-  describe('buildDSNFromEnvParams', () => {
+  describe('individual database environment variables', () => {
     it.each([
       ['postgres', 'postgres', 5432],
       ['postgresql', 'postgres', 5432],
@@ -90,16 +90,18 @@ describe('Environment Configuration Tests', () => {
       ['sqlserver', 'sqlserver', 1433],
       ['oracle', 'oracle', 1521],
       ['clickhouse', 'clickhouse', 8123],
+      ['mongodb', 'mongodb', 27017],
+      ['redis', 'redis', 6379],
     ])(
       'should build DB_TYPE=%s as a %s:// DSN with default port %i when DB_PORT is not set',
-      (type, protocol, port) => {
-        Object.assign(process.env, baseEnv, { DB_TYPE: type, DB_HOST: 'db.example.com', DB_NAME: 'mydb' });
-
-        const result = buildDSNFromEnvParams();
-
-        expect(result).toEqual({
-          dsn: `${protocol}://user:pass@db.example.com:${port}/mydb`,
-          source: 'individual environment variables'
+      async (type, protocol, port) => {
+        const database = type === 'redis' ? '0' : 'mydb';
+        Object.assign(process.env, baseEnv, { DB_TYPE: type, DB_NAME: database });
+        const result = await resolveSourceConfigs();
+        expect(result!.sources[0]).toMatchObject({
+          type: protocol,
+          port,
+          dsn: `${protocol}://user:pass@localhost:${port}/${database}`,
         });
       }
     );
@@ -174,12 +176,9 @@ describe('Environment Configuration Tests', () => {
       expect(result).toBeNull();
     });
 
-    it('should throw error for unsupported database type', () => {
-      Object.assign(process.env, baseEnv, { DB_TYPE: 'db2' });
-
-      expect(() => buildDSNFromEnvParams()).toThrow(
-        'Unsupported DB_TYPE: db2. Supported types: postgres, postgresql, mysql, mariadb, sqlserver, sqlite, oracle, clickhouse'
-      );
+    it.each(['db2', 'constructor', 'rediss', 'mongodb+srv'])('rejects DB_TYPE=%s', (type) => {
+      Object.assign(process.env, baseEnv, { DB_TYPE: type });
+      expect(() => buildDSNFromEnvParams()).toThrow(`Unsupported DB_TYPE: ${type}. Supported types: postgres`);
     });
   });
 
@@ -218,18 +217,26 @@ describe('Environment Configuration Tests', () => {
     });
   });
 
-  describe('resolveSourceConfigs with special character passwords', () => {
-    it('should parse DSN with special characters via SafeURL', async () => {
-      // Test that command line DSN with special characters in password is parsed correctly
-      // This verifies that SafeURL is used instead of native URL() constructor
-      process.argv = ['node', 'script.js', '--dsn=postgres://user:my@pass:word@localhost:5432/testdb'];
-
+  describe('resolveSourceConfigs with a DSN', () => {
+    it.each([
+      ['postgres://user:my@pass:word@localhost:5432/testdb', 'postgres'],
+      ['postgresql://localhost/db', 'postgres'],
+      ['mongodb+srv://cluster.example.com/shop', 'mongodb'],
+      ['redis://localhost:6379/1', 'redis'],
+      ['rediss://cache.example.com/0', 'redis'],
+    ])('preserves %s and resolves its canonical type', async (dsn, type) => {
+      process.env.DSN = dsn;
       const result = await resolveSourceConfigs();
+      expect(result!.sources).toMatchObject([{ dsn, type }]);
+    });
 
-      expect(result).not.toBeNull();
-      expect(result!.sources).toHaveLength(1);
-      expect(result!.sources[0].type).toBe('postgres');
-      expect(result!.sources[0].dsn).toBe('postgres://user:my@pass:word@localhost:5432/testdb');
+    it('accepts a MongoDB seed list on the command line', async () => {
+      const dsn = 'mongodb://u:p@a:27017,b:27017/shop?replicaSet=rs0';
+      process.argv = ['node', 'test', '--dsn', dsn];
+      const result = await resolveSourceConfigs();
+      expect(result!.sources[0]).toMatchObject({
+        id: 'default', type: 'mongodb', host: 'a:27017,b:27017', database: 'shop', user: 'u', dsn,
+      });
     });
 
     it('should not leak the password when the DSN is malformed', async () => {
