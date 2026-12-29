@@ -5,7 +5,7 @@
  */
 
 import { BSON } from "mongodb";
-import { CommandInputError } from "../../utils/mongodb-command-policy.js";
+import { CommandInputError } from "../interface.js";
 
 const { EJSON } = BSON;
 

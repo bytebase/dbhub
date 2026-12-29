@@ -1,7 +1,7 @@
 import { McpServer, type ToolAnnotations } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import { isSqlConnectorType, isCommandConnectorType } from "../connectors/interface.js";
-import { COMMAND_ENGINES } from "./command-engines.js";
+import { COMMAND_ENGINES, commandPolicy } from "./command-engines.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
 import type { ToolResponse } from "../utils/tool-handler-helpers.js";
@@ -97,9 +97,10 @@ function buildBuiltinToolDefinition(
   const { isSingleSource } = config.tools;
   const name = exposedBuiltinToolName(tool.name, id, isSingleSource);
   const target = isSingleSource ? `the ${dbType} database` : `the '${id}' ${dbType} database`;
-  const readonly = spec.access === "readonly"
-    || (isCommandConnectorType(dbType) && !COMMAND_ENGINES[dbType].hasWriteMode)
-    || isReadOnlyPolicy(policyFromReadonly(tool.readonly));
+  const policy = isCommandConnectorType(dbType)
+    ? commandPolicy(COMMAND_ENGINES[dbType], tool.readonly)
+    : policyFromReadonly(tool.readonly);
+  const readonly = spec.access === "readonly" || isReadOnlyPolicy(policy);
   const body = spec.describe({ dbType, target, readonly, maxRows: tool.max_rows });
 
   return {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BSON } from "mongodb";
 import { decodeCommand, serializeDocument } from "../mongodb/extended-json.js";
 import { inferFields } from "../mongodb/field-sample.js";
-import { CommandInputError } from "../../utils/mongodb-command-policy.js";
+import { CommandInputError } from "../interface.js";
 
 const { ObjectId, Long, Int32, Double, Decimal128, Binary, UUID, Timestamp, BSONRegExp, MinKey, MaxKey } = BSON;
 

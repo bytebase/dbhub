@@ -1,103 +1,104 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createExecuteCommandToolHandler } from '../execute-command.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandInputError, type CommandConnector, type ConnectorType } from '../../connectors/interface.js';
 import { requestStore } from '../../requests/index.js';
-import type { CommandConnector, Connector } from '../../connectors/interface.js';
-import type { SourceConfig } from '../../types/config.js';
+import type { BuiltinToolConfig } from '../../types/config.js';
+import type { Command } from '../command-engines.js';
+import { createExecuteCommandToolHandler } from '../execute-command.js';
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
-describe('execute-command tool', () => {
-  let executeCommand: ReturnType<typeof vi.fn>;
-  let connector: Connector;
+function setup(
+  type: ConnectorType,
+  settings: Partial<BuiltinToolConfig> = {},
+  connectorType = type,
+  name?: string
+) {
+  const executeCommand = vi.fn<CommandConnector['executeCommand']>().mockResolvedValue({ rows: [{ n: 1 }], rowCount: 1 });
+  const connector = { ...createMockConnector(connectorType, 'orders'), executeCommand };
+  const tool: BuiltinToolConfig = { name: 'execute_command', source: 'orders', ...settings };
+  const binding = bindTool(connector, tool, { source: { type, database: 'shop' }, name });
+  const handler = createExecuteCommandToolHandler(binding);
+  async function run(command: Command, database?: string) {
+    const response = await handler({ command, database }, null);
+    const payload = parseToolResponse(response);
+    expect(response.isError ?? false).toBe(!payload.success);
+    return payload;
+  }
+  return { run, executeCommand, connect: binding.manager.connect };
+}
 
-  // Run a command through a handler bound to `connector` on the `orders` source
-  const run = async (
-    command: Record<string, unknown>,
-    { name, source }: { name?: string; source?: Partial<SourceConfig> } = {}
-  ) => {
-    const binding = bindTool(
-      connector,
-      { name: 'execute_command', source: 'orders' },
-      { name, source: { type: 'mongodb', database: 'shop', ...source } }
-    );
-    return parseToolResponse(await createExecuteCommandToolHandler(binding)({ command }, null));
-  };
+describe('execute_command', () => {
+  afterEach(() => vi.restoreAllMocks());
 
-  beforeEach(() => {
-    requestStore.clear();
-    executeCommand = vi.fn().mockResolvedValue({ rows: [{ n: 1 }], rowCount: 1 });
-    connector = createMockConnector('mongodb', 'orders', { executeCommand } as Partial<CommandConnector>);
+  it.each([
+    ['mongodb', { count: 'orders' }, undefined, 'count shop.orders', { rows: [{ n: 1 }], count: 1 }],
+    ['mongodb', { find: 'items' }, 'archive', 'find archive.items', { rows: [{ n: 1 }], count: 1 }],
+    ['redis', ['HGETALL', 'user:1'], undefined, 'HGETALL user:1', { result: { n: 1 } }],
+  ] as const)('returns the %s payload and traces %s', async (type, command, database, sql, payload) => {
+    const { run, executeCommand } = setup(type, { max_rows: 2 });
+    const trace = vi.spyOn(requestStore, 'add');
+    expect((await run(command, database)).data).toEqual({ ...payload, source_id: 'orders' });
+    expect(executeCommand).toHaveBeenCalledExactlyOnceWith(command, { maxRows: 2, database });
+    expect(trace).toHaveBeenCalledWith(expect.objectContaining({ sql, success: true }));
+
+    executeCommand.mockResolvedValueOnce({ rows: [{ n: 1 }], rowCount: 1, truncated: true });
+    expect((await run(command, database)).data).toEqual({ ...payload, truncated: true, source_id: 'orders' });
   });
 
-  afterEach(() => {
-    vi.clearAllMocks();
+  it.each([
+    ['sqlite', 'mongodb', { find: 'orders' }, 'UNSUPPORTED'],
+    ['mongodb', 'mongodb', { find: 'orders', tailable: true }, 'INVALID_INPUT'],
+    ['mongodb', 'mongodb', {}, 'INVALID_INPUT'],
+    ['mongodb', 'mongodb', { explain: {} }, 'INVALID_INPUT'],
+    ['redis', 'redis', ['ZCOUNT', 'z', 1.5, 2], 'INVALID_INPUT'],
+  ] as const)('rejects %s input before connecting to %s for %j', async (type, connector, command, code) => {
+    const { run, connect, executeCommand } = setup(type, {}, connector);
+    const result = await run(command);
+    expect(result).toMatchObject({ success: false, code });
+    if (code === 'UNSUPPORTED') expect(result.error).toContain("Source 'orders' is sqlite");
+    expect(connect).not.toHaveBeenCalled();
+    expect(executeCommand).not.toHaveBeenCalled();
   });
 
-  it('returns a flat payload', async () => {
-    const result = await run({ count: 'orders' });
-    expect(result.data).toEqual({ rows: [{ n: 1 }], count: 1, source_id: 'orders' });
-    expect(executeCommand).toHaveBeenCalledWith({ count: 'orders' }, { maxRows: undefined, database: undefined });
-  });
-
-  it('refuses the tool on a SQL source', async () => {
-    connector = createMockConnector('postgres', 'orders');
+  it('refuses a SQL connector even on a configured MongoDB source', async () => {
+    const { run, executeCommand } = setup('mongodb', {}, 'postgres');
     expect(await run({ find: 'orders' })).toMatchObject({ success: false, code: 'UNSUPPORTED' });
+    expect(executeCommand).not.toHaveBeenCalled();
   });
 
-  // The loader keeps the tool off SQL sources; the handler does not rely on it.
-  it('refuses a source configured as SQL without connecting to it', async () => {
-    const binding = bindTool(connector, { name: 'execute_command', source: 'orders' }, { source: { type: 'sqlite' } });
-    const result = parseToolResponse(await createExecuteCommandToolHandler(binding)({ command: {} }, null));
-    expect(result).toMatchObject({ success: false, code: 'UNSUPPORTED' });
-    expect(result.error).toContain("Source 'orders' is sqlite");
-    expect(binding.manager.connect).not.toHaveBeenCalled();
+  it.each([
+    ['mongodb', true, { delete: 'orders' }, 'Only these commands are allowed'],
+    ['mongodb', true, { aggregate: 'orders', pipeline: [{ $out: 'copy' }] }, 'may not write'],
+    ['redis', false, ['SET', 'key', 'secret'], 'no write mode'],
+  ] as const)('blocks %s command %j before dispatch', async (type, readonly, command, reason) => {
+    const { run, executeCommand } = setup(type, { readonly });
+    expect(await run(command)).toMatchObject({ code: 'READONLY_VIOLATION', error: expect.stringContaining(reason) });
+    expect(executeCommand).not.toHaveBeenCalled();
   });
 
-  describe('request trace on failure', () => {
-    const SENTINEL = 'sentinel-card-4111';
-    const insert = { insert: 'orders', documents: [{ card: SENTINEL }] };
-
-    // MongoDB puts the rejected command in an authorization error's message.
-    const unauthorized = () =>
-      Object.assign(
-        new Error(`not authorized on shop to execute command { insert: "orders", documents: [ { card: "${SENTINEL}" } ] }`),
-        { name: 'MongoServerError', code: 13, codeName: 'Unauthorized' }
-      );
-
-    it('keeps the command out of the entry for an authorization failure, which is classified before the tool shapes it', async () => {
-      executeCommand.mockRejectedValue(unauthorized());
-
-      const result = await run(insert);
-      expect(result).toMatchObject({ success: false, code: 'AUTH_FAILED' });
-      expect(JSON.stringify(result)).not.toContain(SENTINEL);
-
-      const [entry] = requestStore.getAll('orders');
-      expect(entry).toMatchObject({ sql: 'insert shop.orders', success: false, error: 'Unauthorized (code 13)' });
-      expect(JSON.stringify(entry)).not.toContain(SENTINEL);
-    });
-
-    it('keeps the server message out of the entry for a network failure and an ordinary command error', async () => {
-      executeCommand.mockRejectedValueOnce(
-        Object.assign(new Error(`connection closed while sending ${SENTINEL}`), { name: 'MongoNetworkError' })
-      );
-      expect(await run(insert)).toMatchObject({ success: false, code: 'SOURCE_UNREACHABLE' });
-
-      executeCommand.mockRejectedValueOnce(
-        Object.assign(new Error(`E11000 duplicate key error dup key: { card: "${SENTINEL}" }`), {
-          name: 'MongoServerError',
-          code: 11000,
-          codeName: 'DuplicateKey',
-        })
-      );
-      const duplicate = await run(insert);
-      // The caller still gets the diagnostic
-      expect(duplicate).toMatchObject({ success: false, code: 'EXECUTION_ERROR' });
-      expect(duplicate.error).toContain(SENTINEL);
-
-      const entries = requestStore.getAll('orders');
-      expect(entries.map((entry) => entry.error).sort()).toEqual(['DuplicateKey (code 11000)', 'MongoNetworkError']);
-      expect(JSON.stringify(entries)).not.toContain(SENTINEL);
-    });
+  it('reports a command the connector cannot decode as invalid input', async () => {
+    const { run, executeCommand } = setup('mongodb');
+    executeCommand.mockRejectedValue(new CommandInputError('Invalid $oid'));
+    expect(await run({ find: 'orders' })).toMatchObject({ code: 'INVALID_INPUT', error: 'Invalid $oid' });
   });
 
-  describeRequestTracking('execute_command', (name) => run({ count: 'orders' }, { name }));
+  const secret = 'sentinel-card-4111';
+  const insert = { insert: 'orders', documents: [{ card: secret }] };
+  it.each([
+    ['mongodb', insert, { name: 'MongoServerError', code: 13, codeName: 'Unauthorized' }, 'AUTH_FAILED', 'Unauthorized (code 13)'],
+    ['mongodb', insert, { name: 'MongoNetworkError' }, 'SOURCE_UNREACHABLE', 'MongoNetworkError'],
+    ['mongodb', insert, { name: 'MongoServerError', code: 11000, codeName: 'DuplicateKey' }, 'EXECUTION_ERROR', 'DuplicateKey (code 11000)'],
+    ['redis', ['GET', 'user:1'], {}, 'EXECUTION_ERROR', 'WRONGTYPE'],
+  ] as const)('keeps values out of the %s trace on %j (%#)', async (type, command, fields, code, error) => {
+    const { run, executeCommand } = setup(type);
+    const trace = vi.spyOn(requestStore, 'add');
+    executeCommand.mockRejectedValue(Object.assign(new Error(`${error} ${secret}`), fields));
+    const result = await run(command);
+    expect(result).toMatchObject({ success: false, code });
+    expect(JSON.stringify(result).includes(secret)).toBe(code === 'EXECUTION_ERROR');
+    const sql = type === 'redis' ? 'GET user:1' : 'insert shop.orders';
+    expect(trace).toHaveBeenCalledWith(expect.objectContaining({ sql, success: false, error }));
+    expect(JSON.stringify(trace.mock.calls)).not.toContain(secret);
+  });
+
+  describeRequestTracking('execute_command', (name) => setup('mongodb', {}, 'mongodb', name).run({ count: 'orders' }));
 });

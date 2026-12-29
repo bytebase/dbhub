@@ -14,15 +14,8 @@
  * This module must not import the `mongodb` package (see mongodb-dsn.ts).
  */
 
-import { stricterClass, type AccessPolicy, type AccessVerdict, type StatementClass } from "./sql-access-policy.js";
-
-/** Input execute_command refuses in every mode. Reported as INVALID_INPUT. */
-export class CommandInputError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CommandInputError";
-  }
-}
+import { CommandInputError } from "../connectors/interface.js";
+import { stricterClass, type StatementClass } from "./statement-class.js";
 
 /**
  * A write the server reported as failed inside an `ok: 1` reply. The message
@@ -145,11 +138,8 @@ export function isCursorCommand(command: Record<string, unknown>): boolean {
   return CURSOR_COMMANDS.has(name);
 }
 
-/**
- * Refuse what execute_command never runs, in read-only and read-write mode
- * alike. Throws CommandInputError.
- */
-export function assertRunnableCommand(command: Record<string, unknown>): void {
+/** Validate and classify in one pass, including keys inside an explain or nested pipeline. */
+export function classifyCommand(command: Record<string, unknown>): StatementClass {
   const name = commandName(command);
   if (name === "bulkWrite") {
     throw new CommandInputError(
@@ -167,6 +157,12 @@ export function assertRunnableCommand(command: Record<string, unknown>): void {
       }
     }
   }
+
+  // An explain takes the class of the wrapped command. A missing or nested explain is unknown.
+  const target = inner ? commandName(inner) : name;
+  let cls: StatementClass = target !== "explain" && Object.prototype.hasOwnProperty.call(MONGODB_COMMAND_CLASSES, target)
+    ? MONGODB_COMMAND_CLASSES[target as KnownMongodbCommand]
+    : "unknown";
   for (const key of allKeys(command)) {
     if (key === "$changeStream") {
       throw new CommandInputError(
@@ -176,24 +172,6 @@ export function assertRunnableCommand(command: Record<string, unknown>): void {
     if (key.startsWith("$_internal")) {
       throw new CommandInputError(`'${key}' is an internal operator and is not supported.`);
     }
-  }
-}
-
-/**
- * The command's StatementClass. A `read` command is raised to `ddl` by a
- * `$out` or `$merge` key and to `admin` by server-side JavaScript; `explain`
- * takes the class of the command it wraps.
- */
-export function classifyCommand(command: Record<string, unknown>): StatementClass {
-  const name = commandName(command);
-  let cls: StatementClass = Object.prototype.hasOwnProperty.call(MONGODB_COMMAND_CLASSES, name)
-    ? MONGODB_COMMAND_CLASSES[name as KnownMongodbCommand]
-    : "unknown";
-  if (name === "explain") {
-    const inner = command.explain;
-    cls = isPlainObject(inner) && Object.keys(inner)[0] !== "explain" ? classifyCommand(inner) : "unknown";
-  }
-  for (const key of allKeys(command)) {
     if (WRITING_KEYS.has(key)) {
       cls = stricterClass(cls, "ddl");
     } else if (JAVASCRIPT_KEYS.has(key)) {
@@ -203,9 +181,12 @@ export function classifyCommand(command: Record<string, unknown>): StatementClas
   return cls;
 }
 
-/** The policy's verdict for a command. */
-export function commandVerdict(policy: AccessPolicy, command: Record<string, unknown>): AccessVerdict {
-  return policy[classifyCommand(command)];
+/** A read command can also be refused for what it carries. */
+export function mongodbDenyMessage(command: Record<string, unknown>): string {
+  const reason = MONGODB_READ_COMMANDS.includes(commandName(command))
+    ? " They may not write ($out, $merge), run server-side JavaScript ($where, $function, $accumulator), or explain a command that is not on the list."
+    : "";
+  return `Read-only mode is enabled. Only these commands are allowed: ${MONGODB_READ_COMMANDS.join(", ")}.${reason}`;
 }
 
 const MAX_TRACE_NAME_LENGTH = 120;

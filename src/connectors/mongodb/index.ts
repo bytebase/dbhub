@@ -17,6 +17,7 @@
 
 import { MongoClient, MongoServerError, type Db, type Document } from "mongodb";
 import {
+  CommandInputError,
   ConnectorRegistry,
   type CommandResult,
   type Connector,
@@ -35,7 +36,6 @@ import { getApplicationName } from "../../utils/app-identity.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
 import {
-  CommandInputError,
   commandName,
   isCursorCommand,
   MongoWriteError,

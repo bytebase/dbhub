@@ -357,6 +357,14 @@ export interface Connector {
   getHealthCheck?(): Promise<HealthCheckResult>;
 }
 
+/** Input execute_command refuses in every mode. Reported as INVALID_INPUT. */
+export class CommandInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CommandInputError";
+  }
+}
+
 /** What one database command returned (see CommandConnector). */
 export interface CommandResult {
   /** A cursor command's documents, or a plain command's reply as a single row. */
@@ -374,7 +382,7 @@ export interface ExecuteCommandOptions {
 }
 
 /**
- * A connector for a database that takes commands instead of SQL (MongoDB).
+ * A connector for a database that takes commands instead of SQL (MongoDB or Redis).
  * Introspection goes through the Connector methods, so search_objects works
  * unchanged; executeSQL throws.
  */
