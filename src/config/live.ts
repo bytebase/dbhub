@@ -4,6 +4,11 @@ import type { SourceConfig } from "../types/config.js";
 import type { SSHTunnel } from "../utils/ssh-tunnel.js";
 import type { AccessState } from "../access/grants.js";
 
+export interface Connection {
+  connector: Connector;
+  tunnel?: SSHTunnel;
+}
+
 /**
  * Everything held for one source. An object is the unit: a reload that
  * changes a source's settings gives it a new object, so work that started on
@@ -13,7 +18,7 @@ import type { AccessState } from "../access/grants.js";
 export interface Source {
   readonly config: Readonly<SourceConfig>;
   /** Present while the source is connected. */
-  connection?: { connector: Connector; tunnel?: SSHTunnel };
+  connection?: Connection;
   /** The connect under way, if any, shared by every caller waiting on it. */
   connecting?: Promise<void>;
   /** The next AWS IAM token refresh (MySQL and MariaDB). */

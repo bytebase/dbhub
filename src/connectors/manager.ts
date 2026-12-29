@@ -1,28 +1,20 @@
 import { Connector, ConnectorRegistry, ConnectorConfig } from "./interface.js";
-import { SSHTunnel } from "../utils/ssh-tunnel.js";
-import type { SSHTunnelConfig, SSHTunnelInfo } from "../types/ssh.js";
+import { openSourceTunnel, closeSourceTunnel } from "./ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "../config/source-dsn.js";
-import { inferDatabaseType, getDefaultPortForType, supportsAwsIam } from "./databases.js";
+import { getDefaultPortForType, supportsAwsIam } from "./databases.js";
 import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";
+import { SafeURL, bracketIPv6, replaceDSNHostPort } from "../utils/safe-url.js";
 import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
-import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
-import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
-import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
 import { errorLine } from "../utils/error-text.js";
-import { connectWithinLimit } from "../utils/connect-timeout.js";
+import { connectWithinLimit, disconnectWithinLimit } from "../utils/connect-timeout.js";
 import { getMissingDriverHint } from "../utils/module-loader.js";
-import { isMongodbDsn } from "../utils/mongodb-dsn.js";
-import { isRedisDsn } from "../utils/redis-dsn.js";
 import { prepareConfig } from "../config/prepare.js";
-import type { Config, Source } from "../config/live.js";
+import type { Config, Connection, Source } from "../config/live.js";
 
 export type { Source } from "../config/live.js";
 
 const AWS_IAM_TOKEN_REFRESH_MS = 14 * 60 * 1000; // refresh before 15-minute token expiry
-// How long a replaced connection gets to close before it is abandoned.
-const REPLACED_CONNECTION_CLOSE_TIMEOUT_MS = 30 * 1000;
 // How long a close or a connect waits for the one queued before it on the same source.
 const SOURCE_QUEUE_WAIT_MS = 30 * 1000;
 
@@ -45,13 +37,15 @@ function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
   });
 }
 
-/**
- * Opens and closes the connections of the live configuration's sources, and
- * publishes a new configuration in their place.
- *
- * Each manager owns one live configuration and the queues that order
- * connection changes across its reloads.
- */
+async function closeConnection(id: string, { connector, tunnel }: Connection): Promise<void> {
+  await disconnectWithinLimit(connector, (error) => {
+    console.error(`Error closing the replaced connection for source '${id}':`, error);
+  });
+  // Keep the tunnel up until the pool has finished using it.
+  if (tunnel) await closeSourceTunnel(id, tunnel);
+}
+
+/** Owns the live configuration and orders connection changes across reloads. */
 export class ConnectorManager {
   private live?: Config;
   /** Stdio replaces its registered tools on publication. HTTP has no hook. */
@@ -84,17 +78,7 @@ export class ConnectorManager {
     return this.live?.sources ?? NO_SOURCES;
   }
 
-  /**
-   * Prepare and publish the first configuration. A source that is not
-   * `lazy` connects before this returns, in file order, and a failure rejects:
-   * the server does not start without a database it was told to connect to.
-   * A connection failure is logged here. Preparation fails before publication
-   * and the caller reports the error.
-   *
-   * A failed start leaves its configuration live, so starting again finds the
-   * same source objects. It connects every source that has no connection, not
-   * only the ones new to the configuration.
-   */
+  // Retry all unconnected eager sources, including any left by a failed start.
   async start(file: ConfigInput): Promise<void> {
     this.publish(prepareConfig(file, this));
     const unconnected = [...this.sources.values()].filter((source) => !source.connection);
@@ -111,8 +95,6 @@ export class ConnectorManager {
         try {
           await this.connect(source);
         } catch (error) {
-          // The failure is already logged, as every failed connect is. What
-          // startup adds is that it stops here.
           console.error(`Startup: source '${source.config.id}' could not connect, so DBHub will not start.`);
           throw error;
         }
@@ -120,16 +102,7 @@ export class ConnectorManager {
     }
   }
 
-  /**
-   * Prepare against this manager's live configuration, then publish in one
-   * synchronous step. A rejected file leaves the current configuration intact.
-   *
-   * A source that is the same object in both configurations is untouched.
-   * Every other source of the old one loses its connection, which is closed
-   * in the background, and every new one that is not `lazy` starts to connect.
-   * A source that cannot connect is logged and tried again by its next call:
-   * that is the source's problem, not a failed reload.
-   */
+  // Publish synchronously. A failed background connection retries on the next call.
   reload(file: ConfigInput): void {
     if (!this.live) throw new Error("Cannot reload without a live configuration");
     const { fresh, changed, removed } = this.publish(prepareConfig(file, this));
@@ -145,12 +118,12 @@ export class ConnectorManager {
 
   /** Swap the live configuration, and return the sources that are new in it. */
   private publish(next: Config): { fresh: Source[]; changed: number; removed: number } {
-    const previous = this.live;
+    const previous = this.sources;
     this.live = next;
 
     let changed = 0;
     let removed = 0;
-    for (const [id, source] of previous?.sources ?? NO_SOURCES) {
+    for (const [id, source] of previous) {
       const successor = next.sources.get(id);
       if (successor === source) {
         continue;
@@ -169,15 +142,10 @@ export class ConnectorManager {
       console.error("Error refreshing the registered tools after a configuration change:", error);
     }
 
-    const fresh = [...next.sources.values()].filter((source) => previous?.sources.get(source.config.id) !== source);
+    const fresh = [...next.sources.values()].filter((source) => previous.get(source.config.id) !== source);
     return { fresh, changed, removed };
   }
 
-  /**
-   * Take a source that is no longer live out of service: stop its token
-   * refresh and close its connection, after whatever is already queued for
-   * its id. A connect still under way on it closes what it opens.
-   */
   private detach(source: Source): Promise<void> | undefined {
     clearTimeout(source.refreshTimer);
     source.refreshTimer = undefined;
@@ -186,7 +154,7 @@ export class ConnectorManager {
     source.connection = undefined;
     if (connection) {
       const { id } = source.config;
-      return this.enqueue(id, () => this.closeReplacedConnection(id, connection.connector, connection.tunnel));
+      return this.enqueue(id, () => closeConnection(id, connection));
     }
   }
 
@@ -195,13 +163,9 @@ export class ConnectorManager {
     this.connect(source).then(
       () => console.error(`Config reload: source '${id}' connected.`),
       () => {
-        // Replaced again before it connected: the newer source reports for the id.
-        if (!this.isLiveSource(source)) {
-          return;
+        if (this.isLiveSource(source)) {
+          console.error(`Config reload: '${id}' will retry on its next call.`);
         }
-        // The failure is already logged, as every failed connect is. What a
-        // reload adds is that no call was waiting for this one to hear of it.
-        console.error(`Config reload: '${id}' will retry on its next call.`);
       }
     );
   }
@@ -215,10 +179,8 @@ export class ConnectorManager {
   private enqueue(sourceId: string, operation: () => Promise<void>): Promise<void> {
     const previous = this.queues.get(sourceId);
     const run = previous ? settledWithin(previous, SOURCE_QUEUE_WAIT_MS).then(operation) : operation();
-    const settled = run.then(
-      () => undefined,
-      () => undefined
-    );
+    // Only the caller sees the failure. The next operation still runs.
+    const settled = run.catch(() => {});
     this.queues.set(sourceId, settled);
     void settled.then(() => {
       if (this.queues.get(sourceId) === settled) {
@@ -228,315 +190,85 @@ export class ConnectorManager {
     return run;
   }
 
-  /**
-   * Ensure a source is connected (handles lazy connection on demand)
-   * Safe to call multiple times - concurrent calls share the same connection attempt
-   */
-  async ensureConnected(sourceId?: string): Promise<void> {
-    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
-    if (!source) {
-      if (sourceId) {
-        throw new Error(
-          `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
-        );
-      } else {
-        throw new Error("No sources configured.");
-      }
-    }
-    return this.connect(source);
-  }
-
-  /**
-   * Connect a source that has no connection: one that is `lazy`, one whose
-   * connection failed, or one that lost it to a failed IAM refresh. Concurrent
-   * callers share one attempt. Rejects when the source stops being live
-   * before the attempt finishes.
-   *
-   * Startup, a reload and a tool call all connect through here, and a failure
-   * is logged the same way for each (see connectSource).
-   */
+  /** Concurrent callers share the attempt, including a background connect on reload. */
   connect(source: Source): Promise<void> {
-    if (source.connection) {
-      return Promise.resolve();
-    }
-    if (!source.connecting) {
-      const { id } = source.config;
-      if (this.isLiveSource(source) && source.config.lazy) {
-        console.error(`Lazy connecting to source '${id}'...`);
-      }
-      const attempt: Promise<void> = this.enqueue(id, async () => {
-        // Queued behind the close of the source this one replaced, and it may
-        // have been replaced in turn while it waited. Not starting saves a
-        // login, a tunnel and an init_script for settings already gone, and
-        // the wait they would add to the connect that matters.
-        if (!this.isLiveSource(source)) {
-          throw detachedSourceError(id);
-        }
-        await this.connectSource(source);
-      }).finally(() => {
-        if (source.connecting === attempt) {
-          source.connecting = undefined;
-        }
-      });
-      source.connecting = attempt;
-    }
+    if (source.connection) return Promise.resolve();
+    if (source.connecting) return source.connecting;
+
+    const { id, lazy } = source.config;
+    if (lazy && this.isLiveSource(source)) console.error(`Lazy connecting to source '${id}'...`);
+    source.connecting = this.enqueue(id, () => this.connectSource(source)).finally(() => {
+      source.connecting = undefined;
+    });
     return source.connecting;
   }
 
-  private defaultSource(): Source | undefined {
-    return this.sources.values().next().value;
-  }
-
-  /**
-   * Open a source's connection, and log it when that fails. Every connection
-   * of every engine is opened here: at startup, by a reload, by a tool call
-   * on a source that has none, and by an IAM token refresh.
-   *
-   * The log line is the same for all of them, one line with what the driver
-   * said, and this is the only place it is written. Connectors do not log a
-   * failed connect, and a tool call answers with a classified error
-   * (AUTH_FAILED, SOURCE_UNREACHABLE) that leaves the driver's text out. A
-   * caller adds only what is its own: startup that it stops, a reload that
-   * the source is tried again by its next call.
-   */
+  /** Startup, reload, tool calls and IAM refresh all open and report failures here. */
   private async connectSource(source: Source): Promise<void> {
+    const { id } = source.config;
+    // A second reload can replace a source while it waits in the queue.
+    if (!this.isLiveSource(source)) throw detachedSourceError(id);
+
+    let connection: Connection;
     try {
-      await this.openConnection(source);
+      connection = await this.openConnection(source.config);
     } catch (error) {
-      // Replaced while it connected: the failure is not the live source's.
       if (this.isLiveSource(source)) {
-        console.error(`Source '${source.config.id}' failed to connect: ${errorLine(error)}`);
+        console.error(`Source '${id}' failed to connect: ${errorLine(error)}`);
       }
       throw error;
     }
+
+    // If replaced during login, close before the next queued operation starts.
+    if (!this.isLiveSource(source)) {
+      await closeConnection(id, connection);
+      throw detachedSourceError(id);
+    }
+    source.connection = connection;
+    this.scheduleIamRefresh(source);
   }
 
-  /**
-   * Open a source's connection (and tunnel) and store it on the source. Until
-   * that last step the source is untouched, so a failed attempt leaves any
-   * connection it already has in place. A connection opened for a source that
-   * is no longer live is closed, and the attempt rejects.
-   */
-  private async openConnection(entry: Source): Promise<void> {
-    const source = entry.config;
-    const sourceId = source.id;
-    const config: ConnectorConfig = {};
-    // Build DSN from source config
-    const dsn = await this.buildConnectionDSN(source, config);
-    console.error(`  - ${sourceId}: ${obfuscateDSNPassword(dsn)}`);
-
-    // Setup SSH tunnel if needed
-    let actualDSN = dsn;
-    let tunnel: SSHTunnel | undefined;
-    if (source.ssh_host && dsn.startsWith("duckdb://")) {
-      // DuckDB is embedded: there is no host:port to forward, and a remote
-      // target (quack:, s3://, ducklake:, ...) is dialed by DuckDB's own extension.
-      throw new Error(
-        `Source '${sourceId}': SSH tunnels are not supported for DuckDB sources. ` +
-          "Remove the SSH settings; reach a remote DuckDB target directly by its scheme."
-      );
-    }
-    if (source.ssh_host && isMongodbDsn(dsn)) {
-      // A tunnel forwards one port, and a replica-set client dials the
-      // members' advertised addresses around it.
-      throw new Error(
-        `Source '${sourceId}': SSH tunnels are not supported for MongoDB sources. ` +
-          "Remove the SSH settings and connect to the deployment directly."
-      );
-    }
-    if (source.ssh_host && isRedisDsn(dsn)) {
-      throw new Error(
-        `Source '${sourceId}': SSH tunnels are not supported for Redis sources. ` +
-          "Remove the SSH settings and connect to the server directly."
-      );
-    }
-    if (source.ssh_host) {
-      const sshConfigPath = getDefaultSSHConfigPath();
-      // If ssh_host looks like an SSH config alias, resolve from ~/.ssh/config
-      let resolvedSSHConfig: SSHTunnelConfig | null = null;
-      if (looksLikeSSHAlias(source.ssh_host)) {
-        console.error(`  Resolving SSH config for host '${source.ssh_host}' from: ${sshConfigPath}`);
-        resolvedSSHConfig = parseSSHConfig(source.ssh_host, sshConfigPath);
-      }
-
-      // Build SSH config: explicit TOML fields override SSH config values
-      const username = source.ssh_user || resolvedSSHConfig?.username;
-      const proxyJump = source.ssh_proxy_jump || resolvedSSHConfig?.proxyJump;
-
-      // Resolve the jump-host chain so alias hops (and nested ProxyJump) carry their own
-      // host/user/port/key from ~/.ssh/config, matching `ssh`. This can throw (e.g. a
-      // cyclic ProxyJump or invalid token); tag such failures as tunnel errors so they're
-      // classified consistently with tunnel.establish() failures.
-      let resolvedJumpHosts: SSHTunnelConfig["resolvedJumpHosts"];
-      try {
-        resolvedJumpHosts = proxyJump ? resolveJumpHosts(proxyJump, sshConfigPath) : undefined;
-      } catch (error) {
-        if (error && typeof error === "object") {
-          (error as Record<string, unknown>)[TUNNEL_ERROR_MARKER] = true;
-        }
-        throw error;
-      }
-
-      const sshConfig: SSHTunnelConfig = {
-        host: resolvedSSHConfig?.host || source.ssh_host,
-        port: source.ssh_port || resolvedSSHConfig?.port || 22,
-        username: username || '',
-        password: source.ssh_password,
-        privateKey: source.ssh_key || resolvedSSHConfig?.privateKey,
-        privateKeyDiscovered: source.ssh_key
-          ? source.ssh_key_discovered
-          : resolvedSSHConfig?.privateKeyDiscovered,
-        passphrase: source.ssh_passphrase,
-        agent: source.ssh_agent,
-        proxyJump,
-        resolvedJumpHosts,
-        keepaliveInterval: source.ssh_keepalive_interval,
-        keepaliveCountMax: source.ssh_keepalive_count_max,
-        hostKeyFingerprints: source.ssh_host_key_fingerprint !== undefined
-          ? parseHostKeyFingerprints(source.ssh_host_key_fingerprint)
-          : undefined,
-      };
-
-      // Validate required SSH fields
-      if (!username) {
-        throw new Error(
-          `Source '${sourceId}': SSH tunnel requires ssh_user (or a matching Host entry in ~/.ssh/config with User)`
-        );
-      }
-
-      // Validate SSH auth
-      if (!sshConfig.password && !sshConfig.privateKey && !sshConfig.agent && !process.env.SSH_AUTH_SOCK) {
-        throw new Error(
-          `Source '${sourceId}': SSH tunnel requires either ssh_password or ssh_key (or a matching Host entry in ~/.ssh/config with IdentityFile, or an SSH agent via ssh_agent or SSH_AUTH_SOCK)`
-        );
-      }
-
-      // Parse DSN to get target host and port
-      // SafeURL, like every other DSN consumer: the WHATWG URL parser rejects
-      // DSNs whose password carries raw special characters (e.g. '#'), so a DSN
-      // that connects directly would otherwise fail only once a tunnel is added.
-      const url = new SafeURL(dsn);
-      const targetHost = url.hostname;
-      const targetPort = parseInt(url.port, 10) || this.getDefaultPort(dsn);
-
-      // Create and establish SSH tunnel
-      tunnel = new SSHTunnel();
-      let tunnelInfo: SSHTunnelInfo;
-      try {
-        tunnelInfo = await tunnel.establish(sshConfig, {
-          targetHost,
-          targetPort,
-        });
-      } catch (error) {
-        if (error && typeof error === "object") {
-          (error as Record<string, unknown>)[TUNNEL_ERROR_MARKER] = true;
-        }
-        throw error;
-      }
-
-      // Update DSN to use local tunnel endpoint
-      actualDSN = replaceDSNHostPort(dsn, "127.0.0.1", tunnelInfo.localPort);
-
-      console.error(
-        `  SSH tunnel established through localhost:${tunnelInfo.localPort}`
-      );
-    }
-
-    // Everything from here until the connection is stored can fail (no connector for
-    // the DSN, connect rejected). If it does, close the tunnel established for this
-    // attempt: the source may be retried (by its next call, or by a failed IAM
-    // refresh), and each retry would otherwise open a new tunnel and orphan this
-    // one's SSH clients and local listener.
-    let connector: Connector;
+  private async openConnection(source: SourceConfig): Promise<Connection> {
+    const { id } = source;
+    // IAM signs the original database endpoint, even when the driver uses SSH.
+    const auth = await this.connectionAuth(source);
+    const { dsn } = auth;
+    console.error(`  - ${id}: ${obfuscateDSNPassword(dsn)}`);
+    const ssh = await openSourceTunnel(source, dsn);
     try {
-      // Find connector prototype for this DSN
-      const connectorPrototype = ConnectorRegistry.getConnectorForDSN(actualDSN);
-      if (!connectorPrototype) {
-        const hint = getMissingDriverHint(actualDSN);
+      const endpoint = ssh ? replaceDSNHostPort(dsn, "127.0.0.1", ssh.localPort) : dsn;
+      const prototype = ConnectorRegistry.getConnectorForDSN(endpoint);
+      if (!prototype) {
+        const hint = getMissingDriverHint(endpoint);
         throw new Error(
-          `Source '${sourceId}': No connector found for DSN: ${obfuscateDSNPassword(actualDSN)}` +
-            (hint ? `. ${hint}` : "")
+          `Source '${id}': No connector found for DSN: ${obfuscateDSNPassword(endpoint)}` + (hint ? `. ${hint}` : "")
         );
       }
 
-      // Create a new instance of the connector (clone) to avoid sharing state between sources
-      // All connectors support cloning for multi-source configurations
-      connector = connectorPrototype.clone();
-
-      // Attach source ID to connector instance for tool handlers
-      (connector as any).sourceId = sourceId;
-
-      // Build config for database-specific options
-      if (source.connection_timeout !== undefined) {
-        config.connectionTimeoutSeconds = source.connection_timeout;
-      }
-      // Query timeout is supported by every network database (not SQLite)
-      if (source.query_timeout !== undefined && connector.id !== 'sqlite') {
-        config.queryTimeoutSeconds = source.query_timeout;
-      }
-      if (source.pool_max_connections !== undefined) {
-        config.poolMaxConnections = source.pool_max_connections;
-      }
-      // Note: read-only enforcement is per-tool, not per-source. It is applied at
-      // execution time via ExecuteOptions.readonly. Some connectors also add an
-      // engine-level backstop in executeSQL (e.g. READ ONLY transactions or SQLite PRAGMA query_only),
-      // because a single source connection may be shared by both read-only and
-      // writable tools. ConnectorConfig.readonly (connection-level) remains supported
-      // for direct connector use but is intentionally not wired from source config.
-      // A SQLite file that no tool can write to must already exist.
+      const connector = Object.assign(prototype.clone(), { sourceId: id });
+      const config: ConnectorConfig = {
+        password: auth.password,
+        connectionTimeoutSeconds: source.connection_timeout,
+        queryTimeoutSeconds: connector.id === "sqlite" ? undefined : source.query_timeout,
+        poolMaxConnections: source.pool_max_connections,
+        searchPath: source.search_path || undefined,
+        timezone: source.timezone || undefined,
+        charset: source.charset || undefined,
+        collation: source.collation || undefined,
+        sessionSettings: source.session,
+      };
+      // Read-only is per tool. Only lock down a file if no tool can write to it.
       if (source.tools_read_only) {
         config.requireExistingFile = true;
-        // DuckDB: opens (or attaches) the database READ_ONLY and locks the
-        // engine down. Safe here because no tool on the source can write.
-        if (connector.id === "duckdb") {
-          config.readonly = true;
-        }
-      }
-      // Pass search_path for PostgreSQL
-      if (source.search_path) {
-        config.searchPath = source.search_path;
-      }
-      // Pass timezone for MySQL/MariaDB
-      if (source.timezone) {
-        config.timezone = source.timezone;
-      }
-      // Pass charset / collation for MySQL/MariaDB (either, or both together)
-      if (source.charset) {
-        config.charset = source.charset;
-      }
-      if (source.collation) {
-        config.collation = source.collation;
-      }
-      // Pass [sources.session] settings for MySQL/PostgreSQL/ClickHouse
-      if (source.session) {
-        config.sessionSettings = source.session;
+        if (connector.id === "duckdb") config.readonly = true;
       }
 
-      // Connect to the database with config and optional init script
-      await connectWithinLimit(connector, actualDSN, source.init_script, config);
+      await connectWithinLimit(connector, endpoint, source.init_script, config);
+      return { connector, tunnel: ssh?.tunnel };
     } catch (error) {
-      if (tunnel) {
-        try {
-          await tunnel.close();
-        } catch (closeError) {
-          console.error(`Error closing SSH tunnel for source '${sourceId}':`, closeError);
-        }
-      }
+      if (ssh) await closeSourceTunnel(id, ssh.tunnel);
       throw error;
     }
-
-    // A reload replaced or removed the source while this was connecting.
-    // Nothing will use this connection or close it, so it is closed here,
-    // before whatever is queued behind this connect for the same id starts.
-    if (!this.isLiveSource(entry)) {
-      await this.closeReplacedConnection(sourceId, connector, tunnel);
-      throw detachedSourceError(sourceId);
-    }
-
-    entry.connection = { connector, tunnel };
-
-    // MySQL/MariaDB still rotate pools; PostgreSQL authenticates on demand.
-    this.scheduleIamRefresh(entry);
   }
 
   /**
@@ -551,187 +283,81 @@ export class ConnectorManager {
     await Promise.all(Array.from(sources.values(), (source) => this.detach(source)));
   }
 
-  /**
-   * Get a connector by source ID
-   * If sourceId is not provided, returns the default (first) connector
-   */
-  getConnector(sourceId?: string): Connector {
-    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
-    const connector = source?.connection?.connector;
-
-    if (!connector) {
-      if (sourceId) {
-        throw new Error(
-          `Source '${sourceId}' not found. Available sources: ${this.getSourceIds().join(", ")}`
-        );
-      } else {
-        throw new Error("No sources connected.");
-      }
-    }
-
-    return connector;
+  private findSource(id?: string): Source | undefined {
+    return id ? this.sources.get(id) : this.sources.values().next().value;
   }
 
-  /**
-   * Get all available source IDs
-   */
+  private lookupError(id: string | undefined, action: "configured" | "connected"): Error {
+    return new Error(id
+      ? `Source '${id}' not found. Available sources: ${this.getSourceIds().join(", ")}`
+      : `No sources ${action}.`);
+  }
+
+  async ensureConnected(id?: string): Promise<void> {
+    const source = this.findSource(id);
+    if (!source) throw this.lookupError(id, "configured");
+    return this.connect(source);
+  }
+
+  getConnector(id?: string): Connector {
+    const connection = this.findSource(id)?.connection;
+    if (!connection) throw this.lookupError(id, "connected");
+    return connection.connector;
+  }
+
   getSourceIds(): string[] {
     return [...this.sources.keys()];
   }
 
-  /**
-   * Get source configuration by ID
-   * @param sourceId - Source ID. If not provided, returns default (first) source config
-   */
-  getSourceConfig(sourceId?: string): Readonly<SourceConfig> | null {
-    const source = sourceId ? this.sources.get(sourceId) : this.defaultSource();
-    return source?.config ?? null;
+  getSourceConfig(id?: string): Readonly<SourceConfig> | null {
+    return this.findSource(id)?.config ?? null;
   }
 
-  /**
-   * Get all source configurations
-   */
   getAllSourceConfigs(): Readonly<SourceConfig>[] {
-    return [...this.sources.values()].map(source => source.config);
+    return Array.from(this.sources.values(), (source) => source.config);
   }
 
-  /**
-   * Get default port for a database based on DSN protocol
-   */
-  private getDefaultPort(dsn: string): number {
-    const type = inferDatabaseType(dsn);
-    if (!type) {
-      return 0;
-    }
-    // ClickHouse's default port depends on whether the DSN asks for TLS.
-    const sslmode = type === "clickhouse" ? rawQueryParamValues(dsn, "sslmode").at(-1) : undefined;
-    return getDefaultPortForType(type, sslmode) ?? 0;
-  }
-
+  // PostgreSQL authenticates on demand. For MySQL/MariaDB each successful
+  // connect (including a refresh) schedules exactly one rotation.
   private scheduleIamRefresh(source: Source): void {
-    clearTimeout(source.refreshTimer);
-    source.refreshTimer = undefined;
     const { config } = source;
-    if (!config.aws_iam_auth || config.type === "postgres") {
-      return;
-    }
+    if (!config.aws_iam_auth || config.type === "postgres") return;
 
-    const timer = setTimeout(() => {
-      // Queued like every other connect and close of this source id, so a
-      // reload that replaces the source mid-refresh closes the old connection
-      // and opens the new one after the refresh has settled.
-      void this.enqueue(config.id, async () => {
-        try {
-          await this.refreshIamSourceConnection(source);
-        } catch {
-          // The failure is already logged, as every failed connect is. What a
-          // refresh adds is that the source lost the connection it had.
-          console.error(
-            `AWS IAM token refresh: source '${config.id}' has no connection now, and reconnects on its next call.`
-          );
-        } finally {
-          // Continue rotating only while this exact source is still live and
-          // connected, and we are not shutting down. A source whose refresh failed
-          // has no connection, and its next successful connectSource() re-arms the
-          // timer. A source removed or replaced mid-refresh must not re-arm.
-          if (this.isLiveSource(source) && source.connection) {
-            this.scheduleIamRefresh(source);
-          }
-        }
-      });
+    source.refreshTimer = setTimeout(() => {
+      source.refreshTimer = undefined;
+      void this.enqueue(config.id, () => this.refreshIamSourceConnection(source));
     }, AWS_IAM_TOKEN_REFRESH_MS);
-    timer.unref?.();
-    source.refreshTimer = timer;
+    source.refreshTimer.unref?.();
   }
 
-  /**
-   * Replace a source's pool with one authenticated by a fresh IAM token.
-   *
-   * The replacement is connected before the old pool is touched, and the old pool is
-   * then closed in the background. Closing first left the source unusable for as long
-   * as the close took, and lost it for good when the close threw: the closed connector
-   * stayed registered and every later refresh failed on it again.
-   */
   private async refreshIamSourceConnection(source: Source): Promise<void> {
-    const sourceId = source.config.id;
+    const { id } = source.config;
     const existing = source.connection;
-    if (!source.config.aws_iam_auth || !existing || !this.isLiveSource(source)) {
-      return;
-    }
+    if (!existing || !this.isLiveSource(source)) return;
 
-    console.error(`Refreshing AWS IAM auth connection for source '${sourceId}'...`);
-
+    // Keep serving from the old pool until the replacement is ready.
+    console.error(`Refreshing AWS IAM auth connection for source '${id}'...`);
     try {
-      // Stores the new connection on the source when it succeeds.
       await this.connectSource(source);
-    } catch (error) {
-      // A reload replaced or removed the source mid-refresh. It took the old
-      // pool off the source and closes it, and the connect closed its own.
-      if (!this.isLiveSource(source)) {
-        return;
-      }
-      // The old pool's token is about to expire, so do not keep serving from it.
-      // Without a connection the next tool call reconnects (e.g. after the user
-      // re-authenticates) and reports the real cause.
-      if (source.connection === existing) {
-        source.connection = undefined;
-      }
-      void this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
-      throw error;
+    } catch {
+      // A reload owns the old pool if it detached this source during login.
+      if (!this.isLiveSource(source)) return;
+      // The old token is expiring. Let the next call try fresh credentials.
+      source.connection = undefined;
+      console.error(`AWS IAM token refresh: source '${id}' has no connection now, and reconnects on its next call.`);
     }
-
-    void this.closeReplacedConnection(sourceId, existing.connector, existing.tunnel);
+    void closeConnection(id, existing);
   }
 
-  /**
-   * Close a connector (and its tunnel) that no source holds any more. A pool
-   * can take hours to close when one of its connections is stuck, so the close
-   * is abandoned after a time limit; a failure is only logged. Never rejects.
-   */
-  private async closeReplacedConnection(sourceId: string, connector: Connector, tunnel?: SSHTunnel): Promise<void> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const timeLimit = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`timed out after ${REPLACED_CONNECTION_CLOSE_TIMEOUT_MS / 1000} s`)),
-          REPLACED_CONNECTION_CLOSE_TIMEOUT_MS
-        );
-        timer.unref?.();
-      });
-      await Promise.race([connector.disconnect(), timeLimit]);
-    } catch (error) {
-      console.error(`Error closing the replaced connection for source '${sourceId}':`, error);
-    } finally {
-      clearTimeout(timer);
-    }
-
-    // Closed after the pool, which was connected through it.
-    if (tunnel) {
-      try {
-        await tunnel.close();
-      } catch (error) {
-        console.error(`Error closing the replaced SSH tunnel for source '${sourceId}':`, error);
-      }
-    }
-  }
-
-  /**
-   * Build a connection DSN, optionally replacing password with
-   * an AWS RDS IAM auth token when aws_iam_auth is enabled.
-   */
-  private async buildConnectionDSN(source: SourceConfig, config: ConnectorConfig = {}): Promise<string> {
+  private async connectionAuth(source: SourceConfig): Promise<{ dsn: string; password?: ConnectorConfig["password"] }> {
     const dsn = buildDSNFromSource(source);
+    if (!source.aws_iam_auth) return { dsn };
 
-    if (!source.aws_iam_auth) {
-      return dsn;
+    if (!supportsAwsIam(source.type)) {
+      throw new Error(`Source '${source.id}': aws_iam_auth is only supported for postgres, mysql, and mariadb`);
     }
-
-    if (!source.type || !supportsAwsIam(source.type)) {
-      throw new Error(
-        `Source '${source.id}': aws_iam_auth is only supported for postgres, mysql, and mariadb`
-      );
-    }
-    if (!source.aws_region) {
+    const region = source.aws_region;
+    if (!region) {
       throw new Error(
         `Source '${source.id}': aws_region is required when aws_iam_auth is enabled`
       );
@@ -740,8 +366,7 @@ export class ConnectorManager {
     const parsed = new SafeURL(dsn);
     const hostname = parsed.hostname;
     const username = source.user || parsed.username;
-    const defaultPort = getDefaultPortForType(source.type);
-    const port = parsed.port ? parseInt(parsed.port) : defaultPort;
+    const port = parsed.port ? parseInt(parsed.port, 10) : getDefaultPortForType(source.type);
 
     if (!hostname || !username || !port) {
       throw new Error(
@@ -755,36 +380,28 @@ export class ConnectorManager {
       let pending = this.pendingIamTokens.get(source);
       if (!pending) {
         pending = generateRdsAuthToken({
-          hostname, port, username, region: source.aws_region!, profile: source.aws_profile,
+          hostname, port, username, region, profile: source.aws_profile,
         }).finally(() => { this.pendingIamTokens.delete(source); });
         this.pendingIamTokens.set(source, pending);
       }
       return pending;
     };
-    if (source.type === "postgres") {
-      config.password = password;
-    }
-    const token = source.type === "postgres" ? "" : await password();
+    const onDemand = source.type === "postgres";
+    const token = onDemand ? "" : await password();
 
-    const queryParams = new Map(parsed.searchParams);
+    const queryParams = parsed.searchParams;
     const currentSslMode = queryParams.get("sslmode");
     if (currentSslMode !== "verify-ca" && currentSslMode !== "verify-full") {
       queryParams.set("sslmode", "require");
     }
 
-    const protocol = parsed.protocol.endsWith(":")
-      ? parsed.protocol.slice(0, -1)
-      : parsed.protocol;
-    const encodedUser = encodeURIComponent(username);
-    const encodedToken = encodeURIComponent(token);
-    const path = parsed.pathname || "/";
-    const query = Array.from(queryParams.entries())
-      .map(
-        ([key, value]) =>
-          `${encodeURIComponent(key)}=${encodeURIComponent(value)}`
-      )
-      .join("&");
-
-    return `${protocol}://${encodedUser}:${encodedToken}@${bracketIPv6(hostname)}:${port}${path}${query ? `?${query}` : ""}`;
+    const credentials = `${encodeURIComponent(username)}:${encodeURIComponent(token)}`;
+    const query = Array.from(queryParams, ([key, value]) =>
+      `${encodeURIComponent(key)}=${encodeURIComponent(value)}`
+    ).join("&");
+    return {
+      dsn: `${parsed.protocol}//${credentials}@${bracketIPv6(hostname)}:${port}${parsed.pathname || "/"}?${query}`,
+      password: onDemand ? password : undefined,
+    };
   }
 }

@@ -1,602 +1,355 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { ConnectorManager, type Source } from "../manager.js";
+import { ConnectorManager } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
-import { SSHTunnel } from "../../utils/ssh-tunnel.js";
+import { connectorTypeForDSN } from "../databases.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
-import { homedir } from "os";
-import { join } from "path";
+import { TUNNEL_ERROR_MARKER } from "../../utils/error-classifier.js";
+import { SSHTunnel } from "../../utils/ssh-tunnel.js";
 
 const mocks = vi.hoisted(() => ({
   generateRdsAuthToken: vi.fn(),
   parseSSHConfig: vi.fn(),
-  looksLikeSSHAlias: vi.fn(),
-  getDefaultSSHConfigPath: vi.fn(() => join(homedir(), '.ssh', 'config')),
+  resolveJumpHosts: vi.fn(),
 }));
 
-vi.mock("../../utils/aws-rds-signer.js", () => ({
-  generateRdsAuthToken: mocks.generateRdsAuthToken,
-}));
-
-vi.mock("../../utils/ssh-config-parser.js", () => ({
+vi.mock("../../utils/aws-rds-signer.js", () => ({ generateRdsAuthToken: mocks.generateRdsAuthToken }));
+vi.mock(import("../../utils/ssh-config-parser.js"), async (original) => ({
+  ...await original(),
   parseSSHConfig: mocks.parseSSHConfig,
-  looksLikeSSHAlias: mocks.looksLikeSSHAlias,
-  getDefaultSSHConfigPath: mocks.getDefaultSSHConfigPath,
+  resolveJumpHosts: mocks.resolveJumpHosts,
 }));
 
-/** Publish `sources` as the first configuration, as startup does: the eager ones are connected. */
-async function start(manager: ConnectorManager, sources: SourceConfig[]): Promise<void> {
-  await manager.start({ sources });
-}
-
-/** Reload to `sources`, as an edit of the configuration file does. */
-function reload(manager: ConnectorManager, sources: SourceConfig[], tools?: ToolConfig[]): void {
-  manager.reload({ sources, tools });
-}
-
-/** A postgres source behind an SSH host; override to vary the SSH fields. */
-function sshSource(overrides: Partial<SourceConfig> = {}): SourceConfig {
-  return {
-    id: "test",
-    type: "postgres",
-    dsn: "postgres://user:pass@db.internal:5432/mydb",
-    ssh_host: "mybastion",
-    ...overrides,
-  };
-}
-
-/** SSH fields for a bastion addressed directly (not an ~/.ssh/config alias), with password auth. */
+const srcA: SourceConfig = { id: "a", type: "postgres", dsn: "postgres://u:p@h/a" };
+const srcB: SourceConfig = { id: "b", type: "postgres", dsn: "postgres://u:p@h/b" };
 const BASTION = { ssh_host: "bastion.example.com", ssh_user: "ubuntu", ssh_password: "secret" };
-
 const AWS_IAM_TOKEN_REFRESH_MS = 14 * 60 * 1000;
+const iam: SourceConfig = {
+  id: "mysql_iam", type: "mysql", aws_iam_auth: true, aws_region: "eu-west-1",
+  dsn: "mysql://dbuser:ignored@mydb.abc123.eu-west-1.rds.amazonaws.com:3306/mydb",
+};
 
-/** The SSH tunnels a manager holds, read off its private per-source state. */
-function tunnelsOf(manager: ConnectorManager): SSHTunnel[] {
-  const sources: Map<string, Source> = (manager as any).sources;
-  return [...sources.values()].flatMap((source) => source.connection?.tunnel ?? []);
+type Connect = (dsn: string, initScript: string | undefined, config: ConnectorConfig) => Promise<void>;
+const connect = vi.fn<Connect>();
+const never = () => new Promise<void>(() => {});
+
+// Each attempt gets a fresh pool. Tests can script the next login and inspect
+// the lifetime of each pool independently, even across a reload or refresh.
+function clone(id: SourceConfig["type"]) {
+  return { id, connect: vi.fn(connect), disconnect: vi.fn<Connector["disconnect"]>().mockResolvedValue(undefined) };
 }
 
-/** A MySQL source that rotates its pool on the IAM refresh timer. */
-function makeIamSource(dsn = "mysql://dbuser:ignored@mydb.abc123.eu-west-1.rds.amazonaws.com:3306/mydb"): SourceConfig {
-  return { id: "mysql_iam", type: "mysql", dsn, aws_iam_auth: true, aws_region: "eu-west-1" };
+let manager: ConnectorManager;
+let instances: ReturnType<typeof clone>[];
+let errorSpy: MockInstance;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubEnv("SSH_AUTH_SOCK", "");
+  errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.generateRdsAuthToken.mockReset().mockResolvedValue("token");
+  mocks.parseSSHConfig.mockReset();
+  mocks.resolveJumpHosts.mockReset();
+  connect.mockReset().mockResolvedValue(undefined);
+  manager = new ConnectorManager();
+  instances = [];
+  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockImplementation((dsn) => {
+    const id = connectorTypeForDSN(dsn);
+    if (!id) return null;
+    return {
+      id,
+      clone: () => {
+        const pool = clone(id);
+        instances.push(pool);
+        return pool;
+      },
+    } as unknown as Connector;
+  });
+});
+
+afterEach(async () => {
+  await manager.disconnect();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+function start(...sources: SourceConfig[]) {
+  return manager.start({ sources });
 }
 
-/** Replace the registry with a prototype whose clones are recorded, one per connect attempt. */
-function stubConnectorRegistry(id = "mysql") {
-  const instances: Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
-  const prototype = {
-    id,
-    clone: () => {
-      const instance = {
-        id,
-        connect: vi.fn().mockResolvedValue(undefined),
-        disconnect: vi.fn().mockResolvedValue(undefined),
-      };
-      instances.push(instance);
-      return instance;
-    },
-  };
-  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(prototype as any);
-  return instances;
-}
-
-/** A tunnel through a directly addressed bastion that opens on local port 55555 and closes cleanly. */
 function stubSSHTunnel() {
-  mocks.looksLikeSSHAlias.mockReturnValue(false);
   return {
-    establishSpy: vi
-      .spyOn(SSHTunnel.prototype, "establish")
-      .mockResolvedValue({ localPort: 55555, targetHost: "db.internal", targetPort: 5432 }),
-    closeSpy: vi.spyOn(SSHTunnel.prototype, "close").mockResolvedValue(undefined),
+    establish: vi.spyOn(SSHTunnel.prototype, "establish").mockResolvedValue({
+      localPort: 55555, targetHost: "db.internal", targetPort: 5432,
+    }),
+    close: vi.spyOn(SSHTunnel.prototype, "close").mockResolvedValue(undefined),
   };
 }
 
-describe("ConnectorManager SSH config resolution", () => {
-  // Stop at tunnel establishment and capture the merged SSH config handed to it.
-  let establishSpy: MockInstance;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // An agent socket exported in the developer's shell would satisfy SSH auth
-    vi.stubEnv("SSH_AUTH_SOCK", "");
-    establishSpy = vi
-      .spyOn(SSHTunnel.prototype, "establish")
-      .mockRejectedValue(new Error("stop after config resolution"));
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
-  });
+describe("ConnectorManager SSH tunnels", () => {
+  const source: SourceConfig = { ...srcA, dsn: "postgres://user:pass@db.internal/mydb", ssh_host: "mybastion" };
 
   it.each([
     ["postgres", 5432],
     ["mysql", 3306],
     ["mariadb", 3306],
     ["sqlserver", 1433],
-  ] as const)("targets the default %s port when the DSN omits it", async (type, targetPort) => {
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
-    const source = sshSource({ ...BASTION, type, dsn: `${type}://user:pass@db.internal/mydb` });
-    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
-    expect(establishSpy.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort });
+    ["oracle", 1521],
+    ["clickhouse", 8123],
+    ["clickhouse", 8443, "?sslmode=require"],
+  ] as const)("targets the %s port %i when the DSN omits it", async (type, targetPort, query: string = "") => {
+    const { establish } = stubSSHTunnel();
+    await start({ ...source, ...BASTION, type, dsn: `${type}://user:pass@db.internal/mydb${query}` });
+    expect(establish.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort });
   });
 
-  it("should resolve an alias from ~/.ssh/config and let explicit TOML fields override its values", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(true);
+  it.each([
+    ["duckdb", "duckdb:///:memory:"],
+    ["mongodb", "mongodb+srv://cluster.example.com/db"],
+    ["redis", "rediss://cache.example.com"],
+  ] as const)("rejects SSH for %s before opening a tunnel", async (type, dsn) => {
+    const { establish } = stubSSHTunnel();
+    await expect(start({ ...source, ...BASTION, type, dsn })).rejects.toThrow("SSH tunnels are not supported");
+    expect(establish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{}, { username: "ubuntu", port: 2222, privateKey: "/home/user/.ssh/id_rsa", privateKeyDiscovered: true }],
+    [
+      { ssh_user: "override-user", ssh_port: 3333, ssh_key: "/custom/key" },
+      { username: "override-user", port: 3333, privateKey: "/custom/key", privateKeyDiscovered: undefined },
+    ],
+  ])("merges the SSH alias with explicit settings %j", async (overrides, expected) => {
+    const { establish } = stubSSHTunnel();
     mocks.parseSSHConfig.mockReturnValue({
-      host: "bastion.example.com",
-      port: 2222,
-      username: "ubuntu",
-      privateKey: "/home/user/.ssh/id_rsa",
+      host: "bastion.example.com", username: "ubuntu", port: 2222,
+      privateKey: "/home/user/.ssh/id_rsa", privateKeyDiscovered: true,
     });
-
-    const manager = new ConnectorManager();
-    const source = sshSource({
-      ssh_user: "override-user",
-      ssh_port: 3333,
-      ssh_key: "/custom/key",
-    });
-
-    await expect(start(manager, [source])).rejects.toThrow("stop after config resolution");
-
-    expect(mocks.looksLikeSSHAlias).toHaveBeenCalledWith("mybastion");
+    await start({ ...source, ...overrides });
     expect(mocks.parseSSHConfig).toHaveBeenCalledWith("mybastion", expect.stringContaining(".ssh/config"));
-
-    // Explicit TOML fields win over the resolved SSH config values;
-    // the host still comes from the resolved alias.
-    expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(establishSpy.mock.calls[0][0]).toMatchObject({
-      host: "bastion.example.com",
-      username: "override-user",
-      port: 3333,
-      privateKey: "/custom/key",
-    });
+    expect(establish.mock.calls[0][0]).toMatchObject({ host: "bastion.example.com", ...expected });
   });
 
-  it("should throw when SSH alias not found and no ssh_user provided", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(true);
-    mocks.parseSSHConfig.mockReturnValue(null);
+  it("requires a user and credentials, accepting an ambient agent", async () => {
+    const { establish } = stubSSHTunnel();
+    await expect(start(source)).rejects.toThrow("SSH tunnel requires ssh_user");
+    mocks.parseSSHConfig.mockReturnValue({ host: "bastion.example.com", username: "ubuntu" });
+    await expect(start(source)).rejects.toThrow("SSH tunnel requires either ssh_password or ssh_key");
+    expect(establish).not.toHaveBeenCalled();
 
-    await expect(start(new ConnectorManager(), [sshSource({ ssh_host: "unknown-alias" })])).rejects.toThrow(
-      "SSH tunnel requires ssh_user (or a matching Host entry in ~/.ssh/config with User)"
-    );
+    vi.stubEnv("SSH_AUTH_SOCK", "/tmp/agent.sock");
+    await start(source);
+    expect(establish).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    ["rejects", "", false],
-    ["accepts", "/tmp/agent.sock", true],
-  ])(
-    "%s an alias with no key or password when SSH_AUTH_SOCK is %j",
-    async (_verb, authSock, reachesTunnel) => {
-      vi.stubEnv("SSH_AUTH_SOCK", authSock);
-      mocks.looksLikeSSHAlias.mockReturnValue(true);
-      mocks.parseSSHConfig.mockReturnValue({
-        host: "bastion.example.com",
-        username: "ubuntu",
-        // No privateKey, no password
-      });
-
-      const attempt = start(new ConnectorManager(), [sshSource()]);
-      if (reachesTunnel) {
-        await expect(attempt).rejects.toThrow("stop after config resolution");
-        expect(establishSpy).toHaveBeenCalledTimes(1);
-      } else {
-        await expect(attempt).rejects.toThrow(
-          "SSH tunnel requires either ssh_password or ssh_key (or a matching Host entry in ~/.ssh/config with IdentityFile, or an SSH agent via ssh_agent or SSH_AUTH_SOCK)"
-        );
-        expect(establishSpy).not.toHaveBeenCalled();
-      }
-    }
-  );
-
-  it("should mark a key resolved from ~/.ssh/config as discovered, but not an explicit ssh_key", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(true);
-    mocks.parseSSHConfig.mockReturnValue({
-      host: "bastion.example.com",
-      username: "ubuntu",
-      privateKey: "/home/user/.ssh/id_rsa",
-      privateKeyDiscovered: true,
-    });
-
-    await expect(start(new ConnectorManager(), [sshSource()])).rejects.toThrow();
-    expect(establishSpy.mock.calls[0][0]).toMatchObject({
-      privateKey: "/home/user/.ssh/id_rsa",
-      privateKeyDiscovered: true,
-    });
-
-    await expect(
-      start(new ConnectorManager(), [sshSource({ ssh_key: "/custom/key" })])
-    ).rejects.toThrow();
-    expect(establishSpy.mock.calls[1][0]).toMatchObject({ privateKey: "/custom/key" });
-    expect(establishSpy.mock.calls[1][0].privateKeyDiscovered).toBeFalsy();
-  });
-
-  it.each([
-    ["an agent", { ssh_agent: "/tmp/configured.sock" }, { agent: "/tmp/configured.sock", port: 22 }],
-    ["a key", { ssh_key: "/custom/key", ssh_port: 2222 }, { privateKey: "/custom/key", port: 2222 }],
-    ["a password", { ssh_password: "secret" }, { password: "secret", port: 22 }],
-  ] as const)("opens a tunnel to the DSN host and port via a direct bastion using %s", async (_, ssh, expected) => {
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
-
-    const source = sshSource({
+    [{ ssh_agent: "/tmp/configured.sock" }, { agent: "/tmp/configured.sock", port: 22 }],
+    [{ ssh_key: "/custom/key", ssh_port: 2222 }, { privateKey: "/custom/key", port: 2222 }],
+    [{ ssh_password: "secret" }, { password: "secret", port: 22 }],
+  ])("connects through a direct bastion using %j", async (ssh, expected) => {
+    const { establish } = stubSSHTunnel();
+    await start({
+      ...source, ...ssh, ssh_host: "bastion.example.com", ssh_user: "ubuntu",
       dsn: "postgres://user:pass@db.internal:6543/mydb",
-      ssh_host: "bastion.example.com",
-      ssh_user: "ubuntu",
-      ...ssh,
     });
-
-    // Fails at tunnel establishment, not at config resolution
-    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
-    expect(mocks.looksLikeSSHAlias).toHaveBeenCalledWith("bastion.example.com");
     expect(mocks.parseSSHConfig).not.toHaveBeenCalled();
-    expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(establishSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ host: "bastion.example.com", username: "ubuntu", ...expected }),
+    expect(establish).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "bastion.example.com", username: "ubuntu", hostKeyFingerprints: undefined, ...expected }),
       { targetHost: "db.internal", targetPort: 6543 }
     );
   });
 
-  it("should pass ssh_host_key_fingerprint to the tunnel as parsed fingerprints", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
-
-    const source = sshSource({
-      ...BASTION,
-      ssh_host_key_fingerprint:
-        "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo=, SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
-    });
-
-    await expect(start(new ConnectorManager(), [source])).rejects.toThrow("stop after config resolution");
-    expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toEqual([
-      "SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo",
-      "SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY",
-    ]);
+  it("passes parsed host fingerprints and resolved jump hosts to the tunnel", async () => {
+    const { establish } = stubSSHTunnel();
+    const hops = [{ host: "jump.example.com", port: 22 }];
+    mocks.resolveJumpHosts.mockReturnValue(hops);
+    const pins = ["SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo", "SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY"];
+    await start({ ...source, ...BASTION, ssh_proxy_jump: "jump", ssh_host_key_fingerprint: pins.join("=, ") });
+    expect(mocks.resolveJumpHosts).toHaveBeenCalledWith("jump", expect.stringContaining(".ssh/config"));
+    expect(establish.mock.calls[0][0]).toMatchObject({ hostKeyFingerprints: pins, resolvedJumpHosts: hops });
   });
 
-  it("should leave hostKeyFingerprints unset when no fingerprint is configured", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
+  it.each(["jump host", "tunnel"])("tags %s failures as tunnel errors", async (stage) => {
+    const { establish } = stubSSHTunnel();
+    const error = new Error("SSH failed");
+    if (stage === "jump host") mocks.resolveJumpHosts.mockImplementation(() => { throw error; });
+    else establish.mockRejectedValue(error);
+    await expect(start({ ...source, ...BASTION, ssh_proxy_jump: "jump" })).rejects.toBe(error);
+    expect(error).toHaveProperty(TUNNEL_ERROR_MARKER, true);
+  });
 
-    await expect(start(new ConnectorManager(), [sshSource(BASTION)])).rejects.toThrow(
-      "stop after config resolution"
-    );
-    expect(establishSpy.mock.calls[0][0].hostKeyFingerprints).toBeUndefined();
+  it.each(["No connector found", "password authentication failed"])("closes every failed tunnel on retry (%s)", async (message) => {
+    const { establish, close } = stubSSHTunnel();
+    if (message === "No connector found") vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValue(null);
+    else connect.mockRejectedValue(new Error(message));
+    await start({ ...source, ...BASTION, lazy: true });
+    for (const attempt of [1, 2]) {
+      await expect(manager.ensureConnected()).rejects.toThrow(message);
+      expect(establish).toHaveBeenCalledTimes(attempt);
+      expect(close).toHaveBeenCalledTimes(attempt);
+      expect(manager.config.sources.get("a")?.connection).toBeUndefined();
+    }
+  });
+
+  it("rewrites only the endpoint of a DSN with raw password characters", async () => {
+    const { establish } = stubSSHTunnel();
+    await start({ ...source, ...BASTION, dsn: "postgres://user:pa#ss@db.internal/mydb?sslmode=require" });
+    expect(establish.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort: 5432 });
+    expect(connect.mock.calls[0][0]).toBe("postgres://user:pa#ss@127.0.0.1:55555/mydb?sslmode=require");
   });
 });
 
-describe("ConnectorManager IAM DSN rewrite", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("should inject encoded IAM token, preserve query params, and force sslmode=require", async () => {
+describe("ConnectorManager IAM authentication", () => {
+  it("encodes the token and username, preserves query parameters and requires TLS", async () => {
     mocks.generateRdsAuthToken.mockResolvedValue("token with spaces/+?=");
-
-    const manager = new ConnectorManager();
-    const source: SourceConfig = {
-      id: "mysql_iam",
-      type: "mysql",
-      host: "mydb.abc123.eu-west-1.rds.amazonaws.com",
-      port: 3306,
-      database: "mydb",
-      user: "dbuser@example.com",
-      aws_iam_auth: true,
-      aws_region: "eu-west-1",
-      aws_profile: "ngqa",
+    await start({
+      ...iam, user: "dbuser@example.com", aws_profile: "ngqa",
       dsn: "mysql://dbuser%40example.com:ignored@mydb.abc123.eu-west-1.rds.amazonaws.com:3306/mydb?connectTimeout=5000&sslmode=disable",
-    };
-
-    const dsn = await (manager as any).buildConnectionDSN(source, {});
-
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith({
-      hostname: "mydb.abc123.eu-west-1.rds.amazonaws.com",
-      port: 3306,
-      username: "dbuser@example.com",
-      region: "eu-west-1",
-      profile: "ngqa",
     });
+    expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith({
+      hostname: "mydb.abc123.eu-west-1.rds.amazonaws.com", port: 3306,
+      username: "dbuser@example.com", region: "eu-west-1", profile: "ngqa",
+    });
+    const dsn = connect.mock.calls[0][0];
     expect(dsn).toContain("mysql://dbuser%40example.com:token%20with%20spaces%2F%2B%3F%3D@");
     expect(dsn).toContain("connectTimeout=5000");
     expect(dsn).toContain("sslmode=require");
     expect(dsn).not.toContain("sslmode=disable");
   });
 
-  it("should keep the brackets of an IPv6 host", async () => {
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
+  it("passes MariaDB session options through pool rotation and keeps tokens out of logs", async () => {
+    mocks.generateRdsAuthToken.mockResolvedValue("secret-token");
+    await start({
+      ...iam, type: "mariadb", dsn: "mariadb://dbuser:ignored@db/mydb?sslmode=verify-ca",
+      timezone: "Z", charset: "utf8mb4", collation: "utf8mb4_bin",
+    });
+    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
+    expect(connect).toHaveBeenCalledTimes(2);
+    for (const [dsn, , config] of connect.mock.calls) {
+      expect(dsn).toBe("mariadb://dbuser:secret-token@db:3306/mydb?sslmode=verify-ca");
+      expect(config).toMatchObject({ timezone: "Z", charset: "utf8mb4", collation: "utf8mb4_bin" });
+    }
+    expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("secret-token");
+  });
 
-    const source = makeIamSource("mysql://dbuser:ignored@[2001:db8::10]:3306/mydb");
-    const dsn = await (new ConnectorManager() as any).buildConnectionDSN(source, {});
-
+  it("signs an IPv6 host without brackets and keeps them in the DSN", async () => {
+    await start({ ...iam, dsn: "mysql://dbuser:ignored@[2001:db8::10]:3306/mydb" });
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith(expect.objectContaining({ hostname: "2001:db8::10" }));
-    expect(dsn).toContain("@[2001:db8::10]:3306/mydb");
-  });
-});
-
-describe("ConnectorManager PostgreSQL pool configuration", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+    expect(connect.mock.calls[0][0]).toContain("@[2001:db8::10]:3306/mydb");
   });
 
-  it("passes pool_max_connections to the connector", async () => {
-    const instances = stubConnectorRegistry("postgres");
-
-    const manager = new ConnectorManager();
-    await start(manager, [{
-      id: "postgres",
-      type: "postgres",
-      dsn: "postgres://user:pass@localhost:5432/db",
-      pool_max_connections: 5,
-    }]);
-
-    expect(instances[0].connect).toHaveBeenCalledWith(
-      expect.any(String),
-      undefined,
-      expect.objectContaining({ poolMaxConnections: 5 })
-    );
-  });
-});
-
-describe("ConnectorManager IAM refresh recovery", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it("should stop refreshing a source whose IAM refresh failed and recover it once credentials are valid again", async () => {
-    const instances = stubConnectorRegistry();
-    mocks.generateRdsAuthToken.mockResolvedValueOnce("token-1");
-
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource()]);
-    expect(instances).toHaveLength(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[0]);
-
-    // Refresh tick fires while the SSO session is expired: minting the token throws.
-    const logSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("stops rotation on failure, retries on demand and resumes after reauthentication", async () => {
+    await start(iam);
+    expect(manager.getConnector()).toBe(instances[0]);
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(2);
-    // Logged as every failed connect is, in one line, and the refresh adds what it cost.
-    const logged = logSpy.mock.calls.filter(([first]) => /failed to connect|token refresh/.test(String(first)));
-    expect(logged).toEqual([
+    expect(errorSpy.mock.calls.filter(([line]) => /failed to connect|token refresh/.test(line))).toEqual([
       ["Source 'mysql_iam' failed to connect: SSO session expired"],
       ["AWS IAM token refresh: source 'mysql_iam' has no connection now, and reconnects on its next call."],
     ]);
-
-    // The timer must not be re-armed for a source that is no longer connected. (The
-    // previous implementation re-armed here and then returned at the guard on every
-    // later tick, so the token call count alone cannot tell the two apart.)
     expect(vi.getTimerCount()).toBe(0);
-    // No further ticks: reconnection is driven by the next tool call.
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS * 3);
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(2);
+    expect(manager.getSourceIds()).toEqual([iam.id]);
 
-    // The source stays known and is still listed as available, because a tool call
-    // will retry the connection. Before the fix this threw "Source 'mysql_iam' not
-    // found. Available sources: mysql_iam" and there was no way back.
-    expect(manager.getSourceIds()).toEqual(["mysql_iam"]);
-
-    // Still broken: the next tool call surfaces the real cause, not "not found".
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await expect(manager.ensureConnected("mysql_iam")).rejects.toThrow("SSO session expired");
-
-    // User re-authenticates: the next tool call reconnects transparently.
+    await expect(manager.ensureConnected(iam.id)).rejects.toThrow("SSO session expired");
     mocks.generateRdsAuthToken.mockResolvedValueOnce("token-2");
-    await manager.ensureConnected("mysql_iam");
-    expect(instances).toHaveLength(2);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[1]);
-    expect(instances[1].connect).toHaveBeenCalledWith(
-      expect.stringContaining("token-2"),
-      undefined,
-      expect.any(Object)
-    );
+    await manager.ensureConnected(iam.id);
+    expect(manager.getConnector()).toBe(instances[1]);
+    expect(connect.mock.calls[1][0]).toContain("token-2");
 
-    // Refresh rotation resumes for the recovered connection.
-    mocks.generateRdsAuthToken.mockResolvedValueOnce("token-3");
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(3);
     expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[2]);
-
-    await manager.disconnect();
+    expect(manager.getConnector()).toBe(instances[2]);
+    expect(vi.getTimerCount()).toBe(1);
   });
 
-  it("should keep serving through a refresh when closing the old pool hangs", async () => {
-    const instances = stubConnectorRegistry();
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource()]);
-    // mysql2's pool.end() never settles while one of its connections is stuck.
-    instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
+  it.each(["timed out", "Connection lost"])("continues rotation when closing the previous pool fails (%s)", async (message) => {
+    await start(iam);
+    if (message === "timed out") instances[0].disconnect.mockImplementation(never);
+    else instances[0].disconnect.mockRejectedValue(new Error(message));
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-
-    // The replacement is already serving; the stuck close does not hold the source.
-    expect(instances).toHaveLength(2);
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[1]);
-
-    // The close is abandoned after its time limit instead of being awaited forever.
+    expect(manager.getConnector()).toBe(instances[1]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(errorSpy).toHaveBeenCalledWith(
       "Error closing the replaced connection for source 'mysql_iam':",
-      expect.objectContaining({ message: expect.stringContaining("timed out") })
+      expect.objectContaining({ message: expect.stringContaining(message) })
     );
 
-    // Rotation carries on from the replacement.
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(3);
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
     expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[2]);
-
-    await manager.disconnect();
+    expect(manager.getConnector()).toBe(instances[2]);
   });
 
-  it("should not lose the source when closing the old pool throws", async () => {
-    const instances = stubConnectorRegistry();
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource()]);
-    instances[0].disconnect.mockRejectedValue(new Error("Connection lost: The server closed the connection."));
-
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-
-    expect(instances).toHaveLength(2);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[1]);
-    expect(errorSpy).toHaveBeenCalledWith(
-      "Error closing the replaced connection for source 'mysql_iam':",
-      expect.objectContaining({ message: expect.stringContaining("Connection lost") })
-    );
-
-    // Later refreshes rotate the live connector; the broken one is never closed again.
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(3);
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[2]);
-
-    await manager.disconnect();
-  });
-
-  it("should fall back to lazy reconnection when the refresh fails and the old pool will not close", async () => {
-    const instances = stubConnectorRegistry();
-    mocks.generateRdsAuthToken.mockResolvedValueOnce("token-1");
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource()]);
-    instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
-
+  it("allows an immediate retry after a failed refresh even if the old pool hangs", async () => {
+    await start(iam);
+    instances[0].disconnect.mockImplementation(never);
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-
-    // The old pool is retired without waiting for it, so the next tool call can
-    // reconnect straight away.
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    mocks.generateRdsAuthToken.mockResolvedValueOnce("token-2");
-    await manager.ensureConnected("mysql_iam");
-    expect(instances).toHaveLength(2);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[1]);
-
-    await manager.disconnect();
+    await manager.ensureConnected();
+    expect(manager.getConnector()).toBe(instances[1]);
   });
 
-  it("should open the replacement SSH tunnel before closing the old one", async () => {
-    const instances = stubConnectorRegistry();
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
-    const tunnels: SSHTunnel[] = [];
-    vi.spyOn(SSHTunnel.prototype, "establish").mockImplementation(async function (this: SSHTunnel) {
-      tunnels.push(this);
-      return { localPort: 55000 + tunnels.length, targetHost: "mydb", targetPort: 3306 };
-    });
-    const closed: SSHTunnel[] = [];
-    vi.spyOn(SSHTunnel.prototype, "close").mockImplementation(async function (this: SSHTunnel) {
-      closed.push(this);
-    });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const manager = new ConnectorManager();
-    await start(manager, [{ ...makeIamSource(), ...BASTION }]);
+  it("opens a new tunnel before retiring the old one and closes both on a failed rotation", async () => {
+    const { establish, close } = stubSSHTunnel();
+    establish.mockResolvedValueOnce({ localPort: 55001, targetHost: "mydb", targetPort: 3306 });
+    await start({ ...iam, ...BASTION });
     instances[0].disconnect.mockRejectedValue(new Error("Connection lost"));
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
+    expect(connect.mock.calls[1][0]).toContain("127.0.0.1:55555");
+    expect(establish.mock.invocationCallOrder[1]).toBeLessThan(close.mock.invocationCallOrder[0]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(close.mock.contexts[0]).toBe(establish.mock.contexts[0]);
+    expect(manager.config.sources.get(iam.id)?.connection?.tunnel).toBe(establish.mock.contexts[1]);
 
-    // The new connector goes through the new tunnel; the old tunnel is closed even
-    // though the old pool failed to close, and the new tunnel stays registered.
-    expect(tunnels).toHaveLength(2);
-    expect(instances[1].connect.mock.calls[0][0]).toContain("127.0.0.1:55002");
-    expect(manager.getConnector("mysql_iam")).toBe(instances[1]);
-    expect(closed).toEqual([tunnels[0]]);
-    expect(tunnelsOf(manager)).toHaveLength(1);
-    expect(tunnelsOf(manager)[0]).toBe(tunnels[1]);
-
-    // A failed refresh closes both its own tunnel and the one it was replacing.
-    mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
+    connect.mockRejectedValueOnce(new Error("access denied"));
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(closed).toEqual([tunnels[0], tunnels[1]]);
-    expect(tunnelsOf(manager)).toHaveLength(0);
-
-    await manager.disconnect();
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(close.mock.contexts[1]).toBe(establish.mock.contexts[2]);
+    expect(close.mock.contexts[2]).toBe(establish.mock.contexts[1]);
+    expect(manager.config.sources.get(iam.id)?.connection).toBeUndefined();
   });
 
-  it("should close the SSH tunnel when the database connection fails so a retry does not leak it", async () => {
-    const instances = stubConnectorRegistry();
-    const { establishSpy, closeSpy } = stubSSHTunnel();
-    const prototype = ConnectorRegistry.getConnectorForDSN("postgres://x") as any;
-    const originalClone = prototype.clone;
-    prototype.clone = () => {
-      const instance = originalClone();
-      instance.connect.mockRejectedValue(new Error("password authentication failed"));
-      return instance;
-    };
+  it.each(["removed", "replaced"])("discards an in-flight refresh if its source is %s", async (action) => {
+    await start(iam);
+    let finish!: () => void;
+    connect.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
+    expect(instances[1].connect).toHaveBeenCalledTimes(1);
+    expect(manager.getConnector()).toBe(instances[0]);
 
-    const manager = new ConnectorManager();
-    await start(manager, [sshSource({ id: "pg_ssh", ...BASTION, lazy: true })]);
-
-    await expect(manager.ensureConnected("pg_ssh")).rejects.toThrow("password authentication failed");
-    expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(tunnelsOf(manager)).toHaveLength(0);
-
-    // A retry opens exactly one new tunnel and, on failure, closes that one too.
-    await expect(manager.ensureConnected("pg_ssh")).rejects.toThrow("password authentication failed");
-    expect(establishSpy).toHaveBeenCalledTimes(2);
-    expect(closeSpy).toHaveBeenCalledTimes(2);
-    expect(tunnelsOf(manager)).toHaveLength(0);
+    const next = action === "removed"
+      ? { ...srcB, lazy: true }
+      : { ...iam, dsn: "mysql://dbuser:ignored@other.abc123.eu-west-1.rds.amazonaws.com:3306/mydb" };
+    manager.reload({ sources: [next] });
+    expect(manager.getSourceIds()).toEqual([next.id]);
+    expect(() => manager.getConnector(iam.id)).toThrow();
+    await vi.advanceTimersByTimeAsync(0);
     expect(instances).toHaveLength(2);
-  });
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
 
-  it("should close the SSH tunnel when no connector accepts the DSN after the tunnel is up", async () => {
-    const { establishSpy, closeSpy } = stubSSHTunnel();
-    vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(null);
-
-    const manager = new ConnectorManager();
-
-    await expect(start(manager, [sshSource({ id: "pg_ssh", ...BASTION })])).rejects.toThrow("No connector found");
-    expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(tunnelsOf(manager)).toHaveLength(0);
-  });
-
-  it("should tunnel a DSN whose password has raw special characters, leaving it as written", async () => {
-    // new URL() rejects this DSN ('#' starts a fragment, leaving an invalid
-    // port), so it used to connect directly but fail once ssh_host was set.
-    const instances = stubConnectorRegistry();
-    const { establishSpy } = stubSSHTunnel();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const manager = new ConnectorManager();
-    await start(manager, [
-      sshSource({ id: "pg_ssh", dsn: "postgres://user:pa#ss@db.internal/mydb?sslmode=require", ...BASTION }),
-    ]);
-
-    expect(establishSpy.mock.calls[0][1]).toEqual({ targetHost: "db.internal", targetPort: 5432 });
-    expect(instances[0].connect.mock.calls[0][0]).toBe(
-      "postgres://user:pa#ss@127.0.0.1:55555/mydb?sslmode=require"
-    );
-
-    await manager.disconnect();
-  });
-
-  // Every registered source can serve or reconnect, so a source that is known
-  // but unusable no longer exists; only an unknown id is "not found".
-  it("should list the registered sources when asked for one it does not have", async () => {
-    stubConnectorRegistry();
-    const manager = new ConnectorManager();
-    await start(manager, [{ id: "alive", type: "postgres", dsn: "postgres://user:pass@localhost:5432/db", lazy: true }]);
-
-    expect(() => manager.getConnector("dead")).toThrow(
-      /^Source 'dead' not found\. Available sources: alive$/
-    );
+    if (action === "replaced") {
+      expect(manager.getConnector()).toBe(instances[2]);
+      expect(manager.getSourceConfig(iam.id)).toBe(next);
+      expect(connect.mock.calls[2][0]).toContain("other.abc123");
+      await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
+      expect(connect.mock.calls[3][0]).toContain("other.abc123");
+      expect(instances).toHaveLength(4);
+    } else {
+      await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
+      expect(instances).toHaveLength(2);
+    }
   });
 });
 
@@ -606,47 +359,22 @@ describe("PostgreSQL IAM authentication on demand", () => {
     database: "db", user: "db_user", aws_iam_auth: true,
     aws_region: "us-east-1", aws_profile: "production", lazy: true,
   };
-  let manager: ConnectorManager;
-  let config: ConnectorConfig;
-  let dsn: string;
-  const disconnect = vi.fn();
-  const connect = vi.fn();
-
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
-    mocks.generateRdsAuthToken.mockReset().mockResolvedValue("token");
-    connect.mockReset().mockImplementation(async (value: string, _init: string, options: ConnectorConfig) => {
-      dsn = value;
-      config = options;
-      await options.password?.();
-    });
-    manager = new ConnectorManager();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue({
-      clone: () => ({
-        id: "postgres", disconnect, connect,
-      }),
-    } as unknown as Connector);
-  });
-
-  afterEach(async () => {
-    await manager.disconnect();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+    connect.mockImplementation(async (_dsn, _init, options) => { await options.password?.(); });
   });
 
   it("authenticates new connections, never refreshes an idle source on a timer", async () => {
-    await start(manager, [source]);
+    await start(source);
     expect(mocks.generateRdsAuthToken).not.toHaveBeenCalled();
     await manager.ensureConnected(source.id);
+    const [dsn, , config] = connect.mock.calls[0];
     expect(config.password).toBeTypeOf("function");
     expect(dsn).not.toContain("token");
     expect(dsn).toContain("sslmode=require");
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
-    expect(disconnect).not.toHaveBeenCalled();
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
 
     // A pool opening several sockets shares only the in-flight token request.
@@ -662,7 +390,7 @@ describe("PostgreSQL IAM authentication on demand", () => {
 
   it("retries failed initial authentication only when another request arrives", async () => {
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await start(manager, [source]);
+    await start(source);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
@@ -673,18 +401,14 @@ describe("PostgreSQL IAM authentication on demand", () => {
   });
 
   it("signs the original endpoint through SSH and cleans up a failed authentication", async () => {
-    mocks.looksLikeSSHAlias.mockReturnValue(false);
-    vi.spyOn(SSHTunnel.prototype, "establish").mockResolvedValue({
-      localPort: 15432, localHost: "127.0.0.1",
-    } as any);
-    const close = vi.spyOn(SSHTunnel.prototype, "close").mockResolvedValue();
+    const { close } = stubSSHTunnel();
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await start(manager, [{ ...source, sslmode: "verify-full",
-      ssh_host: "bastion.example.com", ssh_user: "user", ssh_key: "/fake/key" }]);
+    await start({ ...source, ...BASTION, sslmode: "verify-full" });
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
     expect(close).toHaveBeenCalledTimes(1);
     await manager.ensureConnected(source.id);
-    expect(dsn).toContain("127.0.0.1:15432");
+    const dsn = connect.mock.calls[1][0];
+    expect(dsn).toContain("127.0.0.1:55555");
     expect(dsn).toContain("sslmode=verify-full");
     expect(mocks.generateRdsAuthToken).toHaveBeenLastCalledWith({
       hostname: "db.example.com", port: 5432, username: "db_user",
@@ -699,10 +423,11 @@ describe("PostgreSQL IAM authentication on demand", () => {
       void options.password!().catch(() => {});
       throw new Error("Connection timeout");
     });
-    await start(manager, [source]);
+    await start(source);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("Connection timeout");
     const retry = manager.ensureConnected(source.id);
-    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(2);
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
     finishLogin("token");
     await retry;
@@ -710,47 +435,32 @@ describe("PostgreSQL IAM authentication on demand", () => {
   });
 });
 
-describe("ConnectorManager sources across a reload", () => {
-  const srcA: SourceConfig = { id: "a", type: "postgres", dsn: "postgres://u:p@h/a" };
-  const srcB: SourceConfig = { id: "b", type: "postgres", dsn: "postgres://u:p@h/b" };
-
-  let instances: ReturnType<typeof stubConnectorRegistry>;
-  let manager: ConnectorManager;
-  let errorSpy: MockInstance;
-
-  beforeEach(() => {
-    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    instances = stubConnectorRegistry("postgres");
-    manager = new ConnectorManager();
+describe("ConnectorManager source lifecycle", () => {
+  it("passes source options to the driver", async () => {
+    const session = { lock_timeout: "5s" };
+    await start({
+      ...srcA, connection_timeout: 3, query_timeout: 7, pool_max_connections: 5, search_path: "app", session,
+    });
+    expect(connect.mock.calls[0][2]).toMatchObject({
+      connectionTimeoutSeconds: 3, queryTimeoutSeconds: 7, poolMaxConnections: 5, searchPath: "app", sessionSettings: session,
+    });
   });
 
-  afterEach(async () => {
-    await manager.disconnect();
-    vi.restoreAllMocks();
+  it.each([
+    ["sqlite", "sqlite:///:memory:", undefined],
+    ["duckdb", "duckdb:///:memory:", true],
+  ] as const)("applies read-only file options for %s", async (type, dsn, readonly) => {
+    await start({ ...srcA, type, dsn, tools_read_only: true, query_timeout: 7 });
+    const config = connect.mock.calls[0][2];
+    expect(config.requireExistingFile).toBe(true);
+    expect(config.readonly).toBe(readonly);
+    expect(config.queryTimeoutSeconds).toBe(type === "sqlite" ? undefined : 7);
   });
-
-  /** Make the next connector's connect() wait until the returned function is called. */
-  function holdNextConnect(): () => void {
-    let release!: () => void;
-    const held = {
-      id: "postgres",
-      connect: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
-      disconnect: vi.fn().mockResolvedValue(undefined),
-    };
-    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce({
-      id: "postgres",
-      clone: () => {
-        instances.push(held);
-        return held;
-      },
-    } as any);
-    return () => release();
-  }
 
   it("adds an eager source without touching the existing one", async () => {
-    await start(manager, [srcA]);
+    await start(srcA);
 
-    reload(manager, [srcA, srcB]);
+    manager.reload({ sources: [srcA, srcB] });
     // The new source is listed at once and connects in the background.
     expect(manager.getSourceIds()).toEqual(["a", "b"]);
     await manager.ensureConnected("b");
@@ -765,9 +475,9 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("registers a lazy source and connects it on first use", async () => {
-    await start(manager, [srcA]);
+    await start(srcA);
 
-    reload(manager, [srcA, { ...srcB, lazy: true }]);
+    manager.reload({ sources: [srcA, { ...srcB, lazy: true }] });
     expect(instances).toHaveLength(1);
     expect(manager.getSourceIds()).toEqual(["a", "b"]);
 
@@ -777,24 +487,24 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("removes one source and leaves the other connected", async () => {
-    await start(manager, [srcA, srcB]);
+    await start(srcA, srcB);
 
-    reload(manager, [srcB]);
+    manager.reload({ sources: [srcB] });
 
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
     expect(instances[1].disconnect).not.toHaveBeenCalled();
     expect(manager.getSourceIds()).toEqual(["b"]);
     expect(manager.getConnector()).toBe(instances[1]);
-    expect(() => manager.getConnector("a")).toThrow("Source 'a' not found");
+    expect(() => manager.getConnector("a")).toThrow("Source 'a' not found. Available sources: b");
     expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 0 changed, 1 removed.");
   });
 
   it("replaces a changed source, opening the new connection after the old one has closed", async () => {
-    await start(manager, [srcA, srcB]);
+    await start(srcA, srcB);
     let closed!: () => void;
     instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
 
-    reload(manager, [{ ...srcA, dsn: "postgres://u:p@new/a" }, srcB]);
+    manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@new/a" }, srcB] });
     expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 1 changed, 0 removed.");
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
 
@@ -813,9 +523,9 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("reorders sources without reconnecting them, so the first id becomes the default", async () => {
-    await start(manager, [srcA, srcB]);
+    await start(srcA, srcB);
 
-    reload(manager, [srcB, srcA]);
+    manager.reload({ sources: [srcB, srcA] });
 
     expect(manager.getSourceIds()).toEqual(["b", "a"]);
     expect(manager.getConnector()).toBe(instances[1]);
@@ -825,49 +535,38 @@ describe("ConnectorManager sources across a reload", () => {
     expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 0 sources added, 0 changed, 0 removed.");
   });
 
-  // Eager sources used to be registered ahead of lazy ones, which made the
-  // default source depend on which sources were lazy.
   it("keeps the order the sources were given in, lazy or not", async () => {
-    await start(manager, [{ ...srcA, lazy: true }, srcB]);
+    await start({ ...srcA, lazy: true }, srcB);
 
     expect(manager.getSourceIds()).toEqual(["a", "b"]);
     expect(manager.getSourceConfig()?.id).toBe("a");
   });
 
-  // The failed start leaves its configuration live, so the second one finds the
-  // same source objects there. They still have to be connected.
   it("connects what a failed start left unconnected when it is started again", async () => {
-    vi.mocked(ConnectorRegistry.getConnectorForDSN)
-      .mockReturnValueOnce(ConnectorRegistry.getConnectorForDSN(srcA.dsn!))
-      .mockReturnValueOnce(null)
-      .mockReturnValueOnce(null);
-    await expect(start(manager, [srcA, srcB])).rejects.toThrow("No connector found");
+    connect.mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("refused"))
+      .mockRejectedValueOnce(new Error("refused"));
+    await expect(start(srcA, srcB)).rejects.toThrow("refused");
 
     // Still down: the retry says so instead of resolving.
-    await expect(start(manager, [srcA, srcB])).rejects.toThrow("No connector found");
+    await expect(start(srcA, srcB)).rejects.toThrow("refused");
     expect(() => manager.getConnector("b")).toThrow();
 
-    await start(manager, [srcA, srcB]);
-    expect(manager.getConnector("b")).toBe(instances[1]);
+    await start(srcA, srcB);
+    expect(manager.getConnector("b")).toBe(instances[3]);
     // The source that did connect the first time keeps its connection.
     expect(manager.getConnector("a")).toBe(instances[0]);
-    expect(instances).toHaveLength(2);
+    expect(instances).toHaveLength(4);
     expect(instances[0].disconnect).not.toHaveBeenCalled();
   });
 
-  // A reload is about the file. A database that is down is the source's
-  // problem: the source is served, and its next call tries again.
   it("keeps an added source that could not connect, and connects it on its next call", async () => {
-    await start(manager, [srcA]);
-    vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce({
-      id: "postgres",
-      clone: () => ({ id: "postgres", connect: vi.fn().mockRejectedValue(new Error("refused")), disconnect: vi.fn() }),
-    } as any);
+    await start(srcA);
+    connect.mockRejectedValueOnce(new Error("refused"));
 
-    reload(manager, [srcA, srcB]);
-    await vi.waitFor(() =>
-      expect(errorSpy).toHaveBeenCalledWith("Source 'b' failed to connect: refused")
-    );
+    manager.reload({ sources: [srcA, srcB] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errorSpy).toHaveBeenCalledWith("Source 'b' failed to connect: refused");
     expect(errorSpy).toHaveBeenCalledWith("Config reload: 'b' will retry on its next call.");
 
     expect(manager.getSourceIds()).toEqual(["a", "b"]);
@@ -875,18 +574,18 @@ describe("ConnectorManager sources across a reload", () => {
     expect(() => manager.getConnector("b")).toThrow();
 
     await manager.ensureConnected("b");
-    expect(manager.getConnector("b")).toBe(instances[1]);
+    expect(manager.getConnector("b")).toBe(instances[2]);
   });
 
   it("shares one connection attempt between concurrent callers, and retries after a failure", async () => {
-    await start(manager, [{ ...srcA, lazy: true }]);
+    await start({ ...srcA, lazy: true });
     expect(instances).toHaveLength(0);
 
     await Promise.all([manager.ensureConnected("a"), manager.ensureConnected("a"), manager.ensureConnected()]);
     expect(instances).toHaveLength(1);
 
     // A source that has no connection connects on the next call, and again after a failure.
-    reload(manager, [{ ...srcA, dsn: "postgres://u:p@other/a", lazy: true }]);
+    manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@other/a", lazy: true }] });
     vi.mocked(ConnectorRegistry.getConnectorForDSN).mockReturnValueOnce(null);
     await expect(manager.ensureConnected("a")).rejects.toThrow("No connector found");
     await manager.ensureConnected("a");
@@ -894,11 +593,11 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("does not reconnect a removed source for a call that arrives while it is closing", async () => {
-    await start(manager, [srcA, srcB]);
+    await start(srcA, srcB);
     let closed!: () => void;
     instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
 
-    reload(manager, [srcB]);
+    manager.reload({ sources: [srcB] });
     expect(instances[0].disconnect).toHaveBeenCalled();
     await expect(manager.ensureConnected("a")).rejects.toThrow("Source 'a' not found. Available sources: b");
     closed();
@@ -912,9 +611,9 @@ describe("ConnectorManager sources across a reload", () => {
     await manager.start({ sources: [srcA, srcB], tools });
     const servedToolNames = (): string[] => manager.config.tools.definitions.map((definition) => definition.name);
     expect(servedToolNames()).toEqual(["execute_sql_a", "execute_sql_b", "search_objects_b"]);
-    instances[1].disconnect.mockReturnValue(new Promise<void>(() => {}));
+    instances[1].disconnect.mockReturnValue(never());
 
-    reload(manager, [srcA], tools);
+    manager.reload({ sources: [srcA], tools });
 
     // One configuration is served: its single source drops the suffix, whatever
     // the removed source's connection is still doing.
@@ -925,21 +624,23 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("refuses a call made in the same step as the removal of an idle lazy source", async () => {
-    await start(manager, [srcA, { ...srcB, lazy: true }]);
+    await start(srcA, { ...srcB, lazy: true });
     expect(instances).toHaveLength(1);
 
-    reload(manager, [srcA]);
+    manager.reload({ sources: [srcA] });
     await expect(manager.ensureConnected("b")).rejects.toThrow("Source 'b' not found");
     expect(instances).toHaveLength(1);
   });
 
   it("closes a connection that was still opening when its source was removed", async () => {
-    await start(manager, [srcA, { ...srcB, lazy: true }]);
-    const release = holdNextConnect();
+    await start(srcA, { ...srcB, lazy: true });
+    let release!: () => void;
+    connect.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
     const connecting = manager.ensureConnected("b");
-    await vi.waitFor(() => expect(instances).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(instances).toHaveLength(2);
 
-    reload(manager, [srcA]);
+    manager.reload({ sources: [srcA] });
     await expect(manager.ensureConnected("b")).rejects.toThrow("Source 'b' not found");
     release();
     await expect(connecting).rejects.toThrow("Source 'b' was replaced or removed by a configuration reload");
@@ -951,14 +652,14 @@ describe("ConnectorManager sources across a reload", () => {
   });
 
   it("does not start a queued connect for a source that was replaced again while it waited", async () => {
-    await start(manager, [srcA]);
+    await start(srcA);
     let closed!: () => void;
     instances[0].disconnect.mockReturnValue(new Promise<void>((resolve) => { closed = resolve; }));
 
     // Two edits in a row: the first replacement is still waiting for the old
     // connection to close when the second replaces it.
-    reload(manager, [{ ...srcA, dsn: "postgres://u:p@first/a" }]);
-    reload(manager, [{ ...srcA, dsn: "postgres://u:p@second/a" }]);
+    manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@first/a" }] });
+    manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@second/a" }] });
     closed();
     await manager.ensureConnected("a");
 
@@ -967,28 +668,12 @@ describe("ConnectorManager sources across a reload", () => {
     expect(manager.getConnector("a")).toBe(instances[1]);
     expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("failed to connect"));
   });
-});
-
-describe("ConnectorManager queue wait limit", () => {
-  const srcA: SourceConfig = { id: "a", type: "postgres", dsn: "postgres://u:p@h/a" };
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
 
   it("opens the new connection after 30 s when the old one has not closed", async () => {
-    const instances = stubConnectorRegistry("postgres");
-    const manager = new ConnectorManager();
-    await start(manager, [srcA]);
-    instances[0].disconnect.mockReturnValue(new Promise<void>(() => {}));
+    await start(srcA);
+    instances[0].disconnect.mockReturnValue(never());
 
-    reload(manager, [{ ...srcA, dsn: "postgres://u:p@new/a" }]);
+    manager.reload({ sources: [{ ...srcA, dsn: "postgres://u:p@new/a" }] });
     await vi.advanceTimersByTimeAsync(29_000);
     expect(instances).toHaveLength(1);
 
@@ -998,467 +683,171 @@ describe("ConnectorManager queue wait limit", () => {
   });
 });
 
-// A driver times the part of connecting it knows about, and most stop once the
-// login is done. A tool call waits for its source's connect, so one that never
-// ended held every call on that source.
 describe("ConnectorManager connect time limit", () => {
-  const lazy = (overrides: Partial<SourceConfig> = {}): SourceConfig => ({
-    id: "a",
-    type: "postgres",
-    dsn: "postgres://u:p@h/a",
-    lazy: true,
-    ...overrides,
-  });
-  const never = (): Promise<void> => new Promise<void>(() => {});
-  let errorSpy: MockInstance;
+  const lazy = { ...srcA, lazy: true, connection_timeout: 5 };
+  // Handle the rejection immediately, before advancing the clock past the deadline.
+  const attempt = () => manager.ensureConnected().catch((error: unknown) => error);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  /** A manager serving one lazy source whose connects do what `connect` says, in order. */
-  type Connect = (dsn: string, initScript: string | undefined, config: ConnectorConfig) => Promise<void>;
-  async function managerWith(source: SourceConfig, connects: Connect[], id = "postgres") {
-    const instances = stubConnectorRegistry(id);
-    const prototype = ConnectorRegistry.getConnectorForDSN("x") as any;
-    const originalClone = prototype.clone;
-    prototype.clone = () => {
-      const instance = originalClone();
-      const connect = connects[instances.length - 1];
-      if (connect) {
-        instance.connect.mockImplementation(connect);
-      }
-      return instance;
-    };
-    const manager = new ConnectorManager();
-    await start(manager, [source]);
-    return { manager, instances };
-  }
+  it.each([
+    [5, 5, "connection_timeout"],
+    [undefined, 30, "the default; set connection_timeout to change it"],
+    [MAX_CONNECTION_TIMEOUT_SECONDS, MAX_CONNECTION_TIMEOUT_SECONDS, "connection_timeout"],
+  ] as const)("allows the driver two seconds beyond connection_timeout=%s", async (timeout, seconds, origin) => {
+    connect.mockImplementation(never);
+    await start({ ...lazy, connection_timeout: timeout });
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(seconds * 1000 + 1_999);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
 
-  const settled = (promise: Promise<void>): Promise<unknown> => promise.then(() => "connected", (error) => error);
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const message = `Did not finish connecting within ${seconds} s (${origin})`;
+    expect(await result).toMatchObject({ code: "ETIMEDOUT", message });
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(() => manager.getConnector()).toThrow();
+    const lines = errorSpy.mock.calls.filter(([line]) => line.includes("failed to connect"));
+    expect(lines).toEqual([[`Source 'a' failed to connect: ${message}`]]);
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+  it.each([MAX_CONNECTION_TIMEOUT_SECONDS + 1, 2_147_483, Infinity])(
+    "skips a deadline that overflows a Node timer (%s seconds)", async (timeout) => {
+      connect.mockImplementation(() => delay(60_000));
+      await start({ ...lazy, connection_timeout: timeout });
+      const result = attempt();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(() => manager.getConnector()).toThrow();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toBeUndefined();
+      expect(manager.getConnector()).toBe(instances[0]);
+      expect(instances[0].disconnect).not.toHaveBeenCalled();
+    }
+  );
+
+  it("lets the driver's own timeout answer first", async () => {
+    const error = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:5432"), { code: "ETIMEDOUT" });
+    connect.mockImplementation(async () => {
+      await delay(5_000);
+      throw error;
+    });
+    await start(lazy);
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await result).toBe(error);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("gives up 2 s after connection_timeout, and closes the connector", async () => {
-    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [never]);
+  it.each(["succeeds", "fails"])("discards a timed-out connection even if the login later %s", async (outcome) => {
+    connect.mockImplementation(async () => {
+      await delay(10_000);
+      if (outcome === "fails") throw new Error("socket hang up");
+    });
+    await start(lazy);
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(0);
+    if (outcome === "fails") instances[0].disconnect.mockRejectedValue(new Error("not connected"));
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await result).toMatchObject({ code: "ETIMEDOUT" });
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
 
-    const outcome = settled(manager.ensureConnected("a"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(instances[0].disconnect).toHaveBeenCalledTimes(outcome === "succeeds" ? 2 : 1);
+    expect(() => manager.getConnector()).toThrow();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes the tunnel and lets a retry proceed even if the discarded pool hangs", async () => {
+    const { establish, close } = stubSSHTunnel();
+    connect.mockImplementationOnce(never);
+    await start({ ...lazy, ...BASTION });
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(0);
+    instances[0].disconnect.mockImplementation(never);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await result).toMatchObject({ code: "ETIMEDOUT" });
+    expect(establish).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(manager.config.sources.get("a")?.connection).toBeUndefined();
+
+    await manager.ensureConnected();
+    expect(manager.getConnector()).toBe(instances[1]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no timer behind on success", async () => {
+    await start(srcA);
+    expect(manager.getConnector()).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["oracle", "oracle://u:p@h:1521/svc"],
+    ["clickhouse", "clickhouse://u:p@h:8123/db"],
+  ] as const)("lifts the deadline when %s starts its init script", async (type, dsn) => {
+    connect.mockImplementation(async (_dsn, _script, config) => {
+      await delay(6_000);
+      config.onInitScriptStart?.();
+      await delay(60_000);
+    });
+    await start({ ...lazy, type, dsn, init_script: "CREATE TABLE t AS SELECT 1" });
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(66_000);
+    expect(await result).toBeUndefined();
+    expect(manager.getConnector()).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+  });
+
+  it("preserves a late init script error", async () => {
+    const failure = new Error("ORA-00942: table or view does not exist");
+    connect.mockImplementation(async (_dsn, _script, config) => {
+      config.onInitScriptStart?.();
+      await delay(60_000);
+      throw failure;
+    });
+    await start({ ...lazy, type: "oracle", dsn: "oracle://u:p@h:1521/svc", init_script: "SELECT 1" });
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await result).toBe(failure);
+  });
+
+  it.each([
+    ["oracle", undefined],
+    ["clickhouse", ""],
+    ["oracle", "SELECT 1"],
+    ["clickhouse", "SELECT 1"],
+    ["postgres", "SELECT 1"],
+    ["mysql", "SELECT 1"],
+    ["mariadb", "SELECT 1"],
+    ["sqlserver", "SELECT 1"],
+    ["mongodb", undefined],
+    ["redis", undefined],
+  ] as const)("limits %s login before any script starts (init_script=%j)", async (type, init_script) => {
+    connect.mockImplementation(never);
+    await start({ ...lazy, type, dsn: `${type}://u:p@h/a`, init_script });
+    const result = attempt();
     await vi.advanceTimersByTimeAsync(6_999);
     expect(instances[0].disconnect).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-
-    // ETIMEDOUT: a tool call reports it as a source that cannot be reached.
-    expect(await outcome).toMatchObject({
-      code: "ETIMEDOUT",
-      message: "Did not finish connecting within 5 s (connection_timeout)",
-    });
+    expect(await result).toMatchObject({ code: "ETIMEDOUT" });
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(() => manager.getConnector("a")).toThrow();
-    const lines = errorSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("failed to connect"));
-    expect(lines).toEqual(["Source 'a' failed to connect: Did not finish connecting within 5 s (connection_timeout)"]);
   });
 
-  // setTimeout takes a delay above 2^31-1 ms, or none at all, as 1 ms: a
-  // limit past that must not be handed to it.
-  it("limits a connect at the largest connection_timeout a timer holds", async () => {
-    const { manager } = await managerWith(lazy({ connection_timeout: MAX_CONNECTION_TIMEOUT_SECONDS }), [never]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    let done = false;
-    void outcome.then(() => (done = true));
-    await vi.advanceTimersByTimeAsync(MAX_CONNECTION_TIMEOUT_SECONDS * 1000 + 1_999);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-  });
-
-  it.each([
-    ["one second more than a timer holds", MAX_CONNECTION_TIMEOUT_SECONDS + 1],
-    ["the largest the drivers' own timers hold", 2_147_483],
-    ["no limit at all", Infinity],
-  ])("does not cut off a connect whose connection_timeout is %s", async (_name, seconds) => {
-    const slow: Connect = () => new Promise((resolve) => setTimeout(resolve, 60_000));
-    const { manager, instances } = await managerWith(lazy({ connection_timeout: seconds }), [slow]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    let done = false;
-    void outcome.then(() => (done = true));
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await outcome).toBe("connected");
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-  });
-
-  it("gives a source without connection_timeout 30 s", async () => {
-    const { manager } = await managerWith(lazy(), [never]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(31_999);
-    let done = false;
-    void outcome.then(() => (done = true));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await outcome).toMatchObject({
-      code: "ETIMEDOUT",
-      message: "Did not finish connecting within 30 s (the default; set connection_timeout to change it)",
-    });
-  });
-
-  // The driver's timer fires at connection_timeout and names what it waited for.
-  it("lets the driver's own timeout answer first", async () => {
-    const driverError = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:5432"), { code: "ETIMEDOUT" });
-    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
-      () => new Promise<void>((_, reject) => setTimeout(() => reject(driverError), 5_000)),
-    ]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(await outcome).toBe(driverError);
-    // It failed by itself: the connector cleaned up after its own connect.
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("closes the connector again when the connect finishes after it was given up on", async () => {
-    let finish: () => void = () => {};
-    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
-      () => new Promise<void>((resolve) => (finish = resolve)),
-    ]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(7_000);
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-
-    finish();
-    await vi.advanceTimersByTimeAsync(0);
-
-    // What it opened in the end is closed, and the source does not get it.
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(2);
-    expect(() => manager.getConnector("a")).toThrow();
-  });
-
-  it("handles the failure of a connect it gave up on, and a close that fails", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      let fail: (error: Error) => void = () => {};
-      const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [
-        () => new Promise<void>((_, reject) => (fail = reject)),
-      ]);
-      const outcome = settled(manager.ensureConnected("a"));
-      await vi.advanceTimersByTimeAsync(0);
-      instances[0].disconnect.mockRejectedValue(new Error("not connected"));
-      await vi.advanceTimersByTimeAsync(7_000);
-      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-
-      fail(new Error("socket hang up"));
-      await vi.advanceTimersByTimeAsync(0);
-      vi.useRealTimers();
-      await new Promise((resolve) => setImmediate(resolve));
-
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-  });
-
-  it("does not wait for a close that never ends", async () => {
-    const { manager, instances } = await managerWith(lazy({ connection_timeout: 5 }), [never, async () => {}]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(0);
-    instances[0].disconnect.mockReturnValue(never());
-    await vi.advanceTimersByTimeAsync(7_000);
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-
-    // The next call connects afresh, on a new connector.
-    await manager.ensureConnected("a");
-    expect(instances).toHaveLength(2);
-    expect(manager.getConnector("a")).toBe(instances[1]);
-  });
-
-  it("closes the SSH tunnel of a connect it gave up on", async () => {
-    const { establishSpy, closeSpy } = stubSSHTunnel();
-    const { manager } = await managerWith(sshSource({ id: "a", ...BASTION, lazy: true, connection_timeout: 5 }), [never]);
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(7_000);
-
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-    expect(establishSpy).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(tunnelsOf(manager)).toHaveLength(0);
-  });
-
-  it("leaves no timer behind when the connect succeeds", async () => {
-    const { manager, instances } = await managerWith(lazy(), [async () => {}]);
-
-    await manager.ensureConnected("a");
-
-    expect(manager.getConnector("a")).toBe(instances[0]);
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  // Oracle and ClickHouse run the script on the server, as the last step of
-  // connect(), and say when it starts. It takes as long as its statements take.
-  const SCRIPT_ENGINES: Array<[string, string]> = [
-    ["oracle", "oracle://u:p@h:1521/svc"],
-    ["clickhouse", "clickhouse://u:p@h:8123/db"],
-  ];
-  const withScript = (type: string, dsn: string): SourceConfig =>
-    lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: "CREATE TABLE t AS SELECT 1" });
-
-  it.each(SCRIPT_ENGINES)("does not limit an init_script once it has started (%s)", async (type, dsn) => {
-    let finish: () => void = () => {};
-    const { manager, instances } = await managerWith(
-      withScript(type, dsn),
-      [
-        async (_dsn, _script, config) => {
-          // Login and setup, inside the limit.
-          await new Promise((resolve) => setTimeout(resolve, 6_000));
-          config.onInitScriptStart?.();
-          await new Promise<void>((resolve) => (finish = resolve));
-        },
-      ],
-      type
-    );
-
-    const connecting = manager.ensureConnected("a");
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    finish();
-    await connecting;
-
-    expect(manager.getConnector("a")).toBe(instances[0]);
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-  });
-
-  // The script lifts the limit only from where it starts. A server that goes
-  // quiet during the login or the setup before it would hold every caller.
-  it.each(SCRIPT_ENGINES)(
-    "limits what comes before the init_script: the login and the setup (%s)",
-    async (type, dsn) => {
-      const { manager, instances } = await managerWith(withScript(type, dsn), [never], type);
-
-      const outcome = settled(manager.ensureConnected("a"));
-      await vi.advanceTimersByTimeAsync(6_999);
-      expect(instances[0].disconnect).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-
-      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  it("reports an init_script that fails as it is, however late", async () => {
-    const failure = new Error("ORA-00942: table or view does not exist");
-    const { manager } = await managerWith(
-      withScript(...SCRIPT_ENGINES[0]),
-      [
-        async (_dsn, _script, config) => {
-          config.onInitScriptStart?.();
-          await new Promise((resolve) => setTimeout(resolve, 60_000));
-          throw failure;
-        },
-      ],
-      "oracle"
-    );
-
-    const outcome = settled(manager.ensureConnected("a"));
+  it.each(["sqlite", "duckdb"] as const)("does not limit an embedded engine (%s)", async (type) => {
+    connect.mockImplementation(() => delay(60_000));
+    await start({ ...lazy, type, dsn: `${type}:///tmp/a.db` });
+    const result = attempt();
     await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(await outcome).toBe(failure);
-  });
-
-  // The same engines without a script to run: an empty one runs nothing.
-  it.each([
-    ["oracle", "oracle://u:p@h:1521/svc", undefined],
-    ["clickhouse", "clickhouse://u:p@h:8123/db", ""],
-  ])("limits %s when there is no script to run", async (type, dsn, initScript) => {
-    const { manager } = await managerWith(
-      lazy({ type: type as SourceConfig["type"], dsn, connection_timeout: 5, init_script: initScript }),
-      [never],
-      type
-    );
-
-    const outcome = settled(manager.ensureConnected("a"));
-    await vi.advanceTimersByTimeAsync(7_000);
-
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-  });
-
-  // These engines never run the script, so setting one must not lift the limit.
-  it.each(["postgres", "mysql", "mariadb", "sqlserver"])(
-    "limits a source with an init_script on an engine that ignores it (%s)",
-    async (type) => {
-      const { manager, instances } = await managerWith(
-        lazy({ type: type as SourceConfig["type"], dsn: `${type}://u:p@h/a`, connection_timeout: 5, init_script: "SELECT 1" }),
-        [never],
-        type
-      );
-
-      const outcome = settled(manager.ensureConnected("a"));
-      await vi.advanceTimersByTimeAsync(7_000);
-
-      expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-      expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  // No server to go quiet, and a database file can take long to open.
-  it.each([
-    ["sqlite", "sqlite:///tmp/a.db"],
-    ["duckdb", "duckdb:///tmp/a.duckdb"],
-  ])("does not limit an embedded engine (%s)", async (type, dsn) => {
-    let finish: () => void = () => {};
-    const { manager, instances } = await managerWith(
-      lazy({ type: type as SourceConfig["type"], dsn }),
-      [() => new Promise<void>((resolve) => (finish = resolve))],
-      type
-    );
-
-    const connecting = manager.ensureConnected("a");
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    finish();
-    await connecting;
-
-    expect(manager.getConnector("a")).toBe(instances[0]);
+    expect(await result).toBeUndefined();
+    expect(manager.getConnector()).toBe(instances[0]);
   });
 
   it("stops startup when an eager source runs out of time", async () => {
-    const instances = stubConnectorRegistry("postgres");
-    const prototype = ConnectorRegistry.getConnectorForDSN("x") as any;
-    const originalClone = prototype.clone;
-    prototype.clone = () => {
-      const instance = originalClone();
-      instance.connect.mockImplementation(never);
-      return instance;
-    };
-    const manager = new ConnectorManager();
-
-    const outcome = settled(start(manager, [lazy({ lazy: false, connection_timeout: 5 })]));
+    connect.mockImplementation(never);
+    const result = start({ ...srcA, connection_timeout: 5 }).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(7_000);
-
-    expect(await outcome).toMatchObject({ code: "ETIMEDOUT" });
-    expect(instances[0].disconnect).toHaveBeenCalled();
-  });
-});
-
-describe("ConnectorManager IAM refresh racing with a reload", () => {
-  /**
-   * Connector stubs; the second one's connect() blocks until the test releases it.
-   * The second one is the refresh's replacement, so this parks the refresh mid-flight.
-   */
-  function stubSlowReconnectRegistry() {
-    const instances: Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; release: () => void }> = [];
-    const prototype = {
-      id: "mysql",
-      clone: () => {
-        let release: () => void = () => {};
-        const connect = instances.length === 1
-          ? vi.fn().mockImplementation(() => new Promise<void>(resolve => { release = resolve; }))
-          : vi.fn().mockResolvedValue(undefined);
-        const instance = {
-          id: "mysql",
-          connect,
-          disconnect: vi.fn().mockResolvedValue(undefined),
-          release: () => release(),
-        };
-        instances.push(instance);
-        return instance;
-      },
-    };
-    vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(prototype as any);
-    return instances;
-  }
-
-  // Never connected: it is there so that a configuration without the IAM source is not empty.
-  const other: SourceConfig = { id: "other", type: "mysql", dsn: "mysql://u:p@h:3306/other", lazy: true };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it("does not resurrect a source removed while its IAM refresh was in flight", async () => {
-    const instances = stubSlowReconnectRegistry();
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource(), other]);
-
-    // Refresh fires and blocks inside the replacement connector's connect(), with the
-    // old connector still serving.
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(2);
-    expect(instances[1].connect).toHaveBeenCalledTimes(1);
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    expect(manager.getConnector("mysql_iam")).toBe(instances[0]);
-
-    // Config reload drops the source while the refresh is parked.
-    reload(manager, [other]);
-    expect(manager.getSourceIds()).toEqual(["other"]);
-    expect(() => manager.getConnector("mysql_iam")).toThrow();
-    // The old pool's close is queued behind the refresh.
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    instances[1].release();
-    await vi.advanceTimersByTimeAsync(0);
-
-    // The refresh closed the pool it had opened, and the old pool was closed after it.
-    expect(instances).toHaveLength(2);
+    expect(await result).toMatchObject({ code: "ETIMEDOUT" });
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
-
-    // And no refresh timer was re-armed for the dead source.
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(2);
-  });
-
-  it("does not clobber a same-id replacement published while the old refresh was in flight", async () => {
-    const instances = stubSlowReconnectRegistry();
-    const manager = new ConnectorManager();
-    await start(manager, [makeIamSource()]);
-
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances[1].connect).toHaveBeenCalledTimes(1);
-
-    const replacement = makeIamSource("mysql://dbuser:ignored@other.abc123.eu-west-1.rds.amazonaws.com:3306/mydb");
-    reload(manager, [replacement]);
-    // Queued behind the refresh and the close of the old pool.
-    await vi.advanceTimersByTimeAsync(0);
-    expect(instances).toHaveLength(2);
-    instances[1].release();
-    await vi.advanceTimersByTimeAsync(0);
-
-    // instances[1] is the refresh's reconnect of the old config, closed by the refresh itself;
-    // instances[2] is the replacement and is what the manager serves.
-    expect(instances).toHaveLength(3);
-    expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
-    expect(manager.getConnector("mysql_iam")).toBe(instances[2]);
-    expect(manager.getSourceConfig("mysql_iam")).toBe(replacement);
-    expect(instances[2].connect.mock.calls[0][0]).toContain("other.abc123");
-
-    // The next refresh tick belongs to the replacement, not the removed config.
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(instances).toHaveLength(4);
-    expect(instances[3].connect.mock.calls[0][0]).toContain("other.abc123");
   });
 });
