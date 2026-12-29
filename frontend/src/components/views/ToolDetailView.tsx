@@ -1,9 +1,8 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate } from 'react-router-dom';
-import { fetchSource } from '../../api/sources';
+import { useSource } from '../../hooks/use-page-data';
 import { executeTool } from '../../api/tools';
-import { ApiError } from '../../api/errors';
 import { useToolUrlState } from '../../hooks/use-tool-url-state';
 import {
   buildSearchObjectsArgs,
@@ -14,7 +13,6 @@ import {
 } from '../../lib/search-objects';
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
-import type { DatabaseType, Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
 import { parseParameterValues, validateParameterInput } from '../tool/ParameterForm';
 import { Button } from '../ui/button';
@@ -78,11 +76,9 @@ const styles = stylex.create({
 
 export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
-  const [tool, setTool] = useState<Tool | null>(null);
-  const [database, setDatabase] = useState<DatabaseType | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [error, setError] = useState<ApiError | null>(null);
+  const { data: source, isLoading, error, retry } = useSource(toolName ? sourceId : undefined, toolName);
+  const tool = source?.tools.find(t => t.name === toolName) ?? null;
+  const database = source?.type;
 
   // Ref to access SqlEditor's selection
   const sqlEditorRef = useRef<SqlEditorHandle>(null);
@@ -115,32 +111,16 @@ export default function ToolDetailView() {
   useEffect(() => {
     if (!sourceId || !toolName) return;
 
-    let active = true;
     runGeneration.current++;
     runningRef.current = false;
     setIsRunning(false);
     setJustCompleted(false);
-    setIsLoading(true);
-    setError(null);
     // Reset result state when switching tools
     setResultTabs([]);
     setActiveTabId(null);
 
-    fetchSource(sourceId)
-      .then((sourceData) => {
-        if (!active) return;
-        const foundTool = sourceData.tools.find((t) => t.name === toolName);
-        setTool(foundTool || null);
-        setDatabase(sourceData.type);
-        setIsLoading(false);
-      })
-      .catch((err: ApiError) => {
-        if (!active) return;
-        setError(err);
-        setIsLoading(false);
-      });
-    return () => { active = false; runGeneration.current++; };
-  }, [sourceId, toolName, loadAttempt]);
+    return () => { runGeneration.current++; };
+  }, [sourceId, toolName]);
 
   const toolType = tool?.kind;
   const takesSql = toolType === 'execute_sql' || toolType === 'explain_sql';
@@ -156,7 +136,7 @@ export default function ToolDetailView() {
     setCopied(false);
   }, []);
   const { sql, setSql, params, setParams, searchValues, setSearchValues } = useToolUrlState(
-    isLoading || error ? null : tool,
+    tool,
     resetFeedback
   );
 
@@ -305,7 +285,7 @@ export default function ToolDetailView() {
 
   if (error) {
     if (error.status === 404) return <Navigate to="/404" replace />;
-    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
+    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={retry} />;
   }
 
   if (!tool) {

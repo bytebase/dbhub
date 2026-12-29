@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Check, Copy, History } from 'lucide-react';
@@ -6,11 +6,11 @@ import { Link } from 'react-router-dom';
 import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { fetchRequests } from '../../api/requests';
 import { fetchSources } from '../../api/sources';
-import { ApiError } from '../../api/errors';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Button } from '../ui/button';
 import LockIcon from '../icons/LockIcon';
+import { usePageData } from '../../hooks/use-page-data';
 import type { Request } from '../../types/request';
 import type { DatabaseType } from '../../types/datasource';
 import { card, focus, layout, text, transition } from '../../styles';
@@ -236,46 +236,34 @@ function StatusBadge({ success, error }: { success: boolean; error?: string }) {
   return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} {...stylex.props(success ? styles.succeeded : styles.failed)}>{icon}</span>;
 }
 
+async function loadHistory(): Promise<{
+  requests: Request[];
+  sourceTypes: Record<string, DatabaseType>;
+  toolReadonly: Record<string, boolean>;
+}> {
+  const [{ requests }, sources] = await Promise.all([fetchRequests(), fetchSources()]).catch(error => {
+    console.error('Failed to fetch data:', error);
+    throw error;
+  });
+  const sourceTypes: Record<string, DatabaseType> = {};
+  const toolReadonly: Record<string, boolean> = {};
+  for (const source of sources) {
+    sourceTypes[source.id] = source.type;
+    for (const tool of source.tools) {
+      if (tool.readonly) toolReadonly[tool.name] = true;
+    }
+  }
+  return { requests, sourceTypes, toolReadonly };
+}
+
 export default function RequestView() {
-  const [requests, setRequests] = useState<Request[]>([]);
-  const [sourceTypes, setSourceTypes] = useState<Record<string, DatabaseType>>({});
-  const [toolReadonly, setToolReadonly] = useState<Record<string, boolean>>({});
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, retry } = usePageData(loadHistory);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    setError(null);
-    Promise.all([fetchRequests(), fetchSources()])
-      .then(([requestsData, sourcesData]) => {
-        if (!active) return;
-        setRequests(requestsData.requests);
-        const typeMap: Record<string, DatabaseType> = {};
-        const readonlyMap: Record<string, boolean> = {};
-        for (const source of sourcesData) {
-          typeMap[source.id] = source.type;
-          for (const tool of source.tools) {
-            if (tool.readonly) {
-              readonlyMap[tool.name] = true;
-            }
-          }
-        }
-        setSourceTypes(typeMap);
-        setToolReadonly(readonlyMap);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error('Failed to fetch data:', err);
-        const message = err instanceof ApiError ? err.message : 'Failed to load data';
-        setError(message);
-        setIsLoading(false);
-      });
-    return () => { active = false; };
-  }, [loadAttempt]);
+  if (error) return <PageLoadError title="Could not load recent requests" message={error.message} onRetry={retry} />;
+  if (!data) return <PageLoading label="Loading recent requests…" layout="table" />;
+
+  const { requests, sourceTypes, toolReadonly } = data;
 
   // Get unique source IDs from requests
   const sourceIds = [...new Set(requests.map((r) => r.sourceId))].sort();
@@ -288,10 +276,6 @@ export default function RequestView() {
   const filteredRequests = selectedSource
     ? requests.filter((r) => r.sourceId === selectedSource)
     : requests;
-
-  if (isLoading) return <PageLoading label="Loading recent requests…" layout="table" />;
-
-  if (error) return <PageLoadError title="Could not load recent requests" message={error} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
 
   const filter = [styles.filter, text.label, text.tabular, transition.colors, focus.ring, focus.offset];
   const columnHeader = [styles.columnHeader, text.label, text.muted];
