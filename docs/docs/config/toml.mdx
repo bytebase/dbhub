@@ -559,12 +559,12 @@ Sources define database connections. Each source represents a database that DBHu
 ### authentication
 
 <ParamField path="authentication" type="string">
-  SQL Server authentication method. **SQL Server only.**
+  SQL Server authentication method. **SQL Server only.** Omit `authentication` to use a SQL username and password. DBHub rejects empty, unknown, or repeated authentication methods in a DSN.
 
   **Options:**
   - `ntlm` - Windows/NTLM authentication. Requires `domain` parameter.
-  - `azure-active-directory-access-token` - Azure AD authentication. Token is fetched automatically using Azure SDK.
-  - `entra-service-principal` - Microsoft Entra service principal authentication (for example Microsoft Fabric). The client ID, client secret and tenant ID are read from the `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` environment variables. `user` is still required by the configuration format (use the client ID); no password is needed.
+  - `azure-active-directory-access-token` - DBHub uses the Azure SDK’s `DefaultAzureCredential` to request an Azure SQL access token. No database password is needed.
+  - `entra-service-principal` - Microsoft Entra service principal authentication (for example Microsoft Fabric). The client ID, client secret and tenant ID are read from the `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` environment variables. All three must be nonblank. When using individual connection fields, set `user` to the client ID and omit `password`.
 
   ```toml
   [[sources]]

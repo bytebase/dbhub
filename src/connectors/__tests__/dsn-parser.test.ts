@@ -438,81 +438,71 @@ describe('DSN Parser - SQL Server applicationIntent', () => {
   });
 });
 
-describe('DSN Parser - SQL Server NTLM Authentication', () => {
-  const connector = new SQLServerConnector();
-  const parser = connector.dsnParser;
+const getAzureToken = vi.hoisted(() => vi.fn());
+vi.mock('@azure/identity', () => ({
+  DefaultAzureCredential: class { getToken = getAzureToken; },
+}));
 
-  it('should configure NTLM authentication and preserve other options', async () => {
-    const dsn = 'sqlserver://jsmith:secret@sqlserver.corp.local:1433/app_db?authentication=ntlm&domain=CORP&sslmode=require&instanceName=PROD';
-
-    const config = await parser.parse(dsn);
-
-    expect(config.authentication).toEqual({
-      type: 'ntlm',
-      options: {
-        domain: 'CORP',
-        userName: 'jsmith',
-        password: 'secret',
-      },
-    });
-    // Credentials should only be in authentication object, not at top level
-    expect(config.user).toBeUndefined();
-    expect(config.password).toBeUndefined();
-    expect(config.options?.encrypt).toBe(true);
-    expect(config.options?.trustServerCertificate).toBe(true);
-    expect(config.options?.instanceName).toBe('PROD');
-  });
-
-  it('should throw error when authentication=ntlm but domain is missing', async () => {
-    const dsn = 'sqlserver://jsmith:secret@sqlserver.corp.local:1433/app_db?authentication=ntlm';
-
-    await expect(parser.parse(dsn)).rejects.toThrow("NTLM authentication requires 'domain' parameter");
-  });
-
-  it('should throw error when domain is provided without authentication=ntlm', async () => {
-    const dsn = 'sqlserver://jsmith:secret@sqlserver.corp.local:1433/app_db?domain=CORP';
-
-    await expect(parser.parse(dsn)).rejects.toThrow("Parameter 'domain' requires 'authentication=ntlm'");
-  });
-});
-
-describe('DSN Parser - SQL Server Entra service principal authentication', () => {
-  const connector = new SQLServerConnector();
-  const parser = connector.dsnParser;
-  const dsn = 'sqlserver://client-id@example.datawarehouse.fabric.microsoft.com:1433/db?authentication=entra-service-principal&sslmode=require';
+describe('SQL Server authentication', () => {
+  const parser = new SQLServerConnector().dsnParser;
+  const base = 'sqlserver://jsmith:secret@server:1433/db?';
+  const azure = 'azure-active-directory-access-token';
+  const principal = 'entra-service-principal';
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    getAzureToken.mockReset();
   });
 
-  it('should configure service principal authentication from the environment', async () => {
+  it.each([
+    ['ntlm&domain=CORP', { type: 'ntlm', options: { domain: 'CORP', userName: 'jsmith', password: 'secret' } }],
+    [azure, { type: azure, options: { token: 'access-token' } }],
+    [principal, {
+      type: 'azure-active-directory-service-principal-secret',
+      options: { clientId: 'client-id', clientSecret: 'client-secret', tenantId: 'tenant-id' },
+    }],
+  ] as const)('uses only the selected credentials for %s and preserves connection options', async (method, expected) => {
     vi.stubEnv('AZURE_CLIENT_ID', 'client-id');
     vi.stubEnv('AZURE_CLIENT_SECRET', 'client-secret');
     vi.stubEnv('AZURE_TENANT_ID', 'tenant-id');
-
-    const config = await parser.parse(dsn);
-
-    expect(config.authentication).toEqual({
-      type: 'azure-active-directory-service-principal-secret',
-      options: {
-        clientId: 'client-id',
-        clientSecret: 'client-secret',
-        tenantId: 'tenant-id',
-      },
-    });
-    // Fabric rejects SET XACT_ABORT during connection initialization
-    expect(config.options?.abortTransactionOnError).toBeNull();
-    expect(config.options?.encrypt).toBe(true);
+    getAzureToken.mockResolvedValue({ token: 'access-token' });
+    const config = await parser.parse(`${base}authentication=${method}&sslmode=require&instanceName=PROD`);
+    expect(config.authentication).toEqual(expected);
+    expect(config.user).toBeUndefined();
+    expect(config.password).toBeUndefined();
+    expect(config.options).toMatchObject({ encrypt: true, trustServerCertificate: true, instanceName: 'PROD' });
+    expect(config.options?.abortTransactionOnError).toBe(method === principal ? null : undefined);
+    if (method === azure) expect(getAzureToken).toHaveBeenCalledWith('https://database.windows.net/');
+    else expect(getAzureToken).not.toHaveBeenCalled();
   });
 
-  it('should list every missing environment variable', async () => {
-    vi.stubEnv('AZURE_CLIENT_ID', 'client-id');
-    vi.stubEnv('AZURE_CLIENT_SECRET', '');
-    vi.stubEnv('AZURE_TENANT_ID', '');
+  it('propagates Azure failures and retries the next login without falling back to the DSN password', async () => {
+    getAzureToken.mockRejectedValueOnce(new Error('login required')).mockResolvedValueOnce({ token: 'fresh' });
+    const dsn = `${base}%61uthentication=${azure}`;
+    await expect(parser.parse(dsn)).rejects.toThrow('Failed to get Azure AD token: login required');
+    expect((await parser.parse(dsn)).authentication).toEqual({ type: azure, options: { token: 'fresh' } });
+  });
 
-    await expect(parser.parse(dsn)).rejects.toThrow(
+  it('reports all missing or blank service-principal settings by name', async () => {
+    vi.stubEnv('AZURE_CLIENT_ID', 'client-id');
+    vi.stubEnv('AZURE_CLIENT_SECRET', '   ');
+    vi.stubEnv('AZURE_TENANT_ID', undefined);
+    await expect(parser.parse(`${base}authentication=${principal}`)).rejects.toThrow(
       'requires environment variables: AZURE_CLIENT_SECRET, AZURE_TENANT_ID'
     );
+  });
+
+  it.each([
+    ['authentication=', 'Invalid authentication'],
+    ['authentication=unknown', 'Invalid authentication'],
+    [`authentication=${azure}&Authentication=ntlm`, 'Specify authentication only once'],
+    ['authentication=ntlm', "NTLM authentication requires 'domain'"],
+    ['authentication=ntlm&domain=CORP&domain=OTHER', 'Specify domain only once'],
+    ['domain=CORP', "Parameter 'domain' requires 'authentication=ntlm'"],
+    [`authentication=${azure}&domain=CORP`, "Parameter 'domain' requires 'authentication=ntlm'"],
+  ])('rejects %s before requesting credentials', async (query, message) => {
+    await expect(parser.parse(base + query)).rejects.toThrow(message);
+    expect(getAzureToken).not.toHaveBeenCalled();
   });
 });
 

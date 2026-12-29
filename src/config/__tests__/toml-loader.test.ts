@@ -872,47 +872,50 @@ ${sslmodeLine}
 
     describe('SQL Server authentication validation', () => {
       it.each([
-        ['connection parameters', 'type = "sqlserver"\nhost = "localhost"\ndatabase = "testdb"\nuser = "user"\npassword = "pass"'],
-        ['a SQL Server DSN (no explicit type)', 'dsn = "sqlserver://user:pass@localhost:1433/testdb"'],
-      ])('should accept authentication = "ntlm" with domain alongside %s', (_label, connection) => {
-        const result = loadToml(`
-[[sources]]
-id = "test_db"
-${connection}
-authentication = "ntlm"
-domain = "MYDOMAIN"
-`);
-
-        expect(result?.sources[0].authentication).toBe('ntlm');
-        expect(result?.sources[0].domain).toBe('MYDOMAIN');
+        ['authentication = "ntlm"\ndomain = "CORP"', ''],
+        ['authentication = "ntlm"', '?domain=CORP'],
+        ['domain = "CORP"', '?authentication=ntlm'],
+      ])('accepts NTLM and domain across TOML and DSN (%s)', (fields, query) => {
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "sqlserver://user:pass@host/db${query}"\n${fields}`)!.sources[0];
+        const params = new URL(buildDSNFromSource(source)).searchParams;
+        expect(params.getAll('authentication')).toEqual(['ntlm']);
+        expect(params.getAll('domain')).toEqual(['CORP']);
       });
 
-      it.each([
-        ['azure-active-directory-access-token', 'myserver.database.windows.net', 'admin@tenant.onmicrosoft.com'],
-        ['entra-service-principal', 'myserver.datawarehouse.fabric.microsoft.com', '00000000-0000-0000-0000-000000000000'],
-      ])('accepts %s without a password', (authentication, host, user) => {
+      it.each(['azure-active-directory-access-token', 'entra-service-principal'])('builds a passwordless DSN for %s', method => {
         const source = loadToml(`
 [[sources]]
-id = "test_db"
+id = "db"
 type = "sqlserver"
-host = "${host}"
+host = "db.example.com"
 database = "testdb"
-user = "${user}"
-authentication = "${authentication}"
+user = "admin@example.com"
+authentication = "${method}"
+sslmode = "require"
 `)!.sources[0];
-        expect(source.authentication).toBe(authentication);
         expect(source.password).toBeUndefined();
+        expect(buildDSNFromSource(source)).toBe(
+          `sqlserver://admin%40example.com:@db.example.com:1433/testdb?authentication=${method}&sslmode=require`
+        );
       });
 
       it.each([
-        ['an unknown authentication value', 'authentication = "invalid"', "invalid authentication 'invalid'"],
-        ['NTLM authentication without domain', 'authentication = "ntlm"', "'domain' is not specified"],
-        ['domain without authentication', 'domain = "MYDOMAIN"', 'authentication is not set'],
-        ['domain with non-ntlm authentication', 'authentication = "azure-active-directory-access-token"\ndomain = "MYDOMAIN"', 'Domain is only valid with authentication = "ntlm"'],
-        ['an unknown applicationIntent value', 'applicationIntent = "Secondary"', "invalid applicationIntent 'Secondary'"],
-        ['a non-string applicationIntent', 'applicationIntent = true', "invalid applicationIntent 'true'"],
-      ])('should reject %s', (_label, extra, message) => {
-        expect(() => loadSource(extra, 'sqlserver')).toThrow(message);
+        ['authentication = "invalid"', 'Invalid authentication'],
+        ['authentication = "ntlm"', "NTLM authentication requires 'domain'"],
+        ['domain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
+        ['authentication = "azure-active-directory-access-token"\ndomain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
+        ['applicationIntent = "Secondary"', "invalid applicationIntent 'Secondary'"],
+        ['applicationIntent = true', "invalid applicationIntent 'true'"],
+      ])('rejects invalid SQL Server settings (%s)', (fields, message) => {
+        expect(() => loadSource(fields, 'sqlserver')).toThrow(message);
+      });
+
+      it.each([
+        ['authentication=unknown', 'Invalid authentication'],
+        ['authentication=ntlm&%61uthentication=entra-service-principal', 'Specify authentication only once'],
+        ['authentication=entra-service-principal&domain=CORP', "requires 'authentication=ntlm'"],
+      ])('validates SQL Server DSN authentication in lazy sources (%s)', (query, message) => {
+        expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "sqlserver://user@host/db?${query}"`)).toThrow(message);
       });
 
       it.each(['ReadOnly', 'readwrite'])('should accept applicationIntent = "%s"', (intent) => {
@@ -1014,12 +1017,6 @@ aws_profile = "development"
     // are covered by the sslmode table above and the Oracle test.
     it.each<[string, Omit<SourceConfig, 'id'>, string]>([
       [
-        // No password - Azure AD access token auth doesn't require it
-        'build SQL Server DSN with Azure AD authentication (no password required)',
-        { type: 'sqlserver', host: 'myserver.database.windows.net', port: 1433, database: 'mydb', user: 'admin@tenant.onmicrosoft.com', authentication: 'azure-active-directory-access-token', sslmode: 'require' },
-        'sqlserver://admin%40tenant.onmicrosoft.com:@myserver.database.windows.net:1433/mydb?authentication=azure-active-directory-access-token&sslmode=require',
-      ],
-      [
         'build SQL Server DSN with all parameters',
         { type: 'sqlserver', host: 'sqlserver.corp.local', port: 1433, database: 'appdb', user: 'jsmith', password: 'secret', instanceName: 'PROD', authentication: 'ntlm', domain: 'CORP', applicationIntent: 'ReadOnly', sslmode: 'require' },
         'sqlserver://jsmith:secret@sqlserver.corp.local:1433/appdb?instanceName=PROD&authentication=ntlm&domain=CORP&applicationIntent=ReadOnly&sslmode=require',
@@ -1056,7 +1053,7 @@ aws_profile = "development"
         'missing required connection parameters',
       ],
       [
-        'password is missing for non-Azure-AD auth',
+        'password is missing for ordinary PostgreSQL authentication',
         { type: 'postgres', host: 'localhost', database: 'testdb', user: 'user' },
         'password is required',
       ],

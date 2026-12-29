@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { SourceConfig } from "../types/config.js";
+import { sqlServerAuth } from "../connectors/sqlserver/auth.js";
 import { resolveAwsIam } from "../connectors/aws-iam.js";
 import { CONNECTOR_TYPES, DATABASES, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -50,7 +51,7 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
   validateSslMode(source, prefix);
   if (parsed) checkDsnConflicts(source, parsed, prefix);
   validatePostgresCertificates(source, prefix);
-  validateSqlServerOptions(source, prefix);
+  validateSqlServerOptions(source, prefix, parsed?.query);
   validateOracleWallet(source, prefix);
   validateSessionOptions(source, prefix);
 
@@ -205,39 +206,17 @@ function validatePostgresCertificates(source: SourceConfig, prefix: string): voi
   }
 }
 
-function validateSqlServerOptions(source: SourceConfig, prefix: string): void {
+function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
   for (const key of ["authentication", "domain", "applicationIntent"] as const) {
     if (source[key] !== undefined && source.type !== "sqlserver") {
       throw new Error(`${prefix} has ${key} but it is only supported for SQL Server.`);
     }
   }
-  if (source.authentication !== undefined) {
-    const validAuthMethods = ["ntlm", "azure-active-directory-access-token", "entra-service-principal"];
-    if (!validAuthMethods.includes(source.authentication)) {
-      throw new Error(
-        `${prefix} has invalid authentication '${source.authentication}'. ` +
-          `Valid values: ${validAuthMethods.join(", ")}`
-      );
-    }
-
-    if (source.authentication === "ntlm" && !source.domain) {
-      throw new Error(`${prefix} uses NTLM authentication but 'domain' is not specified.`);
-    }
-  }
-
-  if (source.domain !== undefined) {
-    if (source.authentication === undefined) {
-      throw new Error(
-        `${prefix} has domain but authentication is not set. ` +
-          `Add authentication = "ntlm" to use Windows domain authentication.`
-      );
-    }
-    if (source.authentication !== "ntlm") {
-      throw new Error(
-        `${prefix} has domain but authentication is set to '${source.authentication}'. ` +
-          `Domain is only valid with authentication = "ntlm".`
-      );
-    }
+  if (source.type !== "sqlserver") return;
+  try {
+    sqlServerAuth(query, source);
+  } catch (error) {
+    throw new Error(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   if (source.applicationIntent !== undefined) {
