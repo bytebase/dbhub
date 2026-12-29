@@ -2,10 +2,9 @@ import type { ParameterValues } from '../components/tool/ParameterForm';
 import type { Tool } from '../types/datasource';
 import {
   DEFAULT_SEARCH_OBJECTS_VALUES as defaults,
+  getSearchFilters,
   isSearchDetailLevel,
   isSearchObjectType,
-  supportsSchemaFilter,
-  supportsTableFilter,
   type SearchObjectsValues,
 } from './search-objects';
 
@@ -51,12 +50,12 @@ function writeCustomParams(query: URLSearchParams, { params }: ToolInputs): void
 }
 
 function writeSearchFilters(query: URLSearchParams, { searchValues }: ToolInputs): void {
-  const { object_type, schema, table, limit } = searchValues;
+  const { schema, table } = getSearchFilters(searchValues);
   const filters = {
     ...searchValues,
-    schema: supportsSchemaFilter(object_type) ? schema.trim() : '',
-    table: supportsTableFilter(object_type) ? table.trim() : '',
-    limit: limit.trim() || defaults.limit,
+    schema,
+    table,
+    limit: searchValues.limit.trim() || defaults.limit,
   };
   for (const key of Object.keys(defaults) as (keyof SearchObjectsValues)[]) {
     query.delete(key);

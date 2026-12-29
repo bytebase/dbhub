@@ -7,21 +7,10 @@ import { colors, media } from '../../tokens.stylex';
 import {
   DETAIL_LEVEL_OPTIONS,
   OBJECT_TYPE_OPTIONS,
-  supportsSchemaFilter,
-  supportsTableFilter,
-  type SearchDetailLevel,
-  type SearchObjectType,
+  getSearchFilters,
   type SearchObjectsErrors,
   type SearchObjectsValues,
 } from '../../lib/search-objects';
-
-const OBJECT_TYPE_ITEMS: Record<SearchObjectType, string> = Object.fromEntries(
-  OBJECT_TYPE_OPTIONS.map(({ value, label }) => [value, label])
-) as Record<SearchObjectType, string>;
-
-const DETAIL_LEVEL_ITEMS: Record<SearchDetailLevel, string> = Object.fromEntries(
-  DETAIL_LEVEL_OPTIONS.map(({ value, label }) => [value, label])
-) as Record<SearchDetailLevel, string>;
 
 const styles = stylex.create({
   form: { gap: '1.25rem' },
@@ -45,6 +34,46 @@ const styles = stylex.create({
   error: { color: colors.destructiveForeground },
 });
 
+interface SearchSelectProps<Value extends string> {
+  label: string;
+  required?: boolean;
+  options: ReadonlyArray<{ value: Value; label: string }>;
+  value: Value;
+  onChange: (value: Value) => void;
+}
+
+function SearchSelect<Value extends string>({ label, required, options, value, onChange }: SearchSelectProps<Value>) {
+  const id = useId();
+  return (
+    <div {...stylex.props(layout.stack, styles.field)}>
+      <label htmlFor={id} {...stylex.props(text.label, styles.label)}>
+        {label}
+        <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
+          {required ? 'Required' : 'Optional'}
+        </span>
+      </label>
+      <Select<Value>
+        items={options}
+        value={value}
+        onValueChange={next => {
+          if (next !== null) onChange(next);
+        }}
+      >
+        <SelectTrigger id={id} sx={styles.selectTrigger}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectPopup>
+          {options.map(option => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
+  );
+}
+
 interface SearchObjectsFormProps {
   values: SearchObjectsValues;
   errors: SearchObjectsErrors;
@@ -52,73 +81,29 @@ interface SearchObjectsFormProps {
 }
 
 export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFormProps) {
-  const objectTypeId = useId();
-  const detailLevelId = useId();
   const patternId = useId();
   const limitId = useId();
   const schemaId = useId();
   const tableId = useId();
 
-  const showSchema = supportsSchemaFilter(values.object_type);
-  const showTable = supportsTableFilter(values.object_type);
-  const schemaRequired = showTable && values.table.trim().length > 0;
+  const { showSchema, showTable, table } = getSearchFilters(values);
 
   return (
     <div {...stylex.props(layout.stack, styles.form)}>
       <div {...stylex.props(styles.rowTwoCol)}>
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={objectTypeId} {...stylex.props(text.label, styles.label)}>
-            Object type
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Required</span>
-          </label>
-          <Select
-            items={OBJECT_TYPE_ITEMS}
-            value={values.object_type}
-            onValueChange={(nextValue) => {
-              if (nextValue) {
-                onChange({ ...values, object_type: nextValue as SearchObjectType });
-              }
-            }}
-          >
-            <SelectTrigger id={objectTypeId} sx={styles.selectTrigger}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {OBJECT_TYPE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={detailLevelId} {...stylex.props(text.label, styles.label)}>
-            Detail level
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Optional</span>
-          </label>
-          <Select
-            items={DETAIL_LEVEL_ITEMS}
-            value={values.detail_level}
-            onValueChange={(nextValue) => {
-              if (nextValue) {
-                onChange({ ...values, detail_level: nextValue as SearchDetailLevel });
-              }
-            }}
-          >
-            <SelectTrigger id={detailLevelId} sx={styles.selectTrigger}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {DETAIL_LEVEL_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
+        <SearchSelect
+          label="Object type"
+          required
+          options={OBJECT_TYPE_OPTIONS}
+          value={values.object_type}
+          onChange={object_type => onChange({ ...values, object_type })}
+        />
+        <SearchSelect
+          label="Detail level"
+          options={DETAIL_LEVEL_OPTIONS}
+          value={values.detail_level}
+          onChange={detail_level => onChange({ ...values, detail_level })}
+        />
       </div>
 
       <div {...stylex.props(styles.rowPatternLimit)}>
@@ -185,7 +170,7 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
             <label htmlFor={schemaId} {...stylex.props(text.label, styles.label)}>
               Schema
               <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
-                {schemaRequired ? 'Required' : 'Optional'}
+                {table ? 'Required' : 'Optional'}
               </span>
             </label>
             <Input

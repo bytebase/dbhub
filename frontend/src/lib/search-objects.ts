@@ -1,13 +1,21 @@
-export type SearchObjectType =
-  | 'schema'
-  | 'table'
-  | 'view'
-  | 'column'
-  | 'procedure'
-  | 'function'
-  | 'index';
+export const OBJECT_TYPE_OPTIONS = [
+  { value: 'schema', label: 'Schema', showSchema: false, showTable: false },
+  { value: 'table', label: 'Table', showSchema: true, showTable: false },
+  { value: 'view', label: 'View', showSchema: true, showTable: false },
+  { value: 'column', label: 'Column', showSchema: true, showTable: true },
+  { value: 'procedure', label: 'Procedure', showSchema: true, showTable: false },
+  { value: 'function', label: 'Function', showSchema: true, showTable: false },
+  { value: 'index', label: 'Index', showSchema: true, showTable: true },
+] as const;
 
-export type SearchDetailLevel = 'names' | 'summary' | 'full';
+export const DETAIL_LEVEL_OPTIONS = [
+  { value: 'names', label: 'Names (minimal)' },
+  { value: 'summary', label: 'Summary (metadata)' },
+  { value: 'full', label: 'Full (all details)' },
+] as const;
+
+type SearchObjectType = typeof OBJECT_TYPE_OPTIONS[number]['value'];
+type SearchDetailLevel = typeof DETAIL_LEVEL_OPTIONS[number]['value'];
 
 export interface SearchObjectsValues {
   object_type: SearchObjectType;
@@ -23,25 +31,6 @@ export interface SearchObjectsErrors {
   limit?: string;
 }
 
-export const OBJECT_TYPE_OPTIONS: ReadonlyArray<{ value: SearchObjectType; label: string }> = [
-  { value: 'schema', label: 'Schema' },
-  { value: 'table', label: 'Table' },
-  { value: 'view', label: 'View' },
-  { value: 'column', label: 'Column' },
-  { value: 'procedure', label: 'Procedure' },
-  { value: 'function', label: 'Function' },
-  { value: 'index', label: 'Index' },
-];
-
-export const DETAIL_LEVEL_OPTIONS: ReadonlyArray<{ value: SearchDetailLevel; label: string }> = [
-  { value: 'names', label: 'Names (minimal)' },
-  { value: 'summary', label: 'Summary (metadata)' },
-  { value: 'full', label: 'Full (all details)' },
-];
-
-const OBJECT_TYPE_SET = new Set<string>(OBJECT_TYPE_OPTIONS.map((o) => o.value));
-const DETAIL_LEVEL_SET = new Set<string>(DETAIL_LEVEL_OPTIONS.map((o) => o.value));
-
 export const DEFAULT_SEARCH_OBJECTS_VALUES: SearchObjectsValues = {
   object_type: 'table',
   detail_level: 'names',
@@ -52,25 +41,30 @@ export const DEFAULT_SEARCH_OBJECTS_VALUES: SearchObjectsValues = {
 };
 
 export function isSearchObjectType(value: string | null): value is SearchObjectType {
-  return value !== null && OBJECT_TYPE_SET.has(value);
+  return OBJECT_TYPE_OPTIONS.some(option => option.value === value);
 }
 
 export function isSearchDetailLevel(value: string | null): value is SearchDetailLevel {
-  return value !== null && DETAIL_LEVEL_SET.has(value);
+  return DETAIL_LEVEL_OPTIONS.some(option => option.value === value);
 }
 
-export function supportsSchemaFilter(objectType: SearchObjectType): boolean {
-  return objectType !== 'schema';
-}
-
-export function supportsTableFilter(objectType: SearchObjectType): boolean {
-  return objectType === 'column' || objectType === 'index';
+// Keep hidden inputs in the form so switching back restores them, but ignore them
+// for validation, URLs and tool calls.
+export function getSearchFilters(values: SearchObjectsValues) {
+  const { showSchema, showTable } = OBJECT_TYPE_OPTIONS.find(option => option.value === values.object_type)!;
+  return {
+    showSchema,
+    showTable,
+    schema: showSchema ? values.schema.trim() : '',
+    table: showTable ? values.table.trim() : '',
+  };
 }
 
 export function validateSearchObjects(values: SearchObjectsValues): SearchObjectsErrors {
   const errors: SearchObjectsErrors = {};
 
-  if (supportsTableFilter(values.object_type) && values.table.trim() && !values.schema.trim()) {
+  const { schema, table } = getSearchFilters(values);
+  if (table && !schema) {
     errors.schema = 'Enter a schema when filtering by table.';
   }
 
@@ -92,12 +86,9 @@ export function buildSearchObjectsArgs(values: SearchObjectsValues): Record<stri
     detail_level: values.detail_level,
   };
 
-  if (supportsSchemaFilter(values.object_type) && values.schema.trim()) {
-    args.schema = values.schema.trim();
-  }
-  if (supportsTableFilter(values.object_type) && values.table.trim()) {
-    args.table = values.table.trim();
-  }
+  const { schema, table } = getSearchFilters(values);
+  if (schema) args.schema = schema;
+  if (table) args.table = table;
   const trimmedLimit = values.limit.trim();
   if (trimmedLimit !== '') {
     args.limit = Number(trimmedLimit);
