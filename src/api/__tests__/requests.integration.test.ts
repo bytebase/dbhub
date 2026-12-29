@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll } from "vitest";
 import { requestStore, Request } from "../../requests/index.js";
+import type { components } from "../openapi.js";
 import { listRequests } from "../requests.js";
 import { startApiServer } from "./test-server.js";
 
@@ -29,7 +30,7 @@ describe("GET /api/requests - Integration Tests", () => {
 
   const getRequests = async (query: string = "") => {
     const response = await fetch(`${server.baseUrl}/api/requests${query}`);
-    return { response, data: (await response.json()) as { requests: Request[]; total: number } };
+    return { response, data: (await response.json()) as components["schemas"]["RequestsResponse"] };
   };
 
   beforeAll(async () => {
@@ -94,6 +95,7 @@ describe("GET /api/requests - Integration Tests", () => {
       sql: "SELECT * FROM users WHERE name = 'O''Brien' AND role = \"admin\"",
       durationMs: 999999,
       client: "claude-desktop",
+      principal: "reporting",
     });
     // Falsy values (a zero duration), a very long query and the error text
     // must come back verbatim
@@ -115,5 +117,6 @@ describe("GET /api/requests - Integration Tests", () => {
     expect(data.requests).toEqual([succeeded, failed]);
     // No error field for a successful request
     expect(data.requests[0]).not.toHaveProperty("error");
+    expect(data.requests[1]).not.toHaveProperty("principal");
   });
 });
