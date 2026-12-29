@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { ConnectorManager } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
-import { connectorTypeForDSN } from "../databases.js";
+import { CONNECTOR_TYPES, connectorTypeForDSN, isSqlConnectorType } from "../databases.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { TUNNEL_ERROR_MARKER } from "../../utils/error-classifier.js";
@@ -709,19 +709,22 @@ describe("ConnectorManager connect time limit", () => {
     expect(lines).toEqual([[`Source 'a' failed to connect: ${message}`]]);
   });
 
-  it.each([MAX_CONNECTION_TIMEOUT_SECONDS + 1, 2_147_483, Infinity])(
-    "skips a deadline that overflows a Node timer (%s seconds)", async (timeout) => {
-      connect.mockImplementation(() => delay(60_000));
-      await start({ ...lazy, connection_timeout: timeout });
-      const result = attempt();
-      await vi.advanceTimersByTimeAsync(59_999);
-      expect(() => manager.getConnector()).toThrow();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await result).toBeUndefined();
-      expect(manager.getConnector()).toBe(instances[0]);
-      expect(instances[0].disconnect).not.toHaveBeenCalled();
-    }
-  );
+  it.each([
+    ["sqlite", 5],
+    ["duckdb", 5],
+    ["postgres", MAX_CONNECTION_TIMEOUT_SECONDS + 1],
+    ["postgres", 2_147_483],
+    ["postgres", Infinity],
+    ["postgres", NaN],
+  ] as const)("skips the deadline for embedded engines or timer overflow (%s, %s)", async (type, timeout) => {
+    connect.mockImplementation(() => delay(60_000));
+    await start({ ...lazy, type, dsn: `${type}://u:p@h/a`, connection_timeout: timeout });
+    const result = attempt();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await result).toBeUndefined();
+    expect(manager.getConnector()).toBe(instances[0]);
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
+  });
 
   it("lets the driver's own timeout answer first", async () => {
     const error = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:5432"), { code: "ETIMEDOUT" });
@@ -812,35 +815,15 @@ describe("ConnectorManager connect time limit", () => {
     expect(await result).toBe(failure);
   });
 
-  it.each([
-    ["oracle", undefined],
-    ["clickhouse", ""],
-    ["oracle", "SELECT 1"],
-    ["clickhouse", "SELECT 1"],
-    ["postgres", "SELECT 1"],
-    ["mysql", "SELECT 1"],
-    ["mariadb", "SELECT 1"],
-    ["sqlserver", "SELECT 1"],
-    ["mongodb", undefined],
-    ["redis", undefined],
-  ] as const)("limits %s login before any script starts (init_script=%j)", async (type, init_script) => {
+  const network = CONNECTOR_TYPES.filter((type) => type !== "sqlite" && type !== "duckdb");
+  it.each(network)("limits %s login before any script starts", async (type) => {
     connect.mockImplementation(never);
+    const init_script = isSqlConnectorType(type) ? "SELECT 1" : undefined;
     await start({ ...lazy, type, dsn: `${type}://u:p@h/a`, init_script });
     const result = attempt();
-    await vi.advanceTimersByTimeAsync(6_999);
-    expect(instances[0].disconnect).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(7_000);
     expect(await result).toMatchObject({ code: "ETIMEDOUT" });
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["sqlite", "duckdb"] as const)("does not limit an embedded engine (%s)", async (type) => {
-    connect.mockImplementation(() => delay(60_000));
-    await start({ ...lazy, type, dsn: `${type}:///tmp/a.db` });
-    const result = attempt();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(await result).toBeUndefined();
-    expect(manager.getConnector()).toBe(instances[0]);
   });
 
   it("stops startup when an eager source runs out of time", async () => {

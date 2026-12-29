@@ -16,7 +16,7 @@ class MariaDBIntegrationTest extends MySQLFamilyIntegrationTest<StartedMariaDbCo
   constructor(private readonly serverOptions: string[] = []) {
     // The login (the server greets first, then never answers it), and the
     // first statement connect() runs on the pool's connection.
-    super({ type: 'mariadb', stallAt: [0, 'SELECT 1'] });
+    super({ stallAt: [0, 'SELECT 1'] });
   }
 
   createContainer(): Promise<StartedMariaDbContainer> {
