@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
 import type { Connector, TableColumn, TableIndex } from '../../connectors/interface.js';
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema, type SearchInput } from '../search-objects.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
 
 const id: TableColumn = {
   column_name: 'id', data_type: 'INTEGER', is_nullable: 'NO', column_default: null, description: null,
@@ -22,8 +22,8 @@ const indexes = [
   { name: 'users_email_idx', columns: ['email'], included_columns: ['id'], unique: true, primary: false },
 ];
 
-function handlerFor(connector: Connector, source = 'default', name?: string) {
-  return createSearchDatabaseObjectsToolHandler(bindTool(connector, { name: 'search_objects', source }, { name }));
+function handlerFor(connector: Connector, source = 'default') {
+  return createSearchDatabaseObjectsToolHandler(bindTool(connector, { name: 'search_objects', source }));
 }
 
 describe('search_objects', () => {
@@ -42,8 +42,6 @@ describe('search_objects', () => {
     );
     db.getStoredProcedures.mockResolvedValue(['get_user', 'get_users_by_email', 'delete_user']);
   });
-
-  afterEach(() => vi.restoreAllMocks());
 
   async function search(args: SearchInput) {
     const response = await handlerFor(db)(args, null);
@@ -293,6 +291,4 @@ describe('search_objects', () => {
     const data = await search({ object_type: 'table', pattern });
     expect(data.results.map((row: { name: string }) => row.name)).toEqual(expected);
   });
-
-  describeRequestTracking('search_objects', (name) => handlerFor(db, 'default', name)({ object_type: 'schema' }, null));
 });

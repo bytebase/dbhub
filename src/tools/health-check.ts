@@ -5,7 +5,7 @@ export const healthCheckInputSchema = z.object({});
 
 export function createHealthCheckToolHandler(binding: ToolBinding) {
   return (_args: unknown, extra: unknown) =>
-    runToolRequest({ binding, sql: "", extra }, async (connect, sourceId) => {
+    runToolRequest({ binding, sql: "", extra }, async ({ connect, sourceId }) => {
       const connector = await connect();
       if (!connector.getHealthCheck) {
         throw new ToolError(`health_check is not supported for '${connector.id}' sources yet`, "UNSUPPORTED");

@@ -1,8 +1,3 @@
-/**
- * Tool Handler Helpers
- * Shared utilities for MCP tool handlers to reduce boilerplate
- */
-
 import {
   isSqlConnectorType,
   type Connector,
@@ -24,15 +19,6 @@ import { isOmniDialect, mysqlDenialReason } from "./mysql-sql.js";
 import { createToolErrorResponse, createToolSuccessResponse } from "./response-formatter.js";
 import { postgresSyntaxError } from "./postgres-sql.js";
 import { buildSqlComment, percentEncode, removeSqlComment } from "./sql-comment.js";
-
-/**
- * Request metadata for tracking
- */
-export interface RequestMetadata {
-  sourceId: string;
-  toolName: string;
-  sql: string;
-}
 
 /** Check the whole batch and derive the driver's read-only flag from the same policy. */
 export function checkedSqlOptions(
@@ -76,35 +62,6 @@ export function toStatementsPayload(resultSets: SQLResultSet[]) {
 }
 
 /**
- * Track a tool request in the request store
- * @param metadata Request metadata (sourceId, toolName, sql)
- * @param startTime Request start timestamp
- * @param extra MCP extra context for client identification
- * @param success Whether the request succeeded
- * @param error Optional error message
- */
-export function trackToolRequest(
-  metadata: RequestMetadata,
-  startTime: number,
-  extra: any,
-  success: boolean,
-  error?: string
-): void {
-  requestStore.add({
-    id: crypto.randomUUID(),
-    timestamp: new Date().toISOString(),
-    sourceId: metadata.sourceId,
-    toolName: metadata.toolName,
-    sql: metadata.sql,
-    durationMs: Date.now() - startTime,
-    client: getClientIdentifier(extra),
-    principal: getPrincipalId(extra),
-    success,
-    error,
-  });
-}
-
-/**
  * The SQL dialect of the connector a SQL tool is running on. The loader keeps
  * SQL tools off document sources, so the refusal is a backstop.
  */
@@ -118,152 +75,91 @@ export function requireSqlDialect(connector: Connector): SqlConnectorType {
   return connector.id;
 }
 
-/**
- * A failure a tool reports itself — invalid input, a read-only violation, an
- * unsupported database. Thrown from a runToolRequest body, it is returned to
- * the client under `code` as-is, skipping connection-error classification.
- */
+/** Failures diagnosed by the tool bypass driver error classification. */
 export class ToolError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
+  constructor(message: string, readonly code: string) {
     super(message);
     this.name = "ToolError";
-    this.code = code;
   }
 }
 
-/**
- * The error with the call's statement tag taken out of its message (see
- * removeSqlComment), so that neither the response nor the request trace, nor
- * anything a tool derives from the message, shows text the caller did not send.
- */
-function withoutSqlComment(error: unknown, sqlComment: string): unknown {
-  if (!(error instanceof Error)) {
-    return error;
-  }
-  const message = removeSqlComment(error.message, sqlComment);
-  if (message === error.message) {
-    return error;
-  }
-  try {
-    error.message = message;
-    return error;
-  } catch {
-    // A frozen error, or one whose message is read-only: same error, new message.
-    return Object.create(error, { message: { value: message } });
-  }
-}
-
-/**
- * What every tool handler returns: the JSON envelope as text content, flagged
- * `isError` when the call failed.
- */
 export type ToolResponse = ReturnType<typeof createToolSuccessResponse> & { isError?: boolean };
 
-/**
- * What a tool's handler is bound to when its definition is built: the objects
- * one configuration holds for the tool and its source, and the name the tool
- * is exposed under there. A reload that edits or removes either one replaces
- * the object, which is how a call finds out that it was overtaken.
- */
+/** A reload replaces changed objects, so a call can check its binding by identity. */
 export interface ToolBinding<T extends ToolConfig = ToolConfig> {
-  /** The name the tool is registered under, which request tracking records. */
+  /** The exposed name may include a source suffix absent from tool.name. */
   name: string;
   manager: Pick<ConnectorManager, "configIfLive" | "connect">;
   source: Source;
   tool: T;
 }
 
-/**
- * What runToolRequest needs to know about a tool call besides its body.
- */
-export interface ToolRequest {
-  /** The tool being called and the source it runs on */
-  binding: ToolBinding;
-  /** SQL, or a description of the request, shown in the request trace */
-  sql: string;
-  /** MCP extra context, for client identification */
-  extra: any;
-  /**
-   * Shape the response for an error that is neither a ToolError nor a
-   * connection failure. Defaults to the raw message under EXECUTION_ERROR.
-   * `tracked` overrides the message recorded in the request trace (the raw
-   * error message otherwise).
-   */
-  describeError?: (error: unknown) => { message: string; code: string; tracked?: string };
-  /**
-   * What the request trace records for an error the tool did not raise
-   * itself, in place of its raw message. Applied on every such path,
-   * including the early return for a classified connection or access failure,
-   * so a tool whose driver errors can quote the request (MongoDB) keeps that
-   * out of the trace whichever way the error is reported.
-   */
-  traceError?: (error: unknown) => string;
-}
-
-/** What a handler passes to executeSQL so the database can attribute the call. */
-export interface ToolAttribution {
+interface ToolAttribution {
   toolName: string;
   sqlComment: string;
 }
 
-/**
- * The shell every tool handler shares: check that the call still belongs to
- * the live configuration, connect to the source (lazily), run the tool, shape
- * the response, classify connection failures, and record the request —
- * whatever the outcome — in the request trace.
- *
- * A call runs under the tool and source it was dispatched with, or is refused
- * with CONFIG_CHANGED. Its arguments were parsed against that tool's schema,
- * so running them under edited settings could silently substitute a default.
- * The check is made before the body runs, so a call to a tool that a reload
- * removed opens no connection and runs no init_script, and again in the step
- * that hands the body its connector, which is where a call is cleared to
- * proceed. A reload after that does not recall the call.
- *
- * A call by a named principal is checked against its grant in the same
- * places, and refused with the same error: a tool the caller lost reads
- * exactly like a tool a reload removed. A principal is only ever handed a
- * tool it is granted, so the refusal means a reload revoked it meanwhile.
- *
- * Such a call is also attributed to the principal, whose ID DBHub verified:
- * in the statement tag, in the request trace, and in one line on stderr when
- * the call ends. That line holds the principal, the source, the tool as
- * `[[iam]]` names it, the outcome (`ok` or the error code) and the duration,
- * and nothing of the request or of an error message: those can hold data,
- * and stderr is often shipped elsewhere.
- *
- * The body gets `connect` rather than a connector so it can validate its input
- * before a (possibly lazy) connection is opened. It returns the response data
- * on success and throws on failure: a ToolError for a failure it diagnosed
- * itself, anything else for the error handling described on ToolRequest.
- * `attribution` is spread into the options of each executeSQL call it makes.
- */
-export async function runToolRequest<T>(
-  request: ToolRequest,
-  body: (
-    connect: () => Promise<Connector>,
-    sourceId: string,
-    attribution: ToolAttribution
-  ) => Promise<T>
-): Promise<ToolResponse> {
-  const startTime = Date.now();
-  const { name, manager, source, tool } = request.binding;
-  const sourceId = source.config.id;
-  const principal = getPrincipalId(request.extra);
-  const attribution: ToolAttribution = {
-    toolName: name,
-    sqlComment: buildSqlComment({ action: name, client: getClientName(request.extra), principal }),
-  };
-  // "ok", or the code of the error the call is answered with.
-  let outcome = "ok";
-  let errorMessage: string | undefined;
-  // "running" from the moment the body holds a connector: a connection lost
-  // after that can be lost after the database did what it was sent.
-  let stage: FailureStage = "connecting";
+interface ToolRequest {
+  binding: ToolBinding;
+  /** SQL or the safe description shown in the request trace. */
+  sql: string;
+  extra: unknown;
+  /** Customize unclassified errors, optionally overriding the trace as well. */
+  describeError?: (error: Error) => { message: string; code: string; tracked?: string };
+  /** Redact driver messages even when a connection or access error is recognized. */
+  traceError?: (error: unknown) => string;
+}
 
-  const assertUnchanged = (): void => {
+interface ToolContext {
+  connect: () => Promise<Connector>;
+  sourceId: string;
+  principal?: string;
+  attribution: ToolAttribution;
+}
+
+interface Failure {
+  code: string;
+  message: string;
+  tracked: string;
+  details?: { source_id: string };
+}
+
+function describeFailure(request: ToolRequest, stage: FailureStage, thrown: unknown, sqlComment: string): Failure {
+  // Drivers can echo the tagged statement. Keep the original error (even a frozen one) intact.
+  let error = thrown;
+  let message = "Unknown error";
+  if (thrown && typeof thrown === "object" && "message" in thrown && typeof thrown.message === "string") {
+    message = removeSqlComment(thrown.message, sqlComment);
+    if (message !== thrown.message) error = Object.create(thrown, { message: { value: message } });
+  }
+  if (thrown instanceof ToolError || thrown instanceof OmniError) {
+    return { code: thrown.code, message, tracked: message };
+  }
+
+  const tracked = request.traceError?.(error) ?? message;
+  const { id, type } = request.binding.source.config;
+  const connection = type && classifyConnectionError(error, type, id, stage);
+  if (connection) return { ...connection, tracked, details: { source_id: id } };
+
+  const described = request.describeError?.(error instanceof Error ? error : new Error(message));
+  return { code: "EXECUTION_ERROR", message, tracked, ...described };
+}
+
+/** Validate the binding before running the body and again as the lazy connection settles. */
+export async function runToolRequest(
+  request: ToolRequest,
+  body: (context: ToolContext) => Promise<unknown>
+): Promise<ToolResponse> {
+  const start = Date.now();
+  const { binding, sql, extra } = request;
+  const { name, manager, source, tool } = binding;
+  const sourceId = source.config.id;
+  const principal = getPrincipalId(extra);
+  const sqlComment = buildSqlComment({ action: name, client: getClientName(extra), principal });
+  let stage: FailureStage = "connecting";
+  let failure: Failure | undefined;
+
+  function assertUnchanged() {
     const live = manager.configIfLive;
     if (
       live?.sources.get(sourceId) !== source ||
@@ -276,70 +172,48 @@ export async function runToolRequest<T>(
         "CONFIG_CHANGED"
       );
     }
-  };
+  }
+
+  async function connect() {
+    try {
+      await manager.connect(source);
+    } finally {
+      // A revoked call must report CONFIG_CHANGED even if the connection failed.
+      assertUnchanged();
+    }
+    const connector = source.connection?.connector;
+    if (!connector) throw new Error(`Source '${sourceId}' is not connected`);
+    // After handoff a lost connection may mean a write already took effect.
+    stage = "running";
+    return connector;
+  }
 
   try {
     assertUnchanged();
-    const data = await body(
-      async () => {
-        try {
-          // Connects this call's source object, not whichever source now has its id.
-          await manager.connect(source);
-        } catch (error) {
-          // A connect overtaken by a reload ends however it ends; say what happened.
-          assertUnchanged();
-          throw error;
-        }
-        // Checked in the step that returns the connector, with nothing awaited between.
-        assertUnchanged();
-        const connector = source.connection?.connector;
-        if (!connector) {
-          throw new Error(`Source '${sourceId}' is not connected`);
-        }
-        stage = "running";
-        return connector;
-      },
-      sourceId,
-      attribution
-    );
+    const data = await body({ connect, sourceId, principal, attribution: { toolName: name, sqlComment } });
     return createToolSuccessResponse(data);
-  } catch (thrown) {
-    // Drivers echo the SQL they were sent, tag included.
-    const error = withoutSqlComment(thrown, attribution.sqlComment);
-    if (error instanceof ToolError || error instanceof OmniError) {
-      outcome = error.code;
-      errorMessage = error.message;
-      return createToolErrorResponse(error.message, error.code);
-    }
-
-    // Use the command's redacted trace even for classified connection failures.
-    const message = (error as Error).message;
-    errorMessage = request.traceError ? request.traceError(error) : message;
-    const { type } = source.config;
-    const connection = type ? classifyConnectionError(error, type, sourceId, stage) : null;
-    if (connection) {
-      outcome = connection.code;
-      return createToolErrorResponse(connection.message, outcome, { source_id: sourceId });
-    }
-
-    const described = request.describeError?.(error);
-    outcome = described?.code ?? "EXECUTION_ERROR";
-    errorMessage = described?.tracked ?? errorMessage;
-    return createToolErrorResponse(described?.message ?? message, outcome);
+  } catch (error) {
+    failure = describeFailure(request, stage, error, sqlComment);
+    return createToolErrorResponse(failure.message, failure.code, failure.details);
   } finally {
-    trackToolRequest(
-      { sourceId, toolName: name, sql: request.sql },
-      startTime,
-      request.extra,
-      outcome === "ok",
-      errorMessage
-    );
+    const durationMs = Date.now() - start;
+    requestStore.add({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      sourceId,
+      toolName: name,
+      sql,
+      durationMs,
+      client: getClientIdentifier(extra),
+      principal,
+      success: !failure,
+      error: failure?.tracked,
+    });
+    // Log full identifiers and the outcome only. SQL and driver messages can contain data.
     if (principal !== undefined) {
-      // Whole values, unlike the statement tag: two source IDs can differ only
-      // after their 64th character, and this line is what outlives the trace.
       console.error(
         `access principal=${percentEncode(principal)} source=${percentEncode(sourceId)} tool=${percentEncode(tool.name)} ` +
-          `outcome=${outcome} duration_ms=${Date.now() - startTime}`
+          `outcome=${failure?.code ?? "ok"} duration_ms=${durationMs}`
       );
     }
   }

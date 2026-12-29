@@ -299,11 +299,11 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         sql: `search_objects(object_type=${object_type}, pattern=${pattern}, schema=${schema || "all"}, table=${table || "all"}, detail_level=${detail_level})`,
         extra,
         describeError: (error) => ({
-          message: `Error searching database objects: ${(error as Error).message}`,
+          message: `Error searching database objects: ${error.message}`,
           code: "SEARCH_ERROR",
         }),
       },
-      async (connect) => {
+      async ({ connect }) => {
         const source = await connect();
         // One view for the whole search, where the engine's objects come from a sample
         const connector = source.beginSearch?.() ?? source;

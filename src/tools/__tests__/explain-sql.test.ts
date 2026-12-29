@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Connector, ConnectorType } from '../../connectors/interface.js';
 import { createExplainSqlToolHandler } from '../explain-sql.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
 
 const rows = [{ plan: 'scan users' }];
 const options = {
@@ -10,18 +10,16 @@ const options = {
   sqlComment: "action='explain_sql',application='dbhub'",
 };
 
-function setup(dialect: ConnectorType, name?: string) {
+function setup(dialect: ConnectorType) {
   const executeSQL = vi.fn<Connector['executeSQL']>().mockResolvedValue({ resultSets: [{ rows, rowCount: 1 }] });
   const connector = createMockConnector(dialect, 'test_source', { executeSQL });
   const handler = createExplainSqlToolHandler(
-    bindTool(connector, { name: 'explain_sql', source: 'test_source' }, { name })
+    bindTool(connector, { name: 'explain_sql', source: 'test_source' })
   );
   return { executeSQL, explain: (sql: string) => handler({ sql }, null) };
 }
 
 describe('explain_sql', () => {
-  afterEach(() => vi.restoreAllMocks());
-
   const query = 'SELECT * FROM users';
   it.each([
     ['postgres', query, 'EXPLAIN'],
@@ -93,6 +91,4 @@ describe('explain_sql', () => {
     });
     expect(executeSQL).not.toHaveBeenCalled();
   });
-
-  describeRequestTracking('explain_sql', (name) => setup('postgres', name).explain('SELECT 1'));
 });
