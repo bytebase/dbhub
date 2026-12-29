@@ -17,6 +17,7 @@ import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, ty
 import { parseParameterValues, validateParameterInput } from '../tool/ParameterForm';
 import { emptyTabs, resultTabsReducer, statementTabs } from '../../lib/result-tabs';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
 import CopyIcon from '../icons/CopyIcon';
@@ -89,8 +90,7 @@ export default function ToolDetailView() {
   const [{ tabs, activeTabId }, dispatch] = useReducer(resultTabsReducer, emptyTabs);
   const [isRunning, setIsRunning] = useState(false);
   const [justCompleted, setJustCompleted] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState('');
+  const { copy, copied, failed: copyFailed, reset: resetCopy } = useClipboard(2000);
   const [sqlError, setSqlError] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
   const runningRef = useRef(false);
@@ -101,12 +101,6 @@ export default function ToolDetailView() {
     const timer = setTimeout(() => setJustCompleted(false), 2500);
     return () => clearTimeout(timer);
   }, [justCompleted]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
 
   useEffect(() => {
     if (!sourceId || !toolName) return;
@@ -131,9 +125,8 @@ export default function ToolDetailView() {
   const resetFeedback = useCallback(() => {
     setSearchErrors({});
     setSqlError('');
-    setCopyError('');
-    setCopied(false);
-  }, []);
+    resetCopy();
+  }, [resetCopy]);
   const { sql, setSql, params, setParams, searchValues, setSearchValues } = useToolUrlState(
     tool,
     resetFeedback
@@ -227,17 +220,6 @@ export default function ToolDetailView() {
       }
     }
   }, [tool, prepareRun]);
-
-  const handleCopy = useCallback(async () => {
-    const sqlToCopy = takesSql ? sql : getSqlPreview();
-    try {
-      await navigator.clipboard.writeText(sqlToCopy);
-      setCopyError('');
-      setCopied(true);
-    } catch {
-      setCopyError('Could not copy SQL. Select the statement and copy it manually.');
-    }
-  }, [takesSql, sql, getSqlPreview]);
 
   const handleSqlChange = useCallback((value: string) => {
     setSql(value);
@@ -341,7 +323,7 @@ export default function ToolDetailView() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleCopy}
+                  onClick={() => copy(takesSql ? sql : getSqlPreview())}
                   sx={[styles.copy, styles.copyColor]}
                   aria-label={copied ? 'SQL copied' : 'Copy SQL'}
                   title="Copy SQL"
@@ -375,7 +357,7 @@ export default function ToolDetailView() {
                 }
               />
               {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
-              {copyError && <p role="alert" {...stylex.props(text.caption, styles.error)}>{copyError}</p>}
+              {copyFailed && <p role="alert" {...stylex.props(text.caption, styles.error)}>Could not copy SQL. Select the statement and copy it manually.</p>}
               <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
             </div>
           )}

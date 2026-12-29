@@ -5,6 +5,7 @@ import { AlertCircle, CheckCircle2, ChevronDown, X } from 'lucide-react';
 import { buildResultTable, cellText, filterRows, formatValue } from '../../lib/result-table';
 import type { QueryResult } from '../../api/tools';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import { Dialog, DialogTrigger, DialogPopup, DialogTitle, DialogDescription, DialogClose } from '../ui/dialog';
 import { a11y, card, focus, layout, text } from '../../styles';
 import { colors, font, media, radius, size } from '../../tokens.stylex';
@@ -244,7 +245,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCell, setSelectedCell] = useState<{ column: string; row: number; value: unknown } | null>(null);
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const { copy, copied, failed, reset } = useClipboard();
   const query = searchTerm.trim().toLowerCase();
 
   const { columns, rows } = useMemo(() => buildResultTable(result), [result]);
@@ -273,16 +274,6 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
     setSearchTerm('');
     parentRef.current?.scrollTo({ top: 0, left: 0 });
     filterRef.current?.focus();
-  };
-
-  const copyValue = async () => {
-    if (!selectedCell) return;
-    try {
-      await navigator.clipboard.writeText(formatValue(selectedCell.value, true));
-      setCopyState('copied');
-    } catch {
-      setCopyState('error');
-    }
   };
 
   const sqlToggle = executedSql ? (
@@ -330,7 +321,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const minWidth = `calc(3.5rem + ${columns.reduce((sum, column) => sum + column.width, 0)}ch)`;
 
   return (
-    <Dialog onOpenChange={() => setCopyState('idle')}>
+    <Dialog onOpenChange={reset}>
       <div {...stylex.props(layout.stack, styles.root)}>
         <div {...stylex.props(styles.toolbar)}>
           <div {...stylex.props(styles.filter)}>
@@ -425,8 +416,10 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
           <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{selectedCell?.value === '' ? 'Empty string (0 characters)' : selectedCell && formatValue(selectedCell.value, true)}</pre>
         </div>
         <div {...stylex.props(styles.dialogFooter)}>
-          <span role="status" {...stylex.props(text.caption, text.muted)}>{copyState === 'copied' ? 'Copied to clipboard' : copyState === 'error' ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
-          <Button variant="outline" sx={styles.action} onClick={copyValue}>Copy value</Button>
+          <span role="status" {...stylex.props(text.caption, text.muted)}>{copied ? 'Copied to clipboard' : failed ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
+          <Button variant="outline" sx={styles.action} onClick={() => selectedCell && copy(formatValue(selectedCell.value, true))}>
+            Copy value
+          </Button>
         </div>
       </DialogPopup>
     </Dialog>
