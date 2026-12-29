@@ -222,6 +222,27 @@ describe("SQLite parameter types", () => {
     ]);
   });
 
+  it("binds arrays as JSON text for json_each(?)", async () => {
+    const handler = handlerFor({
+      ...tool,
+      statement:
+        "WITH courses(id, name) AS (SELECT 101, 'Data Structures' UNION ALL SELECT 102, 'Operating Systems' UNION ALL SELECT 103, 'Networks') " +
+        "SELECT id, name FROM courses WHERE id IN (SELECT value FROM json_each(?)) OR name IN (SELECT value FROM json_each(?2))",
+      parameters: [param("ids", "array"), param("names", "array")],
+    });
+    const response = await handler({ ids: [101, 103], names: [] }, {});
+    expect(response.isError).not.toBe(true);
+    expect(parseToolResponse(response).data.statements[0].rows).toEqual([
+      { id: 101, name: "Data Structures" },
+      { id: 103, name: "Networks" },
+    ]);
+
+    const empty = await handler({ ids: [], names: ["Networks"] }, {});
+    expect(parseToolResponse(empty).data.statements[0].rows).toEqual([
+      { id: 103, name: "Networks" },
+    ]);
+  });
+
   it("reports the original parameter values when a statement fails", async () => {
     const handler = handlerFor({
       ...tool,

@@ -161,7 +161,8 @@ export function validatePlaceholders(
 /**
  * Keep the original values for error reporting. node:sqlite binds numbers as
  * REAL and rejects booleans on Node 22. BigInt binds both declared integers
- * and booleans as INTEGER, leaving whole-valued floats alone.
+ * and booleans as INTEGER, leaving whole-valued floats alone. Arrays are
+ * bound as JSON text so queries can read them with SQLite's `json_each(?)`.
  */
 export function toDriverValues(
   parameters: ParameterConfig[] | undefined,
@@ -177,6 +178,7 @@ export function toDriverValues(
       return BigInt(value);
     }
     if (type === "boolean" && typeof value === "boolean") return BigInt(value);
+    if (type === "array" && Array.isArray(value)) return JSON.stringify(value);
     return value;
   });
 }

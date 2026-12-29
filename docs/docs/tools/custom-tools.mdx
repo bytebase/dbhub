@@ -95,6 +95,25 @@ required = false
 allowed_values = ["pending", "processing", "shipped", "delivered"]
 ```
 
+### Filter by Multiple Values (SQLite)
+
+On SQLite, an `array` parameter is bound as JSON text. Use `json_each(?)` to query its elements:
+
+```toml
+[[tools]]
+name = "get_courses_by_ids"
+description = "Get courses matching any of the given IDs"
+source = "sqlite_db"
+statement = "SELECT id, name, credit FROM courses WHERE id IN (SELECT value FROM json_each(?))"
+
+[[tools.parameters]]
+name = "course_ids"
+type = "array"
+description = "Course IDs to look up"
+```
+
+Calling it with `{"course_ids": [101, 103]}` returns the rows for IDs `101` and `103`.
+
 ### Multiple Database Types
 
 The same tool pattern works across different databases, just adjust the parameter placeholder syntax:
