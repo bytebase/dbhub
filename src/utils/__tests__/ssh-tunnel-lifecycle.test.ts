@@ -132,16 +132,20 @@ describe('SSHTunnel lifecycle', () => {
     [[pin], 'SSH host key verified for', pin],
     [[otherPin, pin], 'SSH host key verified for', pin],
   ] as const)('logs the host key and authenticates with pins %j', async (pins, message, fingerprint) => {
-    const port = await establish({ hostKeyFingerprints: pins && [...pins] });
+    const port = await establish({ hostKeyFingerprints: pins });
     expect(port).toBeGreaterThan(0);
     expect(authAttempts).toContainEqual({ connection: 1, method: 'password' });
     expect(console.error).toHaveBeenCalledWith(`${message} 127.0.0.1:${sshPort}: ${fingerprint}`);
   });
 
-  it.each([0, 1])('checks the target key before sending credentials after %i jumps', async (hops) => {
+  it.each([
+    [0, [otherPin]],
+    [1, [otherPin]],
+    [0, []],
+  ] as const)('rejects the target before authentication after %i jumps with pins %j', async (hops, pins) => {
     await expect(establish({
       resolvedJumpHosts: hops ? [jumpHost()] : [],
-      hostKeyFingerprints: [otherPin],
+      hostKeyFingerprints: pins,
     })).rejects.toThrow(`the server presented ${pin}, which does not match ssh_host_key_fingerprint`);
     expect(sshConnections).toHaveLength(hops + 1);
     // Only the jump host should see authentication attempts.
@@ -190,11 +194,14 @@ describe('SSHTunnel lifecycle', () => {
   });
 
   it('reopens the whole chain after a jump host drops', async () => {
-    const localPort = await establish({ resolvedJumpHosts: [jumpHost()] });
+    const localPort = await establish({ resolvedJumpHosts: [jumpHost()], hostKeyFingerprints: [pin] });
     await dropConnection(localPort, 'reset');
+    vi.mocked(console.error).mockClear();
 
     (await openConnection(localPort)).destroy();
     expect(sshConnections).toHaveLength(4);
+    expect(console.error).toHaveBeenCalledWith(`SSH host key for jump host 1: ${pin} (not verified)`);
+    expect(console.error).toHaveBeenCalledWith(`SSH host key verified for target host: ${pin}`);
   });
 
   it.each([

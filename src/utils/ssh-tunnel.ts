@@ -5,7 +5,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { SSHTunnelConfig, SSHTunnelOptions, SSHTunnelInfo, JumpHost } from '../types/ssh.js';
 import { resolveSymlink, parseJumpHosts } from './ssh-config-parser.js';
-import { fingerprintHostKey } from './ssh-host-key.js';
+import { hostKeyVerifier } from './ssh-host-key.js';
 
 function resolveAgent(configured?: string): string | undefined {
   const agent = configured || process.env.SSH_AUTH_SOCK;
@@ -185,30 +185,12 @@ export class SSHTunnel {
     const connection = { client, ready: false };
     this.clients.push(connection);
     const suffix = label ? ` (${label})` : '';
-    let rejected: string | undefined;
-    options.hostVerifier = (key: Buffer) => {
-      const fingerprint = fingerprintHostKey(key);
-      if (!pins?.length) {
-        console.error(`SSH host key for ${description}: ${fingerprint} (not verified)`);
-      } else if (pins.includes(fingerprint)) {
-        console.error(`SSH host key verified for ${description}: ${fingerprint}`);
-      } else {
-        rejected = fingerprint;
-        return false;
-      }
-      return true;
-    };
 
     return new Promise((resolve, reject) => {
+      options.hostVerifier = hostKeyVerifier(description, pins, reject);
       client.on('error', (error: Error) => {
         if (connection.ready) {
           console.error(`SSH connection error (${description}):`, error.message);
-        } else if (rejected) {
-          reject(new Error(
-            `SSH host key verification failed for ${description}: the server presented ` +
-            `${rejected}, which does not match ssh_host_key_fingerprint. ` +
-            'The host key may have been changed, or the connection may be intercepted.'
-          ));
         } else {
           reject(new Error(`SSH connection error${suffix}: ${error.message}`));
         }

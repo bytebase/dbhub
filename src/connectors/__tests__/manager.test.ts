@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { SSH_FINGERPRINTS } from "../../__fixtures__/ssh-keys.js";
 import { ConnectorManager } from "../manager.js";
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from "../interface.js";
 import { CONNECTOR_TYPES, connectorTypeForDSN, isSqlConnectorType } from "../databases.js";
@@ -164,10 +165,9 @@ describe("ConnectorManager SSH tunnels", () => {
     const { establish } = stubSSHTunnel();
     const hops = [{ host: "jump.example.com", port: 22 }];
     mocks.resolveJumpHosts.mockReturnValue(hops);
-    const pins = ["SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo", "SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY"];
-    await start({ ...source, ...BASTION, ssh_proxy_jump: "jump", ssh_host_key_fingerprint: pins.join("=, ") });
+    await start({ ...source, ...BASTION, ssh_proxy_jump: "jump", ssh_host_key_fingerprint: SSH_FINGERPRINTS.join("=, ") });
     expect(mocks.resolveJumpHosts).toHaveBeenCalledWith("jump", expect.stringContaining(".ssh/config"));
-    expect(establish.mock.calls[0][0]).toMatchObject({ hostKeyFingerprints: pins, resolvedJumpHosts: hops });
+    expect(establish.mock.calls[0][0]).toMatchObject({ hostKeyFingerprints: SSH_FINGERPRINTS, resolvedJumpHosts: hops });
   });
 
   it.each(["jump host", "tunnel"])("tags %s failures as tunnel errors", async (stage) => {

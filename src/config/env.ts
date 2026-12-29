@@ -605,8 +605,7 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
 
   // An empty pin must fail validation even when a missing environment secret supplied it.
   const cliPin = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
-  const pin = cliPin ?? process.env.SSH_HOST_KEY_FINGERPRINT;
-  const hostKeyFingerprints = pin === undefined ? undefined : parseHostKeyFingerprints(pin);
+  const hostKeyFingerprints = parseHostKeyFingerprints(cliPin ?? process.env.SSH_HOST_KEY_FINGERPRINT);
   if (hostKeyFingerprints) {
     sources.push(cliPin ? "ssh-host-key-fingerprint from command line" : "SSH_HOST_KEY_FINGERPRINT from environment");
   }

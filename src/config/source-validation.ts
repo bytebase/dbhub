@@ -111,15 +111,10 @@ function validateSsh(source: SourceConfig, prefix: string): void {
   if (ssh_agent !== undefined && !nonEmpty(ssh_agent)) {
     throw new Error(`${prefix} has invalid ssh_agent. Must be a path to an SSH agent socket.`);
   }
-  if (pin === undefined) return;
-  const invalid = `${prefix} has invalid ssh_host_key_fingerprint.`;
-  if (typeof pin !== "string") {
-    throw new Error(`${invalid} Must be a string of one or more comma-separated SHA256 fingerprints.`);
-  }
   try {
     parseHostKeyFingerprints(pin);
   } catch (error) {
-    throw new Error(`${invalid} ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${prefix} has invalid ssh_host_key_fingerprint. ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

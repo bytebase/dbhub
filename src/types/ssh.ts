@@ -50,7 +50,7 @@ export interface SSHTunnelConfig {
    * host's key. When set, the connection is refused unless the server presents a key
    * matching one of them. Jump hosts are not checked.
    */
-  hostKeyFingerprints?: string[];
+  hostKeyFingerprints?: readonly string[];
 
   /**
    * Fully-resolved jump-host chain (in connection order), produced by
