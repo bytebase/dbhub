@@ -36,7 +36,7 @@ function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<Layout sources={sources} isLoading={isLoading} />}>
-              <Route index element={<HomeRedirect />} />
+              <Route index element={<HomeRedirect isLoading={isLoading} firstSourceId={sources[0]?.id} />} />
               <Route path="requests" element={<RequestView />} />
               <Route path="source/:sourceId" element={<SourceDetailView />} />
               <Route path="source/:sourceId/tool/:toolName" element={<ToolDetailView />} />
