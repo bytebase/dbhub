@@ -16,8 +16,8 @@ import {
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
-import { isDriverNotInstalled } from "../../utils/module-loader.js";
-import { SafeURL, decodedQuery } from "../../utils/safe-url.js";
+import { sqlServerAuth, sqlServerCredentials } from "./auth.js";
+import { SafeURL, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
@@ -65,7 +65,7 @@ const SYSTEM_SCHEMAS = new Set([
 
 /**
  * SQL Server DSN parser
- * Expected format: mssql://username:password@host:port/database
+ * Expected format: sqlserver://username:password@host:port/database
  */
 export class SQLServerDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<sql.config> {
@@ -76,29 +76,16 @@ export class SQLServerDSNParser implements DSNParser {
     try {
       const sslmode = readSslMode(dsn, "sqlserver");
       const url = new SafeURL(dsn);
-      const authentication = url.searchParams.get("authentication");
-      const domain = url.searchParams.get("domain");
-
-      // ApplicationIntent=ReadOnly routes to a readable secondary. Key and value are
-      // case-insensitive, as in ADO.NET; an empty or repeated value is rejected, not dropped.
-      const intents = [...decodedQuery(dsn)]
-        .filter(([key]) => key.toLowerCase() === "applicationintent")
-        .map(([, value]) => value.toLowerCase());
+      const query = readDsnQuery(dsn);
+      const auth = sqlServerAuth(query);
+      const intents = (query.get("applicationIntent") ?? []).map(value => value.toLowerCase());
       if (intents.length > 1 || (intents.length === 1 && !["readonly", "readwrite"].includes(intents[0]))) {
         throw new Error("Invalid applicationIntent. Specify exactly one value: ReadOnly, ReadWrite");
       }
       const readOnlyIntent = intents.length === 1 ? intents[0] === "readonly" : undefined;
 
-      // Validate NTLM parameter consistency
-      if (authentication === "ntlm" && !domain) {
-        throw new Error("NTLM authentication requires 'domain' parameter");
-      }
-      if (domain && authentication !== "ntlm") {
-        throw new Error("Parameter 'domain' requires 'authentication=ntlm'");
-      }
-      
-      // Base configuration
-      const config: sql.config = {
+      return {
+        ...(await sqlServerCredentials(auth, url)),
         server: url.hostname,
         port: url.port ? parseInt(url.port) : DATABASES.sqlserver.port,
         database: url.database,
@@ -115,84 +102,11 @@ export class SQLServerDSNParser implements DSNParser {
             requestTimeout: queryTimeoutSeconds * 1000
           }),
           instanceName: url.searchParams.get("instanceName"),
+          // Fabric rejects SET XACT_ABORT. Tedious accepts null to omit it.
+          ...(auth.method === "entra-service-principal" && { abortTransactionOnError: null as unknown as undefined }),
           ...(readOnlyIntent !== undefined && { readOnlyIntent }),
         },
       };
-
-      // Handle authentication types
-      switch (authentication) {
-        case "azure-active-directory-access-token": {
-          let DefaultAzureCredential: typeof import("@azure/identity")["DefaultAzureCredential"];
-          try {
-            ({ DefaultAzureCredential } = await import("@azure/identity"));
-          } catch (importError) {
-            if (isDriverNotInstalled(importError, "@azure/identity")) {
-              throw new Error(
-                'Azure AD authentication requires the "@azure/identity" package. Install it with: pnpm add @azure/identity'
-              );
-            }
-            throw importError;
-          }
-          try {
-            const credential = new DefaultAzureCredential();
-            const token = await credential.getToken("https://database.windows.net/");
-            config.authentication = {
-              type: "azure-active-directory-access-token",
-              options: {
-                token: token.token,
-              },
-            };
-          } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : String(error);
-            throw new Error(`Failed to get Azure AD token: ${errorMessage}`);
-          }
-          break;
-        }
-        case "entra-service-principal": {
-          const { AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID } = process.env;
-          const missing = [
-            ["AZURE_CLIENT_ID", AZURE_CLIENT_ID],
-            ["AZURE_CLIENT_SECRET", AZURE_CLIENT_SECRET],
-            ["AZURE_TENANT_ID", AZURE_TENANT_ID],
-          ].filter(([, value]) => !value).map(([name]) => name);
-          if (missing.length > 0) {
-            throw new Error(`Fabric service-principal authentication requires environment variables: ${missing.join(", ")}`);
-          }
-          config.authentication = {
-            type: "azure-active-directory-service-principal-secret",
-            options: {
-              clientId: AZURE_CLIENT_ID!,
-              clientSecret: AZURE_CLIENT_SECRET!,
-              tenantId: AZURE_TENANT_ID!,
-            },
-          };
-          // Fabric rejects SET XACT_ABORT ON/OFF during connection initialization.
-          // null tells Tedious not to send either form. Tedious accepts null at
-          // runtime, but its typings only allow boolean | undefined.
-          config.options = {
-            ...config.options,
-            abortTransactionOnError: null as unknown as undefined,
-          };
-          break;
-        }
-        case "ntlm":
-          config.authentication = {
-            type: "ntlm",
-            options: {
-              domain: domain!,
-              userName: url.username,
-              password: url.password,
-            },
-          };
-          break;
-        default:
-          // Default SQL Server authentication
-          config.user = url.username;
-          config.password = url.password;
-          break;
-      }
-
-      return config;
     } catch (error) {
       throw new Error(
         `Failed to parse SQL Server DSN: ${error instanceof Error ? error.message : String(error)}`
@@ -225,10 +139,6 @@ export class SQLServerConnector implements Connector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       this.config = await this.dsnParser.parse(dsn, config);
-
-      if (!this.config.options) {
-        this.config.options = {};
-      }
 
       // Assign before connecting so a failed connect() leaves the pool reachable
       // for teardown below. connect() resolves to this same ConnectionPool.

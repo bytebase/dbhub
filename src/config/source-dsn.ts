@@ -3,7 +3,8 @@ import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
-import { SafeURL, bracketIPv6, decodedQuery, dsnQueryEntries } from "../utils/safe-url.js";
+import { isEntraAuthentication } from "../connectors/sqlserver/auth.js";
+import { SafeURL, bracketIPv6, readDsnQuery } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_DSN_PREFIX, buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
 import {
@@ -15,26 +16,6 @@ import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
 
 const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
 export const ORACLE_WALLET_FIELDS = ["wallet_location", "wallet_password", "ssl_server_cert_dn"] as const;
-
-// Keep every occurrence for conflict checks, including empty wallet options.
-function readDsnQuery(dsn: string): Map<string, string[]> {
-  const params = new Map<string, string[]>();
-  for (const [key, value] of dsnQueryEntries(dsn)) {
-    const values = params.get(key);
-    if (values) values.push(value);
-    else params.set(key, [value]);
-  }
-
-  // Match the drivers, which accept percent-encoded sslmode keys.
-  const decoded = decodedQuery(dsn);
-  const modes = decoded.getAll("sslmode");
-  if (modes.length) params.set("sslmode", modes);
-  if (dsn.startsWith("sqlserver://")) {
-    const intents = [...decoded].filter(([key]) => key.toLowerCase() === "applicationintent");
-    if (intents.length) params.set("applicationIntent", intents.map(([, value]) => value));
-  }
-  return params;
-}
 
 // A backslash in a POSIX filename is literal. Drive-letter paths follow
 // Windows separator rules on every host.
@@ -274,15 +255,13 @@ export function buildDSNFromSource(source: SourceConfig): string {
     throw new Error(`${prefix} missing required connection parameters. Required: type, host, user, database`);
   }
   const passwordOptional =
-    source.authentication === "azure-active-directory-access-token" ||
-    source.authentication === "entra-service-principal" ||
+    (type === "sqlserver" && isEntraAuthentication(source.authentication)) ||
     (source.aws_iam_auth === true && supportsAwsIam(type)) ||
     type === "clickhouse";
   if (!passwordOptional && !source.password) {
     throw new Error(
       `${prefix} password is required. ` +
-        "(Password is optional for azure-active-directory-access-token or entra-service-principal authentication, " +
-        "when aws_iam_auth=true, or for ClickHouse)"
+        "(Password is optional for SQL Server with Microsoft Entra authentication, AWS IAM, or ClickHouse)"
     );
   }
   const port = source.port || getDefaultPortForType(type, source.sslmode);

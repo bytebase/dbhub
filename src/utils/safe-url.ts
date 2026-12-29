@@ -71,6 +71,28 @@ export function decodedQuery(dsn: string): URLSearchParams {
   return new URLSearchParams(splitQuery(dsn).query.slice(1));
 }
 
+// Keep every occurrence for conflict checks, including empty wallet options.
+export function readDsnQuery(dsn: string): Map<string, string[]> {
+  const params = new Map<string, string[]>();
+  const sqlServer = dsn.startsWith("sqlserver://");
+  for (const [rawKey, value] of dsnQueryEntries(dsn)) {
+    let key = rawKey;
+    if (sqlServer) {
+      const name = decodePart(rawKey).toLowerCase();
+      if (name === "authentication" || name === "domain") key = name;
+      else if (name === "applicationintent") key = "applicationIntent";
+    }
+    const values = params.get(key);
+    if (values) values.push(value);
+    else params.set(key, [value]);
+  }
+
+  // Match the drivers, which accept percent-encoded sslmode keys.
+  const modes = decodedQuery(dsn).getAll("sslmode");
+  if (modes.length) params.set("sslmode", modes);
+  return params;
+}
+
 export class SafeURL {
   readonly protocol: string;
   readonly hostname: string;

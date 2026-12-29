@@ -2,6 +2,7 @@
  * Configuration types for TOML-based multi-database setup
  */
 
+import type { SqlServerAuthentication } from "../connectors/sqlserver/auth.js";
 import type { ConnectorType } from "../connectors/databases.js";
 import type { BuiltinToolName } from "../tools/builtin-tools.js";
 import type { SslMode } from "../utils/dsn-ssl.js";
@@ -64,7 +65,7 @@ export interface ConnectionParams {
   wallet_password?: string; // Password of an encrypted ewallet.pem
   ssl_server_cert_dn?: string; // Expected server certificate DN, for hosts whose name does not match the certificate
   // SQL Server authentication options
-  authentication?: "ntlm" | "azure-active-directory-access-token" | "entra-service-principal";
+  authentication?: SqlServerAuthentication;
   domain?: string; // Required for NTLM authentication
   applicationIntent?: string; // SQL Server only: "ReadOnly" or "ReadWrite", case-insensitive; ReadOnly routes to a readable secondary
 }
