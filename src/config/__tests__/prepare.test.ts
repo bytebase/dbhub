@@ -1,6 +1,7 @@
 import { ConnectorManager } from "../../connectors/manager.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { getToolLabelsForSource, getToolsForSource } from "../../api/tools.js";
 import type { SourceConfig, TomlConfig } from "../../types/config.js";
 import type { ToolDefinition } from "../../tools/index.js";
 import { assertRegistrable, prepareConfig, sourceConfigEquals } from "../prepare.js";
@@ -42,6 +43,46 @@ describe("prepareConfig", () => {
     // Each definition carries the registry's own settings object for its tool.
     expect(definitions[0].tool).toBe(prepared.tools.getEnabledToolConfigs("app")[0]);
     expect(definitions[0].config.description).toContain("[READ-ONLY MODE]");
+  });
+
+  it("keeps registration order and display locks for each source", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app"), { id: "cache", type: "redis", dsn: "redis://localhost/0" }],
+      tools: [
+        customTool("find_row", "app"),
+        { name: "search_objects", source: "app" },
+        { ...customTool("lookup", "app"), readonly: true },
+      ],
+    }, manager);
+
+    expect(config.tools.getDefinitionsForSource("app")).toEqual(config.tools.definitions.slice(0, 3));
+    expect(config.tools.getDefinitionsForSource("cache")).toEqual(config.tools.definitions.slice(3));
+    expect(config.tools.definitions[0].config.annotations.readOnlyHint).toBe(true);
+    expect(getToolLabelsForSource("app", config)).toEqual(["find_row", "🔒 search_objects_app", "🔒 lookup"]);
+    expect(getToolLabelsForSource("cache", config)).toEqual(["🔒 execute_command_cache", "🔒 search_objects_cache"]);
+    expect(getToolsForSource("app", config).map((tool) => tool.readonly)).toEqual([undefined, true, true]);
+    expect(getToolLabelsForSource("missing", config)).toEqual([]);
+    expect(getToolsForSource("missing", config)).toEqual([]);
+  });
+
+  it("leaves schema conversion and placeholder scans to Workbench requests", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app")],
+      tools: [{ name: "execute_sql", source: "app" }, customTool("find_row", "app")],
+    }, manager);
+    const [builtin, custom] = config.tools.definitions;
+    const inputSchema = builtin.config.inputSchema;
+    const schema = vi.fn(() => inputSchema);
+    const sql = vi.fn(() => "SELECT * FROM t WHERE id = ?");
+    Object.defineProperty(builtin.config, "inputSchema", { get: schema });
+    Object.defineProperty(custom.tool, "statement", { get: sql });
+
+    expect(getToolLabelsForSource("app", config)).toEqual(["execute_sql", "find_row"]);
+    expect(schema).not.toHaveBeenCalled();
+    expect(sql).not.toHaveBeenCalled();
+    getToolsForSource("app", config);
+    expect(schema).toHaveBeenCalled();
+    expect(sql).toHaveBeenCalled();
   });
 
   it("names built-in tools by the source count of the configuration it is given", () => {
