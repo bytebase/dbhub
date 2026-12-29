@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useReducer, useState, useCallback, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
@@ -17,6 +17,7 @@ import { generateId } from '../../lib/utils';
 import type { DatabaseType, Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
 import { parseParameterValues, validateParameterInput } from '../tool/ParameterForm';
+import { emptyTabs, resultTabsReducer, statementTabs } from '../../lib/result-tabs';
 import { Button } from '../ui/button';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
@@ -89,8 +90,7 @@ export default function ToolDetailView() {
 
   // Query state
   const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
-  const [resultTabs, setResultTabs] = useState<ResultTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [{ tabs, activeTabId }, dispatch] = useReducer(resultTabsReducer, emptyTabs);
   const [isRunning, setIsRunning] = useState(false);
   const [justCompleted, setJustCompleted] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -123,8 +123,7 @@ export default function ToolDetailView() {
     setIsLoading(true);
     setError(null);
     // Reset result state when switching tools
-    setResultTabs([]);
-    setActiveTabId(null);
+    dispatch({ type: 'reset' });
 
     fetchSource(sourceId)
       .then((sourceData) => {
@@ -160,12 +159,12 @@ export default function ToolDetailView() {
     resetFeedback
   );
 
-  const getSqlPreview = useCallback((): string => {
+  const getSqlPreview = useCallback((values?: typeof params): string => {
     if (tool?.kind !== 'custom' || !database) return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
     if (needsPrincipal) return tool.statement ?? '';
-    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params), database);
+    return buildSqlPreview(tool, values ?? parseParameterValues(tool.parameters, params), database);
   }, [needsPrincipal, params, tool, database]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
@@ -173,9 +172,8 @@ export default function ToolDetailView() {
     setSearchErrors((prev) => (Object.keys(prev).length > 0 ? validateSearchObjects(nextValues) : prev));
   }, [setSearchValues]);
 
-  // Run query
-  const handleRun = useCallback(async () => {
-    if (!tool || !toolName || needsPrincipal || runningRef.current) return;
+  const prepareRun = useCallback(() => {
+    if (!tool || !toolName || needsPrincipal) return;
 
     if (toolType === 'search_objects') {
       const nextErrors = validateSearchObjects(searchValues);
@@ -187,23 +185,37 @@ export default function ToolDetailView() {
         return;
       }
       setSearchErrors({});
-    } else {
-      for (const parameter of tool.parameters) {
-        const input = formRef.current?.elements.namedItem(parameter.name);
-        if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
-          validateParameterInput(input, parameter);
-        }
-      }
-      if (!formRef.current?.checkValidity()) {
-        formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
-        return;
-      }
-      if (takesSql && !sql.trim()) {
-        setSqlError('Enter a SQL statement to run.');
-        sqlEditorRef.current?.focus();
-        return;
+      const args = buildSearchObjectsArgs(searchValues);
+      return { args, executedSql: formatSearchObjectsCall(toolName, args) };
+    }
+
+    for (const parameter of tool.parameters) {
+      const input = formRef.current?.elements.namedItem(parameter.name);
+      if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
+        validateParameterInput(input, parameter);
       }
     }
+    if (!formRef.current?.checkValidity()) {
+      formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
+      return;
+    }
+    if (takesSql && !sql.trim()) {
+      setSqlError('Enter a SQL statement to run.');
+      sqlEditorRef.current?.focus();
+      return;
+    }
+    if (takesSql) {
+      const executedSql = sqlEditorRef.current?.getSelectedSql() ?? sql;
+      return { args: { sql: executedSql }, executedSql };
+    }
+    const args = parseParameterValues(tool.parameters, params);
+    return { args, executedSql: getSqlPreview(args) };
+  }, [tool, toolName, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+
+  const handleRun = useCallback(async () => {
+    if (!tool || runningRef.current) return;
+    const call = prepareRun();
+    if (!call) return;
 
     runningRef.current = true;
     setIsRunning(true);
@@ -211,39 +223,11 @@ export default function ToolDetailView() {
 
     const startTime = performance.now();
     const generation = runGeneration.current;
-    const searchArgs = toolType === 'search_objects' ? buildSearchObjectsArgs(searchValues) : null;
-    const sqlToExecute = takesSql
-      ? sqlEditorRef.current?.getSelectedSql() ?? sql
-      : searchArgs
-        ? formatSearchObjectsCall(toolName, searchArgs)
-        : getSqlPreview();
 
     try {
-      const args = takesSql ? { sql: sqlToExecute } : searchArgs ?? parseParameterValues(tool.parameters, params);
-      const queryResults = await executeTool(tool, args);
-
+      const results = await executeTool(tool, call.args);
       if (generation !== runGeneration.current) return;
-      const endTime = performance.now();
-      const duration = endTime - startTime;
-      const timestamp = new Date();
-      const isBatch = queryResults.length > 1;
-
-      // One tab per statement, so a multi-statement batch's results don't get
-      // collapsed into a single tab - only the first tab's time reflects the
-      // whole batch's duration, since the others didn't wait separately.
-      const newTabs: ResultTab[] = queryResults.map((result, index) => ({
-        id: generateId(),
-        // Offset timestamps so tabs from the same run sort stably and get distinct ids/keys.
-        timestamp: new Date(timestamp.getTime() + index),
-        result,
-        error: null,
-        executedSql: result.sql ?? sqlToExecute,
-        executionTimeMs: index === 0 ? duration : undefined,
-        statementIndex: isBatch ? index + 1 : undefined,
-        statementTotal: isBatch ? queryResults.length : undefined,
-      }));
-      setResultTabs(prev => [...newTabs, ...prev]);
-      setActiveTabId(newTabs[0]?.id ?? null);
+      dispatch({ type: 'add', tabs: statementTabs(results, call.executedSql, performance.now() - startTime) });
       setJustCompleted(true);
     } catch (err) {
       if (generation !== runGeneration.current) return;
@@ -252,18 +236,17 @@ export default function ToolDetailView() {
         timestamp: new Date(),
         result: null,
         error: err instanceof Error ? err.message : 'Query failed',
-        executedSql: sqlToExecute,
+        executedSql: call.executedSql,
         executionTimeMs: performance.now() - startTime,
       };
-      setResultTabs(prev => [errorTab, ...prev]);
-      setActiveTabId(errorTab.id);
+      dispatch({ type: 'add', tabs: [errorTab] });
     } finally {
       if (generation === runGeneration.current) {
         runningRef.current = false;
         setIsRunning(false);
       }
     }
-  }, [tool, toolName, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+  }, [tool, prepareRun]);
 
   const handleCopy = useCallback(async () => {
     const sqlToCopy = takesSql ? sql : getSqlPreview();
@@ -280,22 +263,6 @@ export default function ToolDetailView() {
     setSql(value);
     if (value.trim()) setSqlError('');
   }, [setSql]);
-
-  const handleTabClose = useCallback((idToClose: string) => {
-    setResultTabs(prev => {
-      const index = prev.findIndex(tab => tab.id === idToClose);
-      const newTabs = prev.filter(tab => tab.id !== idToClose);
-
-      if (idToClose === activeTabId && newTabs.length > 0) {
-        const nextIndex = Math.min(index, newTabs.length - 1);
-        setActiveTabId(newTabs[nextIndex].id);
-      } else if (newTabs.length === 0) {
-        setActiveTabId(null);
-      }
-
-      return newTabs;
-    });
-  }, [activeTabId]);
 
   if (!sourceId || !toolName) {
     return <Navigate to="/" replace />;
@@ -450,10 +417,10 @@ export default function ToolDetailView() {
 
         {/* Results */}
         {!needsPrincipal && <ResultsTabs
-          tabs={resultTabs}
+          tabs={tabs}
           activeTabId={activeTabId}
-          onTabSelect={setActiveTabId}
-          onTabClose={handleTabClose}
+          onTabSelect={id => dispatch({ type: 'select', id })}
+          onTabClose={id => dispatch({ type: 'close', id })}
           isLoading={isRunning}
           executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
           onEditQuery={() => {

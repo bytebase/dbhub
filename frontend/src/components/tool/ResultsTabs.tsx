@@ -138,7 +138,7 @@ export function ResultsTabs({
   const id = useId();
   const tabsContainerRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pendingFocus = useRef<string | null>(null);
+  const focusAfterClose = useRef(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
@@ -168,9 +168,9 @@ export function ResultsTabs({
   useLayoutEffect(() => {
     const container = tabsContainerRef.current;
     if (!container) return;
-    if (pendingFocus.current) {
-      tabRefs.current.get(pendingFocus.current)?.focus({ preventScroll: true });
-      pendingFocus.current = null;
+    if (focusAfterClose.current && activeTabId) {
+      tabRefs.current.get(activeTabId)?.focus({ preventScroll: true });
+      focusAfterClose.current = false;
     }
     const update = () => {
       if (activeTabId) revealTab(activeTabId);
@@ -183,13 +183,10 @@ export function ResultsTabs({
   }, [activeTabId, tabs, revealTab, updateScrollButtons]);
 
   const closeTab = (tabId: string) => {
-    const index = tabs.findIndex(tab => tab.id === tabId);
-    const remaining = tabs.filter(tab => tab.id !== tabId);
-    pendingFocus.current = tabId === activeTabId
-      ? remaining[Math.min(index, remaining.length - 1)]?.id ?? null
-      : activeTabId;
+    // The reducer selects the next tab. Focus it once the new list is mounted.
+    focusAfterClose.current = tabs.length > 1;
     onTabClose(tabId);
-    if (!remaining.length) onEditQuery();
+    if (tabs.length === 1) onEditQuery();
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
