@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import type { DatabaseType } from '../../types/datasource';
 import { buildSqlPreview } from '../sql-preview';
 
 type Values = Parameters<typeof buildSqlPreview>[1];
 
 /** The preview of a statement whose placeholders are `mark`, one per parameter in order. */
-function preview(statement: string, mark: string, values: Values, types: Record<string, string> = {}): string {
+function preview(
+  statement: string,
+  mark: string,
+  values: Values,
+  { types = {}, database = 'sqlite' }: { types?: Record<string, string>; database?: DatabaseType } = {}
+): string {
   const names = Object.keys(values);
   let from = 0;
   const placeholders = names.map((parameter) => {
@@ -13,7 +19,7 @@ function preview(statement: string, mark: string, values: Values, types: Record<
     return { start, end: from, parameter };
   });
   const parameters = names.map((name) => ({ name, type: types[name] ?? 'string', required: true, description: '' }));
-  return buildSqlPreview({ statement, placeholders, parameters }, values);
+  return buildSqlPreview({ statement, placeholders, parameters }, values, database);
 }
 
 describe('buildSqlPreview', () => {
@@ -28,7 +34,7 @@ describe('buildSqlPreview', () => {
     const start = statement.lastIndexOf('?');
     const parameters = [{ name: 'actor', type: 'string', required: true, description: '' }];
     const placeholders = [{ start, end: start + 1, parameter: 'actor' }];
-    expect(buildSqlPreview({ statement, placeholders, parameters }, { actor: 'x' })).toBe("SELECT '?' AS label, 'x' AS actor");
+    expect(buildSqlPreview({ statement, placeholders, parameters }, { actor: 'x' }, 'sqlite')).toBe("SELECT '?' AS label, 'x' AS actor");
   });
 
   it.each([
@@ -46,6 +52,27 @@ describe('buildSqlPreview', () => {
     ['SELECT * FROM t WHERE status = ANY($1)', '$1', ['red', 'blue']],
     ['SELECT * FROM t WHERE status = ANY($1)', '$1', undefined],
   ])('keeps the placeholder of an array: %s', (statement, mark, value) => {
-    expect(preview(statement, mark, { ids: value }, { ids: 'array' })).toBe(statement);
+    expect(preview(statement, mark, { ids: value }, { types: { ids: 'array' } })).toBe(statement);
+  });
+
+  it.each<[DatabaseType, string]>([
+    ['mysql', String.raw`SELECT 'C:\\it''s\\'`],
+    ['mariadb', String.raw`SELECT 'C:\\it''s\\'`],
+    ['clickhouse', String.raw`SELECT 'C:\\it''s\\'`],
+    ['postgres', String.raw`SELECT 'C:\it''s\'`],
+    ['sqlserver', String.raw`SELECT 'C:\it''s\'`],
+    ['sqlite', String.raw`SELECT 'C:\it''s\'`],
+    ['duckdb', String.raw`SELECT 'C:\it''s\'`],
+    ['oracle', String.raw`SELECT 'C:\it''s\'`],
+  ])('writes a backslash as %s reads it', (database, expected) => {
+    expect(preview('SELECT ?', '?', { path: 'C:\\it\'s\\' }, { database })).toBe(expected);
+  });
+
+  it.each<[DatabaseType, string]>([
+    ['sqlserver', 'SELECT 1, 0'],
+    ['postgres', 'SELECT true, false'],
+    ['mysql', 'SELECT true, false'],
+  ])('writes a boolean as %s reads it', (database, expected) => {
+    expect(preview('SELECT ?, ?', '?', { on: true, off: false }, { database })).toBe(expected);
   });
 });

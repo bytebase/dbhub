@@ -6,7 +6,7 @@ import { executeTool, type QueryResult } from '../../api/tools';
 import { ApiError } from '../../api/errors';
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
-import type { Tool } from '../../types/datasource';
+import type { DatabaseType, Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
 import { parseParameterValues, validateParameterInput, type ParameterValues } from '../tool/ParameterForm';
 import {
@@ -84,6 +84,7 @@ export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tool, setTool] = useState<Tool | null>(null);
+  const [database, setDatabase] = useState<DatabaseType | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState<ApiError | null>(null);
@@ -143,6 +144,7 @@ export default function ToolDetailView() {
         if (!active) return;
         const foundTool = sourceData.tools.find((t) => t.name === toolName);
         setTool(foundTool || null);
+        setDatabase(sourceData.type);
         setIsLoading(false);
       })
       .catch((err: ApiError) => {
@@ -287,12 +289,12 @@ export default function ToolDetailView() {
   }, [searchValues, toolType, isLoading, setSearchParams]);
 
   const getSqlPreview = useCallback((): string => {
-    if (!tool) return '';
+    if (!tool || !database) return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
     if (needsPrincipal) return tool.statement ?? '';
-    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params));
-  }, [needsPrincipal, params, tool]);
+    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params), database);
+  }, [needsPrincipal, params, tool, database]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
