@@ -875,7 +875,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
           );
           const response = await runToolRequest(
             { binding: bindTool(postgresTest.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
-            (_connect, _sourceId, attribution) => postgresTest.connector.executeSQL(sql, { ...attribution })
+            ({ attribution }) => postgresTest.connector.executeSQL(sql, attribution)
           );
 
           expect(response.isError).toBe(true);

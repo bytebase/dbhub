@@ -85,7 +85,7 @@ function explainStatement(sql: string, dialect: SqlConnectorType): string {
 
 export function createExplainSqlToolHandler(binding: ToolBinding) {
   return ({ sql }: z.infer<typeof explainSqlInputSchema>, extra: unknown) =>
-    runToolRequest({ binding, sql, extra }, async (connect, sourceId, attribution) => {
+    runToolRequest({ binding, sql, extra }, async ({ connect, sourceId, attribution }) => {
       const connector = await connect();
       const plan = explainStatement(sql, requireSqlDialect(connector));
       const { resultSets: [result], messages } = await connector.executeSQL(plan, { readonly: true, ...attribution });

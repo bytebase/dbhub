@@ -456,7 +456,7 @@ export abstract class MySQLFamilyIntegrationTest<
         try {
           const response = await runToolRequest(
             { binding: bindTool(this.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
-            (_connect, _sourceId, attribution) => this.connector.executeSQL(sql, { ...attribution })
+            ({ attribution }) => this.connector.executeSQL(sql, attribution)
           );
 
           expect(response.isError).toBe(true);

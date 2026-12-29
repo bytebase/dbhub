@@ -14,7 +14,7 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinTool
   return ({ command, database }: { command: Command; database?: string }, extra: unknown): Promise<ToolResponse> => {
     // Trace only the command name and target. Server errors can echo the whole request.
     const sql = engine?.describe(command, database ?? config.database) ?? tool.name;
-    return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async (connect, sourceId) => {
+    return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async ({ connect, sourceId }) => {
       // Opening a lazy connection may run an init script. Reject unsupported inputs first.
       if (!engine) unsupported(sourceId, config.type);
       try {

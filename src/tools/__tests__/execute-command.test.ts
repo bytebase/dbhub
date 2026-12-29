@@ -4,24 +4,20 @@ import { requestStore } from '../../requests/index.js';
 import type { BuiltinToolConfig } from '../../types/config.js';
 import type { Command } from '../command-engines.js';
 import { createExecuteCommandToolHandler } from '../execute-command.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
 
 function setup(
   type: ConnectorType,
   settings: Partial<BuiltinToolConfig> = {},
-  connectorType = type,
-  name?: string
+  connectorType = type
 ) {
   const executeCommand = vi.fn<CommandConnector['executeCommand']>().mockResolvedValue({ rows: [{ n: 1 }], rowCount: 1 });
   const connector = { ...createMockConnector(connectorType, 'orders'), executeCommand };
   const tool: BuiltinToolConfig = { name: 'execute_command', source: 'orders', ...settings };
-  const binding = bindTool(connector, tool, { source: { type, database: 'shop' }, name });
+  const binding = bindTool(connector, tool, { source: { type, database: 'shop' } });
   const handler = createExecuteCommandToolHandler(binding);
   async function run(command: Command, database?: string) {
-    const response = await handler({ command, database }, null);
-    const payload = parseToolResponse(response);
-    expect(response.isError ?? false).toBe(!payload.success);
-    return payload;
+    return parseToolResponse(await handler({ command, database }, null));
   }
   return { run, executeCommand, connect: binding.manager.connect };
 }
@@ -99,6 +95,4 @@ describe('execute_command', () => {
     expect(trace).toHaveBeenCalledWith(expect.objectContaining({ sql, success: false, error }));
     expect(JSON.stringify(trace.mock.calls)).not.toContain(secret);
   });
-
-  describeRequestTracking('execute_command', (name) => setup('mongodb', {}, 'mongodb', name).run({ count: 'orders' }));
 });

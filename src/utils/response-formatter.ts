@@ -36,72 +36,15 @@ export function bigIntReplacer(this: any, key: string, value: any): any {
   return value;
 }
 
-/**
- * Create a success response with the given data
- */
-export function formatSuccessResponse<T>(
-  data: T,
-  meta: Record<string, any> = {}
-): {
-  success: true;
-  data: T;
-  meta?: Record<string, any>;
-} {
-  return {
-    success: true,
-    data,
-    ...(Object.keys(meta).length > 0 ? { meta } : {}),
-  };
+/** Both MCP outcomes carry a single JSON text block, with the same value conversions. */
+function toolContent(payload: unknown) {
+  return [{ type: "text" as const, text: JSON.stringify(payload, bigIntReplacer, 2), mimeType: "application/json" }];
 }
 
-/**
- * Create an error response with the given message and code
- */
-export function formatErrorResponse(
-  error: string,
-  code: string = "ERROR",
-  details?: any
-): {
-  success: false;
-  error: string;
-  code: string;
-  details?: any;
-} {
-  return {
-    success: false,
-    error,
-    code,
-    ...(details ? { details } : {}),
-  };
+export function createToolErrorResponse(error: string, code: string, details?: unknown) {
+  return { content: toolContent({ success: false, error, code, details }), isError: true };
 }
 
-/**
- * Create a tool error response object
- */
-export function createToolErrorResponse(error: string, code: string = "ERROR", details?: any) {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(formatErrorResponse(error, code, details), bigIntReplacer, 2),
-        mimeType: "application/json",
-      },
-    ],
-    isError: true,
-  };
-}
-
-/**
- * Create a tool success response object
- */
-export function createToolSuccessResponse<T>(data: T, meta: Record<string, any> = {}) {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(formatSuccessResponse(data, meta), bigIntReplacer, 2),
-        mimeType: "application/json",
-      },
-    ],
-  };
+export function createToolSuccessResponse(data: unknown) {
+  return { content: toolContent({ success: true, data }) };
 }

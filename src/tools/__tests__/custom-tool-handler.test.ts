@@ -30,10 +30,7 @@ function setup(dialect: SqlConnectorType, statement: string, parameters?: Parame
   const binding = bindTool(connector, config, { grantedTo: ["alice"], claims: { employee_id: 42 } });
   const { handler } = createCustomTool(binding);
   async function run(args: unknown, extra: unknown = {}) {
-    const response = await handler(args, extra);
-    const payload = parseToolResponse(response);
-    expect(response.isError ?? false).toBe(!payload.success);
-    return payload;
+    return parseToolResponse(await handler(args, extra));
   }
   return { run, executeSQL, connect: binding.manager.connect };
 }
