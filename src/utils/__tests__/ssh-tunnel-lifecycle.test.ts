@@ -8,6 +8,11 @@ import { generateEd25519KeyPair } from '../../__fixtures__/ssh-keys.js';
 
 // Real loopback SSH handshakes and forwarding to an echo server standing in for the database.
 const keys = generateEd25519KeyPair();
+const passphrase = 'unlock';
+const identity = generateEd25519KeyPair({ cipher: 'aes256-cbc', passphrase, rounds: 4 });
+const privateKey = Buffer.from(identity.private).toString('base64');
+const publicKey = ssh2.utils.parseKey(identity.public);
+if (publicKey instanceof Error) throw publicKey;
 const pin = fingerprintHostKey(Buffer.from(keys.public.split(' ')[1], 'base64'));
 const otherPin = fingerprintHostKey(Buffer.from('other key'));
 
@@ -47,11 +52,13 @@ describe('SSHTunnel lifecycle', () => {
         authAttempts.push({ connection: connectionNumber, method: ctx.method });
         if (connectionNumber === unansweredLogin) return;
         if (onLogin === 'disconnect') return client.end();
-        if (onLogin === 'accept' && ctx.method === 'password' && ctx.username === 'dbhub' && ctx.password === 'secret') {
-          ctx.accept();
-        } else {
-          ctx.reject(['password']);
+        if (onLogin === 'accept' && ctx.username === 'dbhub') {
+          if (ctx.method === 'password' && ctx.password === 'secret') return ctx.accept();
+          if (ctx.method === 'publickey' && ctx.key.data.equals(publicKey.getPublicSSH())) {
+            if (!ctx.signature || (ctx.blob && publicKey.verify(ctx.blob, ctx.signature))) return ctx.accept();
+          }
         }
+        ctx.reject(['password', 'publickey']);
       });
       client.on('ready', () => {
         client.on('tcpip', (accept, reject, info) => {
@@ -127,6 +134,20 @@ describe('SSHTunnel lifecycle', () => {
     return (connection as unknown as { _sock: Socket })._sock;
   }
 
+  it('authenticates with an encrypted key through a jump host', async () => {
+    await establish({ password: undefined, privateKey, passphrase, resolvedJumpHosts: [jumpHost()] });
+    for (const connection of [1, 2]) {
+      expect(authAttempts).toContainEqual({ connection, method: 'publickey' });
+    }
+  });
+
+  it('rejects an explicit locked key but allows password fallback for a discovered key', async () => {
+    await expect(establish({ privateKey })).rejects.toThrow('Cannot parse privateKey');
+    expect(sshConnections).toHaveLength(0);
+    await establish({ privateKey, privateKeyDiscovered: true });
+    expect(authAttempts).toContainEqual({ connection: 1, method: 'password' });
+  });
+
   it.each([
     [undefined, 'SSH host key for', `${pin} (not verified)`],
     [[pin], 'SSH host key verified for', pin],
@@ -171,6 +192,7 @@ describe('SSHTunnel lifecycle', () => {
     unansweredLogin = 1;
     const cancelled = expect(establish()).rejects.toThrow();
     await vi.waitFor(() => expect(sshConnections).toHaveLength(1));
+    await expect(establish()).rejects.toThrow('SSH tunnel is already established');
     await tunnel.close();
     const [port] = await Promise.all([establish(), cancelled]);
     (await openConnection(port)).destroy();

@@ -146,7 +146,14 @@ describe("ConnectorManager SSH tunnels", () => {
 
   it.each([
     [{ ssh_agent: "/tmp/configured.sock" }, { agent: "/tmp/configured.sock", port: 22 }],
-    [{ ssh_key: "/custom/key", ssh_port: 2222 }, { privateKey: "/custom/key", port: 2222 }],
+    [
+      { ssh_key: "/custom/key", ssh_port: 2222, ssh_passphrase: "unlock" },
+      { privateKey: "/custom/key", port: 2222, passphrase: "unlock", privateKeyDiscovered: undefined },
+    ],
+    [
+      { ssh_key: "/alias/key", ssh_key_discovered: true, ssh_password: "fallback" },
+      { privateKey: "/alias/key", privateKeyDiscovered: true, password: "fallback" },
+    ],
     [{ ssh_password: "secret" }, { password: "secret", port: 22 }],
   ])("connects through a direct bastion using %j", async (ssh, expected) => {
     const { establish } = stubSSHTunnel();

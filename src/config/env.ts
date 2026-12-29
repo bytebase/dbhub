@@ -3,11 +3,10 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 
-import type { SSHTunnelConfig } from "../types/ssh.js";
-import { parseSSHConfig, looksLikeSSHAlias, getDefaultSSHConfigPath } from "../utils/ssh-config-parser.js";
+import { resolveSSHHost } from "./ssh.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, isConnectorType } from "../connectors/databases.js";
-import type { SourceConfig } from "../types/config.js";
+import type { SourceConfig, SSHConfig } from "../types/config.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
@@ -556,20 +555,9 @@ export function resolveId(): { id: string; source: string } | null {
 }
 
 /** Command-line SSH options override the environment, then the matching Host stanza. */
-export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } | null {
+export function resolveSSHConfig(): SSHConfig | undefined {
   const args = parseCommandLineArgs();
-  const sources: string[] = [];
-
-  function option(flag: string, env: string): string | undefined {
-    if (args[flag]) {
-      sources.push(`${flag} from command line`);
-      return args[flag];
-    }
-    if (process.env[env]) {
-      sources.push(`${env} from environment`);
-      return process.env[env];
-    }
-  }
+  const option = (flag: string, env: string) => args[flag] || process.env[env] || undefined;
 
   function keepalive(flag: string, env: string): number | undefined {
     const value = option(flag, env);
@@ -582,55 +570,26 @@ export function resolveSSHConfig(): { config: SSHTunnelConfig; source: string } 
   }
 
   const host = option("ssh-host", "SSH_HOST");
-  if (!host) return null;
-  let alias = null;
-  if (looksLikeSSHAlias(host)) {
-    const path = getDefaultSSHConfigPath();
-    console.error(`Attempting to parse SSH config for host '${host}' from: ${path}`);
-    alias = parseSSHConfig(host, path);
-    if (alias) sources.push(`SSH config for host '${host}'`);
-  }
+  if (!host) return;
 
   const port = option("ssh-port", "SSH_PORT");
-  const username = option("ssh-user", "SSH_USER") ?? alias?.username;
-  const password = option("ssh-password", "SSH_PASSWORD");
   const key = option("ssh-key", "SSH_KEY");
-  const privateKey = key ? expandHomeDir(key) : alias?.privateKey;
-  const passphrase = option("ssh-passphrase", "SSH_PASSPHRASE");
   const agent = requireFlagValue("ssh-agent", args, "~/.ssh/agent.sock");
-  if (agent) sources.push("ssh-agent from command line");
-  const proxyJump = option("ssh-proxy-jump", "SSH_PROXY_JUMP") ?? alias?.proxyJump;
-  const keepaliveInterval = keepalive("ssh-keepalive-interval", "SSH_KEEPALIVE_INTERVAL");
-  const keepaliveCountMax = keepalive("ssh-keepalive-count-max", "SSH_KEEPALIVE_COUNT_MAX");
-
-  // An empty pin must fail validation even when a missing environment secret supplied it.
-  const cliPin = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...");
-  const hostKeyFingerprints = parseHostKeyFingerprints(cliPin ?? process.env.SSH_HOST_KEY_FINGERPRINT);
-  if (hostKeyFingerprints) {
-    sources.push(cliPin ? "ssh-host-key-fingerprint from command line" : "SSH_HOST_KEY_FINGERPRINT from environment");
-  }
-
-  if (!username) throw new Error("SSH tunnel configuration requires at least --ssh-host and --ssh-user");
-  if (!password && !privateKey && !agent && !process.env.SSH_AUTH_SOCK) {
-    throw new Error("SSH tunnel configuration requires either --ssh-password or --ssh-key (or an SSH agent via --ssh-agent or SSH_AUTH_SOCK) for authentication");
-  }
-  return {
-    config: {
-      host: alias?.host ?? host,
-      port: port ? parseInt(port, 10) : alias?.port,
-      username,
-      password,
-      privateKey,
-      privateKeyDiscovered: key ? false : alias?.privateKeyDiscovered,
-      passphrase,
-      agent: agent && expandHomeDir(agent),
-      proxyJump,
-      keepaliveInterval,
-      keepaliveCountMax,
-      hostKeyFingerprints,
-    },
-    source: sources.join(", "),
+  const pin = requireFlagValue("ssh-host-key-fingerprint", args, "SHA256:...") ?? process.env.SSH_HOST_KEY_FINGERPRINT;
+  const settings: SSHConfig = {
+    ssh_port: port ? parseInt(port, 10) : undefined,
+    ssh_user: option("ssh-user", "SSH_USER"),
+    ssh_password: option("ssh-password", "SSH_PASSWORD"),
+    ssh_key: key && expandHomeDir(key),
+    ssh_key_discovered: key ? false : undefined,
+    ssh_passphrase: option("ssh-passphrase", "SSH_PASSPHRASE"),
+    ssh_agent: agent && expandHomeDir(agent),
+    ssh_proxy_jump: option("ssh-proxy-jump", "SSH_PROXY_JUMP"),
+    ssh_keepalive_interval: keepalive("ssh-keepalive-interval", "SSH_KEEPALIVE_INTERVAL"),
+    ssh_keepalive_count_max: keepalive("ssh-keepalive-count-max", "SSH_KEEPALIVE_COUNT_MAX"),
+    ssh_host_key_fingerprint: parseHostKeyFingerprints(pin)?.join(","),
   };
+  return { ...settings, ...resolveSSHHost(host, settings) };
 }
 
 /**
@@ -778,22 +737,7 @@ export async function resolveSourceConfigs(): Promise<{
       }
     }
 
-    // Add SSH config if available
-    const sshResult = resolveSSHConfig();
-    if (sshResult) {
-      source.ssh_host = sshResult.config.host;
-      source.ssh_port = sshResult.config.port;
-      source.ssh_user = sshResult.config.username;
-      source.ssh_password = sshResult.config.password;
-      source.ssh_key = sshResult.config.privateKey;
-      source.ssh_key_discovered = sshResult.config.privateKeyDiscovered;
-      source.ssh_passphrase = sshResult.config.passphrase;
-      source.ssh_agent = sshResult.config.agent;
-      source.ssh_proxy_jump = sshResult.config.proxyJump;
-      source.ssh_keepalive_interval = sshResult.config.keepaliveInterval;
-      source.ssh_keepalive_count_max = sshResult.config.keepaliveCountMax;
-      source.ssh_host_key_fingerprint = sshResult.config.hostKeyFingerprints?.join(",");
-    }
+    Object.assign(source, resolveSSHConfig());
 
     // Add init script for demo mode
     if (dsnResult.isDemo) {

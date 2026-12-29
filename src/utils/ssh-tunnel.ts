@@ -1,78 +1,10 @@
-// ssh2 is CommonJS and does not expose utils as a named export under ESM.
-import ssh2, { Client, type ConnectConfig, type ParsedKey } from 'ssh2';
-import { existsSync, readFileSync } from 'node:fs';
+import { Client } from 'ssh2';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { SSHTunnelConfig, SSHTunnelOptions, SSHTunnelInfo, JumpHost } from '../types/ssh.js';
-import { resolveSymlink, parseJumpHosts } from './ssh-config-parser.js';
+import { connectionOptions, prepareSSHLogin, type Login } from './ssh-auth.js';
+import { parseJumpHosts } from './ssh-config-parser.js';
 import { hostKeyVerifier } from './ssh-host-key.js';
-
-function resolveAgent(configured?: string): string | undefined {
-  const agent = configured || process.env.SSH_AUTH_SOCK;
-  if (!agent) return;
-  // Windows agents can be named pipes or Pageant.
-  if (process.platform === 'win32' || existsSync(agent)) return agent;
-  if (configured) throw new Error(`SSH agent socket not found: ${agent}`);
-  console.warn(`Ignoring SSH_AUTH_SOCK: no SSH agent socket at ${agent}`);
-}
-
-function loadPrivateKey(key: string): Buffer {
-  try {
-    return readFileSync(resolveSymlink(key));
-  } catch {
-    const decoded = Buffer.from(key, 'base64');
-    if (!decoded.includes('PRIVATE KEY')) {
-      throw new Error('SSH key is neither a valid file path nor a base64-encoded private key');
-    }
-    return decoded;
-  }
-}
-
-// ssh2 rejects an unusable key before trying any other authentication method.
-function unusableKeyReason(privateKey: Buffer, passphrase?: string): string | undefined {
-  const parsed: unknown = ssh2.utils.parseKey(privateKey, passphrase);
-  if (parsed instanceof Error) return parsed.message;
-  const key = (Array.isArray(parsed) ? parsed[0] : parsed) as ParsedKey;
-  if (key.getPrivatePEM() === null) return 'not a private key';
-}
-
-type Login = Omit<SSHTunnelConfig, 'privateKey'> & { port: number; privateKey?: Buffer };
-
-function connectionOptions(login: Login, jump: JumpHost | undefined, label: string): ConnectConfig {
-  const { agent, password, keepaliveInterval, keepaliveCountMax } = login;
-  const options: ConnectConfig = {
-    host: jump?.host ?? login.host,
-    port: jump?.port ?? login.port,
-    username: jump?.username || login.username,
-    password: password || undefined,
-    agent,
-  };
-
-  // A jump host's own key comes from ~/.ssh/config. Otherwise inherit the
-  // target key and its origin. Only discovered keys with a fallback may be skipped.
-  const key = jump?.privateKey ? loadPrivateKey(jump.privateKey) : login.privateKey;
-  if (key) {
-    const passphrase = jump?.passphrase ?? login.passphrase;
-    const discovered = jump?.privateKey || login.privateKeyDiscovered;
-    const reason = discovered && (password || agent) && unusableKeyReason(key, passphrase);
-    if (reason) {
-      console.warn(`Skipping unusable SSH private key from ~/.ssh/config for ${label} (${reason}).`);
-    } else {
-      options.privateKey = key;
-      if (passphrase) options.passphrase = passphrase;
-    }
-  }
-
-  if (keepaliveInterval !== undefined) {
-    if (Number.isNaN(keepaliveInterval) || keepaliveInterval < 0) {
-      console.warn(`Invalid SSH keepaliveInterval (${keepaliveInterval}) for ${label}; keepalive configuration will be ignored.`);
-    } else if (keepaliveInterval > 0) {
-      options.keepaliveInterval = keepaliveInterval * 1000;
-      options.keepaliveCountMax = keepaliveCountMax ?? 3;
-    }
-  }
-  return options;
-}
 
 function forwardTo(client: Client, host: string, port: number): Promise<Duplex> {
   return new Promise((resolve, reject) => {
@@ -114,13 +46,7 @@ export class SSHTunnel {
     if (this.server) throw new Error('SSH tunnel is already established');
 
     const jumps = config.resolvedJumpHosts ?? parseJumpHosts(config.proxyJump ?? '');
-    const privateKey = config.privateKey ? loadPrivateKey(config.privateKey) : undefined;
-    const agent = resolveAgent(config.agent);
-    if (!config.password && !privateKey && !agent) {
-      throw new Error('Either password, privateKey, or an SSH agent (agent or SSH_AUTH_SOCK) must be provided for SSH authentication');
-    }
-
-    const login = { ...config, port: config.port || 22, privateKey, agent };
+    const login = prepareSSHLogin(config);
     const getClient = () => this.getClient(login, jumps);
     const server = createServer((socket) => void forwardSocket(socket, getClient, target));
     this.server = server;

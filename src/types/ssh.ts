@@ -15,7 +15,7 @@ export interface SSHTunnelConfig {
   /** SSH password (for password authentication) */
   password?: string;
 
-  /** Path to SSH private key file */
+  /** Path to an SSH private key file or a base64-encoded private key */
   privateKey?: string;
 
   /** Passphrase for SSH private key */
