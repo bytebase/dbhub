@@ -15,6 +15,7 @@ const executeSqlTool = (
   options: { readonly?: boolean; max_rows?: number } = {},
   type = 'sqlite'
 ) => ({
+  kind: 'execute_sql',
   name: `execute_sql_${sourceId}`,
   // The description names the source and its database type
   description: expect.stringContaining(`'${sourceId}' ${type} database`),

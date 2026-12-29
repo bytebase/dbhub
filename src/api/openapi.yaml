@@ -156,10 +156,15 @@ components:
       type: object
       description: MCP tool available for a data source
       required:
+        - kind
         - name
         - description
         - parameters
       properties:
+        kind:
+          type: string
+          description: Built-in name without any source suffix, or custom for a user-defined SQL tool
+          enum: [execute_sql, execute_command, search_objects, explain_sql, health_check, custom]
         name:
           type: string
           description: Tool name
@@ -201,11 +206,11 @@ components:
                 example: id
         readonly:
           type: boolean
-          description: Whether the tool is restricted to read-only operations (execute_sql and custom tools only)
+          description: Whether the tool is restricted to read-only operations
           example: true
         max_rows:
           type: integer
-          description: Maximum number of rows returned by SELECT queries (execute_sql and custom tools only)
+          description: Configured result limit for SQL queries or database commands
           example: 1000
 
     ToolParameter:

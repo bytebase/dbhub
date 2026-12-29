@@ -3,13 +3,13 @@ import { NO_PRINCIPALS } from '../../access/grants.js';
 import { createExecuteSqlToolHandler } from '../execute-sql.js';
 import { requestStore } from '../../requests/index.js';
 import type { Connector, SQLResult } from '../../connectors/interface.js';
-import type { ExecuteSqlToolConfig, SourceConfig } from '../../types/config.js';
+import type { BuiltinToolConfig, SourceConfig } from '../../types/config.js';
 import { asPrincipal, bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
 describe('execute-sql tool', () => {
   let mockConnector: Connector;
   // The tool's settings (readonly, max_rows), as its [[tools]] entry gives them
-  let settings: Partial<ExecuteSqlToolConfig>;
+  let settings: Partial<BuiltinToolConfig>;
 
   // A handler bound to `connector` as the connection of its source
   const handlerFor = (

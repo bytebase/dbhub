@@ -4,7 +4,7 @@
  */
 
 import { z } from "zod";
-import type { CustomToolConfig, ParameterConfig } from "../types/config.js";
+import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
 import { mapArgumentsToArray, toDriverValues } from "../utils/parameter-mapper.js";
 import {
   createReadonlyViolationMessage,
@@ -16,7 +16,6 @@ import {
 } from "../utils/tool-handler-helpers.js";
 import { resolveBoundParameter } from "../access/grants.js";
 import { getPrincipalId } from "../utils/client-identifier.js";
-import { isBoundParameter } from "./builtin-tools.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 
 /** Bound parameters are omitted. Reject attempts to supply them as extra keys. */

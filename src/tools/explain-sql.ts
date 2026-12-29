@@ -13,13 +13,9 @@ import { validatePostgresExplain } from "../utils/postgres-sql.js";
 import type { SqlConnectorType } from "../connectors/interface.js";
 import { requireSqlDialect, runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
-// Schema for explain_sql tool. See execute-sql.ts for why the raw shape is
-// exported separately from the wrapped z.object().
-export const explainSqlSchema = {
+export const explainSqlInputSchema = z.object({
   sql: z.string().describe("Single SQL statement to explain (no trailing semicolon-separated statements)"),
-};
-
-export const explainSqlInputSchema = z.object(explainSqlSchema);
+});
 
 /**
  * Build the dialect-appropriate EXPLAIN statement for a given connector type.

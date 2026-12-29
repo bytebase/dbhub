@@ -16,7 +16,7 @@ import { registerTools, type RegisteredToolHandle } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
 import { listRequests } from "./api/requests.js";
 import { generateStartupTable, buildSourceDisplayInfo } from "./utils/startup-table.js";
-import { getToolsForSource } from "./utils/tool-metadata.js";
+import { getToolsForSource } from "./api/tools.js";
 import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
 import { authStartupLine, bearerAuth, operatorsOnly } from "./utils/auth-token.js";

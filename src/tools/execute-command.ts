@@ -1,10 +1,9 @@
 import { isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
 import { CommandInputError } from "../utils/mongodb-command-policy.js";
 import { policyFromReadonly } from "../utils/sql-access-policy.js";
-import type { ExecuteCommandToolConfig } from "../types/config.js";
-import { BUILTIN_TOOL_EXECUTE_COMMAND } from "./builtin-tools.js";
+import type { BuiltinToolConfig } from "../types/config.js";
 import { COMMAND_ENGINES } from "./command-engines.js";
-import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
+import { runToolRequest, ToolError, type ToolBinding, type ToolResponse } from "../utils/tool-handler-helpers.js";
 
 /** Report input the tool refuses as INVALID_INPUT. */
 async function asToolInput<T>(run: () => T | Promise<T>): Promise<T> {
@@ -23,7 +22,7 @@ async function asToolInput<T>(run: () => T | Promise<T>): Promise<T> {
  * @param binding - The tool and the source this handler is bound to
  * @returns A handler function bound to that tool and source
  */
-export function createExecuteCommandToolHandler(binding: ToolBinding<ExecuteCommandToolConfig>) {
+export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinToolConfig>) {
   const toolConfig = binding.tool;
   // The engine comes from the source's configured type, not its connector:
   // the trace description and the input check run before a (possibly lazy)
@@ -31,11 +30,11 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<ExecuteComm
   const source = binding.source.config;
   const engine = isCommandConnectorType(source.type) ? COMMAND_ENGINES[source.type] : undefined;
 
-  return async (args: any, extra: any) => {
+  return async (args: any, extra: any): Promise<ToolResponse> => {
     return runToolRequest(
       {
         binding,
-        sql: engine?.describe(args, source.database) ?? BUILTIN_TOOL_EXECUTE_COMMAND,
+        sql: engine?.describe(args, source.database) ?? toolConfig.name,
         extra,
         traceError: engine?.traceError,
       },

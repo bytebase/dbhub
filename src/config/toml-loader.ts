@@ -4,7 +4,7 @@ import toml from "@iarna/toml";
 import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
 import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { validateAccessConfig } from "./access-config.js";
-import { parseConnectionInfoFromDSN, getDefaultPortForType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
+import { parseConnectionInfoFromDSN, getDefaultPortForType, resolveSourceType, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
@@ -28,16 +28,8 @@ import {
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
-import {
-  BUILTIN_TOOL_EXECUTE_COMMAND,
-  BUILTIN_TOOL_EXECUTE_SQL,
-  BUILTIN_TOOL_EXPLAIN_SQL,
-  BUILTIN_TOOL_HEALTH_CHECK,
-  BUILTIN_TOOL_SEARCH_OBJECTS,
-  isBuiltinToolName,
-  isExecuteTool,
-  toolsAreReadOnly,
-} from "../tools/builtin-tools.js";
+import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
+import { isSqlConnectorType } from "../connectors/interface.js";
 import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
 import { buildRedisDSN, isRedisDsn, parseRedisDsn } from "../utils/redis-dsn.js";
 
@@ -292,14 +284,13 @@ function validateToolsConfig(
     toolSourcePairs.add(pairKey);
 
     // Validate source reference exists
-    if (!sources.some((s) => s.id === tool.source)) {
+    const source = sources.find((s) => s.id === tool.source);
+    if (!source) {
       throw new Error(
         `Configuration file ${configPath}: tool '${tool.name}' references unknown source '${tool.source}'`
       );
     }
 
-    // A MongoDB source runs commands, not SQL; the tools are not interchangeable.
-    const source = sources.find((s) => s.id === tool.source)!;
     validateToolFitsSource(tool, source, configPath);
 
     if (tool.description !== undefined && typeof tool.description !== "string") {
@@ -309,9 +300,7 @@ function validateToolsConfig(
     }
 
     // Validate based on tool type (built-in vs custom)
-    const isBuiltin = isBuiltinToolName(tool.name);
-
-    if (isBuiltin) {
+    if (isBuiltinToolName(tool.name)) {
       // Built-in tools should NOT have custom tool fields
       if (tool.description || tool.statement || tool.parameters) {
         throw new Error(
@@ -319,11 +308,10 @@ function validateToolsConfig(
         );
       }
 
-      // Only execute_sql and execute_command can have readonly and max_rows
-      if (!isExecuteTool(tool.name) && (tool.readonly !== undefined || tool.max_rows !== undefined)) {
+      if (builtinTools[tool.name].access === "readonly" && (tool.readonly !== undefined || tool.max_rows !== undefined)) {
         throw new Error(
           `Configuration file ${configPath}: tool '${tool.name}' cannot have readonly or max_rows fields ` +
-            `(these are only valid for the ${BUILTIN_TOOL_EXECUTE_SQL} and ${BUILTIN_TOOL_EXECUTE_COMMAND} tools)`
+            "(these are only valid for the execute_sql and execute_command tools)"
         );
       }
     } else {
@@ -357,71 +345,36 @@ function validateToolsConfig(
 const MONGODB_DOCS_URL = "https://dbhub.ai/docs/supported-databases#mongodb";
 const REDIS_DOCS_URL = "https://dbhub.ai/docs/supported-databases#redis";
 
-/**
- * Reject a tool on a source of the wrong kind: SQL tools on a MongoDB source,
- * and execute_command on a SQL source. There is no alias between execute_sql
- * and execute_command, so each message names the tool to use instead.
- */
-function validateToolFitsSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
-  if (source.type === "redis") {
-    validateToolFitsRedisSource(tool, source, configPath);
-    return;
+/** Keep engine-specific guidance here. The tool definition decides compatibility. */
+function validateToolFitsSource({ name }: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
+  const builtin = isBuiltinToolName(name);
+  const type = resolveSourceType(source);
+  if (!type || (builtin ? builtinTools[name].supports(type) : isSqlConnectorType(type))) return;
+
+  const redis = type === "redis";
+  const db = redis ? "Redis" : type === "mongodb" ? "MongoDB" : type;
+  const prefix = `Configuration file ${configPath}: Source "${source.id}" is ${db}, which has no`;
+  if (!builtin) {
+    throw new Error(`${prefix} custom tools: tool '${name}' is a SQL statement. Use execute_command.`);
   }
-  if (source.type !== "mongodb") {
-    if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND) {
+  const message = `${prefix} ${name} tool`;
+  switch (name) {
+    case "execute_command":
+      throw new Error(`${message}. Use execute_sql.`);
+    case "execute_sql":
       throw new Error(
-        `Configuration file ${configPath}: Source "${source.id}" is ${source.type}, which has no ${BUILTIN_TOOL_EXECUTE_COMMAND} tool. ` +
-          `Use ${BUILTIN_TOOL_EXECUTE_SQL}.`
+        `${message}. Use execute_command.\n` +
+          `The DBHub bundle and plugin are configured for SQL databases. To use ${db}, run DBHub with your own configuration: ${redis ? REDIS_DOCS_URL : MONGODB_DOCS_URL}`
       );
-    }
-    return;
+    case "explain_sql":
+      throw new Error(redis
+        ? `${message}: Redis has no query plans. Use execute_command.`
+        : `${message}. Explain is itself a command: run {"explain": {"find": ...}} through execute_command.`);
+    case "health_check":
+      throw new Error(`${message}. Run ["INFO"] through execute_command for memory, clients and keyspace statistics.`);
+    default:
+      throw new Error(`${message}.`);
   }
-
-  const prefix = `Configuration file ${configPath}: Source "${source.id}" is MongoDB, which has no`;
-  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
-    // The bundle and plugin ship a fixed TOML with execute_sql, so this is
-    // what a user who gave one of them a MongoDB connection string reads.
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
-        `The DBHub bundle and plugin are configured for SQL databases. To use MongoDB, run DBHub with your own configuration: ${MONGODB_DOCS_URL}`
-    );
-  }
-  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool. Explain is itself a command: ` +
-        `run {"explain": {"find": ...}} through ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-    );
-  }
-  if (!isBuiltinToolName(tool.name)) {
-    throw new Error(
-      `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-    );
-  }
-}
-
-/** A Redis source takes execute_command and search_objects, and nothing that runs SQL. */
-function validateToolFitsRedisSource(tool: UnvalidatedToolConfig, source: SourceConfig, configPath: string): void {
-  if (tool.name === BUILTIN_TOOL_EXECUTE_COMMAND || tool.name === BUILTIN_TOOL_SEARCH_OBJECTS) {
-    return;
-  }
-  const prefix = `Configuration file ${configPath}: Source "${source.id}" is Redis, which has no`;
-  if (tool.name === BUILTIN_TOOL_EXECUTE_SQL) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_EXECUTE_SQL} tool. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.\n` +
-        `The DBHub bundle and plugin are configured for SQL databases. To use Redis, run DBHub with your own configuration: ${REDIS_DOCS_URL}`
-    );
-  }
-  if (tool.name === BUILTIN_TOOL_EXPLAIN_SQL) {
-    throw new Error(`${prefix} ${BUILTIN_TOOL_EXPLAIN_SQL} tool: Redis has no query plans. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`);
-  }
-  if (tool.name === BUILTIN_TOOL_HEALTH_CHECK) {
-    throw new Error(
-      `${prefix} ${BUILTIN_TOOL_HEALTH_CHECK} tool. Run ["INFO"] through ${BUILTIN_TOOL_EXECUTE_COMMAND} for memory, clients and keyspace statistics.`
-    );
-  }
-  throw new Error(
-    `${prefix} custom tools: tool '${tool.name}' is a SQL statement. Use ${BUILTIN_TOOL_EXECUTE_COMMAND}.`
-  );
 }
 
 /**

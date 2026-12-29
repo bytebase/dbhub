@@ -4,8 +4,7 @@
  */
 
 import type { SqlConnectorType } from "../connectors/interface.js";
-import type { BoundParameterConfig, ParameterConfig } from "../types/config.js";
-import { isBoundParameter } from "../tools/builtin-tools.js";
+import { isBoundParameter, type BoundParameterConfig, type ParameterConfig } from "../types/config.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
 import { blankCommentsAndStrings } from "./sql-parser.js";
 

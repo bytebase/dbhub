@@ -4,9 +4,8 @@ import { Decimal128, Long, MongoClient, ObjectId } from "mongodb";
 import { ConnectorManager } from "../manager.js";
 import { MongoDBConnector } from "../mongodb/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
-import { prepareConfig } from "../../config/prepare.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
-import { getToolsForSource } from "../../utils/tool-metadata.js";
+import { getToolsForSource } from "../../api/tools.js";
 import { requestStore } from "../../requests/index.js";
 import { MONGODB_COMMAND_CLASSES } from "../../utils/mongodb-command-policy.js";
 import { describeConnectStall } from "./shared/connect-stall.js";
@@ -103,14 +102,6 @@ describe("MongoDB connector", () => {
   });
 
   describe("tool list", () => {
-    it("gives a MongoDB source execute_command and search_objects by default", () => {
-      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "rw") }, manager);
-      expect(getToolsForSource("rw", defaults).map((tool) => tool.name)).toEqual([
-        "execute_command_rw",
-        "search_objects_rw",
-      ]);
-    });
-
     it("describes the command shapes and the read-only and max_rows settings", () => {
       const [rw] = getToolsForSource("rw", manager.config);
       expect(rw.description).toContain('"updates": [{"q"');

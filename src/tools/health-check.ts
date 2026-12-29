@@ -1,12 +1,7 @@
 import { z } from "zod";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
-// health_check takes no input - metrics are always for the source the tool
-// instance is bound to. See execute-sql.ts for why the raw shape is exported
-// separately from the wrapped z.object().
-export const healthCheckSchema = {};
-
-export const healthCheckInputSchema = z.object(healthCheckSchema);
+export const healthCheckInputSchema = z.object({});
 
 /**
  * Create a health_check tool handler

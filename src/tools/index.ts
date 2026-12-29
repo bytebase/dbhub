@@ -1,71 +1,18 @@
 import { McpServer, type ToolAnnotations } from "@modelcontextprotocol/server";
 import type { z } from "zod";
-import { createExecuteSqlToolHandler, executeSqlInputSchema } from "./execute-sql.js";
-import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema } from "./search-objects.js";
-import { createExplainSqlToolHandler, explainSqlInputSchema } from "./explain-sql.js";
-import { createHealthCheckToolHandler, healthCheckInputSchema } from "./health-check.js";
-import { createExecuteCommandToolHandler } from "./execute-command.js";
-import { commandEngineFor } from "./command-engines.js";
-import { isSqlConnectorType } from "../connectors/interface.js";
-import { getBuiltinToolMetadata } from "../utils/tool-metadata.js";
+import { isSqlConnectorType, isCommandConnectorType } from "../connectors/interface.js";
+import { COMMAND_ENGINES } from "./command-engines.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
-import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
+import type { ToolResponse } from "../utils/tool-handler-helpers.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
-import { classifySQL } from "../utils/sql-access-policy.js";
+import { classifySQL, policyFromReadonly, isReadOnlyPolicy } from "../utils/sql-access-policy.js";
 import { buildCustomToolInputSchema, createCustomToolHandler } from "./custom-tool-handler.js";
-import type { CustomToolConfig, ToolConfig } from "../types/config.js";
-import {
-  BUILTIN_TOOL_EXECUTE_COMMAND,
-  BUILTIN_TOOL_EXECUTE_SQL,
-  BUILTIN_TOOL_SEARCH_OBJECTS,
-  BUILTIN_TOOL_EXPLAIN_SQL,
-  BUILTIN_TOOL_HEALTH_CHECK,
-  isCustomToolConfig,
-  needsPrincipal,
-  type BuiltinToolName,
-} from "./builtin-tools.js";
+import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
+import { builtinTools, isCustomToolConfig, needsPrincipal } from "./builtin-tools.js";
+import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import { isGranted } from "../access/grants.js";
-
-/**
- * The executable half of each built-in tool: the input schema it is registered
- * with and the factory for its handler. The descriptive half (name,
- * description, annotations) comes from getBuiltinToolMetadata, which the API
- * tool list shares. Adding a built-in means one entry here and one there;
- * builtin-tool-table.integration.test.ts fails if either is missing.
- */
-export const BUILTIN_TOOL_HANDLERS: Record<
-  BuiltinToolName,
-  {
-    /** One schema, or one per source type where the tool's input differs by engine. */
-    inputSchema: z.ZodObject<any> | ((sourceType: string | undefined) => z.ZodObject<any>);
-    createHandler: (binding: ToolBinding<any>) => (args: any, extra: any) => Promise<ToolResponse>;
-  }
-> = {
-  [BUILTIN_TOOL_EXECUTE_SQL]: {
-    inputSchema: executeSqlInputSchema,
-    createHandler: createExecuteSqlToolHandler,
-  },
-  [BUILTIN_TOOL_SEARCH_OBJECTS]: {
-    inputSchema: searchDatabaseObjectsInputSchema,
-    createHandler: createSearchDatabaseObjectsToolHandler,
-  },
-  [BUILTIN_TOOL_EXPLAIN_SQL]: {
-    inputSchema: explainSqlInputSchema,
-    createHandler: createExplainSqlToolHandler,
-  },
-  [BUILTIN_TOOL_HEALTH_CHECK]: {
-    inputSchema: healthCheckInputSchema,
-    createHandler: createHealthCheckToolHandler,
-  },
-  [BUILTIN_TOOL_EXECUTE_COMMAND]: {
-    // The engine's own object, not one rebuilt from its fields, so its
-    // object-level checks and unknown-key policy are what the server enforces.
-    inputSchema: (sourceType) => commandEngineFor(sourceType).inputSchema,
-    createHandler: createExecuteCommandToolHandler,
-  },
-};
 
 /**
  * Everything one tool is registered with, built from a configuration without
@@ -129,26 +76,48 @@ export function registerTools(
   return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
+export function buildSourceDescriptionPrefix(description: string | undefined): string {
+  const trimmed = description?.trim() ?? "";
+  if (!trimmed) return "";
+  return /[.!?:]$/.test(trimmed) ? `${trimmed} ` : `${trimmed}. `;
+}
+
 function buildBuiltinToolDefinition(
   source: Source,
-  toolConfig: Exclude<ToolConfig, CustomToolConfig>,
+  tool: BuiltinToolConfig,
   config: Config,
   manager: ConnectorManager
 ): ToolDefinition {
-  const { id } = source.config;
-  const metadata = getBuiltinToolMetadata(toolConfig.name, id, config);
-  const { inputSchema, createHandler } = BUILTIN_TOOL_HANDLERS[toolConfig.name];
+  const { id, description } = source.config;
+  const dbType = resolveSourceType(source.config);
+  const spec = builtinTools[tool.name];
+  if (!dbType || !spec.supports(dbType)) {
+    throw new Error(`Tool '${tool.name}' is not available on source '${id}' (${dbType}).`);
+  }
+  const { isSingleSource } = config.tools;
+  const name = exposedBuiltinToolName(tool.name, id, isSingleSource);
+  const target = isSingleSource ? `the ${dbType} database` : `the '${id}' ${dbType} database`;
+  const readonly = spec.access === "readonly"
+    || (isCommandConnectorType(dbType) && !COMMAND_ENGINES[dbType].hasWriteMode)
+    || isReadOnlyPolicy(policyFromReadonly(tool.readonly));
+  const body = spec.describe({ dbType, target, readonly, maxRows: tool.max_rows });
 
   return {
-    name: metadata.name,
+    name,
     sourceId: id,
-    tool: toolConfig,
+    tool,
     config: {
-      description: metadata.description,
-      inputSchema: typeof inputSchema === "function" ? inputSchema(resolveSourceType(source.config)) : inputSchema,
-      annotations: metadata.annotations,
+      description: buildSourceDescriptionPrefix(description) + body,
+      inputSchema: typeof spec.inputSchema === "function" ? spec.inputSchema(dbType) : spec.inputSchema,
+      annotations: {
+        title: isSingleSource ? `${spec.title} (${dbType})` : `${spec.title} on ${id} (${dbType})`,
+        readOnlyHint: readonly,
+        destructiveHint: !readonly,
+        idempotentHint: spec.idempotent,
+        openWorldHint: false,
+      },
     },
-    handler: createHandler({ name: metadata.name, manager, source, tool: toolConfig }),
+    handler: spec.createHandler({ name, manager, source, tool }),
   };
 }
 

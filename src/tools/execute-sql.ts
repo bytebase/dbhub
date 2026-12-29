@@ -2,7 +2,7 @@ import { z } from "zod";
 import { readOnlyRules } from "../utils/read-only-rules.js";
 import { isOmniDialect, mysqlDenialReason } from "../utils/mysql-sql.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
-import type { ExecuteSqlToolConfig } from "../types/config.js";
+import type { BuiltinToolConfig } from "../types/config.js";
 import {
   runToolRequest,
   requireSqlDialect,
@@ -12,22 +12,16 @@ import {
   type ToolBinding,
 } from "../utils/tool-handler-helpers.js";
 
-// Schema for execute_sql tool. The raw shape stays exported for consumers
-// that iterate fields (zodToParameters); the wrapped object is built once at
-// module scope because createServer() runs per HTTP request and registration
-// converts the schema eagerly.
-export const executeSqlSchema = {
+export const executeSqlInputSchema = z.object({
   sql: z.string().describe("SQL to execute (multiple statements separated by ;)"),
-};
-
-export const executeSqlInputSchema = z.object(executeSqlSchema);
+});
 
 /**
  * Create an execute_sql tool handler
  * @param binding - The tool and the source this handler is bound to
  * @returns A handler function bound to that tool and source
  */
-export function createExecuteSqlToolHandler(binding: ToolBinding<ExecuteSqlToolConfig>) {
+export function createExecuteSqlToolHandler(binding: ToolBinding<BuiltinToolConfig>) {
   const toolConfig = binding.tool;
 
   return async (args: any, extra: any) => {
