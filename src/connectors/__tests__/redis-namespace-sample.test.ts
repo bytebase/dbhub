@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupKeyNamespaces, type SampledKey } from "../redis/namespace-sample.js";
+import { freshKeys, groupKeyNamespaces, type SampledKey } from "../redis/namespace-sample.js";
 
 const keys = (type: string, ...names: string[]): SampledKey[] => names.map((key) => ({ key, type }));
 const names = (sample: SampledKey[]) => groupKeyNamespaces(sample).map((ns) => [ns.name, ns.keys.length]);
@@ -53,37 +53,21 @@ describe("Redis key namespaces", () => {
     expect(result.map((ns) => ns.name)).toContain("feature:flags");
   });
 
-  it("counts a key given twice once", () => {
-    expect(names(keys("hash", "user:1", "user:1", "user:2"))).toEqual([["user:{id}", 2]]);
+  it("deduplicates SCAN by bytes within and across batches", () => {
+    const seen = new Set<string>();
+    const raw = Buffer.from([0xff]);
+    const text = Buffer.from("0xff");
+    expect(freshKeys([raw, text, Buffer.from(raw)], seen)).toEqual([raw, text]);
+    expect(freshKeys([Buffer.from(text), raw], seen)).toEqual([]);
   });
 
-  it("tells keys apart by their bytes when it has them, not by how they are shown", () => {
-    // The byte ff is shown as "0xff", which is also a key someone can name in text
-    const sample: SampledKey[] = [
-      { key: "0xff", type: "hash", raw: Buffer.from([0xff]) },
-      { key: "0xff", type: "string", raw: Buffer.from("0xff") },
-      { key: "0xff", type: "hash", raw: Buffer.from([0xff]) },
-    ];
-    const [ns] = groupKeyNamespaces(sample);
-    expect(ns.keys).toHaveLength(2);
-    expect(ns.keys.map((entry) => entry.raw?.length)).toEqual([1, 4]);
-  });
-
-  it("gives an example that can be read by its name, and says when there is none", () => {
-    const binary = { key: "0xfd", type: "hash", raw: Buffer.from([0xfd]) };
-    const text = { key: "0xab", type: "hash", raw: Buffer.from("0xab") };
-    // Both shapes are "{id}"-free single segments, so each is its own namespace
-    expect(groupKeyNamespaces([binary])[0]).toMatchObject({ example: "0xfd", exampleReadable: false });
-    expect(groupKeyNamespaces([text])[0]).toMatchObject({ example: "0xab", exampleReadable: true });
-
-    // In one namespace, the readable key is the example even when sampled second
-    const mixed = groupKeyNamespaces([
-      { key: "blob:0xfd", type: "hash", raw: Buffer.concat([Buffer.from("blob:"), Buffer.from([0xfd])]) },
-      { key: "blob:0xfd", type: "hash", raw: Buffer.from("blob:0xfd") },
-    ]);
-    expect(mixed).toHaveLength(1);
-    expect(mixed[0]).toMatchObject({ exampleReadable: true });
-    expect(mixed[0].keys.find((entry) => entry.key === mixed[0].example && entry.raw?.length === 9)).toBeDefined();
+  it("prefers a readable example when a text key matches a binary key's hex", () => {
+    const binary = { key: "0xff", type: "hash", raw: Buffer.from([0xff]) };
+    const text = { key: "0xff", type: "string" };
+    expect(groupKeyNamespaces([binary])[0]).toMatchObject({ example: "0xff", exampleReadable: false });
+    expect(groupKeyNamespaces([binary, text])[0]).toMatchObject({
+      keys: [binary, text], example: "0xff", exampleReadable: true,
+    });
   });
 
   it("treats {id} as exactly one segment, unlike a SCAN pattern", () => {

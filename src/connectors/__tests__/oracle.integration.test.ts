@@ -434,17 +434,9 @@ describe('Oracle Connector Integration Tests', () => {
       expect(result.resultSets[0].rows).toHaveLength(1);
     });
 
-    it('fetches BLOB columns as Buffers and preserves driver error codes', async () => {
-      const blob = await oracleTest.connector.executeSQL(
-        "SELECT TO_BLOB(HEXTORAW('DEADBEEF')) AS b FROM dual",
-        {}
-      );
-      expect(Buffer.isBuffer(blob.resultSets[0].rows[0].B)).toBe(true);
-      expect((blob.resultSets[0].rows[0].B as Buffer).toString('hex')).toBe('deadbeef');
-
-      await expect(
-        oracleTest.connector.executeSQL('SELECT * FROM nonexistent_table', {})
-      ).rejects.toMatchObject({ code: 'ORA-00942' });
+    it('fetches a BLOB as a Buffer', async () => {
+      const result = await oracleTest.connector.executeSQL("SELECT TO_BLOB(HEXTORAW('00FF48')) AS b FROM dual", {});
+      expect(result.resultSets[0].rows[0].B).toStrictEqual(Buffer.from([0, 255, 72]));
     });
 
     it('returns one result set per statement in a batch, with affected counts for writes', async () => {

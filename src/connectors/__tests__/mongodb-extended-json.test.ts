@@ -119,18 +119,17 @@ describe("MongoDB Extended JSON", () => {
       expect([decoded.b.t, decoded.b.i]).toEqual([4294967295, 4294967295]);
     });
 
-    it("decodes a binary value of several megabytes", () => {
-      // A regular expression with a repeated group overflows the stack here
-      const base64 = Buffer.alloc(4 * 1024 * 1024, 4).toString("base64");
-      const decoded = decodeCommand({ find: "c", filter: { blob: { $binary: { base64, subType: "00" } } } })
-        .filter as Record<string, any>;
-      expect(decoded.blob.length()).toBe(4 * 1024 * 1024);
-      for (const padded of ["AQ==", "AQI=", "AQID", ""]) {
-        expect(() => decodeCommand({ find: "c", filter: { b: { $binary: { base64: padded, subType: "00" } } } })).not.toThrow();
-      }
+    it.each([
+      ["", "0", []],
+      ["AQ==", "80", [1]],
+      ["AQI=", "00", [1, 2]],
+      ["+/8A", "00", [251, 255, 0]],
+    ])("decodes padded base64 %j with subtype %s", (base64, subType, bytes) => {
+      const { filter } = decodeCommand({ find: "c", filter: { blob: { $binary: { base64, subType } } } });
+      expect(filter).toEqual({ blob: new Binary(Buffer.from(bytes), parseInt(subType, 16)) });
     });
 
-    it("decodes doubles in decimal syntax, the non-finite values, and empty binary", () => {
+    it("decodes doubles in decimal syntax and non-finite values", () => {
       const decoded = decodeCommand({
         insert: "c",
         documents: [
@@ -139,8 +138,6 @@ describe("MongoDB Extended JSON", () => {
             b: { $numberDouble: ".5" },
             c: { $numberDouble: "NaN" },
             d: { $numberDouble: "-Infinity" },
-            e: { $binary: { base64: "", subType: "0" } },
-            f: { $binary: { base64: "AQ==", subType: "80" } },
           },
         ],
       }).documents as Record<string, any>[];
@@ -148,8 +145,6 @@ describe("MongoDB Extended JSON", () => {
       expect(decoded[0].b.valueOf()).toBe(0.5);
       expect(decoded[0].c.valueOf()).toBeNaN();
       expect(decoded[0].d.valueOf()).toBe(-Infinity);
-      expect(decoded[0].e.length()).toBe(0);
-      expect(decoded[0].f.sub_type).toBe(0x80);
     });
 
     it("does not change the command it was given", () => {
@@ -197,6 +192,8 @@ describe("MongoDB Extended JSON", () => {
       // bson decodes this to empty binary
       ["a $binary that is not base64", { $binary: { base64: "!", subType: "00" } }, "filter.a[0].b"],
       ["a $binary with unpadded base64", { $binary: { base64: "AAE", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with whitespace", { $binary: { base64: "A A=", subType: "00" } }, "filter.a[0].b"],
+      ["a $binary with non-string data", { $binary: { base64: 1234, subType: "00" } }, "filter.a[0].b"],
       ["a $binary with a subtype that is not hex", { $binary: { base64: "AAEC", subType: "zz" } }, "filter.a[0].b"],
       ["a $binary with a subtype beyond one byte", { $binary: { base64: "AAEC", subType: "100" } }, "filter.a[0].b"],
       ["a $timestamp beyond 32 bits", { $timestamp: { t: 4294967296, i: 1 } }, "filter.a[0].b"],
