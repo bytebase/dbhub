@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from "vitest";
+import * as catalog from "../mysql-family-introspection.js";
+import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
+
+describe("MySQL and MariaDB catalog", () => {
+  it.each([
+    ["getTables", "shop", "TABLE_SCHEMA = ?", ["shop"]],
+    ["getTables", undefined, "TABLE_SCHEMA = DATABASE()", []],
+    ["getViews", "", "TABLE_SCHEMA = DATABASE()", []],
+    ["getViews", "shop", "TABLE_SCHEMA = ?", ["shop"]],
+    ["getStoredProcedures", undefined, "ROUTINE_SCHEMA = DATABASE()", []],
+    ["getStoredProcedures", "shop", "ROUTINE_SCHEMA = ?", ["shop"]],
+  ] as const)("%s scopes names to schema %j", async (method, schema, predicate, params) => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([]);
+    await catalog[method](query, schema);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining(predicate), params);
+  });
+
+  it.each(["getTableSchema", "getTableIndexes", "getTableComment"] as const)(
+    "%s binds the table after any explicit schema",
+    async (method) => {
+      const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([]);
+      await catalog[method](query, "items", "shop");
+      await catalog[method](query, "items");
+      expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining("TABLE_SCHEMA = ?"), ["shop", "items"]);
+      expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining("TABLE_SCHEMA = DATABASE()"), ["items"]);
+    }
+  );
+
+  it.each([
+    ["BASE TABLE", "VIEW", "VIEW"],
+    ["VIEW", "VIEW", null],
+    ["VIEW", "Invalid view", "Invalid view"],
+    ["BASE TABLE", "", null],
+  ] as const)("normalizes the %s comment %j", async (TABLE_TYPE, TABLE_COMMENT, expected) => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([{ TABLE_TYPE, TABLE_COMMENT }]);
+    expect(await catalog.getTableComment(query, "items")).toBe(expected);
+  });
+
+  it("logs and rethrows failed lookups but silently omits unavailable comments", async () => {
+    const error = new Error("permission denied");
+    const query = vi.fn<MySQLFamilyQuery>().mockRejectedValue(error);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(catalog.getViews(query)).rejects.toBe(error);
+      expect(log).toHaveBeenCalledWith("Error getting views:", error);
+      expect(await catalog.getTableComment(query, "items")).toBeNull();
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
+describe("MySQL and MariaDB routine details", () => {
+  // Pooled connections can have different default databases. A function and
+  // procedure can also share a name in the same database.
+  it.each([
+    [undefined, "shop", "PROCEDURE", "Create Procedure"],
+    ["bank", "bank", "FUNCTION", "Create Function"],
+  ] as const)("uses the resolved schema and type for %s", async (schema, database, type, column) => {
+    const query = vi.fn<MySQLFamilyQuery>()
+      .mockResolvedValueOnce([{ ROUTINE_SCHEMA: database, ROUTINE_NAME: "save_item", ROUTINE_TYPE: type }])
+      .mockResolvedValueOnce([{ parameter: "id IN int" }])
+      .mockResolvedValueOnce([{ [column]: "full definition" }]);
+
+    const detail = await catalog.getStoredProcedureDetail(query, "save_item", schema);
+
+    expect(query.mock.calls[0][1]).toEqual(schema ? [schema, "save_item"] : ["save_item"]);
+    expect(query.mock.calls[1][1]).toEqual([database, "save_item", type]);
+    expect(query.mock.calls[2][0]).toBe(`SHOW CREATE ${type} \`${database}\`.\`save_item\``);
+    expect(detail).toMatchObject({ parameter_list: "id IN int", definition: "full definition" });
+  });
+
+  it("keeps the selected routine's definition when SHOW CREATE returns no text", async () => {
+    const query = vi.fn<MySQLFamilyQuery>()
+      .mockResolvedValueOnce([{
+        ROUTINE_SCHEMA: "shop", ROUTINE_NAME: "price", ROUTINE_TYPE: "FUNCTION", ROUTINE_DEFINITION: "RETURN 1",
+      }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ "Create Function": null }]);
+
+    expect(await catalog.getStoredProcedureDetail(query, "price")).toMatchObject({ definition: "RETURN 1" });
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+});
