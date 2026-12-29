@@ -47,7 +47,13 @@ export interface OmniSegment {
   empty: boolean;
 }
 const segmentNumbers = z.array(z.number().int().nonnegative());
-type AdapterCall = (dialect: string, sql: string) => unknown;
+const lexical = z.object({
+  complete: z.boolean(),
+  spans: z.array(z.tuple([z.number().int().nonnegative(), z.number().int().positive(), z.int().min(0).max(3)])),
+});
+
+type AdapterCall = (dialect: string, sql: string, mode: number, cap: number) => unknown;
+type Calls = Record<"inspectSQL" | "splitSQL" | "lexSQL", AdapterCall>;
 
 // TS runs directly in development and tests. The bundled server runs
 // from dist/ or the MCP Bundle's server/ directory.
@@ -77,7 +83,7 @@ const retiredMessage =
 export class OmniRuntime {
   private initialized = false;
   private failed = false;
-  private calls?: { inspectSQL: AdapterCall; splitSQL: AdapterCall };
+  private calls?: Calls;
   private readonly timers = new Set<NodeJS.Timeout>();
 
   constructor(private readonly assets = loadAssets) {}
@@ -140,12 +146,12 @@ export class OmniRuntime {
           delete globalThis.bytes;
           const instance = new WebAssembly.Instance(module, go.importObject);
           go.run(instance).then(fail, fail);
-          if (go.exited || typeof inspectSQL !== "function" || typeof splitSQL !== "function") fail();
+          if (go.exited || typeof inspectSQL !== "function" || typeof splitSQL !== "function" || typeof lexSQL !== "function") fail();
         `,
           context
         );
         if (!this.failed) {
-          this.calls = { inspectSQL: context.inspectSQL, splitSQL: context.splitSQL };
+          this.calls = { inspectSQL: context.inspectSQL, splitSQL: context.splitSQL, lexSQL: context.lexSQL };
           this.initialized = true;
           return;
         }
@@ -160,11 +166,11 @@ export class OmniRuntime {
   }
 
   /** One adapter call. `read` turns its reply into a result, and throws for a reply that is not one, which retires the runtime. */
-  private call<T>(name: "inspectSQL" | "splitSQL", dialect: OmniDialect, sql: string, read: (raw: string) => T): T {
+  private call<T>(name: keyof Calls, dialect: OmniDialect, sql: string, read: (raw: string) => T, mode = 0, cap = 0): T {
     this.prepare();
     if (this.calls) {
       try {
-        const raw = this.calls[name](dialect, sql);
+        const raw = this.calls[name](dialect, sql, mode, cap);
         if (!this.failed && typeof raw === "string" && raw.length <= 512 * 1024) {
           // A recovered Go panic affects only this call.
           if (raw !== "analysisError") return read(raw);
@@ -179,16 +185,42 @@ export class OmniRuntime {
     throw new OmniError("MySQL/MariaDB SQL analysis failed. No SQL was executed.");
   }
 
-  inspect(dialect: OmniDialect, sql: string): OmniFacts | null {
-    return this.call("inspectSQL", dialect, sql, (raw) => (raw === "parseError" ? null : facts.parse(JSON.parse(raw))));
+  inspect(dialect: OmniDialect, sql: string, mode = 0): OmniFacts | null {
+    return this.call("inspectSQL", dialect, sql, (raw) => (raw === "parseError" ? null : facts.parse(JSON.parse(raw))), mode);
+  }
+
+  lex(dialect: OmniDialect, sql: string, mode = 0) {
+    return this.call("lexSQL", dialect, sql, (raw) => {
+      if (raw === "tooLarge") return null;
+      const result = lexical.parse(JSON.parse(raw));
+      let last = 0;
+      for (const [start, end] of result.spans) {
+        if (start < last || end <= start || end > sql.length) throw new Error("invalid token range");
+        last = end;
+      }
+      return result;
+    }, mode);
+  }
+
+  limit(dialect: OmniDialect, sql: string, cap: number, mode = 0) {
+    if (!Number.isSafeInteger(cap) || cap <= 0) return { sql, probeApplied: true };
+    return this.call("inspectSQL", dialect, sql, (raw) => {
+      if (raw === "parseError") return { sql, probeApplied: true };
+      if (raw === "parameterLimit") return "parameterLimit" as const;
+      if (raw === "notSelect") return { sql, probeApplied: false };
+      // An existing LIMIT can already equal the extra-row probe.
+      return { sql: raw, probeApplied: true };
+    }, mode, cap);
   }
 
   /**
-   * The segments of a batch, in order, or null for one past the adapter's
-   * size limit. This scans and does not parse, so it answers for text the
-   * parser rejects.
+   * Split returns ranges even for text the parser rejects. Return null
+   * for unsafe or oversized input.
    */
-  split(dialect: OmniDialect, sql: string): OmniSegment[] | null {
+  split(dialect: OmniDialect, sql: string, mode = 0): OmniSegment[] | null {
+    // Servers also accept control characters after --. Omni only
+    // recognizes space, tab, CR and LF here. Keep ambiguous SQL intact.
+    if (/--[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(sql)) return null;
     return this.call("splitSQL", dialect, sql, (raw) => {
       if (raw === "tooLarge") return null;
       const numbers = segmentNumbers.parse(JSON.parse(raw));
@@ -198,7 +230,7 @@ export class OmniRuntime {
         segments.push({ start: numbers[i], end: numbers[i + 1], empty: numbers[i + 2] === 1 });
       }
       return segments;
-    });
+    }, mode);
   }
 }
 

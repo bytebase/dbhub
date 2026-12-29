@@ -1,7 +1,7 @@
 import type { SQLResultSet } from "./interface.js";
 import type { OmniDialect } from "../utils/omni-runtime.js";
 import { objectRows } from "../utils/result-columns.js";
-import { readBatchEveryWay } from "../utils/sql-parser.js";
+import { mysqlResultReadings } from "../utils/mysql-batch.js";
 
 function isWrite(result: unknown): result is { affectedRows?: number } {
   return (
@@ -79,7 +79,9 @@ export function statementsOfResults(
   dialect: OmniDialect
 ): string[] | undefined {
   let match: string[] | undefined;
-  for (const { statements, stripped } of readBatchEveryWay(sql, dialect)) {
+  for (const reading of mysqlResultReadings(sql, dialect)) {
+    if (!reading) return undefined;
+    const { statements, stripped } = reading;
     // Even a reading with a different count might have run a CALL or SET.
     if (!stripped.every(returnsOneResult)) return undefined;
     if (statements.length !== resultCount) continue;

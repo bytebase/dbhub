@@ -6,6 +6,8 @@
 import type { SqlConnectorType } from "../connectors/interface.js";
 import type { ParameterConfig } from "../types/config.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
+import { OmniError } from "./omni-runtime.js";
+import { isOmniDialect, requireMySQLLex } from "./mysql-lex.js";
 import { blankCommentsAndStrings } from "./sql-parser.js";
 
 /**
@@ -90,6 +92,18 @@ function detectParameterStyle(
 
 /** Offsets in the original statement and zero-based parameter positions. */
 export function findPlaceholders(statement: string, dialect: SqlConnectorType) {
+  if (isOmniDialect(dialect)) {
+    // Only used to annotate SQL in the Workbench. Keep the source list
+    // available after parser failure without guessing any offsets.
+    try {
+      return requireMySQLLex(statement, dialect).parameters.map((start, index) => ({
+        start, end: start + 1, index,
+      }));
+    } catch (error) {
+      if (error instanceof OmniError) return [];
+      throw error;
+    }
+  }
   return matchPlaceholders(blankCommentsAndStrings(statement, dialect), PARAMETER_STYLES[dialect]);
 }
 
@@ -104,7 +118,13 @@ function matchPlaceholders(blanked: string, style: ParameterStyle) {
 
 /** Repeated indices bind the same value. Gaps and index zero are invalid. */
 function countParameters(statement: string, dialect: SqlConnectorType): number {
-  const blanked = blankCommentsAndStrings(statement, dialect);
+  // Use the default quoting mode for both validation and binding. The
+  // read-only gate independently checks all possible session modes.
+  const reading = isOmniDialect(dialect) ? requireMySQLLex(statement, dialect) : undefined;
+  if (reading?.conditionalParameter) {
+    throw new Error("Parameters inside version-dependent comments are ambiguous.");
+  }
+  const blanked = reading?.masked ?? blankCommentsAndStrings(statement, dialect);
   const style = detectParameterStyle(statement, blanked, dialect);
   if (style === "none") return 0;
   const expected = PARAMETER_STYLES[dialect];
@@ -116,6 +136,7 @@ function countParameters(statement: string, dialect: SqlConnectorType): number {
     );
   }
 
+  if (reading) return reading.parameters.length;
   const matches = matchPlaceholders(blanked, style);
   if (style === "positional") return matches.length;
   const indices = new Set(matches.map(({ index }) => index + 1));

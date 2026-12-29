@@ -17,7 +17,7 @@ import { parseQueryResultSets, statementsOfResults } from "./mysql-family-result
 import { parseJsonColumn } from "../utils/json-numbers.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
-import { appendSqlComment, checkSqlStatements } from "../utils/sql-comment.js";
+import { checkSqlStatements } from "../utils/sql-comment.js";
 import { flagTruncation, limitRows } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
@@ -128,24 +128,34 @@ export abstract class MySQLFamilyConnector implements Connector {
     runQuery: (processedSQL: string) => Promise<[results: unknown, fields: unknown]>
   ): Promise<SQLResult> {
     const dialect = this.id;
-    let batch: MySQLBatch | undefined;
+    let query: ReturnType<MySQLFamilyConnector["prepareStatements"]> | undefined;
+    let available = true;
     try {
-      batch = readMySQLBatch(sql, dialect);
+      const batch = readMySQLBatch(sql, dialect);
+      if (batch) query = this.prepareStatements(batch, options);
     } catch (error) {
       // Without the parser the statements are not known. A read-only call
       // was refused before it got here; any other still runs, as written.
       if (!(error instanceof OmniError)) throw error;
+      available = false;
     }
 
     // If sql_mode can change the split, send the SQL untouched. The number
     // of results may still tell us which statements the server saw.
-    const query = batch && this.prepareStatements(batch, options);
     const [results, fields] = await runQuery(query?.sql ?? sql);
     const resultSets = parseQueryResultSets(results, fields);
-    const texts = query?.texts ?? statementsOfResults(sql, resultSets.length, dialect);
+    let texts = query?.texts;
+    if (!query && available) {
+      // An attribution failure after execution must never invite a retry.
+      try {
+        texts = statementsOfResults(sql, resultSets.length, dialect);
+      } catch (error) {
+        if (!(error instanceof OmniError)) throw error;
+      }
+    }
     const matched = texts?.length === resultSets.length;
     resultSets.forEach((set, i) => {
-      set.sql = matched ? texts[i] : undefined;
+      set.sql = matched ? texts?.[i] : undefined;
       // A CALL can return extra sets. Without a matching probe, cap every set locally.
       flagTruncation(set, options.maxRows, !query || !matched || query.probes[i]);
     });
@@ -159,21 +169,19 @@ export abstract class MySQLFamilyConnector implements Connector {
     const texts = statements.map(({ text }) => text);
     const checks = options.sqlComment || options.maxRows ? checkSqlStatements(texts, dialect) : undefined;
     const sqlComment = checks?.canTag ? options.sqlComment : undefined;
-    // Omni can mistake a column named `end` for the end of a routine
-    // (bytebase/omni#2437). Never store a LIMIT in the rest of its body.
+    // Do not change statements stored in a routine.
     const limitable = options.maxRows && !checks?.definesRoutine;
     const probes: boolean[] = [];
-    const processedSQL = statements.map(({ raw, text, pieces }) => {
-      const rewrite = limitable && pieces.length === 1
+    const processedSQL = statements.map(({ raw, text }) => {
+      const rewrite = limitable
         ? limitRows(text, options.maxRows, dialect)
         : { sql: text, probeApplied: true };
       probes.push(rewrite.probeApplied);
 
-      let rewritten = appendSqlComment(rewrite.sql, sqlComment);
+      // Split has already excluded the delimiter. Any trailing semicolon
+      // here is part of a comment or routine and must stay there.
+      const rewritten = sqlComment ? `${rewrite.sql}\n/*${sqlComment}*/` : rewrite.sql;
       if (rewritten === text) return raw;
-      // Omni already removed the terminator. A trailing semicolon here
-      // belonged to a comment or body, so don't emit it again after the tag.
-      if (text.endsWith(";")) rewritten = rewritten.slice(0, -1);
       return raw.replace(text, () => rewritten);
     }).join(";") + tail;
 

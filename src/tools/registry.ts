@@ -8,13 +8,14 @@ import type {
 } from "../types/config.js";
 import { builtinToolNames, defaultBuiltinTools, isBuiltinToolName, needsPrincipal } from "./builtin-tools.js";
 import { validateCustomParameters } from "./custom-tool-parameters.js";
-import { isSqlConnectorType } from "../connectors/interface.js";
+import { isSqlConnectorType, type ConnectorType } from "../connectors/interface.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { validatePlaceholders } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
+  private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
   /**
    * What each tool is registered with, in source order. Handed over by
@@ -35,19 +36,23 @@ export class ToolRegistry {
    */
   constructor(config: TomlConfig, previous?: ToolRegistry) {
     this.isSingleSource = config.sources.length === 1;
-    const keep = <T extends ToolConfig>(tool: T): T =>
-      (previous?.getEnabledToolConfigs(tool.source).find((held) => isDeepStrictEqual(held, tool)) as T | undefined) ??
-      tool;
     // Reload validates the incoming configuration before any new source connects.
-    const sourceTypes = new Map(config.sources.map((source) => {
+    this.sourceTypes = new Map(config.sources.map((source) => {
       const type = resolveSourceType(source);
       if (!type) throw new Error(`Source '${source.id}' is missing its database type`);
       return [source.id, type];
     }));
+    const prior = (tool: ToolConfig) =>
+      previous?.getEnabledToolConfigs(tool.source).find((held) => isDeepStrictEqual(held, tool));
     const customToolNames = new Set<string>();
     for (const tool of config.tools ?? []) {
+      const held = prior(tool);
       if (!isBuiltinToolName(tool.name)) {
-        this.validateCustomTool(tool, sourceTypes);
+        // An unchanged tool was already validated for this dialect. An
+        // access-only reload must work even if the parser has retired.
+        if (!held || previous?.sourceTypes.get(tool.source) !== this.sourceTypes.get(tool.source)) {
+          this.validateCustomTool(tool);
+        }
         if (customToolNames.has(tool.name)) {
           throw new Error(`Duplicate tool name '${tool.name}'. Tool names must be unique.`);
         }
@@ -55,13 +60,13 @@ export class ToolRegistry {
       }
 
       const tools = this.toolsBySource.get(tool.source) ?? [];
-      tools.push(keep(tool));
+      tools.push(held ?? tool);
       this.toolsBySource.set(tool.source, tools);
     }
 
-    for (const [source, type] of sourceTypes) {
+    for (const [source, type] of this.sourceTypes) {
       if (!this.toolsBySource.has(source)) {
-        const defaults = defaultBuiltinTools(type).map((name) => keep({ name, source }));
+        const defaults = defaultBuiltinTools(type).map((name) => prior({ name, source }) ?? { name, source });
         this.toolsBySource.set(source, defaults);
       }
     }
@@ -93,7 +98,7 @@ export class ToolRegistry {
     }
   }
 
-  private validateCustomTool(toolConfig: UnvalidatedToolConfig, sourceTypes: Map<string, SourceConfig["type"]>): void {
+  private validateCustomTool(toolConfig: UnvalidatedToolConfig): void {
     if (!toolConfig.name?.trim()) {
       throw new Error("Tool definition missing required field: name");
     }
@@ -107,11 +112,11 @@ export class ToolRegistry {
       throw new Error(`Tool '${toolConfig.name}' missing required field: statement`);
     }
 
-    const connectorType = sourceTypes.get(toolConfig.source);
+    const connectorType = this.sourceTypes.get(toolConfig.source);
     if (!connectorType) {
       throw new Error(
         `Tool '${toolConfig.name}' references unknown source '${toolConfig.source}'. ` +
-          `Available sources: ${[...sourceTypes.keys()].join(", ")}`
+          `Available sources: ${[...this.sourceTypes.keys()].join(", ")}`
       );
     }
 

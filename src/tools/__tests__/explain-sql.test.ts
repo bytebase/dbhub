@@ -54,6 +54,18 @@ describe('explain_sql', () => {
     expect(executeSQL).toHaveBeenCalledExactlyOnceWith(`${prefix} ${sql}`, options);
   });
 
+  it.each(['mysql', 'mariadb'] as const)('rejects oversized %s lexer replies before dispatch', async (dialect) => {
+    const { executeSQL, explain } = setup(dialect);
+    const items = "'',".repeat(45_000) + "''";
+    for (const keyword of ['ANALYZE', 'EXPLAIN']) {
+      const response = await explain(keyword + " SELECT 1 FROM t WHERE id NOT IN (" + items + ")");
+      expect(parseToolResponse(response)).toMatchObject({
+        success: false, code: 'INVALID_INPUT', error: expect.stringContaining('lexer limits'),
+      });
+    }
+    expect(executeSQL).not.toHaveBeenCalled();
+  });
+
   it('includes database messages only when present', async () => {
     const { executeSQL, explain } = setup('sqlserver');
     const messages = [{ text: 'Plan compiled' }];

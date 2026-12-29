@@ -1,3 +1,4 @@
+import { isOmniDialect, mysqlReadings } from "./mysql-lex.js";
 import { toUSVString } from "node:util";
 import type { SqlConnectorType } from "../connectors/interface.js";
 import { APPLICATION_NAME } from "./app-identity.js";
@@ -73,14 +74,18 @@ const END_MARKER = "dbhub_end_of_statement";
 export function checkSqlStatements(statements: string[], dialect: SqlConnectorType) {
   let canTag = statements.length > 0;
   for (const statement of statements) {
-    // An open quote or comment swallows the marker. A newline ends a line comment.
-    const readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);
+    let readings: string[];
+    if (isOmniDialect(dialect)) {
+      const variants = mysqlReadings(statement, dialect);
+      if (variants.some((r) => !r?.complete || r.unstable)) canTag = false;
+      // mysqldump can put each keyword in a separate executable comment.
+      readings = variants.map((r) => r?.stripped.replace(/\/\*M?!\d*|\*\//g, " ") ?? "");
+    } else {
+      // An open quote or comment swallows the marker.
+      readings = stripCommentsAndStringsAppendReadings(`${statement}\n${END_MARKER}`, dialect);
+      if (readings.some((text) => !text.endsWith(END_MARKER))) canTag = false;
+    }
     for (let text of readings) {
-      if (!text.endsWith(END_MARKER)) canTag = false;
-      if (dialect === "mysql" || dialect === "mariadb") {
-        // mysqldump can put each keyword in a separate executable comment.
-        text = text.replace(/\/\*M?!\d*|\*\//g, " ");
-      }
       if (dialect === "sqlserver" && SQL_SERVER_LEGACY_MODULE.test(text)) canTag = false;
       text = text.replace(/\(\s*\)/g, " "); // DEFINER=CURRENT_USER()
       if (ROUTINE.test(text)) return { canTag: false, definesRoutine: true };

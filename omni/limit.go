@@ -1,19 +1,5 @@
 package main
 
-import _ "unsafe"
-
-//go:linkname mysqlLimit github.com/bytebase/omni/mysql/parser.maxNestingDepth
-var mysqlLimit int
-
-//go:linkname mariaLimit github.com/bytebase/omni/mariadb/parser.maxNestingDepth
-var mariaLimit int
-
+// The WASM stack is smaller than a native Go stack. Pass this ceiling to
+// every parser entry point, including the one used for row limits.
 const limit = 128
-
-func configure() bool {
-	if mysqlLimit != 10000 || mariaLimit != 10000 {
-		return false
-	}
-	mysqlLimit, mariaLimit = limit, limit
-	return true
-}

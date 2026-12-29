@@ -98,7 +98,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   it('leaves the text around a rewritten statement as written', async () => {
     const batch = '  /* first */ SELECT * FROM t   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n';
     expect(await sentFor(batch, { maxRows: 5 })).toBe(
-      '  /* first */ SELECT * FROM t\nLIMIT 6   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n'
+      '  /* first */ SELECT * FROM t LIMIT 6   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n'
     );
   });
 
@@ -116,10 +116,10 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   // statement with nothing in it: a syntax error on both servers.
   it('does not take the `;` that ends a line comment for the end of the statement', async () => {
     expect(await sentFor('SELECT * FROM t -- all;\n; SELECT 2 -- two;', { maxRows: 5, sqlComment })).toBe(
-      `SELECT * FROM t -- all\nLIMIT 6${tag}\n; SELECT 2 -- two\nLIMIT 6${tag}`
+      `SELECT * FROM t LIMIT 6 -- all;${tag}\n; SELECT 2 LIMIT 6 -- two;${tag}`
     );
     expect(await sentFor('SELECT * FROM t -- all;\n; UPDATE t SET a = 1 # one;', { maxRows: 5 })).toBe(
-      'SELECT * FROM t -- all\nLIMIT 6\n; UPDATE t SET a = 1 # one;'
+      'SELECT * FROM t LIMIT 6 -- all;\n; UPDATE t SET a = 1 # one;'
     );
   });
 
@@ -143,7 +143,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     'CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END',
     'CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO u SELECT * FROM t; END;',
     'DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END',
-    // Omni can end a body at a column named `end` (bytebase/omni#2437).
+    // Regression for a column named `end` (bytebase/omni#2437).
     'CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT * FROM t; END',
     'CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; SELECT * FROM u; END;',
     'CREATE FUNCTION f() RETURNS INT BEGIN DECLARE end INT; SELECT COUNT(*) INTO end FROM t; RETURN end; END',
@@ -167,7 +167,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   // A view holds one SELECT and no statements of its own.
   it('still limits the statements beside a view', async () => {
     expect(await sentFor('CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v', { maxRows: 5, sqlComment })).toBe(
-      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v\nLIMIT 6'
+      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v LIMIT 6'
     );
   });
 
