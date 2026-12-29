@@ -7,7 +7,7 @@ import { z } from "zod";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
 import { mapArgumentsToArray, toDriverValues } from "../utils/parameter-mapper.js";
 import {
-  createReadonlyViolationMessage,
+  checkedSqlOptions,
   requireSqlDialect,
   runToolRequest,
   ToolError,
@@ -16,7 +16,6 @@ import {
 } from "../utils/tool-handler-helpers.js";
 import { resolveBoundParameter } from "../access/grants.js";
 import { getPrincipalId } from "../utils/client-identifier.js";
-import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 
 /** Bound parameters are omitted. Reject attempts to supply them as extra keys. */
 export function buildCustomToolInputSchema(parameters: ParameterConfig[] = []) {
@@ -114,39 +113,13 @@ export function createCustomToolHandler(
         },
       },
       async (connect, _effectiveSourceId, attribution) => {
-        // 1. Validate arguments against Zod schema, before any connection is opened
+        // Validate before opening a lazy connection. Check the SQL template before binding values.
         const validatedArgs = inputSchema.parse(args);
-
-        // 2. Connect to the tool's source (handles lazy connections)
         const connector = await connect();
         const dialect = requireSqlDialect(connector);
+        const options = checkedSqlOptions(toolConfig, toolConfig.statement, dialect, attribution);
 
-        // 3. Build execute options from the tool's access policy (compiled
-        // from the per-tool readonly config); the engine-level read-only
-        // backstop derives from the same policy as the gate below.
-        const policy = policyFromReadonly(toolConfig.readonly);
-        const executeOptions = {
-          readonly: isReadOnlyPolicy(policy),
-          maxRows: toolConfig.max_rows,
-          ...attribution,
-        };
-
-        // 4. Gate the statement through the policy
-        if (sqlVerdict(policy, toolConfig.statement, dialect) === "deny") {
-          throw new ToolError(
-            createReadonlyViolationMessage(
-              toolConfig.name,
-              toolConfig.source,
-              dialect,
-              toolConfig.statement
-            ),
-            "READONLY_VIOLATION"
-          );
-        }
-
-        // 5. Map parameters to array format for SQL execution. Bound ones are
-        // read from the access state that is live now that the connection is
-        // ready: the one the call was just cleared to run under.
+        // Resolve bound parameters against the grants in effect after connecting.
         const { access } = binding.manager.configIfLive ?? {};
         const principal = getPrincipalId(extra);
         paramValues = mapArgumentsToArray(toolConfig.parameters, validatedArgs, (param) => {
@@ -160,16 +133,12 @@ export function createCustomToolHandler(
           return value;
         });
 
-        // 6. Execute SQL with parameters
         const result = await connector.executeSQL(
           toolConfig.statement,
-          executeOptions,
+          options,
           toDriverValues(toolConfig.parameters, paramValues, dialect)
         );
 
-        // 7. A custom tool's statement is usually one SQL statement, but
-        // isn't restricted to be - surface every statement's result rather
-        // than assuming exactly one.
         return {
           statements: toStatementsPayload(result.resultSets),
           source_id: toolConfig.source,

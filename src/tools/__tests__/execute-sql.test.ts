@@ -1,422 +1,267 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { NO_PRINCIPALS } from '../../access/grants.js';
-import { createExecuteSqlToolHandler } from '../execute-sql.js';
+import type { Connector, ConnectorType } from '../../connectors/interface.js';
 import { requestStore } from '../../requests/index.js';
-import type { Connector, SQLResult } from '../../connectors/interface.js';
-import type { BuiltinToolConfig, SourceConfig } from '../../types/config.js';
+import type { BuiltinToolConfig } from '../../types/config.js';
+import { createExecuteSqlToolHandler } from '../execute-sql.js';
 import { asPrincipal, bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
 
-describe('execute-sql tool', () => {
-  let mockConnector: Connector;
-  // The tool's settings (readonly, max_rows), as its [[tools]] entry gives them
-  let settings: Partial<BuiltinToolConfig>;
+const client = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
+const refused = (message = 'connect ECONNREFUSED 127.0.0.1:5432') =>
+  Object.assign(new Error(message), { code: 'ECONNREFUSED' });
 
-  // A handler bound to `connector` as the connection of its source
-  const handlerFor = (
-    connector: Connector = mockConnector,
-    { name, source, grantedTo }: { name?: string; source?: Partial<SourceConfig>; grantedTo?: string[] } = {}
-  ) =>
-    createExecuteSqlToolHandler(
-      bindTool(connector, { name: 'execute_sql', source: 'test_source', ...settings }, { name, source, grantedTo })
-    );
+function setup(
+  type: ConnectorType = 'sqlite',
+  settings: Partial<BuiltinToolConfig> = {},
+  options?: Parameters<typeof bindTool>[2]
+) {
+  const executeSQL = vi.fn<Connector['executeSQL']>().mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+  const tool: BuiltinToolConfig = { name: 'execute_sql', source: 'test_source', ...settings };
+  const binding = bindTool(createMockConnector(type, tool.source, { executeSQL }), tool, options);
+  const handler = createExecuteSqlToolHandler(binding);
 
-  // Run a handler (bound to the default mock connector unless given) and parse its response
-  const execute = async (sql: string, handler = handlerFor()) => {
-    const result: any = await handler({ sql }, null);
-    return { result, parsed: parseToolResponse(result) };
-  };
+  async function execute(sql: string, extra?: unknown) {
+    const response = await handler({ sql }, extra);
+    const payload = parseToolResponse(response);
+    expect(response.isError ?? false).toBe(!payload.success);
+    return payload;
+  }
 
-  beforeEach(() => {
-    mockConnector = createMockConnector('sqlite');
-    // No readonly, no max_rows
-    settings = {};
-  });
+  return { execute, executeSQL, manager: binding.manager };
+}
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
+describe('execute_sql', () => {
+  afterEach(() => vi.restoreAllMocks());
 
-  describe('basic execution', () => {
-    it('should pass the SQL to the connector unchanged and return one entry per statement', async () => {
-      const mockResult: SQLResult = {
-        resultSets: [
-          { sql: 'SELECT * FROM users', rows: [{ id: 1, name: 'test' }], rowCount: 1 },
-          // Capped by max_rows: flagged, so it can be told from a complete result
-          { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], rowCount: 2, truncated: true },
+  it('forwards the batch unchanged and preserves statement order, truncation and messages', async () => {
+    const { execute, executeSQL } = setup();
+    const sql = 'SELECT * FROM users; SELECT * FROM roles;';
+    const messages = [{ text: 'Query complete' }];
+    executeSQL.mockResolvedValue({
+      resultSets: [
+        { sql: 'SELECT * FROM users', rows: [{ id: 1 }], rowCount: 1 },
+        { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], rowCount: 2, truncated: true },
+      ],
+      messages,
+    });
+
+    expect(await execute(sql)).toEqual({
+      success: true,
+      data: {
+        source_id: 'test_source',
+        statements: [
+          { sql: 'SELECT * FROM users', rows: [{ id: 1 }], count: 1 },
+          { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], count: 2, truncated: true },
         ],
-      };
-      vi.mocked(mockConnector.executeSQL).mockResolvedValue(mockResult);
-
-      const sql = 'SELECT * FROM users; SELECT * FROM roles;';
-      const { parsed } = await execute(sql);
-
-      expect(parsed.success).toBe(true);
-      expect(parsed.data.statements).toEqual([
-        { sql: 'SELECT * FROM users', rows: [{ id: 1, name: 'test' }], count: 1 },
-        { sql: 'SELECT * FROM roles', rows: [{ id: 2 }, { id: 3 }], count: 2, truncated: true },
-      ]);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(sql, {
-        readonly: false,
-        maxRows: undefined,
-        toolName: 'execute_sql',
-        sqlComment: "action='execute_sql',application='dbhub'",
-      });
+        messages,
+      },
     });
-
-    it('should name the client in the statement tag when the request identifies it', async () => {
-      vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
-
-      await handlerFor()({ sql: 'SELECT 1' }, extra);
-
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT 1', {
-        readonly: false,
-        maxRows: undefined,
-        toolName: 'execute_sql',
-        sqlComment: "action='execute_sql',application='dbhub',client='claude-code'",
-      });
+    expect(executeSQL).toHaveBeenCalledWith(sql, {
+      readonly: false,
+      maxRows: undefined,
+      toolName: 'execute_sql',
+      sqlComment: "action='execute_sql',application='dbhub'",
     });
   });
 
-  // Error shaping and connection-failure classification live in
-  // runToolRequest, the shell every tool handler runs in. They are covered
-  // here once rather than per tool.
-  describe('error handling', () => {
-    it('should handle execution errors', async () => {
-      vi.mocked(mockConnector.executeSQL).mockRejectedValue(new Error('Database error'));
+  it('passes the read-only flag and row limit and omits empty messages', async () => {
+    const { execute, executeSQL } = setup('sqlite', { readonly: true, max_rows: 100 });
+    executeSQL.mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }], messages: [] });
+    const sql = 'SELECT * FROM users';
 
-      const { result, parsed } = await execute('SELECT * FROM invalid_table');
+    expect((await execute(sql)).data).toEqual({
+      source_id: 'test_source',
+      statements: [{ rows: [], count: 0 }],
+    });
+    expect(executeSQL).toHaveBeenCalledWith(sql, expect.objectContaining({ readonly: true, maxRows: 100 }));
+  });
 
-      expect(result.isError).toBe(true);
-      expect(parsed.success).toBe(false);
-      expect(parsed.error).toBe('Database error');
-      expect(parsed.code).toBe('EXECUTION_ERROR');
+  it.each(['', '   ;  ;  ; ', 'DELETE FROM users WHERE id = 1'])(
+    'passes %j through to a writable connector', async (sql) => {
+      const { execute, executeSQL } = setup();
+      expect((await execute(sql)).success).toBe(true);
+      expect(executeSQL).toHaveBeenCalledWith(sql, expect.objectContaining({ readonly: false }));
+    }
+  );
+
+  describe('read-only policy', () => {
+    it.each([
+      ['sqlite', "INSERT INTO users (name) VALUES ('test')"],
+      ['sqlite', 'SELECT 1; DROP TABLE t'],
+      ['mysql', "SELECT 1 # it's a note\n; DROP TABLE users"],
+      ['mysql', 'SELECT 1; /*!50000 DROP TABLE users */'],
+    ] as const)('blocks a write on %s before dispatch (%s)', async (type, sql) => {
+      const { execute, executeSQL } = setup(type, { readonly: true });
+      const result = await execute(sql);
+      expect(result).toMatchObject({ success: false, code: 'READONLY_VIOLATION' });
+      expect(result.error).toMatch(/^Read-only mode is enabled\./);
+      expect(executeSQL).not.toHaveBeenCalled();
     });
 
-    // Drivers echo the SQL they were sent, which carries the attribution tag.
+    it('reports the PostgreSQL syntax error and position', async () => {
+      const { execute, executeSQL } = setup('postgres', { readonly: true });
+      const result = await execute('SELECT * FORM users');
+      expect(result.code).toBe('READONLY_VIOLATION');
+      expect(result.error).toContain('could not be parsed as PostgreSQL');
+      expect(result.error).toContain('syntax error at or near "FORM" (position 10)');
+      expect(executeSQL).not.toHaveBeenCalled();
+    });
+
+    it.each(['mysql', 'mariadb'] as const)('explains ambiguous %s quoting without echoing SQL', async (type) => {
+      const { execute, executeSQL } = setup(type, { readonly: true });
+      for (const sql of [String.raw`SELECT 'O\'Brien'`, String.raw`SELECT "a\"b"`]) {
+        const result = await execute(sql);
+        expect(result.code).toBe('READONLY_VIOLATION');
+        expect(result.error).toContain('ambiguous across SQL modes');
+        expect(result.error).toContain("double embedded single quotes ('')");
+        expect(result.error).not.toContain(sql);
+      }
+      expect((await execute('SELECT (')).error).not.toContain('ambiguous');
+      expect(executeSQL).not.toHaveBeenCalled();
+    });
+
+    it('rejects oversized MySQL SQL before dispatch', async () => {
+      const { execute, executeSQL } = setup('mysql', { readonly: true });
+      expect((await execute('SELECT 1' + ' '.repeat(102400))).code).toBe('INVALID_INPUT');
+      expect(executeSQL).not.toHaveBeenCalled();
+    });
+
+    it.each(['mysql', 'mariadb', 'sqlite', 'sqlserver'] as const)('accepts SELECT(...) on %s', async (type) => {
+      const { execute, executeSQL } = setup(type, { readonly: true });
+      const sql = 'SELECT(SELECT COUNT(*) FROM orders) AS n';
+      expect((await execute(sql)).success).toBe(true);
+      expect(executeSQL).toHaveBeenCalledWith(sql, expect.objectContaining({ readonly: true }));
+    });
+
+    it('accepts a leading MySQL comment', async () => {
+      const { execute } = setup('mysql', { readonly: true });
+      expect((await execute('# list users\nSELECT * FROM users')).success).toBe(true);
+    });
+  });
+
+  // These cases cover the error handling and attribution shared by all tools in runToolRequest.
+  describe('errors', () => {
+    it('returns the driver message for an execution error', async () => {
+      const { execute, executeSQL } = setup();
+      executeSQL.mockRejectedValue(new Error('Database error'));
+      expect(await execute('SELECT * FROM invalid_table')).toEqual({
+        success: false, error: 'Database error', code: 'EXECUTION_ERROR',
+      });
+    });
+
     it.each([
       ['whole', (tag: string) => `syntax error near '/${tag}' at line 2\nsql: SELECT 1 /${tag} - parameters:[]`],
       ['cut short', (tag: string) => `syntax error near '= = 1${tag.slice(0, 24)}' at line 2`],
-    ])('should keep a statement tag echoed %s out of the error and the request trace', async (_, message) => {
-      vi.mocked(mockConnector.executeSQL).mockImplementation(async (_sql, options) => {
+    ] as const)('removes a %s attribution tag from the error and trace', async (_, message) => {
+      const { execute, executeSQL } = setup();
+      const add = vi.spyOn(requestStore, 'add');
+      executeSQL.mockImplementation(async (_sql, options) => {
         throw new Error(message(`\n/*${options.sqlComment}*/`));
       });
-      const addSpy = vi.spyOn(requestStore, 'add').mockClear();
-      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
 
-      const result: any = await handlerFor()({ sql: 'SELECT 1 /' }, extra);
-
-      const expected = message('');
-      expect(result.isError).toBe(true);
-      expect(parseToolResponse(result).error).toBe(expected);
-      expect(result.content[0].text).not.toMatch(/application=|\/\*action=/);
-      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: expected }));
+      const result = await execute('SELECT 1 /', client);
+      expect(result.error).toBe(message(''));
+      expect(JSON.stringify(result)).not.toMatch(/application=|\/\*action=/);
+      expect(add).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: message('') }));
     });
 
-    // A handler whose connector fails executeSQL with a network error, on a
-    // source of the type the connection-error classifier reads.
-    const unreachable = (type: SourceConfig['type'] | undefined) => {
-      const econn: any = new Error('connect ECONNREFUSED 127.0.0.1:5432');
-      econn.code = 'ECONNREFUSED';
-      const connector = createMockConnector('postgres', 'prod', { executeSQL: vi.fn().mockRejectedValue(econn) });
-      return handlerFor(connector, { source: { id: 'prod', type } });
-    };
-
-    it('returns SOURCE_UNREACHABLE, naming the source, when its connector throws a network error', async () => {
-      const { result, parsed } = await execute('SELECT 1', unreachable('postgres'));
-
-      expect(result.isError).toBe(true);
-      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
-      expect(parsed.details.source_id).toBe('prod');
+    it.each([
+      ['postgres', 'SOURCE_UNREACHABLE'],
+      [undefined, 'EXECUTION_ERROR'],
+    ] as const)('classifies network failures with source type %s', async (type, code) => {
+      const { execute, executeSQL } = setup('postgres', { source: 'prod' }, { source: { type } });
+      executeSQL.mockRejectedValue(refused());
+      expect(await execute('SELECT 1')).toMatchObject({ success: false, code });
     });
 
-    // An INSERT can reach the database and commit while its reply is lost on
-    // the way back. Told to retry, a client would insert the row twice.
-    it('does not advise a retry when the connection is lost under a statement', async () => {
-      // What pg rejects with when the socket closes before the reply.
-      const lost = new Error('Connection terminated unexpectedly');
-      const connector = createMockConnector('postgres', 'prod', { executeSQL: vi.fn().mockRejectedValue(lost) });
+    it.each(['connecting', 'running'])('advises retry only before dispatch (failure while %s)', async (stage) => {
+      const { execute, executeSQL, manager } = setup('postgres', { source: 'prod' });
+      if (stage === 'connecting') manager.connect.mockRejectedValueOnce(refused());
+      else executeSQL.mockRejectedValue(new Error('Connection terminated unexpectedly'));
 
-      const { parsed } = await execute(
-        "INSERT INTO orders VALUES (1)",
-        handlerFor(connector, { source: { id: 'prod', type: 'postgres' } })
-      );
-
-      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
-      expect(parsed.error).toContain("'prod'");
-      expect(parsed.error).toContain('may have completed');
-      expect(parsed.error).toContain('check whether a write took effect');
-      expect(parsed.error).not.toMatch(/then retry/);
-    });
-
-    it('advises a retry when the source could not be connected to, so nothing was sent', async () => {
-      const econn: any = new Error('connect ECONNREFUSED 127.0.0.1:5432');
-      econn.code = 'ECONNREFUSED';
-      const binding = bindTool(mockConnector, { name: 'execute_sql', source: 'prod' }, { source: { type: 'postgres' } });
-      binding.manager.connect.mockRejectedValueOnce(econn);
-
-      const { parsed } = await execute("INSERT INTO orders VALUES (1)", createExecuteSqlToolHandler(binding));
-
-      expect(parsed.code).toBe('SOURCE_UNREACHABLE');
-      expect(parsed.error).toMatch(/is unreachable\..*then retry\.$/);
-      expect(mockConnector.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('falls through to EXECUTION_ERROR when the source has no type to classify the error by', async () => {
-      const { result, parsed } = await execute('SELECT 1', unreachable(undefined));
-
-      expect(result.isError).toBe(true);
-      expect(parsed.code).toBe('EXECUTION_ERROR');
+      const result = await execute('INSERT INTO orders VALUES (1)');
+      expect(result).toMatchObject({ code: 'SOURCE_UNREACHABLE', details: { source_id: 'prod' } });
+      if (stage === 'connecting') {
+        expect(result.error).toMatch(/is unreachable\..*then retry\.$/);
+        expect(executeSQL).not.toHaveBeenCalled();
+      } else {
+        expect(result.error).toContain("'prod'");
+        expect(result.error).toContain('may have completed');
+        expect(result.error).toContain('check whether a write took effect');
+        expect(result.error).not.toMatch(/then retry/);
+      }
     });
   });
 
-  // Attribution lives in runToolRequest too, and is covered here once.
-  describe('a call by a named principal', () => {
-    const SENTINEL = 'sentinel_9f3a';
-    let errorSpy: MockInstance<typeof console.error>;
-    let addSpy: MockInstance<typeof requestStore.add>;
+  describe('attribution', () => {
+    const alice = asPrincipal('alice');
+    const grant = { grantedTo: ['alice'] };
+    let log: MockInstance<typeof console.error>;
+    let add: MockInstance<typeof requestStore.add>;
 
     beforeEach(() => {
-      errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      addSpy = vi.spyOn(requestStore, 'add').mockClear();
-      vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
+      log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      add = vi.spyOn(requestStore, 'add');
     });
 
-    afterEach(() => {
-      errorSpy.mockRestore();
+    const accessLines = () => log.mock.calls.map(([first]) => String(first)).filter((line) => line.startsWith('access '));
+
+    it('tags a client without adding a principal or access log', async () => {
+      const { execute, executeSQL } = setup();
+      await execute('SELECT 1', client);
+      expect(executeSQL).toHaveBeenCalledWith('SELECT 1', expect.objectContaining({
+        sqlComment: "action='execute_sql',application='dbhub',client='claude-code'",
+      }));
+      expect(add.mock.calls[0][0].principal).toBeUndefined();
+      expect(accessLines()).toEqual([]);
     });
 
-    const accessLines = (): string[] =>
-      errorSpy.mock.calls.map(([first]) => String(first)).filter((line) => line.startsWith('access '));
-
-    it('carries the principal in the statement tag and the request trace, and logs one line', async () => {
-      const handler = handlerFor(mockConnector, { name: 'execute_sql_test_source', grantedTo: ['alice'] });
-
-      const result: any = await handler({ sql: `SELECT '${SENTINEL}'` }, asPrincipal('alice'));
-
-      expect(parseToolResponse(result).success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(
-        `SELECT '${SENTINEL}'`,
-        expect.objectContaining({ sqlComment: "action='execute_sql_test_source',application='dbhub',principal='alice'" })
-      );
-      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: true }));
-      // The tool as [[iam]] names it, beside its source: not the name it is exposed under.
+    it('uses the exposed name in the tag and the configured name in the access log', async () => {
+      const { execute, executeSQL } = setup('sqlite', {}, { ...grant, name: 'execute_sql_test_source' });
+      expect((await execute('SELECT 1', alice)).success).toBe(true);
+      expect(executeSQL).toHaveBeenCalledWith('SELECT 1', expect.objectContaining({
+        sqlComment: "action='execute_sql_test_source',application='dbhub',principal='alice'",
+      }));
+      expect(add).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: true }));
       expect(accessLines()).toEqual([
         expect.stringMatching(/^access principal=alice source=test_source tool=execute_sql outcome=ok duration_ms=\d+$/),
       ]);
     });
 
-    it.each<[string, string, () => void, { sourceType?: SourceConfig['type'] }]>([
-      [
-        'a statement the read-only tool refuses',
-        'READONLY_VIOLATION',
-        () => {
-          settings = { readonly: true };
-        },
-        {},
-      ],
-      [
-        'a statement the database rejects',
-        'EXECUTION_ERROR',
-        () => {
-          vi.mocked(mockConnector.executeSQL).mockRejectedValue(new Error(`no such table: ${SENTINEL}`));
-        },
-        {},
-      ],
-      [
-        'a source that cannot be reached',
-        'SOURCE_UNREACHABLE',
-        () => {
-          const refused: any = new Error(`connect ECONNREFUSED 127.0.0.1:5432 ${SENTINEL}`);
-          refused.code = 'ECONNREFUSED';
-          vi.mocked(mockConnector.executeSQL).mockRejectedValue(refused);
-        },
-        { sourceType: 'postgres' },
-      ],
-    ])('logs %s by its error code, and nothing of the statement or the message', async (_name, code, arrange, { sourceType }) => {
-      arrange();
-      const handler = handlerFor(mockConnector, {
-        grantedTo: ['alice'],
-        source: sourceType ? { type: sourceType } : undefined,
-      });
-
-      const result: any = await handler({ sql: `DELETE FROM ${SENTINEL}` }, asPrincipal('alice'));
-
-      expect(parseToolResponse(result).code).toBe(code);
-      expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: false }));
+    it.each([
+      ['READONLY_VIOLATION', undefined],
+      ['EXECUTION_ERROR', new Error('no such table: sentinel_9f3a')],
+      ['SOURCE_UNREACHABLE', refused('connect ECONNREFUSED sentinel_9f3a')],
+    ] as const)('logs only the error code for %s', async (code, error) => {
+      const { execute, executeSQL } = setup('postgres', { readonly: !error }, grant);
+      if (error) executeSQL.mockRejectedValue(error);
+      expect((await execute('DELETE FROM sentinel_9f3a', alice)).code).toBe(code);
+      expect(add).toHaveBeenCalledWith(expect.objectContaining({ principal: 'alice', success: false }));
       expect(accessLines()).toEqual([
         expect.stringMatching(new RegExp(`^access principal=alice source=test_source tool=execute_sql outcome=${code} duration_ms=\\d+$`)),
       ]);
-      expect(errorSpy.mock.calls.flat().join('\n')).not.toContain(SENTINEL);
+      expect(log.mock.calls.flat().join('\n')).not.toContain('sentinel_9f3a');
     });
 
-    it('logs a call a reload overtook, which never ran', async () => {
-      const tool = { name: 'execute_sql', source: 'test_source' } as const;
-      const binding = bindTool(mockConnector, tool, { grantedTo: ['alice'] });
-      const handler = createExecuteSqlToolHandler(binding);
-      // Revoke only the grant, keeping the same source and tool.
-      binding.manager.configIfLive = { ...binding.manager.configIfLive, access: NO_PRINCIPALS };
-
-      const result: any = await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
-
-      expect(parseToolResponse(result).code).toBe('CONFIG_CHANGED');
-      expect(mockConnector.executeSQL).not.toHaveBeenCalled();
+    it('logs a revoked grant and refuses the call before dispatch', async () => {
+      const { execute, executeSQL, manager } = setup('sqlite', {}, grant);
+      manager.configIfLive = { ...manager.configIfLive, access: NO_PRINCIPALS };
+      expect((await execute('SELECT 1', alice)).code).toBe('CONFIG_CHANGED');
+      expect(executeSQL).not.toHaveBeenCalled();
       expect(accessLines()).toEqual([expect.stringContaining('principal=alice source=test_source tool=execute_sql outcome=CONFIG_CHANGED ')]);
     });
 
-    // Unlike the statement tag, the line keeps the whole value: nothing is dropped or cut.
     it.each([
-      ['a line break and text that reads as fields', 'prod db\noutcome=ok principal=mallory', 'prod%20db%0Aoutcome%3Dok%20principal%3Dmallory'],
-      ['more than 64 characters, which another source shares', `${'a'.repeat(64)}_east`, `${'a'.repeat(64)}_east`],
-    ])('logs a source ID with %s whole, as one line of key=value pairs', async (_name, id, logged) => {
-      const handler = handlerFor(mockConnector, { grantedTo: ['alice'], source: { id } });
-
-      await handler({ sql: 'SELECT 1' }, asPrincipal('alice'));
-
+      ['prod db\noutcome=ok principal=mallory', 'prod%20db%0Aoutcome%3Dok%20principal%3Dmallory'],
+      [`${'a'.repeat(64)}_east`, `${'a'.repeat(64)}_east`],
+    ])('logs the entire source ID %j on one line', async (source, encoded) => {
+      const { execute } = setup('sqlite', { source }, grant);
+      await execute('SELECT 1', alice);
       expect(accessLines().map((line) => line.replace(/ duration_ms=\d+$/, ''))).toEqual([
-        `access principal=alice source=${logged} tool=execute_sql outcome=ok`,
+        `access principal=alice source=${encoded} tool=execute_sql outcome=ok`,
       ]);
     });
-
-    it('adds nothing for a caller that is not a principal', async () => {
-      const extra = { http: { req: { headers: new Headers({ 'user-agent': 'claude-code/2.1.0' }) } } };
-
-      await handlerFor()({ sql: 'SELECT 1' }, extra);
-
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith(
-        'SELECT 1',
-        expect.objectContaining({ sqlComment: "action='execute_sql',application='dbhub',client='claude-code'" })
-      );
-      expect(addSpy.mock.calls[0][0].principal).toBeUndefined();
-      expect(accessLines()).toEqual([]);
-    });
   });
 
-  describe('read-only mode enforcement', () => {
-    // Statement-classification coverage (write keywords, comment stripping,
-    // dialect-specific bypasses, ...) is pinned in
-    // src/utils/__tests__/sql-access-policy.test.ts. These tests only prove
-    // the handler wires into that policy.
-    beforeEach(() => {
-      // The tool's readonly mode, as its [[tools]] entry sets it
-      settings = { readonly: true, max_rows: 100 };
-    });
-
-    it('should allow SELECT statements, passing readonly and max_rows on to the connector', async () => {
-      const mockResult: SQLResult = { resultSets: [{ rows: [{ id: 1 }], rowCount: 1 }] };
-      vi.mocked(mockConnector.executeSQL).mockResolvedValue(mockResult);
-
-      const { parsed } = await execute('SELECT * FROM users');
-
-      expect(parsed.success).toBe(true);
-      expect(mockConnector.executeSQL).toHaveBeenCalledWith('SELECT * FROM users', {
-        readonly: true,
-        maxRows: 100,
-        toolName: 'execute_sql',
-        sqlComment: "action='execute_sql',application='dbhub'",
-      });
-    });
-
-    it.each([
-      ['a write statement', "INSERT INTO users (name) VALUES ('test')"],
-      ['a multi-statement containing a write', 'SELECT 1; DROP TABLE t'],
-    ])('should reject %s', async (_, sql) => {
-      const { result, parsed } = await execute(sql);
-
-      expect(result.isError).toBe(true);
-      expect(parsed.code).toBe('READONLY_VIOLATION');
-      expect(mockConnector.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('should say so when PostgreSQL SQL was refused because it could not be parsed', async () => {
-      const postgres = createMockConnector('postgres', 'pg_source');
-
-      const { result, parsed } = await execute('SELECT * FORM users', handlerFor(postgres));
-
-      expect(result.isError).toBe(true);
-      expect(parsed.code).toBe('READONLY_VIOLATION');
-      expect(parsed.error).toContain('could not be parsed as PostgreSQL');
-      expect(parsed.error).toContain('syntax error at or near "FORM" (position 10)');
-      expect(postgres.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it.each(['mysql', 'mariadb'] as const)('explains ambiguous %s quoting without echoing SQL', async (type) => {
-      const connector = createMockConnector(type);
-      const handler = handlerFor(connector);
-      for (const sql of [String.raw`SELECT 'O\'Brien'`, String.raw`SELECT "a\"b"`]) {
-        const { parsed } = await execute(sql, handler);
-        expect(parsed.code).toBe('READONLY_VIOLATION');
-        expect(parsed.error).toContain('ambiguous across SQL modes');
-        expect(parsed.error).toContain("double embedded single quotes ('')");
-        expect(parsed.error).not.toContain(sql);
-      }
-      const { parsed } = await execute('SELECT (', handler);
-      expect(parsed.error).not.toContain('ambiguous');
-      expect(connector.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('rejects oversized MySQL SQL before dispatch', async () => {
-      const mysql = createMockConnector('mysql', 'mysql_source');
-      const { parsed } = await execute("SELECT 1" + " ".repeat(102400), handlerFor(mysql));
-      expect(parsed.code).toBe("INVALID_INPUT");
-      expect(mysql.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('should not let a quote inside a MySQL # comment hide a write', async () => {
-      const mysql = createMockConnector('mysql', 'mysql_source');
-
-      const { parsed } = await execute("SELECT 1 # it's a note\n; DROP TABLE users", handlerFor(mysql));
-
-      expect(parsed.code).toBe('READONLY_VIOLATION');
-      expect(mysql.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('should allow a query that starts with a MySQL # comment', async () => {
-      const mysql = createMockConnector('mysql', 'mysql_source');
-      vi.mocked(mysql.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-
-      const { parsed } = await execute('# list users\nSELECT * FROM users', handlerFor(mysql));
-
-      expect(parsed.success).toBe(true);
-    });
-
-    it.each(['mysql', 'mariadb', 'sqlite', 'sqlserver'] as const)(
-      'should allow a %s SELECT written without a space after the keyword',
-      async (type) => {
-        const connector = createMockConnector(type, `${type}_source`);
-        vi.mocked(connector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-
-        const { parsed } = await execute('SELECT(SELECT COUNT(*) FROM orders) AS n', handlerFor(connector));
-
-        expect(parsed.success).toBe(true);
-        expect(connector.executeSQL).toHaveBeenCalled();
-      }
-    );
-
-    it('should forward the connector dialect to the classifier (MySQL conditional comment bypass)', async () => {
-      const { parsed } = await execute(
-        'SELECT 1; /*!50000 DROP TABLE users */',
-        handlerFor(createMockConnector('mysql', 'mysql_source'))
-      );
-
-      expect(parsed.code).toBe('READONLY_VIOLATION');
-    });
-  });
-
-  describe('edge cases', () => {
-    it.each([
-      ['empty string', ''],
-      ['only semicolons and whitespace', '   ;  ;  ; '],
-    ])('should handle %s', async (_, sql) => {
-      const mockResult: SQLResult = { resultSets: [{ rows: [], rowCount: 0 }] };
-      vi.mocked(mockConnector.executeSQL).mockResolvedValue(mockResult);
-
-      expect((await execute(sql)).parsed.success).toBe(true);
-    });
-  });
-
-  describeRequestTracking('execute_sql', async (name) => {
-    vi.mocked(mockConnector.executeSQL).mockResolvedValue({ resultSets: [{ rows: [], rowCount: 0 }] });
-    await handlerFor(mockConnector, { name })({ sql: 'SELECT 1' }, null);
-  });
+  describeRequestTracking('execute_sql', (name) => setup('sqlite', {}, { name }).execute('SELECT 1'));
 });
