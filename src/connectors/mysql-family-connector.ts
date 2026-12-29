@@ -151,39 +151,27 @@ export abstract class MySQLFamilyConnector implements Connector {
       return this.executeAsWritten(sql, options, runQuery);
     }
 
-    const { statements } = batch;
-    // Only tag a batch if every statement is safe to tag.
-    const sqlComment = options.sqlComment && statements.every((statement) => canTag(statement.text, dialect))
+    const { statements, tail } = batch;
+    const sqlComment = options.sqlComment && statements.every(({ text }) => canTag(text, dialect))
       ? options.sqlComment
       : undefined;
-    // A batch that defines a routine gets no LIMIT anywhere. Omni ends a
-    // body at a column named `end` (bytebase/omni#2437), so what follows in
-    // the body reads as a statement of its own, and a LIMIT added there is
-    // stored with the routine. Rows of such a batch are capped below.
-    const limitable = !statements.some((statement) => definesRoutine(statement.text, dialect));
+    // Omni can mistake a column named `end` for the end of a routine
+    // (bytebase/omni#2437). Never store a LIMIT in the rest of its body.
+    const limitable = options.maxRows && !statements.some(({ text }) => definesRoutine(text, dialect));
     const probes: boolean[] = [];
-    const processedSQL = statements.map((statement, i) => {
-      // A LIMIT belongs to one statement. Rows of anything else are capped below.
-      const rewrite = limitable && statement.single
-        ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement.text, options.maxRows, dialect)
-        : { sql: statement.text, probeApplied: true };
+    const processedSQL = statements.map(({ raw, text, pieces }) => {
+      const rewrite = limitable && pieces.length === 1
+        ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(text, options.maxRows, dialect)
+        : { sql: text, probeApplied: true };
       probes.push(rewrite.probeApplied);
+
       let rewritten = appendSqlComment(rewrite.sql, sqlComment);
-      // The limit and the tag go ahead of a `;` that ends the text, as ahead
-      // of a statement's terminator. This text has none (that is the `;` after
-      // it), so the one it ends with closes a comment (`-- note;`), or ends a
-      // body that was left open. Put after the limit or the tag it would end
-      // the statement a second time, which the servers reject.
-      if (rewritten !== statement.text && statement.text.endsWith(";")) {
-        rewritten = rewritten.slice(0, -1);
-      }
-      const written = sql.slice(statement.start, statement.end);
-      const lead = written.length - written.trimStart().length;
-      return written.slice(0, lead)
-        + rewritten
-        + written.slice(lead + statement.text.length)
-        + (i < statements.length - 1 ? ";" : batch.tail);
-    }).join("");
+      if (rewritten === text) return raw;
+      // Omni already removed the terminator. A trailing semicolon here
+      // belonged to a comment or body, so don't emit it again after the tag.
+      if (text.endsWith(";")) rewritten = rewritten.slice(0, -1);
+      return raw.replace(text, () => rewritten);
+    }).join(";") + tail;
 
     const [results, fields] = await runQuery(processedSQL);
     const resultSets = parseQueryResultSets(results, statements.map((statement) => statement.text), fields);

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CLAIM_PREFIX, GROUP_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
 import type { AccessConfig, BoundParameterConfig } from "../types/config.js";
 import { isBoundParameter } from "../tools/builtin-tools.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -18,11 +19,8 @@ export interface AccessState {
   readonly grants: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>;
   /** Whose token each digest is. Tokens are not kept, and not with the grants. */
   readonly tokens: ReadonlyArray<{ readonly digest: Buffer; readonly principal: string }>;
-  /**
-   * Principal ID, then claim name, for parameters with `from`. Each principal
-   * granted a tool has every claim it takes, with the type it declares.
-   */
-  readonly claims: ReadonlyMap<string, ReadonlyMap<string, string | number>>;
+  /** Values indexed by principal ID and the parameter's exact `from` path. */
+  readonly bindings: ReadonlyMap<string, ReadonlyMap<string, string | number>>;
   readonly summary: AccessSummary;
 }
 
@@ -37,9 +35,6 @@ export interface AccessSummary {
   readonly needPrincipal: readonly string[];
 }
 
-const GROUP_PREFIX = "group:";
-const CLAIM_PREFIX = "principal.claims.";
-
 /** The SHA-256 digest a token is compared by. */
 export function digestToken(token: string): Buffer {
   return createHash("sha256").update(token).digest();
@@ -53,7 +48,7 @@ export function digestToken(token: string): Buffer {
 export const NO_PRINCIPALS: AccessState = Object.freeze({
   grants: new Map(),
   tokens: Object.freeze([]),
-  claims: new Map(),
+  bindings: new Map(),
   summary: Object.freeze({
     principals: 0,
     groups: 0,
@@ -87,19 +82,6 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
       }
     });
   }
-
-  // SQL can return a claim to the caller. `email = "${DBHUB_AUTH_TOKEN}"`
-  // would hand a principal the operator's credential.
-  access.principals.forEach(({ claims }, index) => {
-    for (const [name, value] of Object.entries(claims ?? {})) {
-      if (typeof value === "string" && bearerTokens.some((token) => value.includes(token))) {
-        throw new Error(
-          `[[principals]] entry ${index + 1}: claim '${name}' contains a bearer token. ` +
-            `SQL can return a claim to the caller. Use a value without it.`
-        );
-      }
-    }
-  });
 
   const operatorDigests = operatorTokens.map(digestToken);
   const tokens = access.principals.map((principal, index) => {
@@ -143,24 +125,34 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
     }
   });
 
-  const claims = new Map(
-    access.principals.map((principal) => [principal.id, new Map(Object.entries(principal.claims ?? {}))])
-  );
+  const bindings = new Map<string, Map<string, string | number>>();
   const toolsNeedingPrincipal = registry.getToolsNeedingPrincipal();
-  access.principals.forEach(({ id }, index) => {
-    for (const tool of toolsNeedingPrincipal) {
-      if (!grants.get(id)!.get(tool.source)?.has(tool.name)) {
-        continue;
+  access.principals.forEach(({ id, claims }, index) => {
+    const label = `[[principals]] entry ${index + 1}`;
+    const values = new Map<string, string | number>([[PRINCIPAL_ID, id]]);
+    for (const [name, value] of Object.entries(claims ?? {})) {
+      // SQL can return a claim to the caller, including an interpolated token.
+      if (typeof value === "string" && bearerTokens.some((token) => value.includes(token))) {
+        throw new Error(
+          `${label}: claim '${name}' contains a bearer token. ` +
+            `SQL can return a claim to the caller. Use a value without it.`
+        );
       }
-      for (const param of tool.parameters!.filter(isBoundParameter)) {
-        const value = valueFrom(param, id, claims.get(id)!);
-        if (hasDeclaredType(param, value)) {
-          continue;
-        }
+      values.set(CLAIM_PREFIX + name, value);
+    }
+    bindings.set(id, values);
+
+    const granted = grants.get(id)!;
+    for (const tool of toolsNeedingPrincipal) {
+      if (!granted.get(tool.source)?.has(tool.name)) continue;
+      for (const param of tool.parameters ?? []) {
+        if (!isBoundParameter(param)) continue;
+        const value = values.get(param.from);
+        if (hasDeclaredType(param, value)) continue;
         const problem =
           value === undefined ? "is missing" : `must be ${param.type === "integer" ? "an integer" : "a string"}`;
         throw new Error(
-          `[[principals]] entry ${index + 1}: claim '${param.from.slice(CLAIM_PREFIX.length)}' ${problem}. ` +
+          `${label}: claim '${param.from.slice(CLAIM_PREFIX.length)}' ${problem}. ` +
             `Tool '${tool.name}' on source '${tool.source}' needs it.`
         );
       }
@@ -170,7 +162,7 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
   return Object.freeze({
     grants,
     tokens: Object.freeze(tokens),
-    claims,
+    bindings,
     summary: Object.freeze({
       principals: access.principals.length,
       groups: access.groups.length,
@@ -197,14 +189,6 @@ export function isGranted(
   return access?.grants.get(principal)?.get(sourceId)?.has(toolName) === true;
 }
 
-function valueFrom(
-  param: BoundParameterConfig,
-  principal: string,
-  claims: ReadonlyMap<string, string | number>
-): string | number | undefined {
-  return param.from === "principal.id" ? principal : claims.get(param.from.slice(CLAIM_PREFIX.length));
-}
-
 function hasDeclaredType(param: BoundParameterConfig, value: string | number | undefined): boolean {
   return typeof value === (param.type === "integer" ? "number" : "string");
 }
@@ -220,11 +204,8 @@ export function resolveBoundParameter(
   principal: string | undefined,
   param: BoundParameterConfig
 ): string | number | undefined {
-  const claims = principal === undefined ? undefined : access?.claims.get(principal);
-  if (principal === undefined || claims === undefined) {
-    return undefined;
-  }
-  const value = valueFrom(param, principal, claims);
+  if (principal === undefined) return undefined;
+  const value = access?.bindings.get(principal)?.get(param.from);
   return hasDeclaredType(param, value) ? value : undefined;
 }
 

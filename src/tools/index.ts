@@ -14,7 +14,7 @@ import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
-import { createCustomToolHandler, getCustomToolInputSchema } from "./custom-tool-handler.js";
+import { buildCustomToolInputSchema, createCustomToolHandler } from "./custom-tool-handler.js";
 import type { CustomToolConfig, ToolConfig } from "../types/config.js";
 import {
   BUILTIN_TOOL_EXECUTE_COMMAND,
@@ -173,13 +173,14 @@ function buildCustomToolDefinition(
     if (!(error instanceof OmniError)) throw error;
   }
 
+  const inputSchema = buildCustomToolInputSchema(toolConfig.parameters);
   return {
     name: toolConfig.name,
     sourceId: id,
     tool: toolConfig,
     config: {
       description: toolConfig.description,
-      inputSchema: getCustomToolInputSchema(toolConfig),
+      inputSchema,
       annotations: {
         title: `${toolConfig.name} (${dbType})`,
         readOnlyHint: isReadOnly,
@@ -188,6 +189,6 @@ function buildCustomToolDefinition(
         openWorldHint: false,
       },
     },
-    handler: createCustomToolHandler({ name: toolConfig.name, manager, source, tool: toolConfig }),
+    handler: createCustomToolHandler({ name: toolConfig.name, manager, source, tool: toolConfig }, inputSchema),
   };
 }

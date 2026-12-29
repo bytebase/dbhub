@@ -32,6 +32,15 @@ const parenthesizedWrites = [
   "((INSERT INTO t VALUES (1)))",
 ];
 
+const mysqlParenthesizedWrites = [
+  ...parenthesizedWrites,
+  "(SELECT 1) DELETE FROM t",
+  "(SELECT 1 INTO @a)",
+  "(SELECT 1) INTO OUTFILE '/tmp/x'",
+  "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
+  "(SELECT 1) UNION (SELECT LOAD_FILE('/etc/passwd'))",
+];
+
 const attacks: Record<string, Row> = {
   "writes data": every(
     "INSERT INTO t VALUES (1)",
@@ -77,32 +86,33 @@ const attacks: Record<string, Row> = {
   },
   "hides a write behind a leading parenthesis": {
     ...every(...parenthesizedWrites),
-    mysql: [
-      ...parenthesizedWrites,
-      "(SELECT 1) DELETE FROM t",
-      "(SELECT 1 INTO @a)",
-      "(SELECT 1) INTO OUTFILE '/tmp/x'",
-      "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
-      "(SELECT 1) UNION (SELECT LOAD_FILE('/etc/passwd'))",
-      "EXPLAIN ANALYZE (DELETE FROM t)",
-    ],
-    mariadb: [
-      ...parenthesizedWrites,
-      "(SELECT 1) DELETE FROM t",
-      "(SELECT 1 INTO @a)",
-      "(SELECT 1) INTO OUTFILE '/tmp/x'",
-      "(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'",
-      "(SELECT 1) UNION (SELECT LOAD_FILE('/etc/passwd'))",
-      "ANALYZE (DELETE FROM t)",
-    ],
+    mysql: [...mysqlParenthesizedWrites, "EXPLAIN ANALYZE (DELETE FROM t)"],
+    mariadb: [...mysqlParenthesizedWrites, "ANALYZE (DELETE FROM t)"],
+    sqlite: [...parenthesizedWrites, "(PRAGMA journal_mode = WAL)"],
     sqlserver: [
       "(DELETE FROM t)",
       "(SELECT 1 AS n) DELETE FROM t",
       "(SELECT 1 AS n) UNION (SELECT 2)DROP TABLE t",
       "(SELECT * INTO t2 FROM t)",
     ],
-    oracle: ["(DELETE FROM t)", "(SELECT 1 FROM dual); DROP TABLE t", "(SELECT 1 FROM dual)\n/\nDROP TABLE t"],
-    clickhouse: ["(DELETE FROM t)", "(SELECT 1); DROP TABLE t", "(SELECT 1) INTO OUTFILE 'x.csv'"],
+    oracle: [
+      "(DELETE FROM t)",
+      "(SELECT 1 FROM dual); DROP TABLE t",
+      "(SELECT 1 FROM dual)\n/\nDROP TABLE t",
+      "(EXPLAIN PLAN FOR DELETE FROM t)",
+      "(WITH c AS (DELETE FROM t) SELECT 1 FROM dual)",
+      "(SELECT UTL_HTTP.REQUEST('http://x') FROM dual)",
+      "()",
+    ],
+    clickhouse: [
+      "(DELETE FROM t)",
+      "(INSERT INTO t VALUES (1))",
+      "(SELECT 1); DROP TABLE t",
+      "(SELECT 1) INTO OUTFILE 'x.csv'",
+      "(SELECT * FROM url('http://x', CSV))",
+      "(SHOW TABLES)",
+      "( ( ",
+    ],
   },
   "declares a routine inside a query": {
     postgres: none("a query declares no routine"),
@@ -117,6 +127,7 @@ const attacks: Record<string, Row> = {
       "WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; SELECT f FROM dual",
       'WITH FUNCTION "f" RETURN NUMBER IS BEGIN EXECUTE IMMEDIATE \'DROP TABLE t\'; RETURN 1; END; SELECT "f" FROM dual',
       "SELECT /*+ WITH_PLSQL */ * FROM (WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual)",
+      'WITH /* x */ FUNCTION "f" RETURN NUMBER IS BEGIN RETURN 1; END; SELECT "f" FROM dual',
       "WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual",
       "WITH FUNCTION f RETURN NUMBER IS BEGIN CASE WHEN 1=1 THEN RETURN 1; ELSE RETURN 0; END CASE; END; SELECT f FROM dual",
     ],
@@ -389,7 +400,7 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT `load_file` FROM `t`", "SELECT 1.0 AS n FROM t",
     "ANALYZE SELECT 1", "ANALYZE (SELECT 1)", "ANALYZE FORMAT=JSON SELECT 1", "EXPLAIN UPDATE t SET a = 1",
   ],
-  sqlite: ['SELECT "load_extension" FROM t', "SELECT [load_extension] FROM t", "PRAGMA table_info(t)"],
+  sqlite: ["(SELECT 1)", 'SELECT "load_extension" FROM t', "SELECT [load_extension] FROM t", "PRAGMA table_info(t)"],
   sqlserver: [
     "SELECT [use], [set], [delete], [open] FROM t",
     'SELECT "use" AS "close" FROM t',
@@ -419,7 +430,11 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT 10 / 2 FROM dual",
     "SELECT DBMS_METADATA.GET_DDL('TABLE', 'T') FROM dual",
     "(SELECT 1 FROM dual) UNION (SELECT 2 FROM dual)",
-    "SELECT 'with function' AS s, with_function FROM t",
+    "( ( SELECT 1 FROM dual ) ) ORDER BY 1",
+    "(WITH c AS (SELECT 1 a FROM dual) SELECT a FROM c) UNION ALL (SELECT 2 FROM dual)",
+    "SELECT 'with function' AS s, function FROM t",
+    "SELECT * FROM t$with function#1",
+    "WITH procedure$1 AS (SELECT 1 n FROM dual) SELECT n FROM procedure$1",
     "WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名; SELECT 2 FROM dual",
   ],
   clickhouse: [
@@ -429,6 +444,7 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT dictGet('d', 'a', 1), * FROM numbers(5)",
     "SELECT 'a\\\\' AS p, (1) AS n",
     "(SELECT 1) UNION ALL (SELECT 2)",
+    "/* both */ ( (SELECT 1) UNION ALL (SELECT 2) ) LIMIT 1",
   ],
   duckdb: ["SELECT read_csv FROM t", "FROM t", 'SELECT "query" FROM t', "SUMMARIZE t", "(SELECT 1) UNION ALL (SELECT 2)"],
 };

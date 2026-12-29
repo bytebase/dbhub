@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import type { components } from '../api/openapi.js';
 import { spawnHttpServer, type SpawnedHttpServer } from './spawn-http-server.js';
 
 /**
@@ -557,9 +558,10 @@ from = "principal.id"
 
   it('shows an operator every parameter over the API, with where a bound one comes from and no value', async () => {
     const response = await fetch(`${server.baseUrl}/api/sources/main`, { headers: { Authorization: `Bearer ${OPERATOR}` } });
-    const body = await response.text();
+    const { tools } = await response.json() as components['schemas']['DataSource'];
+    const { parameters, statement, placeholders } = tools.find((tool) => tool.name === 'approve_order')!;
 
-    expect(JSON.parse(body).tools.find((tool: { name: string }) => tool.name === 'approve_order').parameters).toEqual([
+    expect(parameters).toEqual([
       { name: 'order_id', type: 'integer', required: true, description: 'Order to approve' },
       {
         name: 'actor',
@@ -570,10 +572,11 @@ from = "principal.id"
       },
       { name: 'checked_id', type: 'integer', required: true, description: 'The same order' },
     ]);
-    const { statement, placeholders } = JSON.parse(body).tools.find((tool: { name: string }) => tool.name === 'approve_order');
-    expect(placeholders.map(({ parameter }: { parameter: string }) => parameter)).toEqual(['order_id', 'actor', 'checked_id']);
-    expect(placeholders.map(({ start, end }: { start: number; end: number }) => statement.slice(start, end))).toEqual(['?', '?', '?']);
-    expect(JSON.stringify(JSON.parse(body).tools.map((tool: object) => ({ ...tool, placeholders: [] })))).not.toMatch(/\b42\b|alice/);
+    expect(placeholders?.map(({ parameter, start, end }) => [parameter, statement!.slice(start, end)])).toEqual([
+      ['order_id', '?'], ['actor', '?'], ['checked_id', '?'],
+    ]);
+    // A placeholder offset can itself be 42.
+    expect(JSON.stringify(tools, (key, value) => key === 'placeholders' ? undefined : value)).not.toMatch(/\b42\b|alice/);
   });
 
   describe.each(ERAS)('with a %s client', (era) => {

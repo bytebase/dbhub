@@ -1,19 +1,12 @@
 import { omni, type OmniDialect } from "./omni-runtime.js";
 import { hasConsistentSplit, splitSQLStatements, stripCommentsAndStrings } from "./sql-parser.js";
 
-/** One statement of a batch, by where it is in the batch's text. */
-export interface BatchStatement {
-  /** `sql.slice(start, end)` is the statement with the whitespace and comments around it, and without the `;` after it */
-  start: number;
-  end: number;
-  /** The statement, trimmed */
+interface BatchStatement {
+  /** Original whitespace matters, especially after a line comment. */
+  raw: string;
   text: string;
-  /**
-   * False when DBHub's scanner finds more than one statement in it. That is a
-   * body (`CREATE PROCEDURE ... BEGIN ...; ...; END`), which is one statement
-   * to the server too, or a boundary Omni missed, which is not.
-   */
-  single: boolean;
+  /** The scanner can split a routine body or find a boundary Omni missed. */
+  pieces: string[];
 }
 
 export interface MySQLBatch {
@@ -50,26 +43,27 @@ export function readMySQLBatch(sql: string, dialect: OmniDialect): MySQLBatch | 
   const statements: BatchStatement[] = [];
   let checked = 0;
   let end = 0;
+  let lastStatementEnd = 0;
   for (const [i, segment] of segments.entries()) {
     // Between two segments there is one `;` and nothing else. A `DELIMITER`
     // line is in no segment: the servers do not know the word.
     if (sql.slice(end, segment.start) !== (i === 0 ? "" : ";")) return undefined;
     end = segment.end;
 
-    const text = sql.slice(segment.start, segment.end);
-    const found = splitSQLStatements(text, dialect);
+    const raw = sql.slice(segment.start, segment.end);
+    const found = splitSQLStatements(raw, dialect);
     if (found.some((piece, j) => piece !== pieces[checked + j])) return undefined;
     checked += found.length;
 
-    const blank = stripCommentsAndStrings(text, dialect).trim() === "";
     if (segment.empty) {
-      if (!blank) return undefined;
+      if (stripCommentsAndStrings(raw, dialect).trim()) return undefined;
       continue;
     }
-    statements.push({ start: segment.start, end: segment.end, text: text.trim(), single: found.length === 1 });
+    statements.push({ raw, text: raw.trim(), pieces: found });
+    lastStatementEnd = end;
   }
   if (checked !== pieces.length || statements.length === 0) return undefined;
 
-  const after = sql.slice(statements[statements.length - 1].end);
+  const after = sql.slice(lastStatementEnd);
   return { statements, tail: /^(?:;[ \t\r\n]*)?$/.test(after) ? after : ";" };
 }

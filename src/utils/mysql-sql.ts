@@ -2,7 +2,7 @@ import { omni, type OmniDialect, type OmniFacts } from "./omni-runtime.js";
 import { stricterClass, type StatementClass } from "./statement-class.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { readMySQLBatch } from "./mysql-batch.js";
-import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { dropCommentOnlyStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
 
 export const MAX_MYSQL_BYTES = 100 * 1024;
 
@@ -71,29 +71,23 @@ export function classifyMySQL(sql: string, dialect: OmniDialect, single = false)
   if (!batch || (single && batch.statements.length !== 1)) return "unknown";
 
   let result: StatementClass = "read";
-  for (const statement of batch.statements) {
-    let next = classifyEach([statement.text], dialect);
-    // Omni's split can leave two statements in one piece: it takes a scalar
-    // IF() inside CASE (bytebase/omni#2438), or a column named `begin`
-    // (bytebase/omni#2431), for the start of a body. The parser reads no
-    // single statement there, and the pieces the scanner cuts it into are
-    // read one by one, as every batch was before the split came from Omni.
-    if (next === "unknown" && !statement.single && !single) {
-      next = classifyEach(dropCommentOnlyStatements(splitSQLStatements(statement.text, dialect), dialect), dialect);
-    }
-    if (next === "unknown") return next;
-    result = stricterClass(result, next);
-  }
-  return result;
-}
-
-/** The strictest class among the texts, each of which the parser must read as one statement. */
-function classifyEach(texts: string[], dialect: OmniDialect): StatementClass {
-  let result: StatementClass = texts.length ? "read" : "unknown";
-  for (const text of texts) {
+  for (const { text, pieces } of batch.statements) {
     const facts = omni.inspect(dialect, text);
-    if (!facts) return "unknown";
-    result = stricterClass(result, classifyFacts(facts, dialect));
+    const next = facts ? classifyFacts(facts, dialect) : "unknown";
+    if (next !== "unknown") {
+      result = stricterClass(result, next);
+      continue;
+    }
+
+    // Omni sometimes joins statements after a column named begin or an IF()
+    // inside CASE (bytebase/omni#2431, #2438). Check each scanner piece.
+    if (single || pieces.length < 2) return "unknown";
+    for (const piece of dropCommentOnlyStatements(pieces, dialect)) {
+      const part = omni.inspect(dialect, piece);
+      if (!part) return "unknown";
+      result = stricterClass(result, classifyFacts(part, dialect));
+      if (result === "unknown") return result;
+    }
   }
   return result;
 }

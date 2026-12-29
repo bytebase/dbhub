@@ -16,27 +16,18 @@ import {
 } from "../utils/tool-handler-helpers.js";
 import { resolveBoundParameter } from "../access/grants.js";
 import { getPrincipalId } from "../utils/client-identifier.js";
-import { isBoundParameter, needsPrincipal } from "./builtin-tools.js";
+import { isBoundParameter } from "./builtin-tools.js";
 import { policyFromReadonly, isReadOnlyPolicy, sqlVerdict } from "../utils/sql-access-policy.js";
 
-/**
- * Build a Zod schema from the parameters the caller supplies. One DBHub fills
- * in from the principal is left out.
- * Returns a plain object with Zod schemas (MCP SDK format)
- * @param parameters Parameter configurations from TOML
- * @returns Plain object with Zod type definitions
- */
-export function buildZodSchemaFromParameters(
-  parameters: ParameterConfig[] | undefined
-): Record<string, z.ZodTypeAny> {
-  if (!parameters || parameters.length === 0) {
-    return {};
-  }
-
+/** Bound parameters are omitted. Reject attempts to supply them as extra keys. */
+export function buildCustomToolInputSchema(parameters: ParameterConfig[] = []) {
   const schemaShape: Record<string, z.ZodTypeAny> = {};
-
+  let strict = false;
   for (const param of parameters) {
-    if (isBoundParameter(param)) continue;
+    if (isBoundParameter(param)) {
+      strict = true;
+      continue;
+    }
     let fieldSchema: z.ZodTypeAny;
 
     // Build base schema based on type
@@ -94,40 +85,14 @@ export function buildZodSchemaFromParameters(
     schemaShape[param.name] = fieldSchema;
   }
 
-  return schemaShape;
+  return strict ? z.strictObject(schemaShape) : z.object(schemaShape);
 }
 
-/**
- * Wrapped input schema per tool config, cached by config object identity.
- * createServer() runs per HTTP request, and both registration and the handler
- * need the same schema — the cache means each ToolConfig's schema is built
- * once (a reload gives an edited tool a new config object, so stale entries
- * just get garbage collected).
- */
-const customToolInputSchemas = new WeakMap<CustomToolConfig, z.ZodObject<Record<string, z.ZodTypeAny>>>();
-
-export function getCustomToolInputSchema(toolConfig: CustomToolConfig): z.ZodObject<Record<string, z.ZodTypeAny>> {
-  let schema = customToolInputSchemas.get(toolConfig);
-  if (!schema) {
-    const shape = buildZodSchemaFromParameters(toolConfig.parameters);
-    // Strict where DBHub fills in a parameter: a caller that tries to supply
-    // it is told so, not ignored.
-    schema = needsPrincipal(toolConfig) ? z.strictObject(shape) : z.object(shape);
-    customToolInputSchemas.set(toolConfig, schema);
-  }
-  return schema;
-}
-
-/**
- * Create a custom tool handler for a user-defined SQL tool
- * @param binding The tool, as configured in TOML, and the source it runs on
- * @returns Handler function compatible with MCP server.registerTool
- */
-export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) {
+export function createCustomToolHandler(
+  binding: ToolBinding<CustomToolConfig>,
+  inputSchema = buildCustomToolInputSchema(binding.tool.parameters)
+) {
   const toolConfig = binding.tool;
-  // Same schema object the tool was registered with (cached per config)
-  const zodSchema = getCustomToolInputSchema(toolConfig);
-
   return async (args: any, extra: any) => {
     let paramValues: unknown[] = [];
     // The caller is not shown what DBHub filled in.
@@ -151,7 +116,7 @@ export function createCustomToolHandler(binding: ToolBinding<CustomToolConfig>) 
       },
       async (connect, _effectiveSourceId, attribution) => {
         // 1. Validate arguments against Zod schema, before any connection is opened
-        const validatedArgs = zodSchema.parse(args);
+        const validatedArgs = inputSchema.parse(args);
 
         // 2. Connect to the tool's source (handles lazy connections)
         const connector = await connect();
