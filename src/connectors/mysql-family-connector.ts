@@ -19,7 +19,7 @@ import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js"
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
 import { appendSqlComment, canTag, definesRoutine } from "../utils/sql-comment.js";
-import { SQLRowLimiter } from "../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
 interface MySQLField {
@@ -161,7 +161,7 @@ export abstract class MySQLFamilyConnector implements Connector {
     const probes: boolean[] = [];
     const processedSQL = statements.map(({ raw, text, pieces }) => {
       const rewrite = limitable && pieces.length === 1
-        ? SQLRowLimiter.applyMaxRowsWithTruncationProbe(text, options.maxRows, dialect)
+        ? limitRows(text, options.maxRows, dialect)
         : { sql: text, probeApplied: true };
       probes.push(rewrite.probeApplied);
 
@@ -178,7 +178,7 @@ export abstract class MySQLFamilyConnector implements Connector {
     // More results than statements: a CALL, or a statement boundary that was
     // missed. No LIMIT can be matched to a result then, so every one is capped.
     const matched = resultSets.length === statements.length;
-    resultSets.forEach((set, i) => SQLRowLimiter.flagTruncation(set, options.maxRows, !matched || probes[i]));
+    resultSets.forEach((set, i) => flagTruncation(set, options.maxRows, !matched || probes[i]));
     return { resultSets };
   }
 
@@ -202,7 +202,7 @@ export abstract class MySQLFamilyConnector implements Connector {
     const statements = statementsOfResults(sql, resultSets.length, this.id);
     resultSets.forEach((set, i) => {
       set.sql = statements?.[i];
-      SQLRowLimiter.flagTruncation(set, options.maxRows, true);
+      flagTruncation(set, options.maxRows, true);
     });
     return { resultSets };
   }

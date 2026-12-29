@@ -27,7 +27,7 @@ import {
 import { DATABASES } from "../databases.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -617,8 +617,7 @@ export class SQLiteConnector implements Connector {
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
-        const { sql: processedStatement, probeApplied, wrapped } =
-          SQLRowLimiter.applyMaxRowsWithTruncationProbe(statement, options.maxRows, "sqlite");
+        const { sql: processedStatement, probeApplied, wrapped } = limitRows(statement, options.maxRows, "sqlite");
 
         // all() runs every kind of statement and returns the rows of the ones
         // that have any, so whether a statement is a query is never guessed
@@ -654,7 +653,7 @@ export class SQLiteConnector implements Connector {
           rows,
           rowCount: rows.length > 0 ? rows.length : changedRows,
         };
-        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+        flagTruncation(resultSet, options.maxRows, probeApplied);
         resultSets.push(resultSet);
         batchTransaction = this.transactionAfter(statement, batchTransaction);
       }

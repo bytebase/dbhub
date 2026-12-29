@@ -18,7 +18,7 @@ import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
 import { dropCommentOnlyStatements } from "../../utils/sql-parser.js";
@@ -822,11 +822,7 @@ export class PostgresConnector implements Connector {
         }
         for (const statement of statements) {
           // Apply maxRows limit (with a truncation probe row) to SELECT queries if specified
-          const { sql: processedStatement, probeApplied } = SQLRowLimiter.applyMaxRowsWithTruncationProbe(
-            statement,
-            options.maxRows,
-            "postgres"
-          );
+          const { sql: processedStatement, probeApplied } = limitRows(statement, options.maxRows, "postgres");
 
           const { rows, rowCount } = await PostgresConnector.queryRows(
             client,
@@ -834,7 +830,7 @@ export class PostgresConnector implements Connector {
             isSingleStatement ? parameters : undefined
           );
           const resultSet: SQLResultSet = { sql: statement, rows, rowCount };
-          SQLRowLimiter.flagTruncation(resultSet, options.maxRows, probeApplied);
+          flagTruncation(resultSet, options.maxRows, probeApplied);
           resultSets.push(resultSet);
         }
         if (inTransaction) {

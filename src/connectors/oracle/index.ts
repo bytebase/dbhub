@@ -21,7 +21,7 @@ import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitOracleRows } from "../../utils/sql-row-limiter.js";
 import {
   LEADING_SQL_NOISE,
   blankCommentsAndStrings,
@@ -923,7 +923,7 @@ export class OracleConnector implements Connector {
         // Fetch one extra row to detect truncation. When the statement cannot
         // be wrapped, apply the same cap in the driver.
         const fetchCap = options.maxRows && options.maxRows + 1;
-        const processedSQL = SQLRowLimiter.applyMaxRowsForOracle(statement, fetchCap);
+        const processedSQL = limitOracleRows(statement, fetchCap);
         const result = await connection.execute<Record<string, unknown>>(
           processedSQL,
           OracleConnector.bindsFor(statement, parameters ?? []),
@@ -940,7 +940,7 @@ export class OracleConnector implements Connector {
           rows,
           rowCount: result.rows ? rows.length : result.rowsAffected ?? 0,
         };
-        SQLRowLimiter.flagTruncation(resultSet, options.maxRows, true);
+        flagTruncation(resultSet, options.maxRows, true);
         resultSets.push(resultSet);
       }
 

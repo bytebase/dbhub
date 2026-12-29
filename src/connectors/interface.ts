@@ -45,7 +45,7 @@ export interface SQLResultSet {
    * first max_rows of them. Omitted (never false) when the result is
    * complete, so consumers can distinguish a capped result from a table that
    * genuinely has exactly max_rows rows. Detection uses a probe row (the cap
-   * is applied as LIMIT/TOP max_rows + 1, see SQLRowLimiter.flagTruncation),
+   * is applied as LIMIT/TOP max_rows + 1, see flagTruncation),
    * so the flag is exact, not a heuristic.
    */
   truncated?: boolean;
