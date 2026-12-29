@@ -1,20 +1,9 @@
 import { z } from "zod";
-import { isSqlConnectorType, type Connector } from "../connectors/interface.js";
+import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 
-/**
- * Object types that can be searched
- */
-export type DatabaseObjectType = "schema" | "table" | "view" | "column" | "procedure" | "function" | "index";
-
-/**
- * Detail level for search results
- * - names: Just object names (minimal tokens)
- * - summary: Names + brief metadata (row count, column count, etc.)
- * - full: Complete structure details
- */
-export type DetailLevel = "names" | "summary" | "full";
+const DEFAULTS = { pattern: "%", detail_level: "names", limit: 100 } as const;
 
 export const searchDatabaseObjectsInputSchema = z.object({
   object_type: z
@@ -22,8 +11,7 @@ export const searchDatabaseObjectsInputSchema = z.object({
     .describe("Object type to search"),
   pattern: z
     .string()
-    .optional()
-    .default("%")
+    .default(DEFAULTS.pattern)
     .describe("LIKE pattern (% = any chars, _ = one char, \\ escapes them)"),
   schema: z
     .string()
@@ -35,16 +23,20 @@ export const searchDatabaseObjectsInputSchema = z.object({
     .describe("Filter to table (requires schema; column/index only)"),
   detail_level: z
     .enum(["names", "summary", "full"])
-    .default("names")
+    .default(DEFAULTS.detail_level)
     .describe("Detail: names (minimal), summary (metadata), full (all)"),
   limit: z
     .number()
     .int()
     .positive()
     .max(1000)
-    .default(100)
+    .default(DEFAULTS.limit)
     .describe("Max results"),
 });
+
+export type SearchInput = z.input<typeof searchDatabaseObjectsInputSchema>;
+type Search = z.infer<typeof searchDatabaseObjectsInputSchema>;
+type Match = { name: string; schema?: string; table?: string };
 
 /**
  * Convert SQL LIKE pattern to JavaScript regex
@@ -74,36 +66,25 @@ function likePatternToRegex(pattern: string): RegExp {
   return new RegExp(`^${source}$`, "i");
 }
 
-/**
- * Resolve the set of schemas a search should scope to when the caller did not
- * pass an explicit `schema` filter.
- *
- * Prefers the connector's default schema (e.g. the database named in a
- * MySQL/MariaDB DSN) so searches don't leak across every database on the
- * server. When the connector reports no default (null) — or doesn't implement
- * getDefaultSchema at all — it falls back to the full getSchemas() list, which
- * for PostgreSQL/SQL Server/SQLite/DuckDB is already scoped to the connected database.
- */
-async function resolveDefaultSchemas(connector: Connector): Promise<string[]> {
-  if (connector.getDefaultSchema) {
-    const defaultSchema = await connector.getDefaultSchema();
-    if (defaultSchema) {
-      return [defaultSchema];
+async function resolveSchemas(connector: Connector, schema?: string): Promise<string[]> {
+  if (schema) {
+    const schemas = await connector.getSchemas();
+    if (!schemas.includes(schema)) {
+      throw new ToolError(
+        `Schema '${schema}' does not exist. Available schemas: ${schemas.join(", ")}`,
+        "SCHEMA_NOT_FOUND"
+      );
     }
+    return [schema];
   }
-  return connector.getSchemas();
+
+  // Stay in the database named in the DSN when the server exposes several.
+  const defaultSchema = await connector.getDefaultSchema?.();
+  return defaultSchema ? [defaultSchema] : connector.getSchemas();
 }
 
-/**
- * Get row count estimate for a table.
- * Prefers the connector's native statistics-based method (e.g. pg_class.reltuples)
- * when available, falling back to COUNT(*) for connectors that don't implement it.
- */
-async function getTableRowCount(
-  connector: Connector,
-  tableName: string,
-  schemaName?: string
-): Promise<number | null> {
+// Fall back to COUNT(*) only when there is no native estimate method.
+async function getTableRowCount(connector: Connector, tableName: string, schemaName: string): Promise<number | null> {
   try {
     if (connector.getTableRowCount) {
       return await connector.getTableRowCount(tableName, schemaName);
@@ -114,563 +95,203 @@ async function getTableRowCount(
       return null;
     }
 
-    // Fallback: COUNT(*) for connectors without a statistics-based implementation
-    const qualifiedTable = quoteQualifiedIdentifier(tableName, schemaName, connector.id);
-    const countQuery = `SELECT COUNT(*) as count FROM ${qualifiedTable}`;
-    // search_objects is a read-only tool, so pass readonly through to engage the
-    // connector's engine-level backstop. The SQL here is server-generated, but
-    // keeping the flag set makes "read-only tools always execute read-only" an
-    // invariant that holds by inspection rather than by argument.
-    const result = await connector.executeSQL(countQuery, { maxRows: 1, readonly: true });
-
-    const rows = result.resultSets[0]?.rows;
-    if (rows && rows.length > 0) {
-      return Number(rows[0].count || rows[0].COUNT || 0);
-    }
-  } catch (error) {
-    // If we can't get row count, return null (not critical)
-    return null;
-  }
-  return null;
-}
-
-/**
- * Get table comment from the connector if supported.
- */
-async function getTableComment(
-  connector: Connector,
-  tableName: string,
-  schemaName?: string
-): Promise<string | null> {
-  try {
-    if (connector.getTableComment) {
-      return await connector.getTableComment(tableName, schemaName);
-    }
-    return null;
-  } catch (error) {
+    const table = quoteQualifiedIdentifier(tableName, schemaName, connector.id);
+    const result = await connector.executeSQL(`SELECT COUNT(*) as count FROM ${table}`, { maxRows: 1, readonly: true });
+    const row = result.resultSets[0]?.rows[0];
+    return row ? Number(row.count || row.COUNT || 0) : null;
+  } catch {
     return null;
   }
 }
 
-/**
- * The search functions skip a schema or table they cannot read, which suits
- * an engine with many. Redis has one schema, and its tables and columns come
- * from a sample: a user who may not run SCAN or HSCAN would get a successful,
- * empty answer and take the database for empty. So a Redis failure is thrown.
- */
-function rethrowSampleFailure(connector: Connector, error: unknown): void {
-  if (connector.id === "redis") {
+// Redis has a single schema. Skipping a failed SCAN or HSCAN would make it look empty.
+function rethrowSampleFailure(connector: Connector, search: Search, error: unknown): void {
+  if (connector.id === "redis" && ["schema", "table", "column"].includes(search.object_type)) {
     throw error;
   }
 }
 
-/**
- * Search for schemas
- */
-async function searchSchemas(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number
-): Promise<any[]> {
-  const schemas = schemaFilter ? [schemaFilter] : await resolveDefaultSchemas(connector);
-  const regex = likePatternToRegex(pattern);
-  const matched = schemas.filter((schema: string) => regex.test(schema)).slice(0, limit);
-
-  if (detailLevel === "names") {
-    return matched.map((name: string) => ({ name }));
-  }
-
-  // For summary and full, add table count
-  const results = await Promise.all(
-    matched.map(async (schemaName: string) => {
-      try {
-        const tables = await connector.getTables(schemaName);
-        return {
-          name: schemaName,
-          table_count: tables.length,
-        };
-      } catch (error) {
-        rethrowSampleFailure(connector, error);
-        return {
-          name: schemaName,
-          table_count: 0,
-        };
-      }
-    })
-  );
-
-  return results;
+function columnDetails(column: TableColumn) {
+  return {
+    name: column.column_name,
+    type: column.data_type,
+    nullable: column.is_nullable === "YES",
+    default: column.column_default,
+    ...(column.description ? { description: column.description } : {}),
+  };
 }
 
-/**
- * Search for tables
- */
-async function searchTables(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number
-): Promise<any[]> {
-  const regex = likePatternToRegex(pattern);
-  const results: any[] = [];
-
-  // Get schemas to search
-  let schemasToSearch: string[];
-  if (schemaFilter) {
-    schemasToSearch = [schemaFilter];
-  } else {
-    schemasToSearch = await resolveDefaultSchemas(connector);
-  }
-
-  // Search tables in each schema
-  for (const schemaName of schemasToSearch) {
-    if (results.length >= limit) break;
-
-    try {
-      const tables = await connector.getTables(schemaName);
-      const matched = tables.filter((table: string) => regex.test(table));
-
-      for (const tableName of matched) {
-        if (results.length >= limit) break;
-
-        if (detailLevel === "names") {
-          results.push({
-            name: tableName,
-            schema: schemaName,
-          });
-        } else if (detailLevel === "summary") {
-          // Get column count and table comment for summary
-          try {
-            const columns = await connector.getTableSchema(tableName, schemaName);
-            const rowCount = await getTableRowCount(connector, tableName, schemaName);
-            const comment = await getTableComment(connector, tableName, schemaName);
-
-            results.push({
-              name: tableName,
-              schema: schemaName,
-              column_count: columns.length,
-              row_count: rowCount,
-              ...(comment ? { comment } : {}),
-            });
-          } catch (error) {
-            rethrowSampleFailure(connector, error);
-            results.push({
-              name: tableName,
-              schema: schemaName,
-              column_count: null,
-              row_count: null,
-            });
-          }
-        } else {
-          // full detail
-          try {
-            const columns = await connector.getTableSchema(tableName, schemaName);
-            const indexes = await connector.getTableIndexes(tableName, schemaName);
-            const rowCount = await getTableRowCount(connector, tableName, schemaName);
-            const comment = await getTableComment(connector, tableName, schemaName);
-
-            results.push({
-              name: tableName,
-              schema: schemaName,
-              column_count: columns.length,
-              row_count: rowCount,
-              ...(comment ? { comment } : {}),
-              columns: columns.map((col: any) => ({
-                name: col.column_name,
-                type: col.data_type,
-                nullable: col.is_nullable === "YES",
-                default: col.column_default,
-                ...(col.description ? { description: col.description } : {}),
-              })),
-              indexes: indexes.map((idx: any) => ({
-                name: idx.index_name,
-                columns: idx.column_names,
-                ...(idx.included_columns?.length ? { included_columns: idx.included_columns } : {}),
-                unique: idx.is_unique,
-                primary: idx.is_primary,
-              })),
-            });
-          } catch (error) {
-            rethrowSampleFailure(connector, error);
-            results.push({
-              name: tableName,
-              schema: schemaName,
-              error: `Unable to fetch full details: ${(error as Error).message}`,
-            });
-          }
-        }
-      }
-    } catch (error) {
-      rethrowSampleFailure(connector, error);
-      // Skip schemas we can't access
-      continue;
-    }
-  }
-
-  return results;
+function indexDetails(index: TableIndex) {
+  return {
+    name: index.index_name,
+    columns: index.column_names,
+    ...(index.included_columns?.length ? { included_columns: index.included_columns } : {}),
+    unique: index.is_unique,
+    primary: index.is_primary,
+  };
 }
 
-/**
- * Search for views
- */
-async function searchViews(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number
-): Promise<any[]> {
-  const regex = likePatternToRegex(pattern);
-  const results: any[] = [];
-
-  // Get schemas to search
-  let schemasToSearch: string[];
-  if (schemaFilter) {
-    schemasToSearch = [schemaFilter];
-  } else {
-    schemasToSearch = await resolveDefaultSchemas(connector);
-  }
-
-  // Search views in each schema
-  for (const schemaName of schemasToSearch) {
-    if (results.length >= limit) break;
-
-    try {
-      const views = await connector.getViews(schemaName);
-      const matched = views.filter((view: string) => regex.test(view));
-
-      for (const viewName of matched) {
-        if (results.length >= limit) break;
-
-        if (detailLevel === "names") {
-          results.push({
-            name: viewName,
-            schema: schemaName,
-          });
-        } else if (detailLevel === "summary") {
-          // Get column count for summary
-          try {
-            const columns = await connector.getTableSchema(viewName, schemaName);
-            const comment = await getTableComment(connector, viewName, schemaName);
-
-            results.push({
-              name: viewName,
-              schema: schemaName,
-              column_count: columns.length,
-              ...(comment ? { comment } : {}),
-            });
-          } catch (error) {
-            results.push({
-              name: viewName,
-              schema: schemaName,
-              column_count: null,
-            });
-          }
-        } else {
-          // full detail
-          // Note: indexes are intentionally not queried for views. Non-materialized
-          // views generally don't expose meaningful indexes, and on some engines
-          // getTableIndexes() throws for a view, which would otherwise discard the
-          // columns/comment already fetched and degrade the whole result to an error.
-          try {
-            const columns = await connector.getTableSchema(viewName, schemaName);
-            const comment = await getTableComment(connector, viewName, schemaName);
-
-            results.push({
-              name: viewName,
-              schema: schemaName,
-              column_count: columns.length,
-              ...(comment ? { comment } : {}),
-              columns: columns.map((col: any) => ({
-                name: col.column_name,
-                type: col.data_type,
-                nullable: col.is_nullable === "YES",
-                default: col.column_default,
-                ...(col.description ? { description: col.description } : {}),
-              })),
-              indexes: [],
-            });
-          } catch (error) {
-            results.push({
-              name: viewName,
-              schema: schemaName,
-              error: `Unable to fetch full details: ${(error as Error).message}`,
-            });
-          }
-        }
-      }
-    } catch (error) {
-      // Skip schemas we can't access
-      continue;
-    }
-  }
-
-  return results;
-}
-
-/**
- * Search for columns
- */
-async function searchColumns(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  tableFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number
-): Promise<any[]> {
-  const regex = likePatternToRegex(pattern);
-  const results: any[] = [];
-
-  // Get schemas to search
-  let schemasToSearch: string[];
-  if (schemaFilter) {
-    schemasToSearch = [schemaFilter];
-  } else {
-    schemasToSearch = await resolveDefaultSchemas(connector);
-  }
-
-  // Search columns in tables and views across schemas
-  for (const schemaName of schemasToSearch) {
-    if (results.length >= limit) break;
-
-    try {
-      // Get tables (and views) to search
-      let tablesToSearch: string[];
-      if (tableFilter) {
-        // If table filter is specified, only search that table/view
-        tablesToSearch = [tableFilter];
-      } else {
-        // Otherwise search all tables AND views in the schema. Views are queryable
-        // objects with columns, so column discovery should cover them too. The two
-        // lookups are independent, so run them concurrently; getViews() may be
-        // unsupported for some connectors/schemas, so degrade to no views.
-        const [tables, views] = await Promise.all([
-          connector.getTables(schemaName),
-          Promise.resolve(connector.getViews(schemaName)).catch(() => [] as string[]),
-        ]);
-        tablesToSearch = [...tables, ...(views ?? [])];
-      }
-
-      for (const tableName of tablesToSearch) {
-        if (results.length >= limit) break;
-
-        try {
-          const columns = await connector.getTableSchema(tableName, schemaName);
-          const matchedColumns = columns.filter((col: any) => regex.test(col.column_name));
-
-          for (const column of matchedColumns) {
-            if (results.length >= limit) break;
-
-            if (detailLevel === "names") {
-              results.push({
-                name: column.column_name,
-                table: tableName,
-                schema: schemaName,
-              });
-            } else {
-              // summary and full are the same for columns
-              results.push({
-                name: column.column_name,
-                table: tableName,
-                schema: schemaName,
-                type: column.data_type,
-                nullable: column.is_nullable === "YES",
-                default: column.column_default,
-                ...(column.description ? { description: column.description } : {}),
-              });
-            }
-          }
-        } catch (error) {
-          rethrowSampleFailure(connector, error);
-          // Skip tables we can't access
-          continue;
-        }
-      }
-    } catch (error) {
-      rethrowSampleFailure(connector, error);
-      // Skip schemas we can't access
-      continue;
-    }
-  }
-
-  return results;
-}
-
-/**
- * Search for stored procedures and/or functions
- * @param routineType Optional filter: "procedure" for procedures only, "function" for functions only.
- *   If not provided, returns both.
- */
-async function searchProcedures(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number,
-  routineType?: "procedure" | "function"
-): Promise<any[]> {
-  const regex = likePatternToRegex(pattern);
-  const results: any[] = [];
-
-  // Get schemas to search
-  let schemasToSearch: string[];
-  if (schemaFilter) {
-    schemasToSearch = [schemaFilter];
-  } else {
-    schemasToSearch = await resolveDefaultSchemas(connector);
-  }
-
-  // Search procedures/functions in each schema
-  for (const schemaName of schemasToSearch) {
-    if (results.length >= limit) break;
-
-    try {
-      const procedures = await connector.getStoredProcedures(schemaName, routineType);
-      const matched = procedures.filter((proc: string) => regex.test(proc));
-
-      for (const procName of matched) {
-        if (results.length >= limit) break;
-
-        if (detailLevel === "names") {
-          results.push({
-            name: procName,
-            schema: schemaName,
-          });
-        } else {
-          // summary and full - get procedure details
-          try {
-            const details = await connector.getStoredProcedureDetail(procName, schemaName);
-            results.push({
-              name: procName,
-              schema: schemaName,
-              type: details.procedure_type,
-              language: details.language,
-              parameters: detailLevel === "full" ? details.parameter_list : undefined,
-              return_type: details.return_type,
-              definition: detailLevel === "full" ? details.definition : undefined,
-            });
-          } catch (error) {
-            results.push({
-              name: procName,
-              schema: schemaName,
-              error: `Unable to fetch details: ${(error as Error).message}`,
-            });
-          }
-        }
-      }
-    } catch (error) {
-      // Skip schemas we can't access or databases that don't support procedures
-      continue;
-    }
-  }
-
-  return results;
-}
-
-/**
- * Search for indexes
- */
-async function searchIndexes(
-  connector: Connector,
-  pattern: string,
-  schemaFilter: string | undefined,
-  tableFilter: string | undefined,
-  detailLevel: DetailLevel,
-  limit: number
-): Promise<any[]> {
-  const regex = likePatternToRegex(pattern);
-  const results: any[] = [];
-
-  // Get schemas to search
-  let schemasToSearch: string[];
-  if (schemaFilter) {
-    schemasToSearch = [schemaFilter];
-  } else {
-    schemasToSearch = await resolveDefaultSchemas(connector);
-  }
-
-  // Search indexes in tables across schemas
-  for (const schemaName of schemasToSearch) {
-    if (results.length >= limit) break;
-
-    try {
-      // Get tables to search
-      let tablesToSearch: string[];
-      if (tableFilter) {
-        // If table filter is specified, only search that table
-        tablesToSearch = [tableFilter];
-      } else {
-        // Otherwise search all tables in the schema
-        tablesToSearch = await connector.getTables(schemaName);
-      }
-
-      for (const tableName of tablesToSearch) {
-        if (results.length >= limit) break;
-
-        try {
-          const indexes = await connector.getTableIndexes(tableName, schemaName);
-          const matchedIndexes = indexes.filter((idx: any) => regex.test(idx.index_name));
-
-          for (const index of matchedIndexes) {
-            if (results.length >= limit) break;
-
-            if (detailLevel === "names") {
-              results.push({
-                name: index.index_name,
-                table: tableName,
-                schema: schemaName,
-              });
-            } else {
-              // summary and full are the same for indexes
-              results.push({
-                name: index.index_name,
-                table: tableName,
-                schema: schemaName,
-                columns: index.column_names,
-                ...(index.included_columns?.length ? { included_columns: index.included_columns } : {}),
-                unique: index.is_unique,
-                primary: index.is_primary,
-              });
-            }
-          }
-        } catch (error) {
-          // Skip tables we can't access
-          continue;
-        }
-      }
-    } catch (error) {
-      // Skip schemas we can't access
-      continue;
-    }
-  }
-
-  return results;
-}
-
-/**
- * Create a search_database_objects tool handler
- */
-export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
-  return async (args: any, extra: any) => {
-    const {
-      object_type,
-      pattern = "%",
-      schema,
-      table,
-      detail_level = "names",
-      limit = 100,
-    } = args as {
-      object_type: DatabaseObjectType;
-      pattern?: string;
-      schema?: string;
-      table?: string;
-      detail_level: DetailLevel;
-      limit: number;
+async function tableOrViewDetails(connector: Connector, schema: string, name: string, search: Search) {
+  const isTable = search.object_type === "table";
+  const full = search.detail_level === "full";
+  try {
+    const columns = await connector.getTableSchema(name, schema);
+    // Some engines reject index lookups on views. Never count their rows either.
+    const indexes = full && isTable ? await connector.getTableIndexes(name, schema) : [];
+    const rowCount = isTable ? await getTableRowCount(connector, name, schema) : undefined;
+    const comment = await connector.getTableComment?.(name, schema).catch(() => null);
+    return {
+      column_count: columns.length,
+      row_count: rowCount,
+      ...(comment ? { comment } : {}),
+      ...(full ? { columns: columns.map(columnDetails), indexes: indexes.map(indexDetails) } : {}),
     };
+  } catch (error) {
+    rethrowSampleFailure(connector, search, error);
+    return full
+      ? { error: `Unable to fetch full details: ${(error as Error).message}` }
+      : { column_count: null, row_count: isTable ? null : undefined };
+  }
+}
+
+async function routineDetails(connector: Connector, schema: string, name: string, full: boolean) {
+  try {
+    const details = await connector.getStoredProcedureDetail(name, schema);
+    return {
+      type: details.procedure_type,
+      language: details.language,
+      parameters: full ? details.parameter_list : undefined,
+      return_type: details.return_type,
+      definition: full ? details.definition : undefined,
+    };
+  } catch (error) {
+    return { error: `Unable to fetch details: ${(error as Error).message}` };
+  }
+}
+
+async function tablesForSearch(connector: Connector, schema: string, search: Search) {
+  if (search.table) return [search.table];
+  if (search.object_type === "index") return connector.getTables(schema);
+
+  // Include view columns when supported, after the table columns.
+  const [tables, views] = await Promise.all([
+    connector.getTables(schema),
+    Promise.resolve(connector.getViews(schema)).catch(() => []),
+  ]);
+  return [...tables, ...(views ?? [])];
+}
+
+async function searchColumnsAndIndexes(
+  connector: Connector,
+  schema: string,
+  search: Search,
+  pattern: RegExp,
+  limit: number
+) {
+  const tables = await tablesForSearch(connector, schema, search);
+  const results: Match[] = [];
+  for (const table of tables) {
+    try {
+      const members = search.object_type === "column"
+        ? await connector.getTableSchema(table, schema)
+        : await connector.getTableIndexes(table, schema);
+      for (const member of members) {
+        const isColumn = "column_name" in member;
+        const name = isColumn ? member.column_name : member.index_name;
+        if (!pattern.test(name)) continue;
+
+        const match = { name, table, schema };
+        if (search.detail_level !== "names") {
+          Object.assign(match, isColumn ? columnDetails(member) : indexDetails(member));
+        }
+        results.push(match);
+        if (results.length === limit) return results;
+      }
+    } catch (error) {
+      // A table can be inaccessible even if the rest of its schema is readable.
+      rethrowSampleFailure(connector, search, error);
+    }
+  }
+  return results;
+}
+
+async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
+  const { object_type: type, detail_level: level, table } = search;
+  if (table && !search.schema) {
+    throw new ToolError("The 'table' parameter requires 'schema' to be specified", "SCHEMA_REQUIRED");
+  }
+  if (table && type !== "column" && type !== "index") {
+    throw new ToolError(
+      `The 'table' parameter only applies to object_type 'column' or 'index', not '${type}'`,
+      "INVALID_TABLE_FILTER"
+    );
+  }
+
+  if (!searchDatabaseObjectsInputSchema.shape.object_type.options.includes(type)) {
+    throw new ToolError(`Unsupported object_type: ${type}`, "INVALID_OBJECT_TYPE");
+  }
+
+  const schemas = await resolveSchemas(connector, search.schema);
+  const pattern = likePatternToRegex(search.pattern);
+  // Probe one extra match so an exact-size page isn't marked truncated.
+  const limit = search.limit + 1;
+  if (type === "schema") {
+    const names = schemas.filter((name) => pattern.test(name)).slice(0, limit);
+    if (level === "names") return names.map((name) => ({ name }));
+    return Promise.all(names.map(async (name) => {
+      try {
+        return { name, table_count: (await connector.getTables(name)).length };
+      } catch (error) {
+        rethrowSampleFailure(connector, search, error);
+        return { name, table_count: 0 };
+      }
+    }));
+  }
+
+  const results: Match[] = [];
+  for (const schema of schemas) {
+    if (results.length >= limit) break;
+    try {
+      if (type === "column" || type === "index") {
+        const matches = await searchColumnsAndIndexes(connector, schema, search, pattern, limit - results.length);
+        results.push(...matches);
+        continue;
+      }
+
+      let names: string[];
+      if (type === "table") names = await connector.getTables(schema);
+      else if (type === "view") names = await connector.getViews(schema);
+      else names = await connector.getStoredProcedures(schema, type);
+
+      for (const name of names) {
+        if (!pattern.test(name)) continue;
+        const match = { name, schema };
+        if (level !== "names") {
+          const details = type === "table" || type === "view"
+            ? await tableOrViewDetails(connector, schema, name, search)
+            : await routineDetails(connector, schema, name, level === "full");
+          Object.assign(match, details);
+        }
+        results.push(match);
+        if (results.length === limit) break;
+      }
+    } catch (error) {
+      // Skip inaccessible schemas.
+      rethrowSampleFailure(connector, search, error);
+    }
+  }
+  return results;
+}
+
+export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
+  return async (args: SearchInput, extra: unknown) => {
+    const {
+      object_type, schema, table,
+      pattern = DEFAULTS.pattern,
+      detail_level = DEFAULTS.detail_level,
+      limit = DEFAULTS.limit,
+    } = args;
+    const filters = { object_type, pattern, schema, table, detail_level };
 
     return runToolRequest(
       {
@@ -687,65 +308,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         // One view for the whole search, where the engine's objects come from a sample
         const connector = source.beginSearch?.() ?? source;
 
-        // Validate table parameter
-        if (table) {
-          if (!schema) {
-            throw new ToolError(
-              "The 'table' parameter requires 'schema' to be specified",
-              "SCHEMA_REQUIRED"
-            );
-          }
-          if (!["column", "index"].includes(object_type)) {
-            throw new ToolError(
-              `The 'table' parameter only applies to object_type 'column' or 'index', not '${object_type}'`,
-              "INVALID_TABLE_FILTER"
-            );
-          }
-        }
-
-        // Validate schema if provided
-        if (schema) {
-          const schemas = await connector.getSchemas();
-          if (!schemas.includes(schema)) {
-            throw new ToolError(
-              `Schema '${schema}' does not exist. Available schemas: ${schemas.join(", ")}`,
-              "SCHEMA_NOT_FOUND"
-            );
-          }
-        }
-
-        let results: any[] = [];
-        // Probe one extra item so an exact-size result is not reported
-        // as truncated when nothing was actually omitted.
-        const probeLimit = limit + 1;
-
-        // Route to appropriate search function
-        switch (object_type) {
-          case "schema":
-            results = await searchSchemas(connector, pattern, schema, detail_level, probeLimit);
-            break;
-          case "table":
-            results = await searchTables(connector, pattern, schema, detail_level, probeLimit);
-            break;
-          case "view":
-            results = await searchViews(connector, pattern, schema, detail_level, probeLimit);
-            break;
-          case "column":
-            results = await searchColumns(connector, pattern, schema, table, detail_level, probeLimit);
-            break;
-          case "procedure":
-            results = await searchProcedures(connector, pattern, schema, detail_level, probeLimit, "procedure");
-            break;
-          case "function":
-            results = await searchProcedures(connector, pattern, schema, detail_level, probeLimit, "function");
-            break;
-          case "index":
-            results = await searchIndexes(connector, pattern, schema, table, detail_level, probeLimit);
-            break;
-          default:
-            throw new ToolError(`Unsupported object_type: ${object_type}`, "INVALID_OBJECT_TYPE");
-        }
-
+        const results = await searchObjects(connector, { ...filters, limit });
         const truncated = results.length > limit;
         const page = truncated ? results.slice(0, limit) : results;
         // A document source has no declared columns: whenever fields are
@@ -761,11 +324,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
                 "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
               : undefined;
         return {
-          object_type,
-          pattern,
-          schema,
-          table,
-          detail_level,
+          ...filters,
           count: page.length,
           results: page,
           truncated,
