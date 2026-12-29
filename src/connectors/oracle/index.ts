@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
+import type { Socket } from "node:net";
 import oracledb from "oracledb";
 import {
   Connector,
@@ -202,6 +205,40 @@ export class OracleDSNParser implements DSNParser {
   }
 }
 
+// Thin mode stops connectTimeout at listener acceptance. The pool opens its
+// first socket in a background task started by createPool(), and close() waits
+// for that task. Track only this pool's sockets until the first query returns.
+const poolContext = new AsyncLocalStorage<symbol>();
+const clientSockets = channel("net.client.socket");
+
+async function withLoginTimeout(seconds: number | undefined, login: () => Promise<void>): Promise<void> {
+  if (!oracledb.thin || !seconds) return login();
+
+  const id = Symbol();
+  const sockets: Socket[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  let timeout: Error | undefined;
+  const capture = (message: unknown) => {
+    if (poolContext.getStore() !== id) return;
+    sockets.push((message as { socket: Socket }).socket);
+    timer ??= setTimeout(() => {
+      // The driver needs an error event to skip its final write on a dead socket.
+      timeout = Object.assign(new Error(`Oracle login timed out after ${seconds} s`), { code: "ETIMEDOUT" });
+      for (const socket of sockets) socket.destroy(timeout);
+    }, seconds * 1000);
+  };
+
+  clientSockets.subscribe(capture);
+  try {
+    await poolContext.run(id, login);
+  } catch (error) {
+    throw timeout ?? error;
+  } finally {
+    clearTimeout(timer);
+    clientSockets.unsubscribe(capture);
+  }
+}
+
 /**
  * Oracle connector, built on node-oracledb's Thin mode by default (pure
  * JavaScript, no Oracle Instant Client needed). `--oracle-thick` /
@@ -257,15 +294,15 @@ export class OracleConnector implements Connector {
         }
         oracledb.initOracleClient();
       }
-      this.pool = await oracledb.createPool(parsed.pool);
-
-      // Resolve the session's default schema once; it doubles as the
-      // connection smoke test so a bad credential fails here, not on first use.
-      const rows = await this.query<{ SCHEMA_NAME: string }>(
-        { module: "connect", action: "connect" },
-        "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS schema_name FROM dual"
-      );
-      this.defaultSchema = rows[0]?.SCHEMA_NAME ?? OracleConnector.foldIdentifier(parsed.pool.user ?? "");
+      await withLoginTimeout(parsed.pool.connectTimeout, async () => {
+        this.pool = await oracledb.createPool(parsed.pool);
+        // Resolve the default schema and check the credentials before serving calls.
+        const rows = await this.query<{ SCHEMA_NAME: string }>(
+          { module: "connect", action: "connect" },
+          "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS schema_name FROM dual"
+        );
+        this.defaultSchema = rows[0]?.SCHEMA_NAME ?? OracleConnector.foldIdentifier(parsed.pool.user ?? "");
+      });
 
       if (initScript) {
         // Logged in and answering: from here the time is the script's own.
