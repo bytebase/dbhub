@@ -16,8 +16,7 @@ export type DatabaseObjectType = "schema" | "table" | "view" | "column" | "proce
  */
 export type DetailLevel = "names" | "summary" | "full";
 
-// Schema for search_objects tool (unified search and list)
-export const searchDatabaseObjectsSchema = {
+export const searchDatabaseObjectsInputSchema = z.object({
   object_type: z
     .enum(["schema", "table", "view", "column", "procedure", "function", "index"])
     .describe("Object type to search"),
@@ -45,11 +44,7 @@ export const searchDatabaseObjectsSchema = {
     .max(1000)
     .default(100)
     .describe("Max results"),
-};
-
-// Wrapped once at module scope: createServer() runs per HTTP request and
-// registration converts the schema eagerly.
-export const searchDatabaseObjectsInputSchema = z.object(searchDatabaseObjectsSchema);
+});
 
 /**
  * Convert SQL LIKE pattern to JavaScript regex

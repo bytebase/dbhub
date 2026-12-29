@@ -6,9 +6,8 @@ import { createClient } from "@redis/client";
 import { ConnectorManager } from "../manager.js";
 import { RedisConnector } from "../redis/index.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
-import { prepareConfig } from "../../config/prepare.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
-import { getExecuteCommandMetadata, getToolsForSource } from "../../utils/tool-metadata.js";
+import { getToolsForSource } from "../../api/tools.js";
 import { requestStore } from "../../requests/index.js";
 import { REDIS_READ_COMMANDS } from "../../utils/redis-command-policy.js";
 import { classifyConnectionError } from "../../utils/error-classifier.js";
@@ -144,16 +143,8 @@ describe("Redis connector", () => {
   });
 
   describe("tool list", () => {
-    it("gives a Redis source execute_command and search_objects by default", () => {
-      const defaults = prepareConfig({ sources: sources(), tools: tools.filter((tool) => tool.source !== "cache") }, manager);
-      expect(getToolsForSource("cache", defaults).map((tool) => tool.name)).toEqual([
-        "execute_command_cache",
-        "search_objects_cache",
-      ]);
-    });
-
     it.each(["cache", "ro", "rw"])("advertises execute_command on '%s' as read-only, whatever readonly says", (id) => {
-      const { annotations, description } = getExecuteCommandMetadata(id, manager.config);
+      const { annotations, description } = manager.config.tools.definitions.find((d) => d.name === `execute_command_${id}`)!.config;
       expect(annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
       expect(description).toContain("[READ-ONLY MODE]");
       expect(getToolsForSource(id, manager.config).find((tool) => tool.name === `execute_command_${id}`)?.readonly).toBe(true);

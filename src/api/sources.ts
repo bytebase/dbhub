@@ -2,7 +2,7 @@ import type { Response } from "express";
 import type { Config } from "../config/live.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
-import { getToolsForSource } from "../utils/tool-metadata.js";
+import { getToolsForSource } from "./tools.js";
 import type { SourceConfig } from "../types/config.js";
 import type { components } from "./openapi.js";
 

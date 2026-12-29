@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { ToolRegistry } from "../registry.js";
-import { ALL_BUILTIN_TOOL_NAMES } from "../builtin-tools.js";
+import { builtinToolNames } from "../builtin-tools.js";
 import type { TomlConfig, ParameterConfig } from "../../types/config.js";
 
 const sources: TomlConfig["sources"] = [{ id: "db1", type: "postgres" }];
@@ -22,7 +22,6 @@ describe("ToolRegistry", () => {
     });
 
     expect(registry.getEnabledToolConfigs("db1").map((t) => t.name)).toEqual(["execute_sql", tool.name]);
-    expect(registry.getBuiltinToolConfig(tool.name, "db1")).toEqual(tool);
   });
 
   describe("custom tool statements on a postgres source", () => {
@@ -147,7 +146,7 @@ describe("ToolRegistry", () => {
     });
   });
 
-  it.each([...ALL_BUILTIN_TOOL_NAMES])(
+  it.each([...builtinToolNames])(
     "rejects a custom tool whose name collides with the %s naming pattern",
     (name) => {
       const tools: TomlConfig["tools"] = [

@@ -40,7 +40,7 @@ describe("prepareConfig", () => {
       ["search_objects_cache", "cache"],
     ]);
     // Each definition carries the registry's own settings object for its tool.
-    expect(definitions[0].tool).toBe(prepared.tools.getBuiltinToolConfig("execute_sql", "app"));
+    expect(definitions[0].tool).toBe(prepared.tools.getEnabledToolConfigs("app")[0]);
     expect(definitions[0].config.description).toContain("[READ-ONLY MODE]");
   });
 

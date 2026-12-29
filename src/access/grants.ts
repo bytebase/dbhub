@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { CLAIM_PREFIX, GROUP_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
-import type { AccessConfig, BoundParameterConfig } from "../types/config.js";
-import { isBoundParameter } from "../tools/builtin-tools.js";
+import { isBoundParameter, type AccessConfig, type BoundParameterConfig } from "../types/config.js";
 import type { ToolRegistry } from "../tools/registry.js";
 
 /**

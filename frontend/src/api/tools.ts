@@ -1,3 +1,4 @@
+import type { Tool } from '../types/datasource';
 import { ApiError } from './errors';
 import { generateId } from '../lib/utils';
 
@@ -36,6 +37,7 @@ interface ToolResultData {
   success: boolean;
   data: {
     statements?: StatementResult[];
+    rows?: Record<string, any>[];
     results?: Record<string, any>[];
     count?: number;
     truncated?: boolean;
@@ -93,7 +95,7 @@ function toQueryResult(
  * different statements' rows being merged together.
  */
 export async function executeTool(
-  toolName: string,
+  tool: Pick<Tool, 'name' | 'kind'>,
   args: Record<string, any>
 ): Promise<QueryResult[]> {
   const response = await fetch('/mcp', {
@@ -107,7 +109,7 @@ export async function executeTool(
       id: generateId(),
       method: 'tools/call',
       params: {
-        name: toolName,
+        name: tool.name,
         arguments: args,
       },
     }),
@@ -150,6 +152,10 @@ export async function executeTool(
     return [{ columns: [], rows: [], rowCount: 0 }];
   }
 
+  if (tool.kind === 'health_check') {
+    return [toQueryResult([toolResult.data], { count: 1 })];
+  }
+
   if (toolResult.data.statements?.length) {
     return toolResult.data.statements.map((statement) =>
       toQueryResult(statement.rows, {
@@ -160,10 +166,12 @@ export async function executeTool(
     );
   }
 
-  if (toolResult.data.results !== undefined) {
+  // explain_sql returns plan rows and search_objects returns matching objects.
+  const rows = toolResult.data.rows ?? toolResult.data.results;
+  if (rows) {
     return [
-      toQueryResult(toolResult.data.results, {
-        count: toolResult.data.count ?? toolResult.data.results.length,
+      toQueryResult(rows, {
+        count: toolResult.data.count ?? rows.length,
         truncated: toolResult.data.truncated,
         note: toolResult.data.note,
       }),

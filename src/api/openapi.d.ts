@@ -115,6 +115,11 @@ export interface components {
         /** @description MCP tool available for a data source */
         Tool: {
             /**
+             * @description Built-in name without any source suffix, or custom for a user-defined SQL tool
+             * @enum {string}
+             */
+            kind: "execute_sql" | "execute_command" | "search_objects" | "explain_sql" | "health_check" | "custom";
+            /**
              * @description Tool name
              * @example execute_sql_prod_pg
              */
@@ -150,12 +155,12 @@ export interface components {
                 parameter: string;
             }[];
             /**
-             * @description Whether the tool is restricted to read-only operations (execute_sql and custom tools only)
+             * @description Whether the tool is restricted to read-only operations
              * @example true
              */
             readonly?: boolean;
             /**
-             * @description Maximum number of rows returned by SELECT queries (execute_sql and custom tools only)
+             * @description Configured result limit for SQL queries or database commands
              * @example 1000
              */
             max_rows?: number;

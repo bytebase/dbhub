@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isBoundParameter } from "../types/config.js";
 import type {
   BoundParameterConfig,
   CustomToolConfig,
@@ -8,16 +9,10 @@ import type {
   ToolConfig,
   UnvalidatedToolConfig,
 } from "../types/config.js";
-import {
-  ALL_BUILTIN_TOOL_NAMES,
-  defaultBuiltinTools,
-  isBoundParameter,
-  isBuiltinToolName,
-  needsPrincipal,
-  type BuiltinToolName,
-} from "./builtin-tools.js";
+import { builtinToolNames, defaultBuiltinTools, isBuiltinToolName, needsPrincipal } from "./builtin-tools.js";
 import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
+import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
@@ -29,8 +24,7 @@ export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
   /**
    * What each tool is registered with, in source order. Handed over by
-   * prepareConfig once it has built them: building them here would import the
-   * tool handlers, and the handlers import this module.
+   * prepareConfig after the configuration passes registration checks.
    */
   definitions: ToolDefinition[] = [];
   /**
@@ -51,7 +45,11 @@ export class ToolRegistry {
       (previous?.getEnabledToolConfigs(tool.source).find((held) => isDeepStrictEqual(held, tool)) as T | undefined) ??
       tool;
     // Reload validates the incoming configuration before any new source connects.
-    const sourceTypes = new Map(config.sources.map(({ id, type }) => [id, type]));
+    const sourceTypes = new Map(config.sources.map((source) => {
+      const type = resolveSourceType(source);
+      if (!type) throw new Error(`Source '${source.id}' is missing its database type`);
+      return [source.id, type];
+    }));
     const customToolNames = new Set<string>();
     for (const tool of config.tools ?? []) {
       if (!isBuiltinToolName(tool.name)) {
@@ -69,7 +67,7 @@ export class ToolRegistry {
 
     for (const [source, type] of sourceTypes) {
       if (!this.toolsBySource.has(source)) {
-        const defaults = defaultBuiltinTools(type).map((name) => keep({ name, source } as ToolConfig));
+        const defaults = defaultBuiltinTools(type).map((name) => keep({ name, source }));
         this.toolsBySource.set(source, defaults);
       }
     }
@@ -193,11 +191,11 @@ export class ToolRegistry {
       );
     }
 
-    for (const builtinName of ALL_BUILTIN_TOOL_NAMES) {
+    for (const builtinName of builtinToolNames) {
       if (toolConfig.name.startsWith(`${builtinName}_`)) {
         throw new Error(
           `Tool name '${toolConfig.name}' conflicts with built-in tool naming pattern. ` +
-            `Custom tools cannot use names starting with: ${ALL_BUILTIN_TOOL_NAMES.join(", ")}`
+            `Custom tools cannot use names starting with: ${builtinToolNames.join(", ")}`
         );
       }
     }
@@ -239,20 +237,5 @@ export class ToolRegistry {
 
   getEnabledToolConfigs(sourceId: string): readonly ToolConfig[] {
     return this.toolsBySource.get(sourceId) || [];
-  }
-
-  /**
-   * Get built-in tool configuration for a specific source
-   * Returns undefined if tool is not enabled or not a built-in
-   */
-  getBuiltinToolConfig<N extends BuiltinToolName>(
-    toolName: N,
-    sourceId: string
-  ): Extract<ToolConfig, { name: N }> | undefined {
-    if (!isBuiltinToolName(toolName)) {
-      return undefined;
-    }
-    const tools = this.getEnabledToolConfigs(sourceId);
-    return tools.find((t) => t.name === toolName) as Extract<ToolConfig, { name: N }> | undefined;
   }
 }

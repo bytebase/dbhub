@@ -54,7 +54,7 @@ Use the issue details to identify which part of the codebase is affected. DBHub 
 | Read-only violations | SQL validation | `src/utils/sql-access-policy.ts` (verdict pipeline), `src/utils/allowed-keywords.ts`, `src/utils/sql-parser.ts`, `src/utils/readonly-transaction.ts` |
 | Row limiting | SQL rewriting | `src/utils/sql-row-limiter.ts` |
 | Execution plans / health metrics | Opt-in tools | `src/tools/explain-sql.ts`, `src/tools/health-check.ts`, `src/connectors/{db-type}/index.ts` |
-| Tool names, descriptions, API tool list | Tool metadata | `src/utils/tool-metadata.ts`, `src/tools/index.ts`, `src/tools/builtin-tools.ts` |
+| Tool names, descriptions, API tool list | Tool metadata | `src/api/tools.ts`, `src/tools/index.ts`, `src/tools/builtin-tools.ts` |
 | API endpoint issues | API handlers | `src/api/sources.ts`, `src/api/requests.ts` |
 | AWS IAM auth | Token signing | `src/utils/aws-rds-signer.ts` |
 

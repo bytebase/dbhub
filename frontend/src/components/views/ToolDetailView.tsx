@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate, useSearchParams } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
-import { executeTool, type QueryResult } from '../../api/tools';
+import { executeTool } from '../../api/tools';
 import { ApiError } from '../../api/errors';
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
@@ -93,10 +93,7 @@ export default function ToolDetailView() {
   const sqlEditorRef = useRef<SqlEditorHandle>(null);
 
   // Query state
-  const [sql, setSql] = useState(() => {
-    // Only for execute_sql tools - read from URL on mount
-    return searchParams.get('sql') || '';
-  });
+  const [sql, setSql] = useState(() => searchParams.get('sql') || '');
   const [params, setParams] = useState<ParameterValues>({});
   const [searchValues, setSearchValues] = useState<SearchObjectsValues>(DEFAULT_SEARCH_OBJECTS_VALUES);
   const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
@@ -155,16 +152,8 @@ export default function ToolDetailView() {
     return () => { active = false; runGeneration.current++; };
   }, [sourceId, toolName, loadAttempt]);
 
-  // Determine tool type
-  const getToolType = useCallback((): 'execute_sql' | 'execute_command' | 'search_objects' | 'custom' => {
-    if (!tool) return 'custom';
-    if (tool.name.startsWith('execute_sql')) return 'execute_sql';
-    if (tool.name.startsWith('execute_command')) return 'execute_command';
-    if (tool.name.startsWith('search_objects')) return 'search_objects';
-    return 'custom';
-  }, [tool]);
-
-  const toolType = getToolType();
+  const toolType = tool?.kind;
+  const takesSql = toolType === 'execute_sql' || toolType === 'explain_sql';
   // DBHub fills these in from the principal making the call. The Workbench is
   // for operators, who are none, so it shows such a tool and cannot run it.
   const boundParameters = tool?.parameters.filter(parameter => parameter.from) ?? [];
@@ -198,9 +187,9 @@ export default function ToolDetailView() {
     setCopied(false);
   }, [tool, isLoading, searchParams]);
 
-  // Update URL when sql changes (debounced for execute_sql tools)
+  // Update URL when sql changes (debounced)
   useEffect(() => {
-    if (toolType !== 'execute_sql' || isLoading) return;
+    if (!takesSql || isLoading) return;
 
     const timer = setTimeout(() => {
       setSearchParams((currentParams) => {
@@ -218,7 +207,7 @@ export default function ToolDetailView() {
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [sql, toolType, isLoading, setSearchParams]);
+  }, [sql, takesSql, isLoading, setSearchParams]);
 
   // Update URL when params change (debounced for custom tools)
   useEffect(() => {
@@ -289,7 +278,7 @@ export default function ToolDetailView() {
   }, [searchValues, toolType, isLoading, setSearchParams]);
 
   const getSqlPreview = useCallback((): string => {
-    if (!tool || !database) return '';
+    if (tool?.kind !== 'custom' || !database) return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
     if (needsPrincipal) return tool.statement ?? '';
@@ -326,7 +315,7 @@ export default function ToolDetailView() {
         formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
         return;
       }
-      if (toolType === 'execute_sql' && !sql.trim()) {
+      if (takesSql && !sql.trim()) {
         setSqlError('Enter a SQL statement to run.');
         sqlEditorRef.current?.focus();
         return;
@@ -340,22 +329,15 @@ export default function ToolDetailView() {
     const startTime = performance.now();
     const generation = runGeneration.current;
     const searchArgs = toolType === 'search_objects' ? buildSearchObjectsArgs(searchValues) : null;
-    const sqlToExecute = toolType === 'execute_sql'
+    const sqlToExecute = takesSql
       ? sqlEditorRef.current?.getSelectedSql() ?? sql
-      : toolType === 'search_objects' && searchArgs
+      : searchArgs
         ? formatSearchObjectsCall(toolName, searchArgs)
         : getSqlPreview();
 
     try {
-      let queryResults: QueryResult[];
-
-      if (toolType === 'execute_sql') {
-        queryResults = await executeTool(toolName, { sql: sqlToExecute });
-      } else if (toolType === 'search_objects' && searchArgs) {
-        queryResults = await executeTool(toolName, searchArgs);
-      } else {
-        queryResults = await executeTool(toolName, parseParameterValues(tool.parameters, params));
-      }
+      const args = takesSql ? { sql: sqlToExecute } : searchArgs ?? parseParameterValues(tool.parameters, params);
+      const queryResults = await executeTool(tool, args);
 
       if (generation !== runGeneration.current) return;
       const endTime = performance.now();
@@ -398,10 +380,10 @@ export default function ToolDetailView() {
         setIsRunning(false);
       }
     }
-  }, [tool, toolName, toolType, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+  }, [tool, toolName, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
 
   const handleCopy = useCallback(async () => {
-    const sqlToCopy = toolType === 'execute_sql' ? sql : getSqlPreview();
+    const sqlToCopy = takesSql ? sql : getSqlPreview();
     try {
       await navigator.clipboard.writeText(sqlToCopy);
       setCopyError('');
@@ -409,7 +391,7 @@ export default function ToolDetailView() {
     } catch {
       setCopyError('Could not copy SQL. Select the statement and copy it manually.');
     }
-  }, [toolType, sql, getSqlPreview]);
+  }, [takesSql, sql, getSqlPreview]);
 
   const handleSqlChange = useCallback((value: string) => {
     setSql(value);
@@ -520,7 +502,7 @@ export default function ToolDetailView() {
           )}
 
           {/* SQL Editor */}
-          {toolType !== 'search_objects' && (
+          {(takesSql || toolType === 'custom') && (
             <div {...stylex.props(layout.stack, styles.section)}>
               <div {...stylex.props(styles.editorHeader)}>
                 <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
@@ -549,15 +531,15 @@ export default function ToolDetailView() {
               </div>
               <SqlEditor
                 ref={sqlEditorRef}
-                value={toolType === 'execute_sql' ? sql : getSqlPreview()}
-                onChange={toolType === 'execute_sql' ? handleSqlChange : undefined}
+                value={takesSql ? sql : getSqlPreview()}
+                onChange={takesSql ? handleSqlChange : undefined}
                 onRunShortcut={needsPrincipal ? undefined : handleRun}
                 disabled={isRunning}
                 ariaLabelledBy="sql-statement-label"
                 error={sqlError}
-                readOnly={toolType !== 'execute_sql'}
+                readOnly={!takesSql}
                 placeholder={
-                  toolType === 'execute_sql'
+                  takesSql
                     ? 'SELECT * FROM table_name LIMIT 10;'
                     : undefined
                 }
@@ -590,7 +572,7 @@ export default function ToolDetailView() {
           onTabSelect={setActiveTabId}
           onTabClose={handleTabClose}
           isLoading={isRunning}
-          executedLabel={toolType === 'search_objects' ? 'search call' : 'executed SQL'}
+          executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
           onEditQuery={() => {
             const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
             if (input) input.focus();
