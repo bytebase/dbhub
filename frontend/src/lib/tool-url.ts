@@ -1,4 +1,4 @@
-import type { ParameterValues } from '../components/tool/ParameterForm';
+import type { ParameterValues } from './tool-parameters';
 import type { Tool } from '../types/datasource';
 import {
   DEFAULT_SEARCH_OBJECTS_VALUES as defaults,

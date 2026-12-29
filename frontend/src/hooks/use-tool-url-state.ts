@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { ParameterValues } from '../components/tool/ParameterForm';
+import type { ParameterValues } from '../lib/tool-parameters';
 import { DEFAULT_SEARCH_OBJECTS_VALUES } from '../lib/search-objects';
 import { readToolInputs, toolQueryWriters } from '../lib/tool-url';
 import type { Tool } from '../types/datasource';
