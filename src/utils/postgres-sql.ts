@@ -1,5 +1,5 @@
 import type { ExplainStmt, Node, ParseResult, SqlError } from "libpg-query";
-import type { StatementClass } from "./sql-access-policy.js";
+import { stricterClass, type StatementClass } from "./statement-class.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { splitSQLStatements } from "./sql-parser.js";
 
@@ -34,7 +34,6 @@ export function assertPostgresParserLoaded(): void {
   loadedParser();
 }
 
-const severity: Record<StatementClass, number> = { read: 0, dml: 1, ddl: 2, admin: 3, unknown: 4 };
 const restrictedFunctions: ReadonlySet<string> = new Set(readOnlyRules.postgres.functions);
 const ddlNodes = new Set([
   "CreateStmt",
@@ -78,10 +77,6 @@ export const nonExecutingExplainOptions: ReadonlySet<string> = new Set([
   "memory",
   "format",
 ]);
-
-function strictest(a: StatementClass, b: StatementClass): StatementClass {
-  return severity[a] >= severity[b] ? a : b;
-}
 
 /** The parse of `sql`, or the parser's own error when it cannot read it. */
 export function parsePostgresSQLWithError(sql: string): { parsed: ParseResult } | { error: SqlError } {
@@ -190,18 +185,15 @@ function callsRestrictedFunction(node: Node): boolean {
 // statement is rather than whether a read-only tool may run it.
 function classifyChildren(value: unknown, restrictFunctions: boolean): StatementClass {
   if (!value || typeof value !== "object") return "read";
-  if (Array.isArray(value))
-    return value.reduce<StatementClass>(
-      (result, child) => strictest(result, classifyChildren(child, restrictFunctions)),
-      "read"
-    );
-  const object = value as Record<string, unknown>;
-  const node = value as Node;
-  if (restrictFunctions && callsRestrictedFunction(node)) return "admin";
-  if (Object.keys(object).some((key) => key.endsWith("Stmt") && key[0] === key[0].toUpperCase()))
-    return classifyNode(node, restrictFunctions);
-  return Object.values(object).reduce<StatementClass>(
-    (result, child) => strictest(result, classifyChildren(child, restrictFunctions)),
+  if (!Array.isArray(value)) {
+    const node = value as Node;
+    if (restrictFunctions && callsRestrictedFunction(node)) return "admin";
+    if (Object.keys(value).some((key) => key.endsWith("Stmt") && key[0] === key[0].toUpperCase()))
+      return classifyNode(node, restrictFunctions);
+  }
+  const children = Array.isArray(value) ? value : Object.values(value);
+  return children.reduce<StatementClass>(
+    (result, child) => stricterClass(result, classifyChildren(child, restrictFunctions)),
     "read"
   );
 }
@@ -221,16 +213,16 @@ function classifyNode(node: Node, restrictFunctions = true): StatementClass {
       : restrictFunctions && select.lockingClause?.length
         ? "dml"
         : "read";
-    let result = strictest(baseClass, classifyChildren(select, restrictFunctions));
+    let result = stricterClass(baseClass, classifyChildren(select, restrictFunctions));
     // Set-operation branches are unwrapped SelectStmt objects in PostgreSQL's AST.
     for (const branch of [larg, rarg]) {
-      if (branch) result = strictest(result, classifyNode({ SelectStmt: branch }, restrictFunctions));
+      if (branch) result = stricterClass(result, classifyNode({ SelectStmt: branch }, restrictFunctions));
     }
     return result;
   }
   if ("VariableShowStmt" in node) return "read";
   if ("InsertStmt" in node || "UpdateStmt" in node || "DeleteStmt" in node || "MergeStmt" in node) {
-    return strictest("dml", classifyChildren(Object.values(node), restrictFunctions));
+    return stricterClass("dml", classifyChildren(Object.values(node), restrictFunctions));
   }
   if ("GrantStmt" in node || "GrantRoleStmt" in node) return "admin";
   if (Object.keys(node).some((key) => ddlNodes.has(key))) return "ddl";
@@ -246,7 +238,7 @@ function classifyText(sql: string): StatementClass | null {
   if (!parsed) return "unknown";
   if (!parsed.stmts?.length) return null;
   return parsed.stmts.reduce<StatementClass>(
-    (result, raw) => strictest(result, raw.stmt ? classifyNode(raw.stmt) : "unknown"),
+    (result, raw) => stricterClass(result, raw.stmt ? classifyNode(raw.stmt) : "unknown"),
     "read"
   );
 }
@@ -263,7 +255,7 @@ export function classifyPostgresSQL(sql: string): StatementClass {
   const whole = classifyText(sql);
   if (whole === null) return "unknown";
   return splitSQLStatements(sql, "postgres").reduce<StatementClass>(
-    (result, piece) => strictest(result, classifyText(piece) ?? "read"),
+    (result, piece) => stricterClass(result, classifyText(piece) ?? "read"),
     whole
   );
 }

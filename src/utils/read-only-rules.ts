@@ -28,21 +28,7 @@ export interface ReadOnlyRules {
   packages: readonly string[];
   /** Statement forms with such an effect that are not a function call. */
   patterns: readonly RegExp[];
-  /**
-   * Words that start a non-read statement anywhere in the text, for an engine
-   * that needs no separator between statements (only T-SQL, whose word rules
-   * findSqlServerWord follows). All must be reserved words, so
-   * that an unquoted occurrence cannot be a name.
-   */
-  statementWords: {
-    /** The rolled-back transaction undoes these. */
-    contained: readonly string[];
-    /** It does not undo these, so the connector refuses them itself as well. */
-    uncontained: readonly string[];
-  };
 }
-
-const NO_STATEMENT_WORDS = { contained: [], uncontained: [] } as const;
 
 /** Each name on its own and with each suffix. */
 function withSuffixes(names: readonly string[], suffixes: readonly string[]): string[] {
@@ -69,6 +55,54 @@ export const sqlServerPassThroughKeywords = [
   "openrowset",
   "opendatasource",
 ] as const;
+
+// T-SQL needs no `;` between statements: `SELECT 1 USE master` is two.
+export const sqlServerStatementWords = {
+  // Only checked for statements that run. Plain EXPLAIN can plan a write.
+  contained: [
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "truncate",
+    "create",
+    "alter",
+    "drop",
+    "grant",
+    "revoke",
+    "deny",
+    "writetext",
+    "updatetext",
+    // Undone when the call returns, since the driver runs it in a scope of its own.
+    "set",
+  ],
+  // The connector also refuses these because a rollback cannot contain them.
+  uncontained: [
+    // End the transaction, letting earlier writes persist
+    "commit",
+    "rollback",
+    // Hide the statements they run
+    ...sqlServerDynamicSqlKeywords,
+    // Stay with the pooled session
+    "use",
+    "setuser",
+    "revert",
+    "open",
+    "close",
+    // A cursor declared GLOBAL, or by a database that defaults to it, too
+    "cursor",
+    "deallocate",
+    // Act on the server or its files; RAISERROR WITH LOG writes its log
+    "raiserror",
+    "dbcc",
+    "backup",
+    "restore",
+    "kill",
+    "shutdown",
+    "reconfigure",
+    "checkpoint",
+  ],
+} as const;
 
 const mysqlFamilyFunctions = [
   // Server files
@@ -103,7 +137,6 @@ const mysqlFamilyRules: ReadOnlyRules = {
   functions: mysqlFamilyFunctions,
   packages: [],
   patterns: [],
-  statementWords: NO_STATEMENT_WORDS,
 };
 
 export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
@@ -228,7 +261,6 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     ],
     packages: [],
     patterns: [],
-    statementWords: NO_STATEMENT_WORDS,
   },
   mysql: mysqlFamilyRules,
   mariadb: mysqlFamilyRules,
@@ -237,7 +269,6 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     functions: ["load_extension"],
     packages: [],
     patterns: [],
-    statementWords: NO_STATEMENT_WORDS,
   },
   sqlserver: {
     // SQL Server has no native EXPLAIN statement; the connector translates a
@@ -247,51 +278,6 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     packages: [],
     // A sequence value is used up even if the transaction rolls back.
     patterns: [/\bnext\s+value\s+for\b/i],
-    // T-SQL needs no `;` between statements: `SELECT 1 USE master` is two.
-    statementWords: {
-      contained: [
-        "insert",
-        "update",
-        "delete",
-        "merge",
-        "truncate",
-        "create",
-        "alter",
-        "drop",
-        "grant",
-        "revoke",
-        "deny",
-        "writetext",
-        "updatetext",
-        // Undone when the call returns, since the driver runs it in a scope of its own.
-        "set",
-      ],
-      uncontained: [
-        // End the transaction, letting earlier writes persist
-        "commit",
-        "rollback",
-        // Hide the statements they run
-        ...sqlServerDynamicSqlKeywords,
-        // Stay with the pooled session
-        "use",
-        "setuser",
-        "revert",
-        "open",
-        "close",
-        // A cursor declared GLOBAL, or by a database that defaults to it, too
-        "cursor",
-        "deallocate",
-        // Act on the server or its files; RAISERROR WITH LOG writes its log
-        "raiserror",
-        "dbcc",
-        "backup",
-        "restore",
-        "kill",
-        "shutdown",
-        "reconfigure",
-        "checkpoint",
-      ],
-    },
   },
   oracle: {
     // Oracle's native form is `EXPLAIN PLAN FOR <stmt>`; the connector accepts
@@ -345,7 +331,6 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
       // (`function名`, `procedure$1`) is not: `\b` would end it early.
       /(?<![\p{L}\p{N}_$#])with\s+(?:function|procedure)(?![\p{L}\p{N}_$#])/iu,
     ],
-    statementWords: NO_STATEMENT_WORDS,
   },
   clickhouse: {
     // EXPLAIN never executes the statement on ClickHouse (there is no ANALYZE
@@ -403,7 +388,6 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     // A quoted name can spell its letters as escapes (`"fi\x6ce"(...)`), which
     // no function needs (see stripKeepingQuotedNames).
     patterns: [/\\\s*\(/],
-    statementWords: NO_STATEMENT_WORDS,
   },
   // DuckDB functions that read files or reach other systems from a plain
   // SELECT: a READ ONLY transaction stops writes to the database, not reads
@@ -482,6 +466,5 @@ export const readOnlyRules: Record<SqlConnectorType, ReadOnlyRules> = {
     ],
     packages: [],
     patterns: [],
-    statementWords: NO_STATEMENT_WORDS,
   },
 };

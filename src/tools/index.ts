@@ -1,13 +1,13 @@
 import { McpServer, type ToolAnnotations } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import { isSqlConnectorType, isCommandConnectorType } from "../connectors/interface.js";
-import { COMMAND_ENGINES, commandPolicy } from "./command-engines.js";
+import { COMMAND_ENGINES, isCommandReadOnly } from "./command-engines.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
 import type { ToolResponse } from "../utils/tool-handler-helpers.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
-import { classifySQL, policyFromReadonly, isReadOnlyPolicy } from "../utils/sql-access-policy.js";
+import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomTool } from "./custom-tool-handler.js";
 import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
 import { builtinTools, isCustomToolConfig, needsPrincipal } from "./builtin-tools.js";
@@ -97,10 +97,9 @@ function buildBuiltinToolDefinition(
   const { isSingleSource } = config.tools;
   const name = exposedBuiltinToolName(tool.name, id, isSingleSource);
   const target = isSingleSource ? `the ${dbType} database` : `the '${id}' ${dbType} database`;
-  const policy = isCommandConnectorType(dbType)
-    ? commandPolicy(COMMAND_ENGINES[dbType], tool.readonly)
-    : policyFromReadonly(tool.readonly);
-  const readonly = spec.access === "readonly" || isReadOnlyPolicy(policy);
+  const readonly =
+    spec.access === "readonly" ||
+    (isCommandConnectorType(dbType) ? isCommandReadOnly(COMMAND_ENGINES[dbType], tool.readonly) : tool.readonly === true);
   const body = spec.describe({ dbType, target, readonly, maxRows: tool.max_rows });
 
   return {

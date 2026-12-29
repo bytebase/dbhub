@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readMySQLBatch } from "../mysql-batch.js";
-import { classifySQL, classifyStatement } from "../sql-access-policy.js";
+import { classifySQL } from "../sql-access-policy.js";
 
 describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) => {
   it.each<[string, string[], string]>([
@@ -66,7 +66,6 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
   ];
   it.each(missedBoundary)("checks every statement of %j", (sql) => {
     expect(classifySQL(sql, dialect)).toBe("read");
-    expect(classifyStatement(sql, dialect)).toBe("unknown");
     expect(classifySQL(sql.replace("SELECT 2", "DELETE FROM t"), dialect)).toBe("dml");
     expect(classifySQL(sql.replace("SELECT 2", "SELECT 2; DROP TABLE t"), dialect)).toBe("ddl");
     expect(classifySQL(sql.replace("SELECT 2", "SELECT ("), dialect)).toBe("unknown");
@@ -94,7 +93,7 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     expect(classifySQL("SELECT 1; -- note", dialect)).toBe("read");
     expect(classifySQL("/* a */; SELECT 1;; SELECT 2", dialect)).toBe("read");
     expect(classifySQL("SELECT 1; /* a */; DELETE FROM t", dialect)).toBe("dml");
-    expect(classifyStatement("SELECT 1; SELECT 2", dialect)).toBe("unknown");
+    expect(classifySQL("SELECT 1; SELECT 2", dialect)).toBe("read");
     expect(classifySQL("-- only a comment", dialect)).toBe("unknown");
     expect(classifySQL("SELECT 1; SELECT (", dialect)).toBe("unknown");
   });
