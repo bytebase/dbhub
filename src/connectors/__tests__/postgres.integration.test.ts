@@ -694,6 +694,25 @@ describe('PostgreSQL Connector Integration Tests', () => {
       });
     });
 
+    it('should list an overloaded function once in search_objects', async () => {
+      await postgresTest.connector.executeSQL(`
+        CREATE FUNCTION area(r numeric) RETURNS numeric LANGUAGE SQL AS 'SELECT r * r';
+        CREATE FUNCTION area(w numeric, h numeric) RETURNS numeric LANGUAGE SQL AS 'SELECT w * h';
+      `, {});
+      const manager = new ConnectorManager();
+      try {
+        await manager.start({ sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
+        const response = await liveToolHandler(manager, 'pg', 'search_objects')(
+          { object_type: 'function', pattern: 'area', detail_level: 'names' },
+          null
+        );
+        expect(JSON.parse(response.content[0].text).data.results).toEqual([{ name: 'area', schema: 'public' }]);
+      } finally {
+        await manager.disconnect();
+        await postgresTest.connector.executeSQL('DROP FUNCTION area(numeric), area(numeric, numeric)', {});
+      }
+    });
+
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
       const health = await postgresTest.connector.getHealthCheck!();
 
