@@ -49,9 +49,13 @@
 import { isClientSideTimeout, withClientQueryDeadline } from "./query-timeout.js";
 import { isDorisVersionComment, isTiDBVersion } from "./server-flavor.js";
 
-/** Minimal shape shared by the mysql2 and mariadb pool connections. */
-export interface ReadOnlyTransactionConnection {
+type DiscardReason = "client-timeout" | "rollback-failed";
+
+/** The driver owns cancellation and supplies the same deadline for every statement. */
+interface TransactionConnection {
   query(sql: string): Promise<unknown>;
+  release(): void;
+  discard(reason: DiscardReason): void | Promise<void>;
 }
 
 /**
@@ -60,7 +64,7 @@ export interface ReadOnlyTransactionConnection {
  * `transaction_read_only` in 5.7.20 and dropped the old name in 8.0.3;
  * MariaDB has `tx_read_only` throughout (11.1 added the new name as an alias).
  */
-export type ReadOnlyVariable = "transaction_read_only" | "tx_read_only";
+type ReadOnlyVariable = "transaction_read_only" | "tx_read_only";
 
 /**
  * How the backstop takes effect on a server. The MySQL connector detects it
@@ -137,13 +141,8 @@ export function noBackstopWarning(sourceId: string): string {
   );
 }
 
-/** Reads the flag's current value, so it can be put back afterwards. */
-export function readOnlyFlagQuery(variable: ReadOnlyVariable): string {
-  return `SELECT @@session.${variable} AS ro`;
-}
-
 /** Opens the guard on stock MySQL/MariaDB: raise the flag, begin. */
-export const READ_ONLY_OPEN = "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY";
+const READ_ONLY_OPEN = "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY";
 
 /**
  * Ends a transaction on stock MySQL/MariaDB without opening the next one or
@@ -154,10 +153,10 @@ export const READ_ONLY_OPEN = "SET SESSION TRANSACTION READ ONLY; START TRANSACT
 const NO_CHAIN_NO_RELEASE = "AND NO CHAIN NO RELEASE";
 
 /** Rolls back a failed batch on stock MySQL/MariaDB (see NO_CHAIN_NO_RELEASE). */
-export const SESSION_ROLLBACK = `ROLLBACK ${NO_CHAIN_NO_RELEASE}`;
+const SESSION_ROLLBACK = `ROLLBACK ${NO_CHAIN_NO_RELEASE}`;
 
 /** Closes the guard: end the transaction, then put the flag back to `saved`. */
-export function readOnlyClose(
+function readOnlyClose(
   variable: ReadOnlyVariable,
   end: "COMMIT" | "ROLLBACK",
   saved: 0 | 1
@@ -166,18 +165,18 @@ export function readOnlyClose(
 }
 
 /** TiDB counterparts: no READ ONLY, and always discard. */
-export const TIDB_OPEN = "START TRANSACTION";
-export const TIDB_CLOSE = "ROLLBACK";
+const TIDB_OPEN = "START TRANSACTION";
+const TIDB_CLOSE = "ROLLBACK";
 
 /**
  * Read the flag into application state. Refuses to proceed on anything but a
  * clear 0 or 1: guessing "writable" could later clear a read-only default.
  */
 async function readFlag(
-  conn: ReadOnlyTransactionConnection,
+  conn: TransactionConnection,
   variable: ReadOnlyVariable
 ): Promise<0 | 1> {
-  const result = await conn.query(readOnlyFlagQuery(variable));
+  const result = await conn.query(`SELECT @@session.${variable} AS ro`);
   // mysql2 resolves a string query to [rows, fields]; mariadb to the rows.
   const rows = Array.isArray(result) && Array.isArray(result[0]) ? result[0] : result;
   const value = parseFlag((rows as Array<{ ro?: unknown }> | undefined)?.[0]?.ro);
@@ -198,120 +197,54 @@ function parseFlag(raw: unknown): 0 | 1 | undefined {
   return undefined;
 }
 
+/** Bound cleanup even when the source has no query timeout. */
+export const ROLLBACK_TIMEOUT_MS = 5_000;
+
 /**
- * Run `execute` inside the read-only backstop.
- *
- * When `readonly` is false, or the server has no backstop (Doris), the callback
- * runs without it, so callers can wrap unconditionally. A failure is still
- * rolled back either way, so the connection returns to the pool clean.
- *
- * @param conn Pool connection; must be the same connection the callback queries on.
- *   The connector bounds each statement sent on it, as it bounds the caller's
- *   (see query-timeout.ts): the first one here is the first to find a pooled
- *   connection dead, and nothing else ends that wait.
- * @param readonly Whether read-only enforcement is active for this execution.
- * @param backstop The server's backstop form: detectReadOnlyBackstop on MySQL,
- *   MARIADB_READ_ONLY_BACKSTOP on MariaDB.
- * @param execute Driver-specific query + result parsing.
+ * Run the batch and return its connection to the pool only when clean.
+ * Even an unwrapped batch can leave its own BEGIN open on failure.
  */
 export async function withReadOnlyTransaction<T>(
-  conn: ReadOnlyTransactionConnection,
+  conn: TransactionConnection,
   readonly: boolean | undefined,
   backstop: ReadOnlyBackstop,
   execute: () => Promise<T>
 ): Promise<T> {
-  if (!readonly || backstop.kind === "none") {
-    try {
-      return await execute();
-    } catch (error) {
-      // A batch that fails after its own BEGIN leaves that transaction open on
-      // this pooled connection, and whichever caller draws it next would inherit
-      // its uncommitted writes and locks. A ROLLBACK is a no-op otherwise.
-      await rollbackQuietly(conn, backstop.kind === "session" ? SESSION_ROLLBACK : TIDB_CLOSE, error);
-      throw error;
-    }
-  }
-
-  // Only a ROLLBACK until the flag has been raised: if the read of its value
-  // fails there is nothing to restore, only a transaction to clean up.
   let rollback = backstop.kind === "session" ? SESSION_ROLLBACK : TIDB_CLOSE;
-  // The open is inside the try so that a failure to open the guard still
-  // attempts the best-effort rollback below: if it partially succeeded, or the
-  // server left the session with an open transaction or a raised flag, the
-  // connection must not go back to the pool dirty.
+  let discard: DiscardReason | undefined;
   try {
-    let commit: string;
+    if (!readonly || backstop.kind === "none") return await execute();
+
+    let close: string;
     if (backstop.kind === "session") {
-      // Read before raising, into a local the executed SQL cannot reach.
       const saved = await readFlag(conn, backstop.variable);
+      // Even a partially successful open may have raised the session flag.
       rollback = readOnlyClose(backstop.variable, "ROLLBACK", saved);
-      commit = readOnlyClose(backstop.variable, "COMMIT", saved);
+      close = readOnlyClose(backstop.variable, "COMMIT", saved);
       await conn.query(READ_ONLY_OPEN);
     } else {
-      commit = TIDB_CLOSE;
+      close = TIDB_CLOSE;
       await conn.query(TIDB_OPEN);
     }
+
     const result = await execute();
-    await conn.query(commit);
+    await conn.query(close);
     return result;
   } catch (error) {
-    // If the restore fails, the connection is marked for discard rather than
-    // going back to the pool with the flag still raised or a transaction open.
-    await rollbackQuietly(conn, rollback, error);
-    throw error;
-  }
-}
-
-/**
- * How long the cleanup ROLLBACK may take before the connection is given up on.
- * A ROLLBACK that has not answered by then leaves the connection busy with it,
- * so the connection is discarded rather than handed to the next caller.
- */
-export const ROLLBACK_TIMEOUT_MS = 5_000;
-
-/**
- * Batch errors whose connection did not come back clean: the cleanup ROLLBACK
- * failed or did not answer in time, so a transaction or the raised read-only
- * flag may still be in place. Kept beside the error rather than in place of it,
- * so the caller still sees the batch's own failure.
- */
-const unclean = new WeakSet<object>();
-
-/**
- * True when the connection a batch failed on must be destroyed, not returned
- * to the pool: after a client-side timeout (see isClientSideTimeout), or when
- * withReadOnlyTransaction could not roll the failure back.
- */
-export function mustDiscardConnection(error: unknown): boolean {
-  return (
-    isClientSideTimeout(error) ||
-    (typeof error === "object" && error !== null && unclean.has(error))
-  );
-}
-
-/**
- * Best-effort rollback so the connection returns to the pool clean. Skipped for
- * a client-side timeout: the connection is still busy with the abandoned
- * statement, so the ROLLBACK would queue behind it (see isClientSideTimeout).
- * The connector discards the connection instead, and does the same when the
- * ROLLBACK fails or outlasts ROLLBACK_TIMEOUT_MS (see mustDiscardConnection).
- */
-async function rollbackQuietly(
-  conn: ReadOnlyTransactionConnection,
-  rollback: string,
-  error: unknown
-): Promise<void> {
-  if (isClientSideTimeout(error)) {
-    return;
-  }
-  try {
-    await withClientQueryDeadline(conn.query(rollback), ROLLBACK_TIMEOUT_MS);
-  } catch {
-    // The original error is more useful; only remember that the connection
-    // may not be clean. A thrown non-object cannot be marked, but the drivers
-    // only throw Error objects.
-    if (typeof error === "object" && error !== null) {
-      unclean.add(error);
+    if (isClientSideTimeout(error)) {
+      // A rollback would queue behind the still-running statement.
+      discard = "client-timeout";
+    } else {
+      try {
+        await withClientQueryDeadline(conn.query(rollback), ROLLBACK_TIMEOUT_MS);
+      } catch {
+        // Preserve the original error even if rollback or flag restoration failed.
+        discard = "rollback-failed";
+      }
     }
+    throw error;
+  } finally {
+    if (discard) await conn.discard(discard);
+    else conn.release();
   }
 }

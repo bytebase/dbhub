@@ -11,7 +11,6 @@ import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
 import {
   withReadOnlyTransaction,
-  mustDiscardConnection,
   MARIADB_READ_ONLY_BACKSTOP,
 } from "../../utils/readonly-transaction.js";
 import {
@@ -193,52 +192,33 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       throw new Error("Not connected to database");
     }
 
-    // Get a dedicated connection from the pool to ensure session consistency
-    // This is critical for session-specific features like LAST_INSERT_ID()
     const conn = await this.pool.getConnection();
-    let isConnectionDiscarded = false;
-    try {
-      // Engine-level read-only backstop (shared with MySQL); see
-      // withReadOnlyTransaction for the semantics.
-      return await withReadOnlyTransaction(
-        // The same deadline as on the query below.
-        { query: (statement) => withClientQueryDeadline(conn.query(statement), this.clientQueryTimeoutMs) },
-        options.readonly,
-        MARIADB_READ_ONLY_BACKSTOP,
-        () =>
-          this.executeStatements(
-            sql,
-            options,
-            (text) => withClientQueryDeadline(
-              conn.query({
-                sql: text,
-                rowsAsArray: true,
-                metaAsArray: true,
-                typeCast: castMySQLColumn,
-              }),
-              this.clientQueryTimeoutMs
-            ) as Promise<[any, any]>,
-            { parameters, escape: (value) => conn.escape(value) }
-          )
+    const timeout = this.clientQueryTimeoutMs;
+    const runQuery = (text: string) =>
+      withClientQueryDeadline(
+        conn.query<[unknown, unknown]>({
+          sql: text,
+          rowsAsArray: true,
+          metaAsArray: true,
+          typeCast: castMySQLColumn,
+        }),
+        timeout
       );
-    } catch (error) {
-      if (mustDiscardConnection(error)) {
-        // After a client-side timeout the statement is still running on the
-        // server and this connection is still waiting for its response; after
-        // a failed rollback the connection may still hold the batch's
-        // transaction. Either way it must not go back to the pool.
-        // The driver's destroy() closes the socket and, because a command is
-        // in flight, also issues `KILL <thread id>` over a fresh connection of
-        // its own, which ends the statement on the server. That covers both
-        // halves of the shared cleanup (discard + server-side cancel).
-        isConnectionDiscarded = true;
-        conn.destroy();
-      }
-      throw error;
-    } finally {
-      if (!isConnectionDiscarded) {
-        conn.release();
-      }
-    }
+
+    return withReadOnlyTransaction(
+      {
+        query: (statement) => withClientQueryDeadline(conn.query(statement), timeout),
+        release: () => conn.release(),
+        // The driver also kills any in-flight command over a fresh connection.
+        discard: () => conn.destroy(),
+      },
+      options.readonly,
+      MARIADB_READ_ONLY_BACKSTOP,
+      () =>
+        this.executeStatements(sql, options, runQuery, {
+          parameters,
+          escape: (value) => conn.escape(value),
+        })
+    );
   }
 }

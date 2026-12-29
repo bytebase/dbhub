@@ -17,7 +17,6 @@ import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
-  mustDiscardConnection,
   detectReadOnlyBackstop,
   noBackstopWarning,
   VERSION_COMMENT_QUERY,
@@ -409,8 +408,6 @@ export class MySQLConnector extends MySQLFamilyConnector {
       throw new Error("Not connected to database");
     }
 
-    // Get a dedicated connection from the pool to ensure session consistency
-    // This is critical for session-specific features like LAST_INSERT_ID()
     const conn = await getConnectionWithin(
       this.pool.getConnection(),
       this.connectionTimeoutMs,
@@ -418,48 +415,34 @@ export class MySQLConnector extends MySQLFamilyConnector {
     );
     // Captured up front as a fallback before a timeout can lead to conn.destroy().
     const fallbackThreadId = conn.threadId;
-    let isConnectionDiscarded = false;
     const timeout = this.clientQueryTimeoutMs;
-    try {
-      // Engine-level read-only backstop (shared with MariaDB); see
-      // withReadOnlyTransaction for the semantics and the TiDB/Doris caveats.
-      return await withReadOnlyTransaction(
-        // The same mysql2 timer as on the query below. It starts when the
-        // statement is sent, so the setup of a new connection, queued ahead of
-        // it, keeps its own limit (see setUpEveryConnection).
-        { query: (statement) => conn.query({ sql: statement, timeout }) },
-        options.readonly,
-        this.readOnlyBackstop,
-        () =>
-          this.executeStatements(
-            sql,
-            options,
-            (text) => conn.query({
-              sql: text,
-              timeout,
-              rowsAsArray: true,
-              typeCast: castMySQLColumn,
-            }) as Promise<[any, any]>,
-            { parameters, escape: (value) => conn.escape(value) }
-          )
-      );
-    } catch (error) {
-      if (mustDiscardConnection(error)) {
-        // The pipelined CONNECTION_ID() has settled by now. Only a client
-        // timeout leaves a query to kill. Free its pool slot before the kill.
-        const threadId = isClientSideTimeout(error)
-          ? resolveServerThreadId(conn, this.serverThreadIds, fallbackThreadId)
-          : undefined;
-        isConnectionDiscarded = true;
-        discardConnection(conn);
-        if (threadId !== undefined) await this.killQuery(threadId);
-      }
-      throw error;
-    } finally {
-      if (!isConnectionDiscarded) {
-        conn.release();
-      }
-    }
+    const runQuery = (text: string) =>
+      conn.query({ sql: text, timeout, rowsAsArray: true, typeCast: castMySQLColumn });
+
+    return withReadOnlyTransaction(
+      {
+        // mysql2 starts the timer on send, after any queued connection setup.
+        query: (statement) => conn.query({ sql: statement, timeout }),
+        release: () => conn.release(),
+        discard: async (reason) => {
+          // CONNECTION_ID() has settled by now. Free the slot before borrowing
+          // another connection to kill a statement that is still running.
+          const threadId =
+            reason === "client-timeout"
+              ? resolveServerThreadId(conn, this.serverThreadIds, fallbackThreadId)
+              : undefined;
+          discardConnection(conn);
+          if (threadId !== undefined) await this.killQuery(threadId);
+        },
+      },
+      options.readonly,
+      this.readOnlyBackstop,
+      () =>
+        this.executeStatements(sql, options, runQuery, {
+          parameters,
+          escape: (value) => conn.escape(value),
+        })
+    );
   }
 
   /**
