@@ -527,10 +527,10 @@ export class PostgresConnector implements Connector {
         typeFilter = " AND routine_type = 'PROCEDURE'";
       }
 
-      // Get stored procedures and/or functions from PostgreSQL
+      // information_schema.routines has a row per overload; list each name once.
       const result = await client.query(
         `
-        SELECT
+        SELECT DISTINCT
           routine_name
         FROM information_schema.routines
         WHERE routine_schema = $1${typeFilter}
