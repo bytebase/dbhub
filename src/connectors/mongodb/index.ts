@@ -33,7 +33,7 @@ import {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
 import {
   commandName,
@@ -172,14 +172,7 @@ export class MongoDBConnector implements CommandConnector {
     } catch (error) {
       // Closing the client ends the connection the ping is waiting on.
       await client.close().catch(() => undefined);
-      if (isClientSideTimeout(error)) {
-        // ETIMEDOUT: the deployment is there and is not answering, which a
-        // caller reports as it does a connect that timed out.
-        throw Object.assign(
-          new Error(`Connected, but the server did not answer the first command within ${pingTimeoutMs}ms`),
-          { code: "ETIMEDOUT" }
-        );
-      }
+      if (isClientSideTimeout(error)) throw probeTimeoutError(pingTimeoutMs, "command");
       throw error;
     }
 

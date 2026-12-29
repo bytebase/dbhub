@@ -39,7 +39,7 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
       // Stall the login after the listener accepts the first TNS packet.
-      connectStall: { type: 'oracle', stallAt: [1], initScript: 'SELECT 1 FROM dual' },
+      connectStall: { stallAt: [1], initScript: 'SELECT 1 FROM dual' },
       valueFormat: {
         expressions: {
           // No date-only type: DATE carries a time of day, and is covered with

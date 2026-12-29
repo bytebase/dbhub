@@ -27,7 +27,7 @@ class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContai
 
 // The login (the server greets first, then never answers it), and the first
 // statement connect() runs once it is logged in.
-const mysqlTest = new MySQLIntegrationTest({ type: 'mysql', stallAt: [0, 'SELECT VERSION()'] });
+const mysqlTest = new MySQLIntegrationTest({ stallAt: [0, 'SELECT VERSION()'] });
 
 describe('MySQL Connector Integration Tests', () => {
   mysqlTest.registerLifecycle();

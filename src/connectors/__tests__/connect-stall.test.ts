@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { BSON } from 'mongodb';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Connector, ConnectorType } from '../interface.js';
 import { PostgresConnector } from '../postgres/index.js';
 import { MySQLConnector } from '../mysql/index.js';
@@ -11,11 +11,10 @@ import { ClickHouseConnector } from '../clickhouse/index.js';
 import { MongoDBConnector } from '../mongodb/index.js';
 import { RedisConnector } from '../redis/index.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
-import { CONNECT_DEADLINE_GRACE_MS, connectWithinLimit } from '../../utils/connect-timeout.js';
+import { connectWithinLimit } from '../../utils/connect-timeout.js';
 import {
-  clientClosedConnections,
   clientSocketsTo,
-  settleWatchingRejections,
+  expectStalledConnect,
   stillOpen,
 } from './shared/connect-stall.js';
 import { settle, waitFor } from './shared/query-timeout-helpers.js';
@@ -51,8 +50,6 @@ const ENGINES: Record<NetworkConnectorType, { create: () => Connector; dsn: (por
   redis: { create: () => new RedisConnector(), dsn: (port) => `redis://127.0.0.1:${port}/0` },
 };
 
-const CONNECTION_TIMEOUT_SECONDS = 1;
-
 /** A server that closes no connection itself, and counts the sockets its clients still have open. */
 async function listen(onConnection: (socket: net.Socket) => void) {
   const sockets = new Set<net.Socket>();
@@ -79,51 +76,16 @@ async function listen(onConnection: (socket: net.Socket) => void) {
 }
 
 describe('a server that accepts the connection and never speaks', () => {
-  type Outcome = Awaited<ReturnType<typeof settleWatchingRejections<void>>> & { opened: number; leftOpen: number };
-  const outcomes = new Map<string, Outcome>();
-  const cleanups: Array<() => Promise<void> | void> = [];
-
-  beforeAll(async () => {
-    // All at once: each takes connection_timeout to fail. One server each, so
-    // a connection left open is the engine's own.
-    await Promise.all(
-      Object.entries(ENGINES).map(async ([type, engine]) => {
-        // Read and discard, so the client's writes go through.
-        const server = await listen((socket) => socket.resume());
-        const connector = engine.create();
-        // The server is closed only after the check that the client closed
-        // its connections: closing it first would hide one left behind.
-        cleanups.push(() => server.close(), () => connector.disconnect().catch(() => {}));
-        const outcome = await settleWatchingRejections(() =>
-          connectWithinLimit(connector, engine.dsn(server.port), undefined, {
-            connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS,
-          })
-        );
-        await clientClosedConnections(server);
-        outcomes.set(type, { ...outcome, opened: server.opened(), leftOpen: server.open() });
-      })
-    );
-  }, 30_000);
-
-  afterAll(async () => {
-    for (const cleanup of cleanups) {
-      await cleanup();
+  it.concurrent.each(Object.entries(ENGINES))('%s fails at connection_timeout and closes its sockets', async (_type, engine) => {
+    const server = await listen((socket) => socket.resume());
+    const connector = engine.create();
+    try {
+      await expectStalledConnect(connector, { ...server, dsn: engine.dsn(server.port) });
+    } finally {
+      server.close();
+      await connector.disconnect().catch(() => {});
     }
-  });
-
-  it.each(Object.keys(ENGINES) as NetworkConnectorType[])('%s fails the connect at connection_timeout', (type) => {
-    const { result, unhandled, opened, leftOpen } = outcomes.get(type)!;
-
-    expect(result.error, 'the connect must fail').toBeDefined();
-    // connection_timeout, the grace after it, and room for a loaded machine.
-    expect(result.elapsedMs).toBeLessThan(CONNECTION_TIMEOUT_SECONDS * 1000 + CONNECT_DEADLINE_GRACE_MS + 1500);
-    // What a tool call on the source answers.
-    expect(classifyConnectionError(result.error, type, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
-    expect(unhandled).toEqual([]);
-    // Zero means the driver's sockets were not seen, and the next check checked nothing.
-    expect(opened, "the driver's sockets to the server").toBeGreaterThan(0);
-    expect(leftOpen, 'connections the failed connect left open').toBe(0);
-  });
+  }, 20_000);
 });
 
 // MongoDB's connect() ends with a ping, the one command that proves the
@@ -192,47 +154,19 @@ describe('a MongoDB server that answers the handshake and never the ping', () =>
     return { ...server, pings: () => pings, dsn: `mongodb://127.0.0.1:${server.port}/db?directConnection=true` };
   };
 
-  let server: Awaited<ReturnType<typeof fakeMongoDB>>;
-  const connectors: Connector[] = [];
-
-  afterEach(async () => {
-    server.close();
-    await Promise.all(connectors.splice(0).map((connector) => connector.disconnect().catch(() => {})));
-  });
-
-  it('fails the connect at connection_timeout, and closes every connection it opened', async () => {
-    server = await fakeMongoDB();
-    const connector = new MongoDBConnector();
-    connectors.push(connector);
-
-    const { result, unhandled } = await settleWatchingRejections(() =>
-      connectWithinLimit(connector, server.dsn, undefined, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
-    );
-
-    expect(server.pings()).toBe(1);
-    expect(result.error, 'the connect must fail').toBeDefined();
-    expect(result.elapsedMs).toBeLessThan(CONNECTION_TIMEOUT_SECONDS * 1000 + CONNECT_DEADLINE_GRACE_MS + 1500);
-    expect(classifyConnectionError(result.error, 'mongodb', 'stall')?.code).toBe('SOURCE_UNREACHABLE');
-    expect(unhandled).toEqual([]);
-    // The connection the ping went out on, and the monitor's.
-    await clientClosedConnections(server);
-    expect(server.opened()).toBe(2);
-    expect(server.open()).toBe(0);
-  }, 20_000);
-
-  it('leaves no connection open after two failed attempts', async () => {
-    server = await fakeMongoDB();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const connector = new MongoDBConnector();
-      connectors.push(connector);
-      await settle(
-        connectWithinLimit(connector, server.dsn, undefined, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
-      );
+  it('closes the ping and monitor sockets on each timed-out attempt', async () => {
+    const server = await fakeMongoDB();
+    const connectors = [new MongoDBConnector(), new MongoDBConnector()];
+    try {
+      for (const connector of connectors) {
+        await expectStalledConnect(connector, server);
+      }
+      expect(server.pings()).toBe(2);
+      expect(server.opened()).toBe(4);
+    } finally {
+      server.close();
+      await Promise.all(connectors.map((connector) => connector.disconnect().catch(() => {})));
     }
-
-    await clientClosedConnections(server);
-    expect(server.pings()).toBe(2);
-    expect(server.open()).toBe(0);
   }, 30_000);
 });
 

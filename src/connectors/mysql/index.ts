@@ -36,6 +36,7 @@ import {
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
+import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
@@ -286,42 +287,6 @@ export function setUpEveryConnection(pool: mysql.Pool, statements: SetupStatemen
 }
 
 /**
- * Take a connection from the pool, giving up after `timeoutMs` when every
- * connection is in use, as pg-pool does with connectionTimeoutMillis. mysql2
- * has no limit of its own: a caller beyond connectionLimit waits in the pool's
- * queue indefinitely. The request stays queued after a timeout, so the
- * connection it is eventually handed goes straight back to the pool.
- */
-export async function getConnectionWithin(
-  pool: mysql.Pool,
-  timeoutMs: number | undefined
-): Promise<mysql.PoolConnection> {
-  const pending = pool.getConnection();
-  if (timeoutMs === undefined) {
-    return pending;
-  }
-  let timer: NodeJS.Timeout | undefined;
-  let timedOut = false;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      reject(new Error(`Timed out after ${timeoutMs} ms waiting for a free connection from the pool`));
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([pending, timeout]);
-  } finally {
-    clearTimeout(timer);
-    if (timedOut) {
-      pending.then(
-        (conn) => conn.release(),
-        () => {}
-      );
-    }
-  }
-}
-
-/**
  * Take a connection out of its pool and close its socket now (see
  * closeSocket): the server it was talking to may never close its end.
  */
@@ -390,12 +355,7 @@ async function readServerIdentity(
     if (!isClientSideTimeout(error)) {
       throw error;
     }
-    // ETIMEDOUT: the source is there and is not answering, which a caller
-    // reports as it does a connect that timed out.
-    throw Object.assign(
-      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
-      { code: "ETIMEDOUT" }
-    );
+    throw probeTimeoutError(timeoutMs);
   } finally {
     // Whatever happened: a statement left unanswered, a quit the server did
     // not take. After a quit that went through this does nothing.
@@ -493,10 +453,7 @@ export class MySQLConnector extends MySQLFamilyConnector {
       connectionOptions.stream = logins.open;
       const server = await readServerIdentity(connectionOptions, logins, loginTimeoutMs, sessionStatement);
       this.pool = mysql.createPool(connectionOptions);
-      this.connectionTimeoutMs =
-        config?.connectionTimeoutSeconds !== undefined
-          ? config.connectionTimeoutSeconds * 1000
-          : undefined;
+      this.connectionTimeoutMs = connectionOptions.connectTimeout;
 
       // What every new pool connection is sent before its caller's first
       // statement (see setUpEveryConnection).
@@ -571,7 +528,11 @@ export class MySQLConnector extends MySQLFamilyConnector {
 
     // Get a dedicated connection from the pool to ensure session consistency
     // This is critical for session-specific features like LAST_INSERT_ID()
-    const conn = await getConnectionWithin(this.pool, this.connectionTimeoutMs);
+    const conn = await getConnectionWithin(
+      this.pool.getConnection(),
+      this.connectionTimeoutMs,
+      (ms) => new Error(`Timed out after ${ms} ms waiting for a free connection from the pool`)
+    );
     // Captured up front as a fallback before a timeout can lead to conn.destroy().
     const fallbackThreadId = conn.threadId;
     let isConnectionDiscarded = false;

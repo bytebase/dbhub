@@ -25,6 +25,7 @@ import {
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
+import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
@@ -173,44 +174,12 @@ async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Prom
 /** The driver's `connectTimeout` when none is configured. */
 const MARIADB_DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 
-/**
- * Take the pool's first connection and run `SELECT 1` on it, with `timeoutMs`
- * for each of the two: what the server was given to accept the login.
- *
- * Neither wait has a limit of the driver's that fits. A pool whose
- * connections fail keeps trying, and answers a request only after its
- * `acquireTimeout` (10 s), so a server that went away right after the probe
- * held connect() that long. And the driver has no client-side timer once a
- * connection is open, so a server that accepts the login and then stops
- * answering held it for good. Either way every call waiting on the same
- * connect waited too.
- *
- * The query runs on a connection taken from the pool, not through
- * pool.query(), so one that timed out can be discarded here. Left in the
- * pool it would keep pool.end() waiting ten seconds for it.
- */
+// Bound the checkout and the first query separately. MariaDB otherwise
+// retries acquisition for 10 s and has no client timer on an open connection.
 async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Promise<void> {
-  const request = pool.getConnection();
-  let connection: mariadb.PoolConnection;
-  try {
-    connection = await withClientQueryDeadline(request, timeoutMs);
-  } catch (error) {
-    if (!isClientSideTimeout(error)) {
-      throw error;
-    }
-    // The caller closes the pool, which turns the request down. A connection
-    // that arrives before that goes back, so closing does not wait for it.
-    request.then(
-      (late) => closeQuietly(() => late.release()),
-      () => {}
-    );
-    // The pool keeps why its attempts failed to itself until its own timeout,
-    // and closing it discards that, so this cannot say more.
-    throw Object.assign(
-      new Error(`Connected once, but the pool opened no connection within ${timeoutMs}ms`),
-      { code: "ETIMEDOUT" }
-    );
-  }
+  const connection = await getConnectionWithin(pool.getConnection(), timeoutMs, (ms) =>
+    Object.assign(new Error(`Connected once, but the pool opened no connection within ${ms}ms`), { code: "ETIMEDOUT" })
+  );
   try {
     await withClientQueryDeadline(connection.query("SELECT 1"), timeoutMs);
   } catch (error) {
@@ -219,12 +188,7 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
       throw error;
     }
     connection.destroy();
-    // ETIMEDOUT: the source is there and is not answering, which a caller
-    // reports as it does a connect that timed out.
-    throw Object.assign(
-      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
-      { code: "ETIMEDOUT" }
-    );
+    throw probeTimeoutError(timeoutMs);
   }
   await closeQuietly(() => connection.release());
 }

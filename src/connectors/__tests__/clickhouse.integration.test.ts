@@ -49,7 +49,7 @@ class ClickHouseIntegrationTest extends IntegrationTestBase<ClickHouseTestContai
       readonlyWriteError: /readonly mode/,
       // HTTP, in the clear: the settings check connect() sends once the
       // server has answered its first request.
-      connectStall: { type: 'clickhouse', stallAt: ['SELECT 1'], initScript: 'SELECT 2' },
+      connectStall: { stallAt: ['SELECT 1'], initScript: 'SELECT 2' },
       valueFormat: {
         expressions: {
           date: "toDate('2024-03-01')",
