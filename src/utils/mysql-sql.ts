@@ -63,6 +63,10 @@ export function classifyMySQL(sql: string, dialect: OmniDialect): StatementClass
     // mode sees the same boundaries.
     for (const mode of text.includes('"') ? [0, ANSI_QUOTES] : [0]) {
       const facts = omni.inspect(dialect, text, mode);
+      // Some grammar positions require a literal (SHOW ... LIKE "x%").
+      // A successful ANSI parse can tighten the policy. A syntax error
+      // in that mode cannot turn a valid default-mode read into a write.
+      if (!facts && mode === ANSI_QUOTES) continue;
       if (!facts) return "unknown";
       result = stricterClass(result, classifyFacts(facts, dialect));
       if (result === "unknown") return result;

@@ -115,7 +115,14 @@ export function limitRows(
     if (!reading?.complete || reading.conditional) {
       return { sql, probeApplied: true };
     }
-    return omni.limit(dialect, sql, maxRows + 1);
+    const cap = maxRows + 1;
+    const rewrite = omni.limit(dialect, sql, cap);
+    if (rewrite !== "parameterLimit") return rewrite;
+    // A bound count can be arbitrarily large. Keep it intact inside a
+    // derived table and ask the server for at most one extra row.
+    const text = reading.masked.trimEnd();
+    const end = text.endsWith(";") ? text.length - 1 : sql.length;
+    return wrapSelect(sql.slice(0, end), cap, sql.slice(end));
   }
   // PostgreSQL's AST recognizes TABLE, VALUES and data-modifying CTEs. Fall
   // back to keywords for syntax specific to PostgreSQL-compatible engines.
@@ -143,13 +150,17 @@ export function limitRows(
     (dialect === "sqlite" && endsInValues(blanked)) ||
     (parsed && /limit|fetch/i.test(sql) && isPostgresSelect(appended) === null)
   ) {
-    return {
-      sql: `SELECT * FROM (${body}\n) AS subq LIMIT ${cap}${semicolon}`,
-      wrapped: true,
-      probeApplied: true,
-    };
+    return wrapSelect(body, cap, semicolon);
   }
   return { sql: appended, probeApplied: true };
+}
+
+function wrapSelect(body: string, cap: number, tail: string): MaxRowsRewrite {
+  return {
+    sql: `SELECT * FROM (${body}\n) AS subq LIMIT ${cap}${tail}`,
+    wrapped: true,
+    probeApplied: true,
+  };
 }
 
 function findLimit(sql: string, text: string, dialect?: SqlConnectorType): TopLevelClause | null {

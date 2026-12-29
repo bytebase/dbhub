@@ -220,6 +220,23 @@ func rewrite[T any](sql string, f facts, stmt *T, cap int, apply func(string, *T
 	if f.Form != "select" || f.tooDeep {
 		return "parseError"
 	}
+	// A marker has no value until the driver binds it. Ask the host to
+	// cap the outer result without changing the count or parameter order.
+	var count any
+	switch s := any(stmt).(type) {
+	case *my.SelectStmt:
+		if s.Limit != nil {
+			count = s.Limit.Count
+		}
+	case *ma.SelectStmt:
+		if s.Limit != nil && !s.Limit.Fetch {
+			count = s.Limit.Count
+		}
+	}
+	switch count.(type) {
+	case *my.ParamMarkerExpr, *ma.ParamMarkerExpr:
+		return "parameterLimit"
+	}
 	out, err := apply(sql, stmt, cap)
 	if err != nil || len(out) > maxReply {
 		return "parseError"

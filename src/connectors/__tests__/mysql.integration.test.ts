@@ -264,6 +264,17 @@ describe('MySQL Connector Integration Tests', () => {
     });
   });
 
+  it('keeps the text protocol for FLOAT when comments contain question marks', async () => {
+    await mysqlTest.withConnector({}, async (connector) => {
+      const result = await connector.executeSQL(
+        'SELECT CAST(0.1 AS FLOAT) AS f WHERE ? = 1 -- which one?',
+        {},
+        [1]
+      );
+      expect(result.resultSets[0].rows).toEqual([{ f: 0.1 }]);
+    });
+  });
+
   describe('timezone configuration', () => {
     // The driver reads the naive DATETIME in the configured zone and produces
     // the matching UTC instant. KST is UTC+9, so 02:31:23 on Sep 29 is

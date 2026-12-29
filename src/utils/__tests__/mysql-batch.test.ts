@@ -89,6 +89,16 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     expect(classifySQL(sql, dialect)).toBe("unknown");
   });
 
+  it.each([
+    'SELECT GROUP_CONCAT(name SEPARATOR ",") FROM t',
+    'SHOW TABLES LIKE "x%"',
+    'SHOW VARIABLES LIKE "max%"',
+    'SELECT * FROM t WHERE d > DATE "2020-01-01"',
+    'SELECT * FROM JSON_TABLE("[1]", "$[*]" COLUMNS(id INT PATH "$")) AS jt',
+  ])("allows double-quoted string literals in %s", (sql) => {
+    expect(classifySQL(sql, dialect)).toBe("read");
+  });
+
   it("recognizes reads and preserves outer INTO", () => {
     expect(classifySQL("SELECT SCHEMA()", dialect)).toBe("read");
     expect(classifySQL("(SELECT 1) INTO @v", dialect)).toBe("unknown");

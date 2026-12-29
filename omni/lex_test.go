@@ -39,6 +39,11 @@ func TestRewrite(t *testing.T) {
 				t.Errorf("%s: unsafe rewrite %.100s", d, got)
 			}
 		}
+		for _, sql := range []string{"SELECT 1 LIMIT ?", "SELECT 1 LIMIT ?, ?", "SELECT 1 LIMIT ? OFFSET ?"} {
+			if got := inspect(d, sql, 0, 2); got != "parameterLimit" {
+				t.Errorf("%s: %s gave %s", d, sql, got)
+			}
+		}
 		if got := inspect(d, "SELECT 1 FOR UPDATE", 0, 2); got != "SELECT 1 LIMIT 2 FOR UPDATE" {
 			t.Errorf("%s: %s", d, got)
 		}

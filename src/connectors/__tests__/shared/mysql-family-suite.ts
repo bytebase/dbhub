@@ -380,6 +380,42 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[0].rows[0]).toEqual({ label: '?', n: 7 });
       });
 
+      it('keeps parameter order in batches with literal and commented question marks', async () => {
+        const value = "O'Brien?\\path";
+        const result = await this.connector.executeSQL(
+          "SELECT '?' AS label, ? AS a; SELECT /* ? */ ? AS b -- ok?",
+          { sqlComment },
+          [value, 2]
+        );
+        expect(result.resultSets.map((set) => set.rows)).toEqual([
+          [{ label: '?', a: value }],
+          [{ b: 2 }],
+        ]);
+      });
+
+      it('caps a bound LIMIT on the server and preserves smaller counts', async () => {
+        const sql = 'SELECT id FROM users ORDER BY id LIMIT ? -- how many?';
+        const small = await this.connector.executeSQL(sql, { maxRows: 2, sqlComment }, [1]);
+        expect(small.resultSets[0].rows).toHaveLength(1);
+        expect(small.resultSets[0].truncated).toBeUndefined();
+
+        const large = await this.connector.executeSQL(sql, { maxRows: 1, sqlComment }, [10000000]);
+        expect(large.resultSets[0].rows).toHaveLength(1);
+        expect(large.resultSets[0].truncated).toBe(true);
+        expect(large.resultSets[0].sql).toBe(sql);
+
+        const seen = await this.connector.executeSQL(SELF + ' LIMIT ?', { maxRows: 2 }, [10000000]);
+        expect(seen.resultSets[0].rows[0].q).toContain('LIMIT 10000000\n) AS subq LIMIT 3');
+      });
+
+      it('allows default-mode double quoted literals on read-only calls', async () => {
+        for (const sql of ['SHOW TABLES LIKE "use%"', 'SELECT GROUP_CONCAT(name SEPARATOR ",") FROM users']) {
+          expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
+          const result = await this.connector.executeSQL(sql, { readonly: true });
+          expect(result.resultSets[0].rows).toHaveLength(1);
+        }
+      });
+
       it('works with bound parameters and a trailing line comment', async () => {
         const result = await this.connector.executeSQL(
           `SELECT ? AS n, info AS q FROM information_schema.processlist WHERE id = CONNECTION_ID() -- note`,

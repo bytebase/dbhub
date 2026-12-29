@@ -1,4 +1,4 @@
-import { isOmniDialect, mysqlLex, mysqlPieces, mysqlReadings, quotingModes } from "./mysql-lex.js";
+import { isOmniDialect, mysqlPieces, mysqlReadings, quotingModes, requireMySQLLex } from "./mysql-lex.js";
 import { omni, type OmniDialect } from "./omni-runtime.js";
 import type { SqlConnectorType } from "../connectors/interface.js";
 
@@ -213,19 +213,22 @@ function stripVariants(text: string, scanners: TokenScanner[], replace?: Replace
 
 /** Collapse each comment, string or quoted identifier to a single space. */
 export function stripCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
-  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.stripped ?? "";
+  if (isOmniDialect(dialect)) return requireMySQLLex(sql, dialect).stripped;
   return stripWith(scanText(sql, dialect), getScanner(dialect));
 }
 
 /** Preserve offsets so matches in the blanked text can be sliced from the original SQL. */
 export function blankCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
-  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.masked ?? "";
+  if (isOmniDialect(dialect)) return requireMySQLLex(sql, dialect).masked;
   return stripWith(scanText(sql, dialect), getScanner(dialect), (block) => " ".repeat(block.length));
 }
 
 /** Read-only checks count a keyword if it is plain text in any quoting mode. */
 export function stripCommentsAndStringsVariants(sql: string, dialect?: SqlConnectorType): string[] {
-  if (isOmniDialect(dialect)) return [...new Set(mysqlReadings(sql, dialect).map((r) => r?.stripped ?? ""))];
+  if (isOmniDialect(dialect)) {
+    const texts = quotingModes(sql).map((mode) => requireMySQLLex(sql, dialect, mode).stripped);
+    return [...new Set(texts)];
+  }
   return stripVariants(scanText(sql, dialect), getAllScanners(dialect));
 }
 
@@ -256,7 +259,7 @@ export function quotedRanges(
   sql: string,
   dialect?: SqlConnectorType
 ): { start: number; end: number; quote: string }[] {
-  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.quotes ?? [];
+  if (isOmniDialect(dialect)) return requireMySQLLex(sql, dialect).quotes;
   sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
   const ranges: { start: number; end: number; quote: string }[] = [];

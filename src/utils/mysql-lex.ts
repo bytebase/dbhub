@@ -1,4 +1,4 @@
-import { omni, type OmniDialect } from "./omni-runtime.js";
+import { omni, OmniError, type OmniDialect } from "./omni-runtime.js";
 
 export function isOmniDialect(type?: string): type is OmniDialect {
   return type === "mysql" || type === "mariadb";
@@ -32,6 +32,7 @@ export function mysqlLex(sql: string, dialect: OmniDialect, mode = 0) {
   const masked: string[] = [];
   const stripped: string[] = [];
   let conditional = false;
+  let conditionalParameter = false;
   let unstable = false;
   let at = 0;
   for (const [start, end, kind] of tokens.spans) {
@@ -46,6 +47,7 @@ export function mysqlLex(sql: string, dialect: OmniDialect, mode = 0) {
         // A different server version can treat the body as raw bytes.
         // Never splice text when that changes where a statement ends.
         conditional = true;
+        if (raw.includes("?")) conditionalParameter = true;
         if (/[;'"\x60#]|--|\/\*|\*\//.test(raw.slice(3, -2))) unstable = true;
         continue;
       }
@@ -61,10 +63,20 @@ export function mysqlLex(sql: string, dialect: OmniDialect, mode = 0) {
     parameters,
     quotes,
     conditional,
+    conditionalParameter,
     unstable,
     masked: masked.join("") + tail,
     stripped: stripped.join("") + tail,
   };
+}
+
+/** A missing lexical reply must never look like SQL with no keywords or markers. */
+export function requireMySQLLex(sql: string, dialect: OmniDialect, mode = 0) {
+  const reading = mysqlLex(sql, dialect, mode);
+  if (!reading) {
+    throw new OmniError("SQL exceeds the MySQL/MariaDB lexer limits.", "INVALID_INPUT");
+  }
+  return reading;
 }
 
 export function mysqlReadings(sql: string, dialect: OmniDialect) {

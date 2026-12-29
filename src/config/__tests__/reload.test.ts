@@ -9,6 +9,7 @@ import type { Source } from "../live.js";
 import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
 import { omni, OmniError } from "../../utils/omni-runtime.js";
+import { getToolsForSource } from "../../api/tools.js";
 import { NO_PRINCIPALS } from "../../access/grants.js";
 
 /**
@@ -195,6 +196,22 @@ describe("configuration reload", () => {
     instances[0].finishClose();
     await closing;
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["mysql", "mariadb"])("can revoke access to a parameterized %s tool after parser failure", async (dialect) => {
+    const app = source("app", "db", "lazy = true").replace("postgres://", dialect + "://") +
+      tool("report", "app", 'description = "Report"\nstatement = "SELECT ? AS id"\n' +
+        '[[tools.parameters]]\nname = "id"\ntype = "integer"\ndescription = "ID"');
+    await startWith(app + principal("alice") + grant("app", ["report"], ["alice"]));
+    const tools = () => getToolsForSource("app", manager.config);
+    expect(tools()[0].placeholders).toHaveLength(1);
+
+    vi.spyOn(omni, "lex").mockImplementation(() => { throw new OmniError("unavailable"); });
+    reloadTo(app);
+    expect(manager.config.access).toBe(NO_PRINCIPALS);
+    expect(tools()[0].placeholders).toEqual([]);
+    expect(() => reloadTo(app.replace("SELECT ?", "SELECT ?, ?"))).toThrow("unavailable");
+    expect(() => reloadTo(app.replace(dialect + "://", "postgres://"))).toThrow(/parameter syntax/);
   });
 
   it("loads the first MySQL source on reload and can revoke access after parser failure", async () => {

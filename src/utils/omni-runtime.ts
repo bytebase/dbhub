@@ -206,6 +206,7 @@ export class OmniRuntime {
     if (!Number.isSafeInteger(cap) || cap <= 0) return { sql, probeApplied: true };
     return this.call("inspectSQL", dialect, sql, (raw) => {
       if (raw === "parseError") return { sql, probeApplied: true };
+      if (raw === "parameterLimit") return "parameterLimit" as const;
       if (raw === "notSelect") return { sql, probeApplied: false };
       // An existing LIMIT can already equal the extra-row probe.
       return { sql: raw, probeApplied: true };
