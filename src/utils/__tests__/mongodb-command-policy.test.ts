@@ -3,8 +3,7 @@ import {
   classifyCommand,
   describeCommand,
   isCursorCommand,
-  MONGODB_COMMAND_CLASSES,
-  MONGODB_READ_COMMANDS,
+  mongodbDenyMessage,
   type KnownMongodbCommand,
 } from "../mongodb-command-policy.js";
 import { CommandInputError } from "../../connectors/interface.js";
@@ -13,31 +12,29 @@ import { mongodbCommandInputSchema } from "../../tools/command-engines.js";
 
 type Command = Record<string, unknown>;
 
-/**
- * One example per command the policy names. Typed by KnownMongodbCommand, so
- * a command added to MONGODB_COMMAND_CLASSES without a row here fails
- * `pnpm run typecheck`.
- */
-const COMMANDS: Record<KnownMongodbCommand, Command> = {
-  find: { find: "orders", filter: { status: "open" } },
-  aggregate: { aggregate: "orders", pipeline: [{ $match: { status: "open" } }] },
-  count: { count: "orders" },
-  distinct: { distinct: "orders", key: "status" },
-  listCollections: { listCollections: 1 },
-  listIndexes: { listIndexes: "orders" },
-  listDatabases: { listDatabases: 1 },
-  explain: { explain: { find: "orders" }, verbosity: "queryPlanner" },
-  insert: { insert: "orders", documents: [{ a: 1 }] },
-  update: { update: "orders", updates: [{ q: {}, u: { $set: { a: 1 } } }] },
-  delete: { delete: "orders", deletes: [{ q: {}, limit: 0 }] },
-  findAndModify: { findAndModify: "orders", query: {}, update: { $set: { a: 1 } } },
-  create: { create: "orders" },
-  drop: { drop: "orders" },
-  dropDatabase: { dropDatabase: 1 },
-  createIndexes: { createIndexes: "orders", indexes: [{ key: { a: 1 }, name: "a_1" }] },
-  dropIndexes: { dropIndexes: "orders", index: "*" },
-  collMod: { collMod: "orders", validationLevel: "off" },
-  renameCollection: { renameCollection: "shop.orders", to: "shop.archive" },
+// Keep expected classes and reply shapes independent of the policy. Adding a
+// command without a case here must fail typecheck.
+type CommandCase = [kind: StatementClass, reply: "cursor" | "document", command: Command];
+const COMMANDS: Record<KnownMongodbCommand, CommandCase> = {
+  find: ["read", "cursor", { find: "orders", filter: { status: "open" } }],
+  aggregate: ["read", "cursor", { aggregate: "orders", pipeline: [{ $match: { status: "open" } }] }],
+  count: ["read", "document", { count: "orders" }],
+  distinct: ["read", "document", { distinct: "orders", key: "status" }],
+  listCollections: ["read", "cursor", { listCollections: 1 }],
+  listIndexes: ["read", "cursor", { listIndexes: "orders" }],
+  listDatabases: ["read", "document", { listDatabases: 1 }],
+  explain: ["read", "document", { explain: { find: "orders" }, verbosity: "queryPlanner" }],
+  insert: ["dml", "document", { insert: "orders", documents: [{ a: 1 }] }],
+  update: ["dml", "document", { update: "orders", updates: [{ q: {}, u: { $set: { a: 1 } } }] }],
+  delete: ["dml", "document", { delete: "orders", deletes: [{ q: {}, limit: 0 }] }],
+  findAndModify: ["dml", "document", { findAndModify: "orders", query: {}, remove: true }],
+  create: ["ddl", "document", { create: "orders" }],
+  drop: ["ddl", "document", { drop: "orders" }],
+  dropDatabase: ["ddl", "document", { dropDatabase: 1 }],
+  createIndexes: ["ddl", "document", { createIndexes: "orders", indexes: [{ key: { a: 1 }, name: "a_1" }] }],
+  dropIndexes: ["ddl", "document", { dropIndexes: "orders", index: "a_1" }],
+  collMod: ["ddl", "document", { collMod: "orders", validationLevel: "off" }],
+  renameCollection: ["ddl", "document", { renameCollection: "shop.orders", to: "shop.archive" }],
 };
 
 /** Ways around read-only mode: each must be denied, and for the class shown. */
@@ -89,21 +86,23 @@ const WAYS_AROUND: Array<[string, Command, Exclude<StatementClass, "read">]> = [
 ];
 
 describe("MongoDB command policy", () => {
-  it.each(Object.entries(COMMANDS))("classifies %s", (name, command) => {
-    expect(classifyCommand(command)).toBe(MONGODB_COMMAND_CLASSES[name as KnownMongodbCommand]);
+  it.each(Object.entries(COMMANDS))("classifies and routes %s", (name, [kind, reply, command]) => {
+    expect(Object.keys(command)[0]).toBe(name);
+    expect(classifyCommand(command)).toBe(kind);
+    expect(isCursorCommand(command)).toBe(reply === "cursor");
   });
 
-  it("reads exactly eight commands in read-only mode", () => {
-    expect(MONGODB_READ_COMMANDS).toEqual([
-      "find",
-      "aggregate",
-      "count",
-      "distinct",
-      "listCollections",
-      "listIndexes",
-      "listDatabases",
-      "explain",
-    ]);
+  it("lists exactly the read commands in the refusal message", () => {
+    expect(mongodbDenyMessage({ compact: "orders" })).toBe(
+      "Read-only mode is enabled. Only these commands are allowed: " +
+        "find, aggregate, count, distinct, listCollections, listIndexes, listDatabases, explain."
+    );
+  });
+
+  it.each(["constructor", "toString", "__proto__"])("treats %s as an unknown command", (name) => {
+    const command = { [name]: 1 };
+    expect(classifyCommand(command)).toBe("unknown");
+    expect(isCursorCommand(command)).toBe(false);
   });
 
   it.each(WAYS_AROUND)("denies %s in read-only mode", (_label, command, expected) => {
@@ -145,21 +144,11 @@ describe("MongoDB command policy", () => {
     });
   });
 
-  describe("cursor commands", () => {
-    it.each(["find", "aggregate", "listCollections", "listIndexes"] as const)("%s replies with a cursor", (name) => {
-      expect(isCursorCommand(COMMANDS[name])).toBe(true);
-    });
-
-    it("an aggregate with explain replies with a document", () => {
-      expect(isCursorCommand({ aggregate: "orders", pipeline: [], explain: true })).toBe(false);
-      expect(isCursorCommand({ aggregate: "orders", pipeline: [], explain: false })).toBe(true);
-    });
-
-    it("other commands reply with a document", () => {
-      expect(isCursorCommand(COMMANDS.count)).toBe(false);
-      expect(isCursorCommand(COMMANDS.listDatabases)).toBe(false);
-      expect(isCursorCommand(COMMANDS.explain)).toBe(false);
-    });
+  it.each([
+    [true, false],
+    [false, true],
+  ])("routes aggregate with explain=%s", (explain, cursor) => {
+    expect(isCursorCommand({ aggregate: "orders", pipeline: [], explain })).toBe(cursor);
   });
 
   describe("request trace text", () => {

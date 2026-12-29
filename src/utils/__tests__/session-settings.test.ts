@@ -6,8 +6,6 @@ import {
   validateSessionSettings,
 } from "../session-settings.js";
 
-// Loader-level validation (names, managed settings, value types) is covered in
-// toml-loader.test.ts; these tests pin how valid settings are rendered.
 describe("buildMySQLSessionStatement", () => {
   it("should render every setting in one SET SESSION statement", () => {
     expect(
@@ -88,15 +86,50 @@ describe("toClickHouseSettings", () => {
 });
 
 describe("validateSessionSettings", () => {
-  it("should accept ClickHouse settings, including a backslash in a string value", () => {
-    expect(
-      validateSessionSettings({ max_rows_to_read: 1000, log_comment: "a\\b" }, "clickhouse")
-    ).toBeUndefined();
+  it.each([
+    ["mysql", { lock_wait_timeout: 5, sql_safe_updates: true }],
+    ["postgres", { "pg_stat_statements.track": "all", application_name: "a\\b" }],
+    ["clickhouse", { max_rows_to_read: 1000, log_comment: "a\\b" }],
+  ] as const)("accepts settings supported by %s", (engine, settings) => {
+    expect(validateSessionSettings(settings, engine)).toBeUndefined();
   });
 
-  it("should match managed setting names case-insensitively", () => {
-    expect(validateSessionSettings({ Statement_Timeout: 0 }, "postgres")).toContain(
-      "Use 'query_timeout' instead"
+  it.each([
+    ["mysql", "MAX_EXECUTION_TIME", "query_timeout"],
+    ["postgres", "Statement_Timeout", "query_timeout"],
+    ["postgres", "Search_Path", "search_path"],
+    ["clickhouse", "Max_Execution_Time", "query_timeout"],
+  ] as const)("directs %s setting %s to its source option before checking the value", (engine, name, option) => {
+    expect(validateSessionSettings({ [name]: [] }, engine)).toBe(
+      `sets '${name}', which DBHub manages through the '${option}' source option. Use '${option}' instead.`
+    );
+  });
+
+  it.each([
+    ["mysql", "a.b", "x", "invalid setting name"],
+    ["postgres", "a.b.c", "x", "invalid setting name"],
+    ["clickhouse", "a.b", "x", "invalid setting name"],
+    ["mysql", "sql_mode", "a\\b", "backslashes or NUL characters"],
+    ["mysql", "sql_mode", "a\0b", "backslashes or NUL characters"],
+    ["postgres", "application_name", "a\0b", "must not contain NUL characters"],
+    ["clickhouse", "log_comment", "a\0b", "must not contain NUL characters"],
+  ] as const)("rejects %s setting %s = %j", (engine, name, value, problem) => {
+    expect(validateSessionSettings({ [name]: value }, engine)).toContain(problem);
+  });
+
+  it.each([
+    "query", "query_id", "database", "default_format", "user", "password", "quota_key", "role",
+    "session_id", "session_timeout", "session_check", "close_session", "compress", "decompress",
+    "stacktrace", "client_protocol_version", "param_tenant",
+  ])("rejects ClickHouse HTTP parameter %s before checking the value", (name) => {
+    expect(validateSessionSettings({ [name]: [] }, "clickhouse")).toContain(
+      "a parameter of ClickHouse's HTTP interface"
+    );
+  });
+
+  it("reports the first invalid entry in table order", () => {
+    expect(validateSessionSettings({ jit: [], search_path: "app" }, "postgres")).toContain(
+      "invalid value for 'jit'"
     );
   });
 
@@ -104,10 +137,6 @@ describe("validateSessionSettings", () => {
     expect(validateSessionSettings({ lock_wait_timeout: value }, "mysql")).toContain(
       "invalid value for 'lock_wait_timeout'"
     );
-  });
-
-  it("should allow a backslash in a PostgreSQL string", () => {
-    expect(validateSessionSettings({ application_name: "a\\b" }, "postgres")).toBeUndefined();
   });
 
   it("should reject a Date in place of the table", () => {

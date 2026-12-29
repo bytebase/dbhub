@@ -20,27 +20,43 @@
 export type SessionSettingValue = string | number | bigint | boolean;
 export type SessionSettings = Record<string, SessionSettingValue>;
 
-export const SESSION_SETTINGS_ENGINES = ["mysql", "postgres", "clickhouse"] as const;
-export type SessionSettingsEngine = (typeof SESSION_SETTINGS_ENGINES)[number];
+interface SessionRules {
+  name: { pattern: RegExp; description: string };
+  // Lower-cased setting name to the source option DBHub uses instead.
+  managed: Record<string, string>;
+  checkReservedName?: (name: string) => string | undefined;
+  strings: { forbidden: RegExp; description: string };
+}
 
-// MySQL and ClickHouse setting names are plain identifiers.
-const MYSQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// PostgreSQL also accepts extension settings such as `pg_stat_statements.track`.
-const POSTGRES_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+const IDENTIFIER = { pattern: /^[A-Za-z_][A-Za-z0-9_]*$/, description: "letters, digits and underscores" };
+// A NUL would end a value early in PostgreSQL's startup packet.
+const NO_NUL = { forbidden: /\0/, description: "NUL characters" };
 
-/** Settings DBHub sets itself, keyed by lower-cased name, with the option to use instead. */
-const MANAGED_SETTINGS: Record<SessionSettingsEngine, Record<string, string>> = {
+const SESSION_RULES = {
   mysql: {
-    max_execution_time: "query_timeout",
+    name: IDENTIFIER,
+    managed: { max_execution_time: "query_timeout" },
+    // Whether a backslash escapes depends on the server's NO_BACKSLASH_ESCAPES mode.
+    strings: { forbidden: /[\\\0]/, description: "backslashes or NUL characters" },
   },
   postgres: {
-    statement_timeout: "query_timeout",
-    search_path: "search_path",
+    name: {
+      pattern: /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/,
+      description: `${IDENTIFIER.description}, optionally prefixed like 'ext.name'`,
+    },
+    managed: { statement_timeout: "query_timeout", search_path: "search_path" },
+    strings: NO_NUL,
   },
   clickhouse: {
-    max_execution_time: "query_timeout",
+    name: IDENTIFIER,
+    managed: { max_execution_time: "query_timeout" },
+    checkReservedName: checkClickHouseName,
+    strings: NO_NUL,
   },
-};
+} satisfies Record<string, SessionRules>;
+
+export type SessionSettingsEngine = keyof typeof SESSION_RULES;
+export const SESSION_SETTINGS_ENGINES = Object.keys(SESSION_RULES) as readonly SessionSettingsEngine[];
 
 /**
  * Names ClickHouse's HTTP interface reads from the query string as something
@@ -48,23 +64,33 @@ const MANAGED_SETTINGS: Record<SessionSettingsEngine, Record<string, string>> = 
  * itself is handled (who it runs as, which session it joins, what it executes).
  */
 const CLICKHOUSE_HTTP_PARAMETERS = new Set([
-  "query",
-  "query_id",
-  "database",
-  "default_format",
-  "user",
-  "password",
-  "quota_key",
-  "role",
-  "session_id",
-  "session_timeout",
-  "session_check",
-  "close_session",
-  "compress",
-  "decompress",
-  "stacktrace",
-  "client_protocol_version",
+  "query", "query_id", "database", "default_format",
+  "user", "password", "quota_key", "role",
+  "session_id", "session_timeout", "session_check", "close_session",
+  "compress", "decompress", "stacktrace", "client_protocol_version",
 ]);
+
+function checkClickHouseName(name: string): string | undefined {
+  if (name === "readonly") {
+    return "sets 'readonly', which DBHub manages through each tool's 'readonly' option. Use a tool's 'readonly' option, or a read-only database user, instead.";
+  }
+  if (name === "http_write_exception_in_output_format") {
+    return `sets '${name}', which DBHub turns off itself: with it on, an error raised part-way through a result could not be told from a row.`;
+  }
+  // `param_<name>` binds a query parameter rather than changing a setting.
+  if (CLICKHOUSE_HTTP_PARAMETERS.has(name) || name.startsWith("param_")) {
+    return `sets '${name}', which is a parameter of ClickHouse's HTTP interface rather than a setting.`;
+  }
+}
+
+function isScalar(value: unknown): value is SessionSettingValue {
+  return (
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
 
 /**
  * Check a `[sources.session]` table. Returns an error message describing the
@@ -86,46 +112,23 @@ export function validateSessionSettings(
     return "must be a table of setting names and values (e.g. [sources.session] followed by lock_timeout = \"5s\")";
   }
 
-  const namePattern = engine === "postgres" ? POSTGRES_NAME : MYSQL_NAME;
+  const rules: SessionRules = SESSION_RULES[engine];
   for (const [name, value] of Object.entries(settings)) {
-    if (!namePattern.test(name)) {
-      return `has invalid setting name '${name}'. Names must be identifiers (letters, digits and underscores${
-        engine === "postgres" ? ", optionally prefixed like 'ext.name'" : ""
-      }).`;
+    if (!rules.name.pattern.test(name)) {
+      return `has invalid setting name '${name}'. Names must be identifiers (${rules.name.description}).`;
     }
-    const managedBy = MANAGED_SETTINGS[engine][name.toLowerCase()];
+    const managedBy = rules.managed[name.toLowerCase()];
     if (managedBy !== undefined) {
       return `sets '${name}', which DBHub manages through the '${managedBy}' source option. Use '${managedBy}' instead.`;
     }
-    if (engine === "clickhouse") {
-      if (name === "readonly") {
-        return "sets 'readonly', which DBHub manages through each tool's 'readonly' option. Use a tool's 'readonly' option, or a read-only database user, instead.";
-      }
-      if (name === "http_write_exception_in_output_format") {
-        return `sets '${name}', which DBHub turns off itself: with it on, an error raised part-way through a result could not be told from a row.`;
-      }
-      // `param_<name>` binds a query parameter rather than changing a setting.
-      if (CLICKHOUSE_HTTP_PARAMETERS.has(name) || name.startsWith("param_")) {
-        return `sets '${name}', which is a parameter of ClickHouse's HTTP interface rather than a setting.`;
-      }
-    }
-    const isScalar =
-      typeof value === "string" ||
-      typeof value === "boolean" ||
-      typeof value === "bigint" ||
-      (typeof value === "number" && Number.isFinite(value));
-    if (!isScalar) {
+    const problem = rules.checkReservedName?.(name);
+    if (problem) return problem;
+
+    if (!isScalar(value)) {
       return `has invalid value for '${name}'. Values must be a string, a number or a boolean.`;
     }
-    if (typeof value === "string") {
-      // A NUL would end the value early in PostgreSQL's startup packet. On MySQL,
-      // whether a backslash escapes depends on the server's NO_BACKSLASH_ESCAPES
-      // mode, so a value with one is refused rather than quoted for one mode.
-      if (value.includes("\0") || (engine === "mysql" && value.includes("\\"))) {
-        return `has invalid value for '${name}'. String values must not contain ${
-          engine === "mysql" ? "backslashes or " : ""
-        }NUL characters.`;
-      }
+    if (typeof value === "string" && rules.strings.forbidden.test(value)) {
+      return `has invalid value for '${name}'. String values must not contain ${rules.strings.description}.`;
     }
   }
   return undefined;

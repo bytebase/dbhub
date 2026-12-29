@@ -4,129 +4,13 @@ import { Input } from '../ui/input';
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '../ui/select';
 import { layout, text } from '../../styles';
 import { colors, media } from '../../tokens.stylex';
-
-export type SearchObjectType =
-  | 'schema'
-  | 'table'
-  | 'view'
-  | 'column'
-  | 'procedure'
-  | 'function'
-  | 'index';
-
-export type SearchDetailLevel = 'names' | 'summary' | 'full';
-
-export interface SearchObjectsValues {
-  object_type: SearchObjectType;
-  detail_level: SearchDetailLevel;
-  pattern: string;
-  schema: string;
-  table: string;
-  limit: string;
-}
-
-export interface SearchObjectsErrors {
-  schema?: string;
-  limit?: string;
-}
-
-export const OBJECT_TYPE_OPTIONS: ReadonlyArray<{ value: SearchObjectType; label: string }> = [
-  { value: 'schema', label: 'Schema' },
-  { value: 'table', label: 'Table' },
-  { value: 'view', label: 'View' },
-  { value: 'column', label: 'Column' },
-  { value: 'procedure', label: 'Procedure' },
-  { value: 'function', label: 'Function' },
-  { value: 'index', label: 'Index' },
-];
-
-export const DETAIL_LEVEL_OPTIONS: ReadonlyArray<{ value: SearchDetailLevel; label: string }> = [
-  { value: 'names', label: 'Names (minimal)' },
-  { value: 'summary', label: 'Summary (metadata)' },
-  { value: 'full', label: 'Full (all details)' },
-];
-
-const OBJECT_TYPE_ITEMS: Record<SearchObjectType, string> = Object.fromEntries(
-  OBJECT_TYPE_OPTIONS.map(({ value, label }) => [value, label])
-) as Record<SearchObjectType, string>;
-
-const DETAIL_LEVEL_ITEMS: Record<SearchDetailLevel, string> = Object.fromEntries(
-  DETAIL_LEVEL_OPTIONS.map(({ value, label }) => [value, label])
-) as Record<SearchDetailLevel, string>;
-
-const OBJECT_TYPE_SET = new Set<string>(OBJECT_TYPE_OPTIONS.map((o) => o.value));
-const DETAIL_LEVEL_SET = new Set<string>(DETAIL_LEVEL_OPTIONS.map((o) => o.value));
-
-export const DEFAULT_SEARCH_OBJECTS_VALUES: SearchObjectsValues = {
-  object_type: 'table',
-  detail_level: 'names',
-  pattern: '%',
-  schema: '',
-  table: '',
-  limit: '100',
-};
-
-export function isSearchObjectType(value: string | null): value is SearchObjectType {
-  return value !== null && OBJECT_TYPE_SET.has(value);
-}
-
-export function isSearchDetailLevel(value: string | null): value is SearchDetailLevel {
-  return value !== null && DETAIL_LEVEL_SET.has(value);
-}
-
-export function supportsSchemaFilter(objectType: SearchObjectType): boolean {
-  return objectType !== 'schema';
-}
-
-export function supportsTableFilter(objectType: SearchObjectType): boolean {
-  return objectType === 'column' || objectType === 'index';
-}
-
-export function validateSearchObjects(values: SearchObjectsValues): SearchObjectsErrors {
-  const errors: SearchObjectsErrors = {};
-
-  if (supportsTableFilter(values.object_type) && values.table.trim() && !values.schema.trim()) {
-    errors.schema = 'Enter a schema when filtering by table.';
-  }
-
-  const trimmedLimit = values.limit.trim();
-  if (trimmedLimit !== '') {
-    const parsed = Number(trimmedLimit);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
-      errors.limit = 'Enter a whole number between 1 and 1000.';
-    }
-  }
-
-  return errors;
-}
-
-export function buildSearchObjectsArgs(values: SearchObjectsValues): Record<string, unknown> {
-  const args: Record<string, unknown> = {
-    object_type: values.object_type,
-    pattern: values.pattern.trim() || '%',
-    detail_level: values.detail_level,
-  };
-
-  if (supportsSchemaFilter(values.object_type) && values.schema.trim()) {
-    args.schema = values.schema.trim();
-  }
-  if (supportsTableFilter(values.object_type) && values.table.trim()) {
-    args.table = values.table.trim();
-  }
-  const trimmedLimit = values.limit.trim();
-  if (trimmedLimit !== '') {
-    args.limit = Number(trimmedLimit);
-  }
-
-  return args;
-}
-
-export function formatSearchObjectsCall(toolName: string, args: Record<string, unknown>): string {
-  const parts = Object.entries(args)
-    .filter(([, value]) => value !== undefined && value !== '')
-    .map(([key, value]) => `${key}=${value}`);
-  return `${toolName}(${parts.join(', ')})`;
-}
+import {
+  DETAIL_LEVEL_OPTIONS,
+  OBJECT_TYPE_OPTIONS,
+  getSearchFilters,
+  type SearchObjectsErrors,
+  type SearchObjectsValues,
+} from '../../lib/search-objects';
 
 const styles = stylex.create({
   form: { gap: '1.25rem' },
@@ -150,6 +34,46 @@ const styles = stylex.create({
   error: { color: colors.destructiveForeground },
 });
 
+interface SearchSelectProps<Value extends string> {
+  label: string;
+  required?: boolean;
+  options: ReadonlyArray<{ value: Value; label: string }>;
+  value: Value;
+  onChange: (value: Value) => void;
+}
+
+function SearchSelect<Value extends string>({ label, required, options, value, onChange }: SearchSelectProps<Value>) {
+  const id = useId();
+  return (
+    <div {...stylex.props(layout.stack, styles.field)}>
+      <label htmlFor={id} {...stylex.props(text.label, styles.label)}>
+        {label}
+        <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
+          {required ? 'Required' : 'Optional'}
+        </span>
+      </label>
+      <Select<Value>
+        items={options}
+        value={value}
+        onValueChange={next => {
+          if (next !== null) onChange(next);
+        }}
+      >
+        <SelectTrigger id={id} sx={styles.selectTrigger}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectPopup>
+          {options.map(option => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
+  );
+}
+
 interface SearchObjectsFormProps {
   values: SearchObjectsValues;
   errors: SearchObjectsErrors;
@@ -157,73 +81,29 @@ interface SearchObjectsFormProps {
 }
 
 export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFormProps) {
-  const objectTypeId = useId();
-  const detailLevelId = useId();
   const patternId = useId();
   const limitId = useId();
   const schemaId = useId();
   const tableId = useId();
 
-  const showSchema = supportsSchemaFilter(values.object_type);
-  const showTable = supportsTableFilter(values.object_type);
-  const schemaRequired = showTable && values.table.trim().length > 0;
+  const { showSchema, showTable, table } = getSearchFilters(values);
 
   return (
     <div {...stylex.props(layout.stack, styles.form)}>
       <div {...stylex.props(styles.rowTwoCol)}>
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={objectTypeId} {...stylex.props(text.label, styles.label)}>
-            Object type
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Required</span>
-          </label>
-          <Select
-            items={OBJECT_TYPE_ITEMS}
-            value={values.object_type}
-            onValueChange={(nextValue) => {
-              if (nextValue) {
-                onChange({ ...values, object_type: nextValue as SearchObjectType });
-              }
-            }}
-          >
-            <SelectTrigger id={objectTypeId} sx={styles.selectTrigger}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {OBJECT_TYPE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={detailLevelId} {...stylex.props(text.label, styles.label)}>
-            Detail level
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Optional</span>
-          </label>
-          <Select
-            items={DETAIL_LEVEL_ITEMS}
-            value={values.detail_level}
-            onValueChange={(nextValue) => {
-              if (nextValue) {
-                onChange({ ...values, detail_level: nextValue as SearchDetailLevel });
-              }
-            }}
-          >
-            <SelectTrigger id={detailLevelId} sx={styles.selectTrigger}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {DETAIL_LEVEL_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
+        <SearchSelect
+          label="Object type"
+          required
+          options={OBJECT_TYPE_OPTIONS}
+          value={values.object_type}
+          onChange={object_type => onChange({ ...values, object_type })}
+        />
+        <SearchSelect
+          label="Detail level"
+          options={DETAIL_LEVEL_OPTIONS}
+          value={values.detail_level}
+          onChange={detail_level => onChange({ ...values, detail_level })}
+        />
       </div>
 
       <div {...stylex.props(styles.rowPatternLimit)}>
@@ -290,7 +170,7 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
             <label htmlFor={schemaId} {...stylex.props(text.label, styles.label)}>
               Schema
               <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
-                {schemaRequired ? 'Required' : 'Optional'}
+                {table ? 'Required' : 'Optional'}
               </span>
             </label>
             <Input

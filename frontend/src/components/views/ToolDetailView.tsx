@@ -1,26 +1,22 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { useParams, Navigate, useSearchParams } from 'react-router-dom';
+import { useParams, Navigate } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
 import { executeTool } from '../../api/tools';
 import { ApiError } from '../../api/errors';
+import { useToolUrlState } from '../../hooks/use-tool-url-state';
+import {
+  buildSearchObjectsArgs,
+  formatSearchObjectsCall,
+  validateSearchObjects,
+  type SearchObjectsErrors,
+  type SearchObjectsValues,
+} from '../../lib/search-objects';
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
 import type { DatabaseType, Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
-import { parseParameterValues, validateParameterInput, type ParameterValues } from '../tool/ParameterForm';
-import {
-  DEFAULT_SEARCH_OBJECTS_VALUES,
-  buildSearchObjectsArgs,
-  formatSearchObjectsCall,
-  isSearchDetailLevel,
-  isSearchObjectType,
-  supportsSchemaFilter,
-  supportsTableFilter,
-  validateSearchObjects,
-  type SearchObjectsErrors,
-  type SearchObjectsValues,
-} from '../tool/SearchObjectsForm';
+import { parseParameterValues, validateParameterInput } from '../tool/ParameterForm';
 import { Button } from '../ui/button';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
@@ -82,7 +78,6 @@ const styles = stylex.create({
 
 export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [tool, setTool] = useState<Tool | null>(null);
   const [database, setDatabase] = useState<DatabaseType | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -93,9 +88,6 @@ export default function ToolDetailView() {
   const sqlEditorRef = useRef<SqlEditorHandle>(null);
 
   // Query state
-  const [sql, setSql] = useState(() => searchParams.get('sql') || '');
-  const [params, setParams] = useState<ParameterValues>({});
-  const [searchValues, setSearchValues] = useState<SearchObjectsValues>(DEFAULT_SEARCH_OBJECTS_VALUES);
   const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
   const [resultTabs, setResultTabs] = useState<ResultTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -107,8 +99,6 @@ export default function ToolDetailView() {
   const formRef = useRef<HTMLFormElement>(null);
   const runningRef = useRef(false);
   const runGeneration = useRef(0);
-  const syncedSearch = useRef<string | null>(null);
-  const hydratedTool = useRef<Tool | null>(null);
 
   useEffect(() => {
     if (!justCompleted) return;
@@ -159,123 +149,16 @@ export default function ToolDetailView() {
   const boundParameters = tool?.parameters.filter(parameter => parameter.from) ?? [];
   const needsPrincipal = boundParameters.length > 0;
 
-  // Ignore our own debounced URL writes; hydrate on navigation or a new tool.
-  useEffect(() => {
-    if (!tool || isLoading) return;
-    const search = searchParams.toString();
-    if (hydratedTool.current === tool && syncedSearch.current === search) return;
-    hydratedTool.current = tool;
-    syncedSearch.current = search;
-    setParams(Object.fromEntries(tool.parameters.flatMap(parameter => {
-      const value = searchParams.get(parameter.name);
-      return value === null ? [] : [[parameter.name, value]];
-    })));
-    const urlObjectType = searchParams.get('object_type');
-    const urlDetailLevel = searchParams.get('detail_level');
-    setSearchValues({
-      object_type: isSearchObjectType(urlObjectType) ? urlObjectType : DEFAULT_SEARCH_OBJECTS_VALUES.object_type,
-      detail_level: isSearchDetailLevel(urlDetailLevel) ? urlDetailLevel : DEFAULT_SEARCH_OBJECTS_VALUES.detail_level,
-      pattern: searchParams.get('pattern') ?? DEFAULT_SEARCH_OBJECTS_VALUES.pattern,
-      schema: searchParams.get('schema') ?? '',
-      table: searchParams.get('table') ?? '',
-      limit: searchParams.get('limit') ?? DEFAULT_SEARCH_OBJECTS_VALUES.limit,
-    });
+  const resetFeedback = useCallback(() => {
     setSearchErrors({});
-    setSql(searchParams.get('sql') || '');
     setSqlError('');
     setCopyError('');
     setCopied(false);
-  }, [tool, isLoading, searchParams]);
-
-  // Update URL when sql changes (debounced)
-  useEffect(() => {
-    if (!takesSql || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-
-        if (sql.trim()) {
-          newParams.set('sql', sql);
-        } else {
-          newParams.delete('sql');
-        }
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [sql, takesSql, isLoading, setSearchParams]);
-
-  // Update URL when params change (debounced for custom tools)
-  useEffect(() => {
-    if (toolType !== 'custom' || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-
-        // Clear all non-reserved params first
-        Array.from(newParams.keys()).forEach(key => {
-          if (key !== 'sql') {
-            newParams.delete(key);
-          }
-        });
-
-        // Add current param values
-        Object.entries(params).forEach(([key, value]) => {
-          if (value !== undefined && value !== null && value !== '') {
-            newParams.set(key, String(value));
-          }
-        });
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [params, toolType, isLoading, setSearchParams]);
-
-  // Update URL when search_objects filters change (debounced)
-  useEffect(() => {
-    if (toolType !== 'search_objects' || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-        for (const key of ['object_type', 'detail_level', 'pattern', 'schema', 'table', 'limit']) {
-          newParams.delete(key);
-        }
-
-        if (searchValues.object_type !== DEFAULT_SEARCH_OBJECTS_VALUES.object_type) {
-          newParams.set('object_type', searchValues.object_type);
-        }
-        if (searchValues.detail_level !== DEFAULT_SEARCH_OBJECTS_VALUES.detail_level) {
-          newParams.set('detail_level', searchValues.detail_level);
-        }
-        if (searchValues.pattern !== DEFAULT_SEARCH_OBJECTS_VALUES.pattern) {
-          newParams.set('pattern', searchValues.pattern);
-        }
-        if (supportsSchemaFilter(searchValues.object_type) && searchValues.schema.trim()) {
-          newParams.set('schema', searchValues.schema.trim());
-        }
-        if (supportsTableFilter(searchValues.object_type) && searchValues.table.trim()) {
-          newParams.set('table', searchValues.table.trim());
-        }
-        if (searchValues.limit.trim() && searchValues.limit.trim() !== DEFAULT_SEARCH_OBJECTS_VALUES.limit) {
-          newParams.set('limit', searchValues.limit.trim());
-        }
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [searchValues, toolType, isLoading, setSearchParams]);
+  }, []);
+  const { sql, setSql, params, setParams, searchValues, setSearchValues } = useToolUrlState(
+    isLoading || error ? null : tool,
+    resetFeedback
+  );
 
   const getSqlPreview = useCallback((): string => {
     if (tool?.kind !== 'custom' || !database) return '';
@@ -288,7 +171,7 @@ export default function ToolDetailView() {
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
     setSearchErrors((prev) => (Object.keys(prev).length > 0 ? validateSearchObjects(nextValues) : prev));
-  }, []);
+  }, [setSearchValues]);
 
   // Run query
   const handleRun = useCallback(async () => {
@@ -396,7 +279,7 @@ export default function ToolDetailView() {
   const handleSqlChange = useCallback((value: string) => {
     setSql(value);
     if (value.trim()) setSqlError('');
-  }, []);
+  }, [setSql]);
 
   const handleTabClose = useCallback((idToClose: string) => {
     setResultTabs(prev => {

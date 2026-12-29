@@ -36,6 +36,7 @@ import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-
 import {
   commandName,
   isCursorCommand,
+  MONGODB_COMMANDS,
   MongoWriteError,
 } from "../../utils/mongodb-command-policy.js";
 import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
@@ -319,10 +320,7 @@ export class MongoDBConnector implements CommandConnector {
     return healthFromServerStatus(status);
   }
 
-  /**
-   * The command as it is sent: wrappers decoded, `maxTimeMS` bounded by the
-   * source's query_timeout, and `cursor` filled in on an aggregate.
-   */
+  /** Decode wrappers and bound `maxTimeMS` by the source's query_timeout. */
   private prepareCommand(command: Record<string, unknown>): Record<string, unknown> {
     const prepared = decodeCommand(command);
     if (this.queryTimeoutMs !== undefined) {
@@ -336,10 +334,6 @@ export class MongoDBConnector implements CommandConnector {
       }
     }
     assertAcknowledged(prepared);
-    // The server rejects an aggregate without `cursor`, except with `explain`.
-    if (commandName(prepared) === "aggregate" && isCursorCommand(prepared) && prepared.cursor === undefined) {
-      prepared.cursor = {};
-    }
     return prepared;
   }
 
@@ -348,6 +342,10 @@ export class MongoDBConnector implements CommandConnector {
     const prepared = this.prepareCommand(command);
 
     if (isCursorCommand(prepared)) {
+      // Only a cursor-returning aggregate requires this option.
+      if (commandName(prepared) === "aggregate" && prepared.cursor === undefined) {
+        prepared.cursor = {};
+      }
       return this.readCursor(db, prepared, options.maxRows);
     }
 
@@ -403,15 +401,8 @@ function assertAcknowledged(command: Record<string, unknown>): void {
   }
 }
 
-/** What `n` counts in each write command's reply. */
-const WRITE_COUNT_LABELS: Record<string, string> = {
-  insert: "inserted",
-  update: "matched",
-  delete: "deleted",
-};
-
 function describeAppliedWrites(name: string, reply: Document): string {
-  const label = WRITE_COUNT_LABELS[name];
+  const label = MONGODB_COMMANDS.get(name)?.countLabel;
   const count = typeof reply.n === "bigint" ? Number(reply.n) : reply.n;
   if (label === undefined || typeof count !== "number") {
     return "";
@@ -423,7 +414,7 @@ function describeAppliedWrites(name: string, reply: Document): string {
   // each upsert, which matched nothing and inserted a document. nModified
   // says how many matched documents changed.
   const upserted = Array.isArray(reply.upserted) ? (reply.upserted as { index?: number }[]) : [];
-  const parts = [`${count - upserted.length} matched`];
+  const parts = [`${count - upserted.length} ${label}`];
   if (typeof reply.nModified === "number" || typeof reply.nModified === "bigint") {
     parts.push(`${reply.nModified} modified`);
   }
