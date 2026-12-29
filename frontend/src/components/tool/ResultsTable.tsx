@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex';
 import { useRef, useState, useMemo, useCallback, useId, useLayoutEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertCircle, CheckCircle2, ChevronDown, X } from 'lucide-react';
+import { buildResultTable, cellText, filterRows, formatValue } from '../../lib/result-table';
 import type { QueryResult } from '../../api/tools';
 import { Button } from '../ui/button';
 import { Dialog, DialogTrigger, DialogPopup, DialogTitle, DialogDescription, DialogClose } from '../ui/dialog';
@@ -212,12 +213,6 @@ function formatExecutionTime(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
-function formatValue(value: unknown, pretty = false): string {
-  if (value === null) return 'NULL';
-  if (typeof value === 'object') return JSON.stringify(value, null, pretty ? 2 : undefined);
-  return String(value);
-}
-
 function highlightText(text: string, searchTerm: string): React.ReactNode {
   if (!searchTerm) return text;
   const lowerText = text.toLowerCase();
@@ -252,19 +247,8 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
   const query = searchTerm.trim().toLowerCase();
 
-  const columns = useMemo(() => result?.columns.map((name, index) => {
-    const values = result.rows.map((row) => row[index]).filter((value) => value !== null && value !== undefined);
-    return {
-      name,
-      numeric: values.length > 0 && values.every((value) => typeof value === 'number'),
-      width: Math.min(32, Math.max(12, name.length + 4, ...values.slice(0, 100).map((value) => formatValue(value).length + 4))),
-    };
-  }) ?? [], [result]);
-
-  const filteredRows = useMemo(() => result?.rows
-    .map((values, index) => ({ values, index }))
-    .filter(({ values }) => !query || values.some((cell) => formatValue(cell).toLowerCase().includes(query))) ?? [], [result, query]);
-
+  const { columns, rows } = useMemo(() => buildResultTable(result), [result]);
+  const filteredRows = useMemo(() => filterRows(rows, query), [rows, query]);
   const getItemKey = useCallback((index: number) => filteredRows[index].index, [filteredRows]);
 
   const rowVirtualizer = useVirtualizer({
@@ -401,7 +385,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
                     <th scope="row" {...stylex.props(styles.rowNumber, styles.rowNumberBody, text.caption, text.tabular, text.muted)}>{row.index + 1}</th>
                     {columns.map((column, cellIndex) => {
                       const cell = row.values[cellIndex];
-                      const value = formatValue(cell);
+                      const value = cellText(row, cellIndex);
                       return (
                         <td key={cellIndex} {...stylex.props(styles.divided)}>
                           <DialogTrigger
