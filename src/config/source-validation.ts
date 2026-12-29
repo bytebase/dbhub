@@ -2,16 +2,45 @@ import fs from "node:fs";
 import type { SourceConfig } from "../types/config.js";
 import { sqlServerAuth } from "../connectors/sqlserver/auth.js";
 import { resolveAwsIam } from "../connectors/aws-iam.js";
-import { CONNECTOR_TYPES, DATABASES, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
+import { CONNECTOR_TYPES, DATABASES, type ConnectorType, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
-import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
+import { SESSION_SETTINGS_ENGINES, validateSessionSettings } from "../utils/session-settings.js";
 import { parseRedisDsn } from "../utils/redis-dsn.js";
 import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS, resolveOracleWallet } from "../connectors/oracle/wallet.js";
 import { checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
+
+// These validators also check options supplied through the DSN alone.
+const ENGINE_VALIDATORS = [
+  { type: "postgres", fields: SSL_FILES, validate: validatePostgresCertificates },
+  { type: "sqlserver", fields: ["authentication", "domain", "applicationIntent"], validate: validateSqlServerOptions },
+  { type: "oracle", fields: ORACLE_WALLET_FIELDS, validate: validateOracleWallet },
+] as const;
+
+// Check each option immediately before its value so the first reported error stays stable.
+const OPTION_ENGINES = {
+  pool_max_connections: ["postgres", "mysql"],
+  search_path: ["postgres"],
+  timezone: ["mysql", "mariadb"],
+  charset: ["mysql", "mariadb"],
+  collation: ["mysql", "mariadb"],
+  session: SESSION_SETTINGS_ENGINES,
+} as const satisfies Partial<Record<keyof SourceConfig, readonly ConnectorType[]>>;
+
+function requireSupportedEngine<K extends keyof typeof OPTION_ENGINES>(
+  source: SourceConfig, field: K, prefix: string
+): (typeof OPTION_ENGINES)[K][number] {
+  const engines = OPTION_ENGINES[field];
+  const match = engines.find(type => type === source.type);
+  if (match) return match;
+  const label = field === "session" ? "[sources.session]" : `'${field}'`;
+  const names = engines.map(type => DATABASES[type].name);
+  const supported = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  throw new Error(`${prefix} has ${label} but it is only supported for ${supported} sources.`);
+}
 
 function nonEmpty(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "";
@@ -51,9 +80,7 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
   if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed?.query.has("sslmode") ?? false);
   validateSslMode(source, prefix);
   if (parsed) checkDsnConflicts(source, parsed, prefix);
-  validatePostgresCertificates(source, prefix);
-  validateSqlServerOptions(source, prefix, parsed?.query);
-  validateOracleWallet(source, prefix, parsed?.query);
+  validateEngineOptions(source, prefix, parsed?.query);
   validateSessionOptions(source, prefix);
 
   for (const field of ["readonly", "max_rows"] as const) {
@@ -79,9 +106,7 @@ function validateConnectionOptions(source: SourceConfig, prefix: string): void {
   }
   const size = source.pool_max_connections;
   if (size === undefined) return;
-  if (source.type !== "postgres" && source.type !== "mysql") {
-    throw new Error(`${prefix} has 'pool_max_connections' but it is only supported for PostgreSQL and MySQL sources.`);
-  }
+  requireSupportedEngine(source, "pool_max_connections", prefix);
   if (!Number.isInteger(size) || size < 1 || size > 1000) {
     throw new Error(`${prefix} has invalid pool_max_connections. Must be an integer between 1 and 1000.`);
   }
@@ -188,17 +213,20 @@ function validateReadableFile(prefix: string, field: string, filePath: string): 
   }
 }
 
-function validatePostgresCertificates(source: SourceConfig, prefix: string): void {
-  if (source.type !== "postgres") {
-    if (source.sslrootcert !== undefined) {
-      throw new Error(`${prefix} has sslrootcert but it is only supported for PostgreSQL.`);
+function validateEngineOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
+  for (const { type, fields, validate } of ENGINE_VALIDATORS) {
+    if (source.type === type) {
+      validate(source, prefix, query);
+      continue;
     }
-    if (source.sslcert !== undefined || source.sslkey !== undefined) {
-      throw new Error(`${prefix} has sslcert/sslkey but they are only supported for PostgreSQL.`);
-    }
-    return;
+    const field = fields.find(key => source[key] !== undefined);
+    if (!field) continue;
+    const option = field === "sslcert" || field === "sslkey" ? "sslcert/sslkey but they are" : `${field} but it is`;
+    throw new Error(`${prefix} has ${option} only supported for ${DATABASES[type].name}.`);
   }
+}
 
+function validatePostgresCertificates(source: SourceConfig, prefix: string): void {
   const error = postgresCertificateError(source.sslmode, source);
   if (error) throw new Error(`${prefix}: ${error}`);
   for (const field of SSL_FILES) {
@@ -208,12 +236,6 @@ function validatePostgresCertificates(source: SourceConfig, prefix: string): voi
 }
 
 function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
-  for (const key of ["authentication", "domain", "applicationIntent"] as const) {
-    if (source[key] !== undefined && source.type !== "sqlserver") {
-      throw new Error(`${prefix} has ${key} but it is only supported for SQL Server.`);
-    }
-  }
-  if (source.type !== "sqlserver") return;
   try {
     sqlServerAuth(query, source);
   } catch (error) {
@@ -234,11 +256,6 @@ function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: 
 }
 
 function validateOracleWallet(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
-  if (source.type !== "oracle") {
-    const field = ORACLE_WALLET_FIELDS.find(key => source[key] !== undefined);
-    if (field) throw new Error(`${prefix} has ${field} but it is only supported for Oracle.`);
-    return;
-  }
   const { wallet } = resolveOracleWallet(source, query, prefix);
   Object.assign(source, wallet);
   const walletDir = wallet.wallet_location;
@@ -253,9 +270,7 @@ function validateOracleWallet(source: SourceConfig, prefix: string, query?: Map<
 
 function validateSessionOptions(source: SourceConfig, prefix: string): void {
   if (source.search_path !== undefined) {
-    if (source.type !== "postgres") {
-      throw new Error(`${prefix} has 'search_path' but it is only supported for PostgreSQL sources.`);
-    }
+    requireSupportedEngine(source, "search_path", prefix);
     if (!nonEmpty(source.search_path)) {
       throw new Error(
         `${prefix} has invalid search_path. ` +
@@ -267,9 +282,7 @@ function validateSessionOptions(source: SourceConfig, prefix: string): void {
   for (const field of ["timezone", "charset", "collation"] as const) {
     const value = source[field];
     if (value === undefined) continue;
-    if (source.type !== "mysql" && source.type !== "mariadb") {
-      throw new Error(`${prefix} has '${field}' but it is only supported for MySQL and MariaDB sources.`);
-    }
+    requireSupportedEngine(source, field, prefix);
     const invalid = `${prefix} has invalid ${field} '${value}'.`;
     if (field === "timezone") {
       if (typeof value !== "string" || !/^(?:local|Z|[+-]\d\d:\d\d)$/.test(value)) {
@@ -283,10 +296,8 @@ function validateSessionOptions(source: SourceConfig, prefix: string): void {
   }
 
   if (source.session !== undefined) {
-    if (!supportsSessionSettings(source.type)) {
-      throw new Error(`${prefix} has [sources.session] but it is only supported for MySQL, PostgreSQL and ClickHouse sources.`);
-    }
-    const problem = validateSessionSettings(source.session, source.type);
+    const engine = requireSupportedEngine(source, "session", prefix);
+    const problem = validateSessionSettings(source.session, engine);
     if (problem !== undefined) {
       throw new Error(`${prefix} [sources.session] ${problem}`);
     }
