@@ -7,7 +7,7 @@ import type { ConnectorConfig } from "../interface.js";
 // A loopback PostgreSQL protocol peer: real pg sockets and password handling,
 // no AWS access, real database, or SQL execution. It asks every client for a
 // cleartext password, answers queries with an empty result, and loses the
-// connection on demand: while a query is in flight (the SQL asks for it), the
+// connection on demand: while a query is in flight, the
 // way pg_terminate_backend, a failover or a proxy does, or while the client
 // sits idle in the pool (the test ends its socket, found in `peers`).
 function message(type: string, body: Buffer) {
@@ -20,6 +20,7 @@ const sockets = new Set<Socket>();
 /** The latest socket opened for each database name. */
 const peers = new Map<string, Socket>();
 let connections = 0;
+let resetNextQuery = false;
 const server = createServer(socket => {
   connections++;
   sockets.add(socket);
@@ -45,7 +46,8 @@ const server = createServer(socket => {
         if (sql.includes("pg_terminate_backend")) {
           // FATAL, then the backend closes the socket.
           socket.end(message("E", Buffer.from("SFATAL\0C57P01\0Mterminating connection due to administrator command\0\0")));
-        } else if (sql.includes("reset_socket")) {
+        } else if (resetNextQuery) {
+          resetNextQuery = false;
           // No error message first: the TCP connection just goes away.
           socket.destroy();
         } else {
@@ -72,6 +74,7 @@ async function connect(database: string, config?: ConnectorConfig): Promise<Post
 
 beforeEach(async () => {
   connections = 0;
+  resetNextQuery = false;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   port = (server.address() as { port: number }).port;
@@ -117,9 +120,12 @@ describe("connection lost while a query is in flight", () => {
     await expectRecovery();
   });
 
-  it("survives the connection being reset without an error message", async () => {
-    await expect(connector.executeSQL("SELECT reset_socket()", {}))
-      .rejects.toThrow("Connection terminated unexpectedly");
+  it.each([
+    ["a statement", () => connector.executeSQL("SELECT 1", {})],
+    ["a catalog lookup", () => connector.getSchemas()],
+  ] as const)("recovers after a socket reset during %s", async (_operation, read) => {
+    resetNextQuery = true;
+    await expect(read()).rejects.toThrow("Connection terminated unexpectedly");
     await expectRecovery();
   });
 });
