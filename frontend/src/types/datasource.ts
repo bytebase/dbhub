@@ -21,6 +21,8 @@ export interface Tool {
   description: string;
   parameters: ToolParameter[];
   statement?: string;
+  /** Where in `statement` ([start, end)) each parameter's value goes. */
+  placeholders?: { start: number; end: number; parameter: string }[];
   readonly?: boolean;
   max_rows?: number;
 }

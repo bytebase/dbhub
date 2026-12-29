@@ -4,6 +4,8 @@ import { policyFromReadonly, isReadOnlyPolicy } from "./sql-access-policy.js";
 import type { Config } from "../config/live.js";
 import { resolveSourceType } from "./dsn-obfuscate.js";
 import { exposedBuiltinToolName } from "./normalize-id.js";
+import { findPlaceholders } from "./parameter-mapper.js";
+import { isSqlConnectorType } from "../connectors/interface.js";
 import { executeSqlSchema } from "../tools/execute-sql.js";
 import { commandEngineFor } from "../tools/command-engines.js";
 import { explainSqlSchema } from "../tools/explain-sql.js";
@@ -42,6 +44,8 @@ export interface Tool {
   description: string;
   parameters: ToolParameter[];
   statement?: string;
+  /** Where in `statement` ([start, end)) each parameter's value goes */
+  placeholders?: { start: number; end: number; parameter: string }[];
   readonly?: boolean;
   max_rows?: number;
 }
@@ -487,12 +491,20 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
 /**
  * Build custom tool metadata for API response
  */
-function buildCustomTool(toolConfig: CustomToolConfig): Tool {
+function buildCustomTool(toolConfig: CustomToolConfig, config: Config): Tool {
+  const sourceType = resolveSourceType(config.sources.get(toolConfig.source)!.config);
   return {
     name: toolConfig.name,
     description: toolConfig.description,
     parameters: customParamsToToolParams(toolConfig.parameters),
     statement: toolConfig.statement,
+    placeholders: isSqlConnectorType(sourceType)
+      ? findPlaceholders(toolConfig.statement, sourceType).map(({ start, end, index }) => ({
+          start,
+          end,
+          parameter: toolConfig.parameters![index].name,
+        }))
+      : [],
     readonly: toolConfig.readonly,
     max_rows: toolConfig.max_rows,
   };
@@ -509,7 +521,7 @@ export function getToolsForSource(sourceId: string, config: Config): Tool[] {
     .getEnabledToolConfigs(sourceId)
     .map((toolConfig) =>
       isCustomToolConfig(toolConfig)
-        ? buildCustomTool(toolConfig)
+        ? buildCustomTool(toolConfig, config)
         : buildBuiltinTool(toolConfig.name, sourceId, toolConfig, config)
     );
 }

@@ -7,7 +7,7 @@ import { SqlConnectorType } from "../connectors/interface.js";
 import type { BoundParameterConfig, ParameterConfig } from "../types/config.js";
 import { isBoundParameter } from "../tools/builtin-tools.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
-import { stripCommentsAndStrings } from "./sql-parser.js";
+import { blankCommentsAndStrings, stripCommentsAndStrings } from "./sql-parser.js";
 
 /**
  * Parameter placeholder styles for different database connectors
@@ -37,9 +37,10 @@ const PARAMETER_EXAMPLES: Record<ParameterStyle, string> = {
 /**
  * PostgreSQL `$1` and SQL Server `@p1`. Neither is a placeholder at the end of a
  * name: `col$1` is a column, and `users@p1` a table over an Oracle database link.
+ * Nor is `@p1` at the start of one: `@p1_copy` is another variable.
  */
 const NUMBERED_PARAMETER = /(?<![\p{L}\p{N}_$])\$\d+/u;
-const NAMED_PARAMETER = /(?<![\p{L}\p{N}_$])@p\d+/u;
+const NAMED_PARAMETER = /(?<![\p{L}\p{N}_$])@p\d+(?![\p{L}\p{N}_$#@])/u;
 
 /**
  * ClickHouse placeholder: `{p1:Type}`. The type is part of the placeholder
@@ -232,6 +233,34 @@ function countIndexedParameters(
     }
   }
   return maxIndex;
+}
+
+/** A whole placeholder of each style, in SQL with its comments and strings blanked */
+const PLACEHOLDERS: Record<ParameterStyle, RegExp> = {
+  numbered: new RegExp(NUMBERED_PARAMETER, "gu"),
+  positional: /\?/g,
+  named: new RegExp(NAMED_PARAMETER, "gu"),
+  colon: /(?<!:):\d+/g,
+  braced: new RegExp(`${BRACED_PARAMETER.source}[^}]*\\}`, "g"),
+};
+
+/**
+ * Where the placeholders of a statement that passed validateParameters are:
+ * [start, end) in the statement, and the position of the parameter each one
+ * takes. Only the connector's own style is looked for, so a PostgreSQL `?` is
+ * an operator here.
+ */
+export function findPlaceholders(
+  statement: string,
+  connectorType: SqlConnectorType
+): { start: number; end: number; index: number }[] {
+  const style = PARAMETER_STYLES[connectorType];
+  const blanked = blankCommentsAndStrings(statement, connectorType);
+  return [...blanked.matchAll(PLACEHOLDERS[style])].map((match, order) => ({
+    start: match.index!,
+    end: match.index! + match[0].length,
+    index: style === "positional" ? order : parseInt(match[0].match(/\d+/)![0], 10) - 1,
+  }));
 }
 
 /**

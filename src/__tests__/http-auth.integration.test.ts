@@ -570,7 +570,10 @@ from = "principal.id"
       },
       { name: 'checked_id', type: 'integer', required: true, description: 'The same order' },
     ]);
-    expect(body).not.toMatch(/\b42\b|alice/);
+    const { statement, placeholders } = JSON.parse(body).tools.find((tool: { name: string }) => tool.name === 'approve_order');
+    expect(placeholders.map(({ parameter }: { parameter: string }) => parameter)).toEqual(['order_id', 'actor', 'checked_id']);
+    expect(placeholders.map(({ start, end }: { start: number; end: number }) => statement.slice(start, end))).toEqual(['?', '?', '?']);
+    expect(JSON.stringify(JSON.parse(body).tools.map((tool: object) => ({ ...tool, placeholders: [] })))).not.toMatch(/\b42\b|alice/);
   });
 
   describe.each(ERAS)('with a %s client', (era) => {

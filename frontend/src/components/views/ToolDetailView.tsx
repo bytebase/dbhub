@@ -4,8 +4,9 @@ import { useParams, Navigate, useSearchParams } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
 import { executeTool, type QueryResult } from '../../api/tools';
 import { ApiError } from '../../api/errors';
+import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
-import type { Tool } from '../../types/datasource';
+import type { DatabaseType, Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
 import { parseParameterValues, validateParameterInput, type ParameterValues } from '../tool/ParameterForm';
 import {
@@ -83,6 +84,7 @@ export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tool, setTool] = useState<Tool | null>(null);
+  const [database, setDatabase] = useState<DatabaseType | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState<ApiError | null>(null);
@@ -142,6 +144,7 @@ export default function ToolDetailView() {
         if (!active) return;
         const foundTool = sourceData.tools.find((t) => t.name === toolName);
         setTool(foundTool || null);
+        setDatabase(sourceData.type);
         setIsLoading(false);
       })
       .catch((err: ApiError) => {
@@ -285,50 +288,13 @@ export default function ToolDetailView() {
     return () => clearTimeout(timer);
   }, [searchValues, toolType, isLoading, setSearchParams]);
 
-  // Transform statement placeholders to named format
-  const transformedStatement = useCallback((): string => {
-    if (!tool?.statement) return '';
-    let transformedSql = tool.statement;
-    let questionMarkIndex = 0;
-
-    // Replace $1, $2, etc. or ? with :param_name
-    // For $N placeholders, use the number to look up the parameter (1-indexed)
-    // For ? placeholders, use sequential order
-    transformedSql = transformedSql.replace(/\$(\d+)|\?/g, (_match, num) => {
-      let param;
-      if (num) {
-        // $N placeholder - use the number (1-indexed) to find parameter
-        param = tool.parameters[parseInt(num, 10) - 1];
-      } else {
-        // ? placeholder - use sequential order
-        param = tool.parameters[questionMarkIndex];
-        questionMarkIndex++;
-      }
-      return param ? `:${param.name}` : ':?';
-    });
-
-    return transformedSql;
-  }, [tool]);
-
-  // Get SQL with values substituted for preview
   const getSqlPreview = useCallback((): string => {
+    if (!tool || !database) return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
-    if (needsPrincipal) return tool?.statement ?? '';
-    let sqlText = transformedStatement();
-
-    Object.entries(parseParameterValues(tool?.parameters ?? [], params)).forEach(([name, value]) => {
-      if (value !== undefined && value !== '') {
-        const displayValue =
-          typeof value === 'string'
-            ? `'${value.replace(/'/g, "''")}'`
-            : String(value);
-        sqlText = sqlText.replace(new RegExp(`:${name}\\b`, 'g'), displayValue);
-      }
-    });
-
-    return sqlText;
-  }, [transformedStatement, needsPrincipal, params, tool]);
+    if (needsPrincipal) return tool.statement ?? '';
+    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params), database);
+  }, [needsPrincipal, params, tool, database]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
