@@ -19,7 +19,7 @@ import {
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
-import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
+import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitOracleRows } from "../../utils/sql-row-limiter.js";
@@ -32,7 +32,7 @@ import {
 import { classifyByKeywords } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
-import { expandHomeDir } from "../../utils/home-dir.js";
+import { resolveOracleWallet } from "./wallet.js";
 import { resolveOracleThick } from "../../config/env.js";
 
 /**
@@ -80,21 +80,7 @@ export interface OracleConnectionConfig {
   callTimeoutMs?: number;
 }
 
-/**
- * Oracle DSN parser
- * Expected format: oracle://user:password@host:1521/service_name
- *
- * The path is the service name (the normal way to address a pluggable
- * database, e.g. FREEPDB1). An old-style SID can be given instead with
- * `?sid=ORCL`. `sslmode=require` switches the transport to TCPS without
- * certificate DN checks; `sslmode=verify-full` also checks the DN.
- *
- * Mutual TLS (e.g. Oracle Autonomous Database) uses a PEM wallet:
- * `wallet_location` is the directory holding ewallet.pem and `wallet_password`
- * its password. `ssl_server_cert_dn` pins the expected server certificate DN,
- * for hosts whose name does not match the certificate (private endpoints).
- * All three need sslmode require or verify-full.
- */
+/** The path selects a service name. An old-style SID uses ?sid=ORCL instead. */
 export class OracleDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<OracleConnectionConfig> {
     assertDSNScheme(dsn, "oracle");
@@ -103,9 +89,6 @@ export class OracleDSNParser implements DSNParser {
       const url = new SafeURL(dsn);
 
       const sid = url.searchParams.get("sid");
-      const walletLocation = url.searchParams.get("wallet_location");
-      const walletPassword = url.searchParams.get("wallet_password");
-      const sslServerCertDN = url.searchParams.get("ssl_server_cert_dn");
       const sslmode = readSslMode(dsn, "oracle");
 
       const host = url.hostname;
@@ -118,15 +101,7 @@ export class OracleDSNParser implements DSNParser {
         throw new Error("Oracle DSN must include a service name in the path (or ?sid=)");
       }
 
-      const useTls = sslmode === "require" || sslmode === "verify-full";
-      if (!useTls && (walletLocation || walletPassword || sslServerCertDN)) {
-        throw new Error(
-          "wallet_location, wallet_password and ssl_server_cert_dn require sslmode=require or sslmode=verify-full"
-        );
-      }
-      if (walletPassword && !walletLocation) {
-        throw new Error("wallet_password requires wallet_location");
-      }
+      const { wallet, useTls } = resolveOracleWallet({ sslmode }, readDsnQuery(dsn));
       let connectString: string;
       if (sid) {
         // Easy Connect has no SID form; use a full connect descriptor.
@@ -147,26 +122,14 @@ export class OracleDSNParser implements DSNParser {
         poolMin: 0,
         poolMax: config?.poolMaxConnections ?? 4,
         poolIncrement: 1,
+        // Bound login even if the listener accepts TCP but never answers.
+        connectTimeout: config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS,
+        // An explicit certificate DN must be checked even with sslmode=require.
+        ...(useTls && { sslServerDNMatch: sslmode === "verify-full" || !!wallet.ssl_server_cert_dn }),
+        ...(wallet.ssl_server_cert_dn && { sslServerCertDN: wallet.ssl_server_cert_dn }),
+        ...(wallet.wallet_location && { walletLocation: wallet.wallet_location }),
+        ...(wallet.wallet_password && { walletPassword: wallet.wallet_password }),
       };
-      // Always set: node-oracledb's own default limits only the TCP connect,
-      // so a listener that accepted the connection and never answered held
-      // the connect for good.
-      pool.connectTimeout = config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
-      if (useTls) {
-        // An explicit DN is only meaningful when it is checked, whatever the sslmode.
-        pool.sslServerDNMatch = sslmode === "verify-full" || sslServerCertDN !== undefined;
-      }
-      if (sslServerCertDN) {
-        pool.sslServerCertDN = sslServerCertDN;
-      }
-      if (walletLocation) {
-        // Expanded here, not only for TOML fields, so a DSN given on the
-        // command line can point into the home directory too.
-        pool.walletLocation = expandHomeDir(walletLocation);
-      }
-      if (walletPassword) {
-        pool.walletPassword = walletPassword;
-      }
 
       return {
         pool,

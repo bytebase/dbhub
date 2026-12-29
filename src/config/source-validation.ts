@@ -10,7 +10,8 @@ import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import { parseRedisDsn } from "../utils/redis-dsn.js";
 import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
-import { ORACLE_WALLET_FIELDS, checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
+import { ORACLE_WALLET_FIELDS, resolveOracleWallet } from "../connectors/oracle/wallet.js";
+import { checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
 
 function nonEmpty(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "";
@@ -52,7 +53,7 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
   if (parsed) checkDsnConflicts(source, parsed, prefix);
   validatePostgresCertificates(source, prefix);
   validateSqlServerOptions(source, prefix, parsed?.query);
-  validateOracleWallet(source, prefix);
+  validateOracleWallet(source, prefix, parsed?.query);
   validateSessionOptions(source, prefix);
 
   for (const field of ["readonly", "max_rows"] as const) {
@@ -232,41 +233,22 @@ function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: 
   }
 }
 
-function validateOracleWallet(source: SourceConfig, prefix: string): void {
-  const walletFields = ORACLE_WALLET_FIELDS.filter((field) => source[field] !== undefined);
-  if (!walletFields.length) return;
+function validateOracleWallet(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
   if (source.type !== "oracle") {
-    throw new Error(
-      `${prefix} has ${walletFields.join(", ")} but ` +
-        `${walletFields.length > 1 ? "they are" : "it is"} only supported for Oracle.`
-    );
+    const field = ORACLE_WALLET_FIELDS.find(key => source[key] !== undefined);
+    if (field) throw new Error(`${prefix} has ${field} but it is only supported for Oracle.`);
+    return;
   }
-  for (const field of walletFields) {
-    if (!nonEmpty(source[field])) {
-      throw new Error(`${prefix} has invalid ${field}. Must be a non-empty string.`);
-    }
+  const { wallet } = resolveOracleWallet(source, query, prefix);
+  Object.assign(source, wallet);
+  const walletDir = wallet.wallet_location;
+  if (!walletDir) return;
+  try {
+    if (fs.statSync(walletDir).isDirectory()) return;
+  } catch {
+    // Missing and inaccessible directories get the same configuration error.
   }
-  if (source.sslmode !== "require" && source.sslmode !== "verify-full") {
-    throw new Error(
-      `${prefix} has ${walletFields.join(", ")} but sslmode is ` +
-        `'${source.sslmode ?? "not set"}'. Oracle wallet/TLS options require sslmode 'require' or 'verify-full'`
-    );
-  }
-  if (source.wallet_password !== undefined && source.wallet_location === undefined) {
-    throw new Error(`${prefix} has wallet_password but no wallet_location.`);
-  }
-  if (source.wallet_location !== undefined) {
-    const walletDir = expandHomeDir(source.wallet_location);
-    let isDirectory = false;
-    try {
-      isDirectory = fs.statSync(walletDir).isDirectory();
-    } catch {
-      // reported below
-    }
-    if (!isDirectory) {
-      throw new Error(`${prefix} wallet_location is not an accessible directory: '${walletDir}'`);
-    }
-  }
+  throw new Error(`${prefix} wallet_location is not an accessible directory: '${walletDir}'`);
 }
 
 function validateSessionOptions(source: SourceConfig, prefix: string): void {

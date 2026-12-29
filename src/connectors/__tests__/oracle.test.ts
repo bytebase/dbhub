@@ -172,7 +172,7 @@ describe('OracleConnector thick mode', () => {
   it.each([
     'oracle://app:secret@db:2484/FREEPDB1?sslmode=require',
     'oracle://app:secret@db:2484/FREEPDB1?sslmode=verify-full',
-    'oracle://app:secret@db:2484/FREEPDB1?sslmode=require&ssl_server_cert_dn=CN%3Ddb',
+    'oracle://app:secret@db:2484/FREEPDB1?sslmode=require&wallet_location=%2Fw&ssl_server_cert_dn=CN%3Ddb',
   ])('rejects TLS options it cannot enforce in Thick mode: %s', async (dsn) => {
     vi.stubEnv('DBHUB_ORACLE_THICK', 'true');
     const initOracleClient = vi.spyOn(oracledb, 'initOracleClient').mockImplementation(() => {});
