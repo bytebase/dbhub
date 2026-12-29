@@ -48,6 +48,7 @@ import {
   ConnectorConfig,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -222,29 +223,19 @@ export function sanitizeRemoteError(error: unknown, target: Extract<DuckDBTarget
  */
 function maskCredentials(message: string, target: DuckDBTarget | null): string {
   let masked = message;
-  if (target?.kind === "file") {
-    // The driver can normalize repeated slashes in a mistyped URL, losing
-    // the // that identifies userinfo to the redactor.
-    const safePath = redactDuckdbTarget(target.path);
-    if (safePath !== target.path) {
-      for (const form of new Set([target.path, path.normalize(target.path)])) {
-        masked = masked.split(form).join(safePath);
-      }
-    }
+  function replaceForms(replacement: string, ...forms: string[]) {
+    for (const form of new Set(forms)) masked = masked.split(form).join(replacement);
   }
-  if (target?.kind === "remote") {
-    const redacted = redactDuckdbTarget(target.target);
-    // The target as written, URI-encoded, and as quoted into SQL ('' for ').
-    const sqlEscaped = (text: string): string => text.replace(/'/g, "''");
-    const forms = [target.target, encodeURI(target.target), sqlEscaped(target.target)];
-    for (const form of new Set(forms)) {
-      masked = masked.split(form).join(redacted);
-    }
-    if (target.token) {
-      for (const form of new Set([target.token, sqlEscaped(target.token)])) {
-        masked = masked.split(form).join("********");
-      }
-    }
+
+  if (target?.kind === "file") {
+    // The driver can normalize repeated slashes in a mistyped URL.
+    const safePath = redactDuckdbTarget(target.path);
+    if (safePath !== target.path) replaceForms(safePath, target.path, path.normalize(target.path));
+  } else if (target?.kind === "remote") {
+    const { target: url, token } = target;
+    const sqlEscaped = (text: string) => text.replace(/'/g, "''");
+    replaceForms(redactDuckdbTarget(url), url, encodeURI(url), sqlEscaped(url));
+    if (token) replaceForms(MASK, token, sqlEscaped(token));
   }
   return redactDuckdbTarget(masked);
 }
@@ -258,7 +249,7 @@ function maskSqlLiterals(message: string): string {
   let at = 0;
   for (const range of quotedRanges(message, "duckdb")) {
     if (range.quote === '"') continue;
-    masked += message.substring(at, range.start) + "'********'";
+    masked += message.substring(at, range.start) + `'${MASK}'`;
     at = range.end;
   }
   return masked + message.substring(at);
