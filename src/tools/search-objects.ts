@@ -1,3 +1,4 @@
+import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
 import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
@@ -312,18 +313,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         const results = await searchObjects(connector, { ...filters, limit });
         const truncated = results.length > limit;
         const page = truncated ? results.slice(0, limit) : results;
-        // A document source has no declared columns: whenever fields are
-        // part of the answer, say where they come from.
-        const listsFields =
-          object_type === "column" || ((object_type === "table" || object_type === "view") && detail_level !== "names");
-        const note =
-          connector.id === "mongodb" && listsFields
-            ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
-            : connector.id === "redis" && ["table", "column"].includes(object_type)
-              ? "Namespaces are inferred from a sample of up to 10,000 keys, and a comment says whether its count is counted or estimated. " +
-                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is, unless its comment says it is bytes shown as hex. " +
-                "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
-              : undefined;
+        const note = samplingFor(connector.id)?.note(object_type, detail_level);
         return {
           ...filters,
           count: page.length,

@@ -30,6 +30,7 @@ import {
   type TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { SEARCH_SAMPLING } from "../search-sampling.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
@@ -50,7 +51,7 @@ import {
 } from "./health-check.js";
 
 /** Documents sampled per collection or view to infer its fields. */
-export const FIELD_SAMPLE_SIZE = 100;
+export const FIELD_SAMPLE_SIZE = SEARCH_SAMPLING.mongodb.documentsPerCollection;
 
 /**
  * Time limit of one field sample, or `query_timeout` when that is shorter.

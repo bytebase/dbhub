@@ -12,6 +12,7 @@ import type {
   TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { SEARCH_SAMPLING } from "../search-sampling.js";
 import { hexBytes } from "../../utils/binary.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
@@ -24,12 +25,12 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
 // What a namespace overview reads. SCAN's COUNT is a hint, so the key limit
 // is checked between replies.
-const SAMPLE_MAX_KEYS = 10_000;
+const SAMPLE_MAX_KEYS = SEARCH_SAMPLING.redis.keyTarget;
 const SAMPLE_SCAN_COUNT = 1000;
 const SAMPLE_MAX_MS = 5000;
 const SAMPLE_TTL_MS = 30_000;
 /** Hash keys read per namespace to list its fields. */
-const FIELD_SAMPLE_KEYS = 100;
+const FIELD_SAMPLE_KEYS = SEARCH_SAMPLING.redis.hashesPerNamespace;
 
 /**
  * How replies are read, so that reply.ts receives them exact: every string
@@ -415,8 +416,8 @@ export class RedisConnector implements CommandConnector {
   }
 
   /**
-   * The hash fields of a namespace, from one HSCAN of up to 100 sampled hash
-   * keys. A large hash returns part of its fields in that call, so the list
+   * The hash fields of a namespace, from one HSCAN per sampled hash key.
+   * A large hash returns part of its fields in that call, so the list
    * can miss some, and no field is required: every one is nullable.
    */
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
