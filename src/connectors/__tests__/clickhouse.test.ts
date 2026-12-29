@@ -143,6 +143,21 @@ describe('ClickHouseConnector', () => {
       expect(await connector.getDefaultSchema()).toBe('analytics');
     });
 
+    it('can disconnect during the settings check and connect again', async () => {
+      fake.respond = () => ({ endless: true, body: '{"n":1}\n' });
+      const pending = connect();
+      await vi.waitFor(() => expect(fake.requests[1]?.body).toBe('SELECT 1'));
+      const failed = expect(pending).rejects.toThrow();
+      await connector.disconnect();
+      await failed;
+      await expect(connector.getTables()).rejects.toThrow('Not connected');
+
+      fake.respond = () => ({});
+      await connect();
+      await connector.executeSQL('SELECT 2', {});
+      expect(fake.statements[0].body).toBe('SELECT 2');
+    });
+
     it('checks the settings it will send before reporting the connection as up', async () => {
       fake.respond = ({ params }) =>
         params.has('no_such_setting')
@@ -250,15 +265,6 @@ describe('ClickHouseConnector', () => {
       expect(request.params.get('buffer_size')).toBe('1048576');
     });
 
-    it('sets readonly = 1 for a read-only tool only', async () => {
-      await connect();
-      await connector.executeSQL('SELECT 1', { readonly: true });
-      await connector.executeSQL('INSERT INTO t VALUES (1)', {});
-
-      expect(fake.statements[0].params.get('readonly')).toBe('1');
-      expect(fake.statements[1].params.has('readonly')).toBe(false);
-    });
-
     it('sends query_timeout as max_execution_time and [sources.session] as settings', async () => {
       await connect({
         queryTimeoutSeconds: 12.5,
@@ -344,29 +350,40 @@ describe('ClickHouseConnector', () => {
     });
   });
 
-  describe('a user whose own profile is read-only', () => {
-    it('sends no setting at all for a readonly = 1 user', async () => {
+  describe('requests by user profile', () => {
+    it.each([
+      // profile, enforced readonly, session limit, automatic tag
+      ['0', '1', '1000', 'test-tag'],
+      ['1', null, null, null],
+      ['2', null, '1000', 'test-tag'],
+    ] as const)('respects readonly = %s for tools and catalog queries', async (profile, enforced, limit, tag) => {
+      fake.readonly = profile;
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect({ sessionSettings: limit ? { max_rows_to_read: 1000 } : {} });
+      await connector.executeSQL('SELECT 1', { readonly: true, sqlComment: 'test-tag' });
+      await connector.executeSQL('SELECT 2', { sqlComment: 'test-tag' });
+      await connector.getTables();
+
+      const params = fake.statements.map(request => request.params);
+      expect(params.map(p => p.get('readonly'))).toEqual([enforced, null, enforced]);
+      expect(params.map(p => p.get('max_rows_to_read'))).toEqual([limit, limit, limit]);
+      expect(params.map(p => p.get('log_comment'))).toEqual([tag, tag, null]);
+      expect(fake.requests.slice(0, fake.connectRequests).filter(r => r.params.has('log_comment')))
+        .toHaveLength(tag ? 1 : 0);
+      expect(note).not.toHaveBeenCalled();
+    });
+
+    it('keeps query_timeout client-side for a readonly = 1 user', async () => {
       fake.readonly = '1';
       const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
       await connect({ queryTimeoutSeconds: 30 });
       await connector.executeSQL('SELECT 1', { readonly: true });
 
-      // At connect time: the probe, and a look at one profile setting. Neither sends a setting.
+      // Only HTTP parameters are allowed, even on the profile check.
       expect(fake.connectRequests).toBe(2);
-      expect([...fake.requests[1].params.keys()].sort()).toEqual([
-        'buffer_size',
-        'database',
-        'default_format',
-        'param_name',
-        'query_id',
-      ]);
-      // What is left are parameters of the HTTP interface, which are not settings.
-      expect([...fake.statements[0].params.keys()].sort()).toEqual([
-        'buffer_size',
-        'database',
-        'default_format',
-        'query_id',
-      ]);
+      const http = ['buffer_size', 'database', 'default_format', 'query_id'];
+      expect([...fake.requests[1].params.keys()].sort()).toEqual([...http, 'param_name'].sort());
+      expect([...fake.statements[0].params.keys()].sort()).toEqual(http);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('query_timeout cannot be sent'));
     });
 
@@ -377,14 +394,16 @@ describe('ClickHouseConnector', () => {
       );
     });
 
-    it('sends settings but leaves readonly alone for a readonly = 2 user', async () => {
-      fake.readonly = '2';
+    it('replaces profile settings and tagging on reconnect', async () => {
       await connect({ sessionSettings: { max_rows_to_read: 1000 } });
-      await connector.executeSQL('SELECT 1', { readonly: true });
+      await connector.disconnect();
+      fake.readonly = '1';
+      await connect();
+      await connector.executeSQL('SELECT 1', { readonly: true, sqlComment: 'test-tag' });
 
-      const { params } = fake.statements[0];
-      expect(params.get('max_rows_to_read')).toBe('1000');
-      expect(params.has('readonly')).toBe(false);
+      expect([...fake.statements[0].params.keys()].sort()).toEqual([
+        'buffer_size', 'database', 'default_format', 'query_id',
+      ]);
     });
   });
 
@@ -425,12 +444,6 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[2].params.get('readonly')).toBe('1');
     });
 
-    it('does not tag catalog queries', async () => {
-      await connect();
-      await connector.getTables();
-      expect(fake.statements[0].params.has('log_comment')).toBe(false);
-    });
-
     it('asks once at connect whether the user may send log_comment', async () => {
       await connect({ sessionSettings: { max_rows_to_read: 1000 } });
 
@@ -441,8 +454,12 @@ describe('ClickHouseConnector', () => {
       expect(asked[0].params.get('max_rows_to_read')).toBe('1000');
     });
 
-    it('goes untagged, with one note, when the server refuses log_comment', async () => {
-      fake.respond = refuseLogComment;
+    it.each([
+      [400, 'Code: 452. DB::Exception: Setting log_comment should not be changed. (SETTING_CONSTRAINT_VIOLATION)', /should not be changed/],
+      [500, "Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
+      [500, 'Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
+    ] as const)('goes untagged with one note when the server returns %i and %s', async (status, body, reason) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status, body } : {});
       const note = vi.spyOn(console, 'error').mockImplementation(() => {});
       await connect();
       await connector.executeSQL('SELECT 1; SELECT 2', { sqlComment });
@@ -451,20 +468,7 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements).toHaveLength(3);
       expect(fake.statements.some(({ params }) => params.has('log_comment'))).toBe(false);
       expect(note).toHaveBeenCalledTimes(1);
-      expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged.*should not be changed/));
-    });
-
-    it.each([
-      ["Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
-      ['Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
-    ])('goes untagged when the server refuses log_comment with %j', async (body, reason) => {
-      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
-      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment });
-
-      expect(fake.statements[0].params.has('log_comment')).toBe(false);
-      expect(note).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged/));
       expect(note).toHaveBeenCalledWith(expect.stringMatching(reason));
     });
 
@@ -501,29 +505,6 @@ describe('ClickHouseConnector', () => {
       const sent = fake.requests.map(({ params }) => params.get('log_comment')).filter((value) => value !== null);
       expect([...new Set(sent)]).toEqual(['nightly-report']);
       expect(fake.statements[0].params.get('log_comment')).toBe('nightly-report');
-    });
-
-    it('sends no tag for a readonly = 1 user, who may not change any setting', async () => {
-      fake.readonly = '1';
-      fake.respond = ({ params }) =>
-        params.has('log_comment')
-          ? { status: 500, body: "Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)" }
-          : {};
-      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
-
-      expect(fake.requests.some(({ params }) => params.has('log_comment'))).toBe(false);
-      expect(note).not.toHaveBeenCalled();
-    });
-
-    it('tags for a readonly = 2 user, who may change settings other than readonly', async () => {
-      fake.readonly = '2';
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
-
-      expect(fake.statements[0].params.get('log_comment')).toBe(sqlComment);
-      expect(fake.statements[0].params.has('readonly')).toBe(false);
     });
 
     it('asks again after a reconnect', async () => {
