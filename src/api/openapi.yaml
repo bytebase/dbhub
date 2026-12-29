@@ -177,6 +177,28 @@ components:
           type: string
           description: SQL statement template for custom tools (with parameter placeholders)
           example: SELECT * FROM users WHERE id = $1
+        placeholders:
+          type: array
+          description: Where the parameters of a custom tool go in its statement, in order
+          items:
+            type: object
+            required:
+              - start
+              - end
+              - parameter
+            properties:
+              start:
+                type: integer
+                description: Index of the placeholder's first character, in UTF-16 code units
+                example: 31
+              end:
+                type: integer
+                description: Index just past the placeholder's last character
+                example: 33
+              parameter:
+                type: string
+                description: Name of the parameter that takes its place
+                example: id
         readonly:
           type: boolean
           description: Whether the tool is restricted to read-only operations (execute_sql and custom tools only)

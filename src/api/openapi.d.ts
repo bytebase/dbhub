@@ -131,6 +131,24 @@ export interface components {
              * @example SELECT * FROM users WHERE id = $1
              */
             statement?: string;
+            /** @description Where the parameters of a custom tool go in its statement, in order */
+            placeholders?: {
+                /**
+                 * @description Index of the placeholder's first character, in UTF-16 code units
+                 * @example 31
+                 */
+                start: number;
+                /**
+                 * @description Index just past the placeholder's last character
+                 * @example 33
+                 */
+                end: number;
+                /**
+                 * @description Name of the parameter that takes its place
+                 * @example id
+                 */
+                parameter: string;
+            }[];
             /**
              * @description Whether the tool is restricted to read-only operations (execute_sql and custom tools only)
              * @example true

@@ -285,50 +285,27 @@ export default function ToolDetailView() {
     return () => clearTimeout(timer);
   }, [searchValues, toolType, isLoading, setSearchParams]);
 
-  // Transform statement placeholders to named format
-  const transformedStatement = useCallback((): string => {
-    if (!tool?.statement) return '';
-    let transformedSql = tool.statement;
-    let questionMarkIndex = 0;
-
-    // Replace $1, $2, etc. or ? with :param_name
-    // For $N placeholders, use the number to look up the parameter (1-indexed)
-    // For ? placeholders, use sequential order
-    transformedSql = transformedSql.replace(/\$(\d+)|\?/g, (_match, num) => {
-      let param;
-      if (num) {
-        // $N placeholder - use the number (1-indexed) to find parameter
-        param = tool.parameters[parseInt(num, 10) - 1];
-      } else {
-        // ? placeholder - use sequential order
-        param = tool.parameters[questionMarkIndex];
-        questionMarkIndex++;
-      }
-      return param ? `:${param.name}` : ':?';
-    });
-
-    return transformedSql;
-  }, [tool]);
-
-  // Get SQL with values substituted for preview
+  // The statement with each placeholder shown as its value, or as :name while
+  // it has none. The server says where they are: a `?` can also be part of a
+  // string, a comment or an operator.
   const getSqlPreview = useCallback((): string => {
+    const statement = tool?.statement ?? '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
-    if (needsPrincipal) return tool?.statement ?? '';
-    let sqlText = transformedStatement();
+    if (needsPrincipal) return statement;
 
-    Object.entries(parseParameterValues(tool?.parameters ?? [], params)).forEach(([name, value]) => {
-      if (value !== undefined && value !== '') {
-        const displayValue =
-          typeof value === 'string'
-            ? `'${value.replace(/'/g, "''")}'`
-            : String(value);
-        sqlText = sqlText.replace(new RegExp(`:${name}\\b`, 'g'), displayValue);
-      }
-    });
-
-    return sqlText;
-  }, [transformedStatement, needsPrincipal, params, tool]);
+    const values = parseParameterValues(tool?.parameters ?? [], params);
+    let preview = '';
+    let end = 0;
+    for (const placeholder of tool?.placeholders ?? []) {
+      const value = values[placeholder.parameter];
+      preview += statement.slice(end, placeholder.start);
+      if (value === undefined || value === '') preview += `:${placeholder.parameter}`;
+      else preview += typeof value === 'string' ? `'${value.replace(/'/g, "''")}'` : String(value);
+      end = placeholder.end;
+    }
+    return preview + statement.slice(end);
+  }, [needsPrincipal, params, tool]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
