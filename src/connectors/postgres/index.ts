@@ -41,7 +41,7 @@ import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import {
   CANCEL_QUERY_TIMEOUT_MS,
-  clientQueryTimeoutMs,
+  queryTimeouts,
   isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import { buildPostgresSessionOptions } from "../../utils/session-settings.js";
@@ -102,7 +102,6 @@ function withDefaultConnectTimeout(Base: typeof pg.Client): typeof pg.Client {
 class PostgresDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<pg.PoolConfig> {
     const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
-    const queryTimeoutSeconds = config?.queryTimeoutSeconds;
     const poolMaxConnections = config?.poolMaxConnections;
     assertDSNScheme(dsn, "postgres");
 
@@ -231,14 +230,10 @@ class PostgresDSNParser implements DSNParser {
         ) as unknown as pg.PoolConfig["Client"];
       }
 
-      // Apply the configured limit on the server so a timed-out statement does
-      // not keep running after DBHub stops waiting for it. Retain the client-side
-      // timeout as a fallback, with enough grace for PostgreSQL's cancellation
-      // response to arrive first (see query-timeout.ts).
-      if (queryTimeoutSeconds !== undefined) {
-        const queryTimeoutMs = queryTimeoutSeconds * 1000;
-        poolConfig.statement_timeout = queryTimeoutMs;
-        poolConfig.query_timeout = clientQueryTimeoutMs(queryTimeoutMs);
+      const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+      if (timeout) {
+        poolConfig.statement_timeout = timeout.serverMs;
+        poolConfig.query_timeout = timeout.clientMs;
       }
 
       if (poolMaxConnections !== undefined) {
@@ -770,6 +765,7 @@ export class PostgresConnector implements Connector {
     const client = await this.acquireClient();
     // Captured up front, before a timeout can lead to the client being discarded.
     const backendPid = (client as unknown as { processID: number | null }).processID;
+    let inTransaction = false;
     let isClientDiscarded = false;
     try {
       const { statements: allStatements, sqlComment } = prepareSqlBatch(sql, "postgres", options.sqlComment);
@@ -793,59 +789,46 @@ export class PostgresConnector implements Connector {
       // transaction is opened READ ONLY so the database itself rejects any
       // write, even one the AST classifier cannot establish (e.g. SELECT
       // setval()). Defense in depth, not a parser.
-      const inTransaction = !isSingleStatement || options.readonly === true;
-
-      const resultSets: SQLResultSet[] = [];
-
-      if (inTransaction) {
+      if (!isSingleStatement || options.readonly) {
         await client.query(options.readonly ? 'BEGIN READ ONLY' : 'BEGIN');
+        inTransaction = true;
       }
-      try {
-        if (options.readonly) {
-          // Match libpg-query even if a prior writable request changed the session.
-          await client.query("SET LOCAL standard_conforming_strings = on");
-        }
-        for (const statement of statements) {
-          // Apply maxRows limit (with a truncation probe row) to SELECT queries if specified
-          const { sql: processedStatement, probeApplied } = limitRows(statement, options.maxRows, "postgres");
-
-          const { rows, rowCount } = await PostgresConnector.queryRows(
-            client,
-            appendSqlComment(processedStatement, sqlComment),
-            isSingleStatement ? parameters : undefined
-          );
-          const resultSet: SQLResultSet = { sql: statement, rows, rowCount };
-          flagTruncation(resultSet, options.maxRows, probeApplied);
-          resultSets.push(resultSet);
-        }
-        if (inTransaction) {
-          await client.query('COMMIT');
-        }
-      } catch (error) {
-        // Read-only violations are expected under BEGIN READ ONLY.
-        if (inTransaction && !(await this.rollbackQuietly(client, error))) {
-          // The ROLLBACK failed, so the transaction may still be open on this
-          // client, or (after its own client-side timeout) the client may still
-          // be waiting on it. Either way it must not go back to the pool.
-          isClientDiscarded = true;
-          client.release(true);
-        }
-        throw error;
+      const resultSets: SQLResultSet[] = [];
+      if (options.readonly) {
+        // Match libpg-query even if a prior writable request changed the session.
+        await client.query("SET LOCAL standard_conforming_strings = on");
       }
+      for (const statement of statements) {
+        // Apply maxRows limit (with a truncation probe row) to SELECT queries if specified
+        const { sql: processedStatement, probeApplied } = limitRows(statement, options.maxRows, "postgres");
 
+        const { rows, rowCount } = await PostgresConnector.queryRows(
+          client,
+          appendSqlComment(processedStatement, sqlComment),
+          isSingleStatement ? parameters : undefined
+        );
+        const resultSet: SQLResultSet = { sql: statement, rows, rowCount };
+        flagTruncation(resultSet, options.maxRows, probeApplied);
+        resultSets.push(resultSet);
+      }
+      if (inTransaction) {
+        await client.query('COMMIT');
+      }
       return { resultSets };
     } catch (error) {
       if (isClientSideTimeout(error)) {
-        // node-postgres's query_timeout only aborts client-side: the statement
-        // keeps running on the server and this client is still waiting for its
-        // response, so returning it to the pool would block whichever caller
-        // draws it next. Discard it first (release with a truthy argument
-        // closes the socket and frees the pool slot, which the cancel below
-        // needs when the pool is at its limit), then best-effort cancel the
-        // server-side statement.
+        // Free the pool slot before cancelling, even with a pool of one.
         isClientDiscarded = true;
         client.release(true);
         await this.cancelBackend(backendPid);
+      } else if (inTransaction) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // Preserve the original failure and keep the open transaction out of the pool.
+          isClientDiscarded = true;
+          client.release(true);
+        }
       }
       throw error;
     } finally {
@@ -891,29 +874,6 @@ export class PostgresConnector implements Connector {
       }
     };
     return client;
-  }
-
-  /**
-   * Best-effort rollback after a failed statement, so a failed ROLLBACK (e.g.
-   * a dropped connection) cannot mask the original error. Skipped for a
-   * client-side timeout: the client is still busy with the abandoned
-   * statement, so the ROLLBACK would queue behind it (see isClientSideTimeout).
-   * executeSQL discards that client instead.
-   *
-   * Returns false when the ROLLBACK itself failed: the caller must then
-   * discard the client rather than return it to the pool.
-   */
-  private async rollbackQuietly(client: pg.PoolClient, error: unknown): Promise<boolean> {
-    if (isClientSideTimeout(error)) {
-      return true;
-    }
-    try {
-      await client.query('ROLLBACK');
-      return true;
-    } catch {
-      // ignore; the original error is more useful
-      return false;
-    }
   }
 
   /**

@@ -14,13 +14,7 @@ import {
 } from '../clickhouse/index.js';
 import type { ConnectorConfig } from '../interface.js';
 import { setApplicationVersion } from '../../utils/app-identity.js';
-
-// The client-side deadline normally trails query_timeout by several seconds
-// (see query-timeout.ts); shortened so the timeout test does not wait for it.
-vi.mock('../../utils/query-timeout.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/query-timeout.js')>()),
-  clientQueryTimeoutMs: () => 200,
-}));
+import * as timeouts from '../../utils/query-timeout.js';
 
 /** One request as the fake server saw it. */
 interface SeenRequest {
@@ -908,12 +902,14 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements.map((request) => request.body)).toEqual(['SELECT 1 AS n', 'boom']);
     });
 
-    it('times out a response that keeps sending rows past the deadline', async () => {
+    it.each([
+      ['waiting for headers', { delayMs: 3000 }],
+      ['streaming rows', { body: result(['n'], ['UInt8'], [[1]]), endless: true }],
+    ] as const)('times out while %s and accepts the next query', async (_phase, slow) => {
+      // Keep the real HTTP requests but shorten the client deadline.
+      vi.spyOn(timeouts, 'queryTimeouts').mockReturnValue({ serverMs: 1000, clientMs: 200 });
       await connect({ queryTimeoutSeconds: 1 });
-      fake.respond = ({ body }) =>
-        body.includes('slow')
-          ? { body: result(['n'], ['UInt8'], [[1]]), endless: true }
-          : { body: result(['n'], ['UInt8'], [[1]]) };
+      fake.respond = ({ body }) => body.includes('slow') ? slow : { body: result(['n'], ['UInt8'], [[1]]) };
 
       const started = Date.now();
       await expect(connector.executeSQL('SELECT n FROM slow', {})).rejects.toMatchObject({
@@ -923,32 +919,6 @@ describe('ClickHouseConnector', () => {
 
       const after = await connector.executeSQL('SELECT 1 AS n', {});
       expect(after.resultSets[0].rows.map((row) => row.n)).toEqual([1]);
-    });
-
-    it('reports the client-side request timeout as a query timeout', async () => {
-      const slow = http.createServer((req, res) => {
-        req.resume();
-        req.on('end', () => {
-          if (req.url?.includes('JSONEachRow')) {
-            res.writeHead(200, { 'X-ClickHouse-Format': 'JSONEachRow' });
-            res.end('{"database":"default","readonly":"0"}\n');
-          }
-          // any other statement never answers
-        });
-      });
-      await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve));
-      const { port } = slow.address() as AddressInfo;
-      try {
-        await connector.connect(`clickhouse://reader:x@127.0.0.1:${port}/default`, undefined, {
-          queryTimeoutSeconds: 1,
-        });
-        await expect(connector.executeSQL('SELECT sleep(3)', {})).rejects.toMatchObject({
-          code: 'DBHUB_CLIENT_QUERY_TIMEOUT',
-        });
-      } finally {
-        slow.closeAllConnections();
-        await new Promise((resolve) => slow.close(resolve));
-      }
     });
   });
 

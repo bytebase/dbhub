@@ -252,18 +252,14 @@ describe('PostgreSQL Connector Integration Tests', () => {
       const probe = 'dbhub_query_timeout_probe';
       await postgresTest.withConnector({ queryTimeoutSeconds: 1 }, (timedConnector) =>
         postgresTest.withConnector(undefined, async (observer) => {
-          const query = timedConnector.executeSQL(
+          const settled = settle(timedConnector.executeSQL(
             `SELECT pg_sleep(10), '${probe}'`,
             { readonly: true }
-          );
-          const settled = query.then(
-            () => null,
-            (error) => error as NodeJS.ErrnoException
-          );
+          ));
 
           expect(await waitFor(async () => (await runningProbeCount(observer, probe)) === 1, 5_000)).toBe(true);
 
-          const error = await settled;
+          const { error } = await settled;
           expect(error).toBeInstanceOf(Error);
           expect(error?.code).toBe('57014');
           expect(await waitFor(async () => (await runningProbeCount(observer, probe)) === 0, 2_000)).toBe(true);

@@ -2,15 +2,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "events";
 import { CANCEL_QUERY_TIMEOUT_MS } from "../../utils/query-timeout.js";
 
-/**
- * Unit coverage for the PostgreSQL client-side query timeout fallback.
- *
- * node-postgres's `query_timeout` only rejects the query's promise: the client
- * keeps waiting for the server's answer, so anything sent on it afterwards
- * queues behind the abandoned statement. The integration suite exercises the
- * fallback against a real server; these tests pin the order of operations.
- */
-
 const BACKEND_PID = 4242;
 
 /** The error node-postgres raises for its client-side timeout: no `code`. */
@@ -19,12 +10,7 @@ const clientTimeout = () => new Error("Query read timeout");
 class FakePgPool extends EventEmitter {
   statements: string[] = [];
   failOn: (sql: string) => Error | undefined = () => undefined;
-  /**
-   * pg-pool's release for the checked-out client. pg-pool reassigns
-   * `client.release` on every checkout, and the connector wraps it per
-   * checkout to attach an 'error' listener (bytebase/dbhub#479), so the
-   * underlying mock is reinstalled by connect() and asserted on directly.
-   */
+  // pg-pool installs a new release function on each checkout. The connector wraps it.
   release = vi.fn();
   // A real EventEmitter, like pg.Client.
   client = Object.assign(new EventEmitter(), {
@@ -63,127 +49,73 @@ vi.mock("pg", () => ({
 
 const { PostgresConnector } = await import("../postgres/index.js");
 
-async function connect() {
-  const connector = new PostgresConnector();
-  await connector.connect("postgres://u:p@localhost:5432/db", undefined, {
-    queryTimeoutSeconds: 30,
-  });
-  // connect() checks out and releases a client to test the connection.
-  pool.release.mockClear();
-  pool.connect.mockClear();
-  return connector;
-}
+describe("PostgreSQL query timeout and rollback", () => {
+  let connector: InstanceType<typeof PostgresConnector>;
 
-describe("PostgreSQL client-side query timeout", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     pool = new FakePgPool();
+    connector = new PostgresConnector();
+    await connector.connect("postgres://u:p@localhost:5432/db", undefined, { queryTimeoutSeconds: 30 });
+    pool.release.mockClear(); // connect() probes the pool.
   });
 
   it.each([
-    ["a read-only statement", "SELECT pg_sleep(600)", { readonly: true }],
-    ["a writable statement", "SELECT pg_sleep(600)", {}],
-    ["a multi-statement batch", "SET statement_timeout = 0; SELECT pg_sleep(600)", {}],
-  ])("discards the client and cancels the backend for %s, skipping rollback", async (_label, sql, options) => {
-    pool.failOn = (statement) => (statement.includes("pg_sleep") ? clientTimeout() : undefined);
-    const connector = await connect();
+    ["BEGIN READ ONLY", "SELECT 1", { readonly: true }],
+    ["pg_sleep", "SELECT pg_sleep(600)", { readonly: true }],
+    ["pg_sleep", "SELECT pg_sleep(600)", {}],
+    ["pg_sleep", "SET statement_timeout = 0; SELECT pg_sleep(600)", {}],
+    ["COMMIT", "SELECT 1", { readonly: true }],
+  ])("discards before cancelling a timeout at %s in %s with %j", async (at, sql, options) => {
+    const error = clientTimeout();
+    pool.failOn = (statement) => statement.includes(at) ? error : undefined;
 
-    await expect(connector.executeSQL(sql, options)).rejects.toThrow("Query read timeout");
-
-    // The client is still waiting on the abandoned statement, so a ROLLBACK
-    // would queue behind it.
+    await expect(connector.executeSQL(sql, options)).rejects.toBe(error);
     expect(pool.statements).not.toContain("ROLLBACK");
-    // Released exactly once, with a truthy argument: pg-pool closes the socket
-    // and drops the client instead of returning it to the pool.
-    expect(pool.release).toHaveBeenCalledTimes(1);
-    expect(pool.release).toHaveBeenCalledWith(true);
-    // The statement is cancelled on the server over another pooled connection,
-    // bounded by its own short timeout...
-    expect(pool.query).toHaveBeenCalledWith({
+    expect(pool.release).toHaveBeenCalledExactlyOnceWith(true);
+    expect(pool.query).toHaveBeenCalledExactlyOnceWith({
       text: "SELECT pg_cancel_backend($1)",
       values: [BACKEND_PID],
       query_timeout: CANCEL_QUERY_TIMEOUT_MS,
     });
-    // ...after the client was discarded, so the cancel can use its pool slot
-    // (pool_max_connections = 1 would otherwise wait on itself).
-    expect(pool.release.mock.invocationCallOrder[0]).toBeLessThan(
-      pool.query.mock.invocationCallOrder[0]
-    );
+    // The cancel needs the same pool slot when pool_max_connections = 1.
+    expect(pool.release).toHaveBeenCalledBefore(pool.query);
   });
 
-  it("surfaces the timeout even if the cancel fails", async () => {
-    pool.failOn = (statement) => (statement.includes("pg_sleep") ? clientTimeout() : undefined);
+  it("preserves the client timeout if cancellation fails", async () => {
+    const error = clientTimeout();
+    pool.failOn = (sql) => sql.includes("pg_sleep") ? error : undefined;
     pool.query.mockRejectedValue(new Error("connection refused"));
-    const connector = await connect();
 
-    await expect(connector.executeSQL("SELECT pg_sleep(600)", { readonly: true })).rejects.toThrow(
-      "Query read timeout"
-    );
-    expect(pool.release).toHaveBeenCalledWith(true);
+    await expect(connector.executeSQL("SELECT pg_sleep(600)", { readonly: true })).rejects.toBe(error);
+    expect(pool.release).toHaveBeenCalledExactlyOnceWith(true);
   });
 
-  it("keeps the client for a server-side statement_timeout cancellation", async () => {
-    const cancelled = Object.assign(new Error("canceling statement due to statement timeout"), {
-      code: "57014",
-    });
-    pool.failOn = (statement) => (statement.includes("pg_sleep") ? cancelled : undefined);
-    const connector = await connect();
+  it("rolls back a server timeout and returns the client to the pool", async () => {
+    const error = Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+    pool.failOn = (sql) => sql.includes("pg_sleep") ? error : undefined;
 
-    await expect(connector.executeSQL("SELECT pg_sleep(600)", { readonly: true })).rejects.toBe(
-      cancelled
-    );
-
-    // The server ended the statement itself: the client is clean, so it is
-    // rolled back and returned to the pool as usual, and nothing is cancelled.
-    expect(pool.statements[pool.statements.length - 1]).toBe("ROLLBACK");
-    expect(pool.release).toHaveBeenCalledTimes(1);
-    expect(pool.release).toHaveBeenCalledWith();
+    await expect(connector.executeSQL("SELECT pg_sleep(600)", { readonly: true })).rejects.toBe(error);
+    expect(pool.statements.at(-1)).toBe("ROLLBACK");
+    expect(pool.release).toHaveBeenCalledExactlyOnceWith();
     expect(pool.query).not.toHaveBeenCalled();
   });
-});
-
-describe("PostgreSQL failed rollback", () => {
-  beforeEach(() => {
-    pool = new FakePgPool();
-  });
-
-  const batchError = () =>
-    Object.assign(new Error('relation "no_such_table" does not exist'), { code: "42P01" });
 
   it.each([
-    ["the ROLLBACK fails", () => Object.assign(new Error("terminating connection"), { code: "57P01" })],
-    ["the ROLLBACK itself times out on the client", clientTimeout],
-  ])("discards the client when %s, keeping the batch's error", async (_label, rollbackError) => {
-    const failure = batchError();
-    pool.failOn = (statement) => {
-      if (statement.includes("no_such_table")) return failure;
-      if (statement === "ROLLBACK") return rollbackError();
-      return undefined;
+    ["succeeds", undefined],
+    ["fails", new Error("terminating connection")],
+    ["times out", clientTimeout()],
+  ] as const)("keeps the batch error when rollback %s", async (_label, rollbackError) => {
+    const failure = new Error('relation "no_such_table" does not exist');
+    pool.failOn = (sql) => {
+      if (sql.includes("no_such_table")) return failure;
+      if (sql === "ROLLBACK") return rollbackError;
     };
-    const connector = await connect();
-
-    await expect(
-      connector.executeSQL("BEGIN; INSERT INTO t VALUES (1); SELECT * FROM no_such_table", {})
-    ).rejects.toBe(failure);
-
-    // The transaction may still be open (or the ROLLBACK still in flight), so
-    // the client is dropped, released exactly once, and nothing is cancelled.
-    expect(pool.statements[pool.statements.length - 1]).toBe("ROLLBACK");
-    expect(pool.release).toHaveBeenCalledTimes(1);
-    expect(pool.release).toHaveBeenCalledWith(true);
-    expect(pool.query).not.toHaveBeenCalled();
-  });
-
-  it("returns the client to the pool when the ROLLBACK succeeds", async () => {
-    const failure = batchError();
-    pool.failOn = (statement) => (statement.includes("no_such_table") ? failure : undefined);
-    const connector = await connect();
 
     await expect(
       connector.executeSQL("INSERT INTO t VALUES (1); SELECT * FROM no_such_table", {})
     ).rejects.toBe(failure);
-
-    expect(pool.statements[pool.statements.length - 1]).toBe("ROLLBACK");
-    expect(pool.release).toHaveBeenCalledTimes(1);
-    expect(pool.release).toHaveBeenCalledWith();
+    expect(pool.statements.at(-1)).toBe("ROLLBACK");
+    expect(pool.release.mock.calls).toEqual(rollbackError ? [[true]] : [[]]);
+    expect(pool.query).not.toHaveBeenCalled();
   });
 });

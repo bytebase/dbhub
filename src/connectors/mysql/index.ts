@@ -31,7 +31,7 @@ import {
 } from "../../utils/readonly-transaction.js";
 import {
   CANCEL_QUERY_TIMEOUT_MS,
-  clientQueryTimeoutMs,
+  queryTimeouts,
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
@@ -469,16 +469,8 @@ export class MySQLConnector extends MySQLFamilyConnector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       const connectionOptions = await this.dsnParser.parse(dsn, config);
-      const queryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? Math.ceil(config.queryTimeoutSeconds * 1000)
-          : undefined;
-      // Client-side fallback, applied per query (see query-timeout.ts).
-      // Resolved before the pool exists: clientQueryTimeoutMs throws on a limit
-      // no timer can represent, and connect() is where that has to surface,
-      // not executeSQL with a connection already checked out.
-      this.clientQueryTimeoutMs =
-        queryTimeoutMs !== undefined ? clientQueryTimeoutMs(queryTimeoutMs) : undefined;
+      const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+      this.clientQueryTimeoutMs = timeout?.clientMs;
 
       // Identifies DBHub in performance_schema.session_connect_attrs; mysql2
       // sends it alongside its own _client_name and _client_version.
@@ -508,16 +500,10 @@ export class MySQLConnector extends MySQLFamilyConnector {
       // What every new pool connection is sent before its caller's first
       // statement (see setUpEveryConnection).
       const setup: SetupStatement[] = [];
-      if (queryTimeoutMs !== undefined) {
-        // Server-side limit: have MySQL itself stop a read-only SELECT that
-        // runs past the limit, as PostgreSQL (statement_timeout) and MariaDB
-        // (max_statement_time) already do. It is a session variable, so it is
-        // set once on every new pool connection.
-        // max_execution_time does not cover writes or DDL; those stay bounded
-        // by the client-side fallback alone. A server without the variable
-        // (MySQL before 5.7.8) rejects the SET, which is ignored for the same
-        // reason: the fallback still applies.
-        setup.push({ sql: `SET SESSION max_execution_time = ${queryTimeoutMs}` });
+      if (timeout !== undefined) {
+        // MySQL only enforces this on read-only SELECTs. The client deadline
+        // also covers writes, DDL and older servers that reject this setting.
+        setup.push({ sql: `SET SESSION max_execution_time = ${timeout.serverMs}` });
 
         // Capture each new connection's real backend thread id via
         // SELECT CONNECTION_ID() so the client-side timeout fallback KILL QUERY
@@ -619,28 +605,15 @@ export class MySQLConnector extends MySQLFamilyConnector {
           })
       );
     } catch (error) {
-      if (isClientSideTimeout(error)) {
-        // mysql2's `timeout` option only aborts client-side: the statement
-        // keeps running on the server, and this connection's command queue
-        // still thinks that statement is in flight, so returning it to the
-        // pool would silently block whichever caller draws it next. Per
-        // mysql2's own documented contract, a timed-out connection must be
-        // destroyed, not reused. Destroy it first, so its pool slot is free
-        // for the kill below, then best-effort kill the server-side statement
-        // so the timeout actually frees whatever the query was holding.
-        // Resolve the server thread id here (not before the query) so a
-        // brand-new connection's pipelined `SELECT CONNECTION_ID()` callback
-        // has already settled ahead of the timed-out statement.
-        const threadId = resolveServerThreadId(conn, this.serverThreadIds, fallbackThreadId);
+      if (mustDiscardConnection(error)) {
+        // The pipelined CONNECTION_ID() has settled by now. Only a client
+        // timeout leaves a query to kill. Free its pool slot before the kill.
+        const threadId = isClientSideTimeout(error)
+          ? resolveServerThreadId(conn, this.serverThreadIds, fallbackThreadId)
+          : undefined;
         isConnectionDiscarded = true;
         discardConnection(conn);
-        await this.killQuery(threadId);
-      } else if (mustDiscardConnection(error)) {
-        // The failed batch could not be rolled back, so the connection may
-        // still hold its transaction (or the raised read-only flag). Nothing
-        // is left running on the server to kill; just keep it out of the pool.
-        isConnectionDiscarded = true;
-        discardConnection(conn);
+        if (threadId !== undefined) await this.killQuery(threadId);
       }
       throw error;
     } finally {

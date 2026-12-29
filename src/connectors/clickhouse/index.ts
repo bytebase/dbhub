@@ -31,7 +31,7 @@ import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings 
 import { parseClickHouseJson } from "../../utils/json-numbers.js";
 import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
-import { ClientQueryTimeoutError, clientQueryTimeoutMs } from "../../utils/query-timeout.js";
+import { ClientQueryTimeoutError, queryTimeouts } from "../../utils/query-timeout.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { toClickHouseSettings } from "../../utils/session-settings.js";
 
@@ -415,15 +415,8 @@ export class ClickHouseConnector implements Connector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       const parsed = await this.dsnParser.parse(dsn, config);
-      const queryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? Math.ceil(config.queryTimeoutSeconds * 1000)
-          : undefined;
-      // The client-side deadline trails the server-side limit (see
-      // query-timeout.ts). It is the only limit for a user who cannot be sent
-      // max_execution_time.
-      this.clientDeadlineMs =
-        queryTimeoutMs !== undefined ? clientQueryTimeoutMs(queryTimeoutMs) : undefined;
+      const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+      this.clientDeadlineMs = timeout?.clientMs;
 
       this.client = createClient({
         url: parsed.url,
@@ -466,7 +459,7 @@ export class ClickHouseConnector implements Connector {
               `so [sources.session] cannot be applied. Set these in the user's settings profile on the server instead.`
           );
         }
-        if (queryTimeoutMs !== undefined) {
+        if (timeout !== undefined) {
           console.error(
             `Source '${this.sourceId}': ClickHouse user '${parsed.username}' is restricted to readonly = 1, ` +
               `so query_timeout cannot be sent as max_execution_time. It applies on the client only.`
@@ -485,8 +478,8 @@ export class ClickHouseConnector implements Connector {
           // Stop a read-only query when its request is dropped: a max_rows cap
           // that stops reading, or a client-side timeout.
           cancel_http_readonly_queries_on_client_close: 1,
-          ...(queryTimeoutMs !== undefined && {
-            max_execution_time: Math.ceil(queryTimeoutMs / 1000),
+          ...(timeout !== undefined && {
+            max_execution_time: Math.ceil(timeout.serverMs / 1000),
           }),
           ...(sessionSettings !== undefined && toClickHouseSettings(sessionSettings)),
           [EXCEPTION_IN_FORMAT_SETTING]: 0,
