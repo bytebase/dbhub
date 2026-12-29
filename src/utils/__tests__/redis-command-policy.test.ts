@@ -14,7 +14,7 @@ import { CommandInputError } from "../../connectors/interface.js";
 
 /**
  * One example per command on the read list. Typed by RedisReadCommand, so a
- * command added to REDIS_READ_COMMANDS without a row here fails
+ * command added to the policy without a row here fails
  * `pnpm run typecheck`.
  */
 const READS: Record<RedisReadCommand, RedisArguments> = {
@@ -129,9 +129,8 @@ const WAYS_AROUND: Array<[string, RedisArguments]> = [
 ];
 
 describe("Redis command policy", () => {
-  it("lists 52 commands, none twice", () => {
-    expect(REDIS_READ_COMMANDS).toHaveLength(52);
-    expect(new Set(REDIS_READ_COMMANDS).size).toBe(52);
+  it("advertises the read commands in order", () => {
+    expect(REDIS_READ_COMMANDS).toEqual(Object.keys(READS));
   });
 
   const lower = (args: RedisArguments) => args.map((arg) => typeof arg === "string" ? arg.toLowerCase() : arg);
@@ -148,12 +147,10 @@ describe("Redis command policy", () => {
     }
   });
 
-  it("caps only commands that are on the read list, and no scan command", () => {
-    for (const name of REDIS_ROW_CAPPED_COMMANDS) {
-      expect(REDIS_READ_COMMANDS).toContain(name);
-      expect(name).not.toMatch(/SCAN/);
-    }
-    expect(REDIS_ROW_CAPPED_COMMANDS.size).toBe(9);
+  it("advertises exactly the commands limited by max_rows", () => {
+    expect(REDIS_ROW_CAPPED_COMMANDS).toEqual([
+      "HGETALL", "HKEYS", "HVALS", "LRANGE", "SMEMBERS", "ZRANGE", "XRANGE", "XREVRANGE", "SLOWLOG GET",
+    ]);
   });
 
   describe("arguments", () => {

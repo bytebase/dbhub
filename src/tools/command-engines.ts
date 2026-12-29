@@ -96,7 +96,7 @@ export const COMMAND_ENGINES: Record<CommandConnectorType, CommandEngine> = {
     usage: REDIS_USAGE,
     hasWriteMode: false,
     maxRowsNote: (maxRows) =>
-      ` (${[...REDIS_ROW_CAPPED_COMMANDS].join(", ")} limited to ${maxRows} elements or fields; capped results carry "truncated": true)`,
+      ` (${REDIS_ROW_CAPPED_COMMANDS.join(", ")} limited to ${maxRows} elements or fields; capped results carry "truncated": true)`,
     classify: classifyRedisCommand,
     denyMessage: redisDenyMessage,
     describe: (command) => describeRedisCommand(Array.isArray(command) ? command : []),
