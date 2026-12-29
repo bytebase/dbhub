@@ -233,12 +233,13 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
 
   const schemas = await resolveSchemas(connector, search.schema);
   const pattern = likePatternToRegex(search.pattern);
-  // Probe one extra match so an exact-size page isn't marked truncated.
+  // Probe one extra match to detect truncation, but only fetch details for the page.
   const limit = search.limit + 1;
   if (type === "schema") {
     const names = schemas.filter((name) => pattern.test(name)).slice(0, limit);
     if (level === "names") return names.map((name) => ({ name }));
-    return Promise.all(names.map(async (name) => {
+    return Promise.all(names.map(async (name, index) => {
+      if (index === search.limit) return { name };
       try {
         return { name, table_count: (await connector.getTables(name)).length };
       } catch (error) {
@@ -266,7 +267,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
       for (const name of names) {
         if (!pattern.test(name)) continue;
         const match = { name, schema };
-        if (level !== "names") {
+        if (level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
             ? await tableOrViewDetails(connector, schema, name, search)
             : await routineDetails(connector, schema, name, level === "full");
