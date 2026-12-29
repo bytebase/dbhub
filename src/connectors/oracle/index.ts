@@ -19,7 +19,8 @@ import {
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
-import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
+import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
+import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitOracleRows } from "../../utils/sql-row-limiter.js";
 import {
@@ -101,35 +102,11 @@ export class OracleDSNParser implements DSNParser {
     try {
       const url = new SafeURL(dsn);
 
-      let sid: string | undefined;
-      let walletLocation: string | undefined;
-      let walletPassword: string | undefined;
-      let sslServerCertDN: string | undefined;
-      url.forEachSearchParam((value, key) => {
-        if (key === "sid") {
-          sid = value;
-        } else if (key === "wallet_location") {
-          walletLocation = value;
-        } else if (key === "wallet_password") {
-          walletPassword = value;
-        } else if (key === "ssl_server_cert_dn") {
-          sslServerCertDN = value;
-        }
-      });
-
-      // sslmode is read from the raw query rather than SafeURL's parameters:
-      // SafeURL drops a parameter with no value, so `?sslmode=` and a bare
-      // `?sslmode` would otherwise look like no sslmode at all and connect over
-      // plain TCP. Every occurrence must be valid; the last one applies.
-      const sslmodes = rawQueryParamValues(dsn, "sslmode");
-      for (const mode of sslmodes) {
-        if (!["disable", "require", "verify-full"].includes(mode)) {
-          throw new Error(
-            `Unsupported sslmode '${mode}' for Oracle. Supported: disable, require, verify-full`
-          );
-        }
-      }
-      const sslmode = sslmodes.at(-1);
+      const sid = url.searchParams.get("sid");
+      const walletLocation = url.searchParams.get("wallet_location");
+      const walletPassword = url.searchParams.get("wallet_password");
+      const sslServerCertDN = url.searchParams.get("ssl_server_cert_dn");
+      const sslmode = readSslMode(dsn, "oracle");
 
       const host = url.hostname;
       const port = url.port ? parseInt(url.port, 10) : DATABASES.oracle.port;

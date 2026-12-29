@@ -4,6 +4,7 @@
 
 import type { ConnectorType } from "../connectors/databases.js";
 import type { BuiltinToolName } from "../tools/builtin-tools.js";
+import type { SslMode } from "../utils/dsn-ssl.js";
 import type { SessionSettings } from "../utils/session-settings.js";
 
 /**
@@ -54,7 +55,7 @@ export interface ConnectionParams {
   aws_region?: string; // AWS region required when aws_iam_auth is enabled
   aws_profile?: string; // Named AWS shared-config profile for RDS IAM auth
   instanceName?: string; // SQL Server named instance support
-  sslmode?: "disable" | "require" | "verify-ca" | "verify-full"; // SSL mode for network databases (not SQLite; verify-ca: PostgreSQL, MySQL, MariaDB; verify-full: all but SQLite)
+  sslmode?: SslMode;
   sslrootcert?: string; // CA certificate path (PostgreSQL only; requires verify-ca or verify-full)
   sslcert?: string; // PEM client certificate path for client certificate authentication (PostgreSQL only; requires sslkey and sslmode require/verify-ca/verify-full)
   sslkey?: string; // PEM private key path for sslcert (PostgreSQL only; unencrypted)

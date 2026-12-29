@@ -16,11 +16,9 @@ import {
 import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
-import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
+import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
+import type { SslMode } from "../../utils/dsn-ssl.js";
 import { requireMySQLLex } from "../../utils/mysql-lex.js";
-import { SafeURL } from "../../utils/safe-url.js";
-import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
@@ -45,7 +43,7 @@ import { getApplicationName } from "../../utils/app-identity.js";
  * default but checks the host name only with `verifyIdentity`. A fresh object
  * per call: the driver writes defaults back onto the one it is given.
  */
-function mysqlSslOptions(mode: MySQLFamilySslMode): mysql.PoolOptions["ssl"] {
+function mysqlSslOptions(mode: SslMode): mysql.PoolOptions["ssl"] {
   switch (mode) {
     case "disable":
       return undefined;
@@ -58,107 +56,20 @@ function mysqlSslOptions(mode: MySQLFamilySslMode): mysql.PoolOptions["ssl"] {
   }
 }
 
-/**
- * MySQL DSN Parser
- * Handles DSN strings like: mysql://user:password@localhost:3306/dbname?sslmode=require
- * Supported SSL modes (anything else is rejected):
- * - sslmode=disable: No SSL connection
- * - sslmode=require: SSL connection without certificate verification
- * - sslmode=verify-ca: SSL connection, certificate chain verified
- * - sslmode=verify-full: verify-ca plus the certificate must match the host name
- */
 class MySQLDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<mysql.PoolOptions> {
-    const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
-    const poolMaxConnections = config?.poolMaxConnections;
-    // Capture these before the local `config` (mysql.PoolOptions) shadows the param below
-    const timezone = config?.timezone;
-    const charset = config?.charset;
-    const collation = config?.collation;
-    assertDSNScheme(dsn, "mysql");
+    const { options, sslmode, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
+    const pool: mysql.PoolOptions = { ...options, supportBigNumbers: true };
+    if (sslmode) pool.ssl = mysqlSslOptions(sslmode);
+    if (config?.poolMaxConnections !== undefined) pool.connectionLimit = config.poolMaxConnections;
 
-    try {
-      // Use the SafeURL helper instead of the built-in URL
-      // This will handle special characters in passwords, etc.
-      const url = new SafeURL(dsn);
-
-      const database = url.database;
-      requireDatabaseInDSN(database, dsn, "MySQL");
-
-      const config: mysql.PoolOptions = {
-        host: url.hostname,
-        port: url.port ? parseInt(url.port) : DATABASES.mysql.port,
-        database,
-        user: url.username,
-        password: url.password,
-        multipleStatements: true, // Enable native multi-statement support
-        supportBigNumbers: true, // Return BIGINT as string when value exceeds Number.MAX_SAFE_INTEGER
-      };
-
-      // Read from the raw DSN: a present-but-empty sslmode must be rejected,
-      // and SafeURL would have dropped it (see readMySQLFamilySslMode)
-      const sslmode = readMySQLFamilySslMode(dsn);
-      if (sslmode !== undefined) {
-        config.ssl = mysqlSslOptions(sslmode);
-      }
-
-      // Apply connection timeout if specified
-      if (connectionTimeoutSeconds !== undefined) {
-        // mysql2 library expects connectTimeout in milliseconds
-        config.connectTimeout = connectionTimeoutSeconds * 1000;
-      }
-
-      // mysql2 defaults to 10 connections per pool; callers beyond the limit
-      // wait for a free connection.
-      if (poolMaxConnections !== undefined) {
-        config.connectionLimit = poolMaxConnections;
-      }
-
-      // Apply timezone if specified: controls how mysql2 interprets DATETIME values
-      // ("Z", "local", or "±HH:MM"). Without it, mysql2 assumes "local", which can
-      // produce an incorrect instant when the server timezone differs from the data's.
-      if (timezone !== undefined) {
-        config.timezone = timezone;
-      }
-
-      // Apply charset / collation if specified. mysql2 exposes a single `charset`
-      // connection option (it has no separate `collation` option) that accepts
-      // either a character set (e.g. "utf8mb4") or a collation (e.g.
-      // "utf8mb4_0900_ai_ci") name — see its typings. Both resolve to one
-      // connection collation id: a collation implies its character set, so when a
-      // collation is configured we pass that (it sets both character_set_connection
-      // and collation_connection); otherwise we pass the charset (which uses that
-      // character set's default collation). Without either, mysql2 defaults to
-      // utf8mb4_unicode_ci.
-      const charsetOrCollation = collation ?? charset;
-      if (charsetOrCollation !== undefined) {
-        config.charset = charsetOrCollation;
-      }
-
-      // Auto-detect AWS IAM authentication tokens and configure cleartext plugin
-      // AWS RDS IAM tokens are ~800+ character strings containing "X-Amz-Credential"
-      if (url.password && url.password.includes("X-Amz-Credential")) {
-        config.authPlugins = {
-          mysql_clear_password: () => () => {
-            return Buffer.from(url.password + "\0");
-          }
-        };
-        // AWS IAM authentication requires SSL, enable if not already configured
-        if (config.ssl === undefined) {
-          config.ssl = { rejectUnauthorized: false };
-        }
-      }
-
-      return config;
-    } catch (error) {
-      // Surface the actionable missing-database message as-is
-      if (error instanceof MissingDatabaseError) {
-        throw error;
-      }
-      throw new Error(
-        `Failed to parse MySQL DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
+    // mysql2 accepts a collation or a character set through the same option.
+    const charset = config?.collation ?? config?.charset;
+    if (charset !== undefined) pool.charset = charset;
+    if (iam) {
+      pool.authPlugins = { mysql_clear_password: () => () => Buffer.from(options.password + "\0") };
     }
+    return pool;
   }
 }
 

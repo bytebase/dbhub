@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SafeURL, rawQueryParamValues, replaceDSNHostPort } from '../safe-url.js';
+import { SafeURL, decodedQuery, dsnQueryEntries, replaceDSNHostPort } from '../safe-url.js';
 
 describe('SafeURL', () => {
   // What each row leaves out: the protocol of most DSNs below, and parts a DSN
@@ -89,45 +89,20 @@ describe('SafeURL', () => {
     expect(searchParams.size).toBe(0);
   });
 
-  it('should parse query parameters correctly', () => {
-    const url = new SafeURL('postgres://localhost:5432/dbname?sslmode=require&timeout=30');
-    
-    expect(url.pathname).toBe('/dbname');
-    expect(url.searchParams.size).toBe(2);
-    expect(url.getSearchParam('sslmode')).toBe('require');
-    expect(url.getSearchParam('timeout')).toBe('30');
+  it.each([
+    ['sslmode=require&timeout=30', { sslmode: 'require', timeout: '30' }],
+    ['ssl_server_cert_dn=CN=db,O=Acme&wallet_password=a+b==', { ssl_server_cert_dn: 'CN=db,O=Acme', wallet_password: 'a+b==' }],
+    ['wallet_password=50%25%20off%', { wallet_password: '50% off%' }],
+  ])('decodes option values in %s', (query, expected) => {
+    const url = new SafeURL(`oracle://localhost:1522/svc?${query}`);
+    expect(url.pathname).toBe('/svc');
+    expect(Object.fromEntries(url.searchParams)).toEqual(expected);
   });
 
-  it('should keep a query value that itself contains "="', () => {
-    const url = new SafeURL('oracle://localhost:1522/svc?ssl_server_cert_dn=CN=db,O=Acme&wallet_password=abc==&flag');
-
-    expect(url.getSearchParam('ssl_server_cert_dn')).toBe('CN=db,O=Acme');
-    expect(url.getSearchParam('wallet_password')).toBe('abc==');
-    expect(url.getSearchParam('flag')).toBeNull();
-  });
-
-  it('should handle special characters in query parameters', () => {
-    const url = new SafeURL('postgres://localhost:5432/dbname?param=value%20with%20spaces');
-    
-    expect(url.getSearchParam('param')).toBe('value with spaces');
-  });
-
-  it('should keep a bare percent sign in query parameters', () => {
-    const url = new SafeURL('oracle://localhost:1522/svc?wallet_password=50%25%20off%&sslmode=require');
-
-    expect(url.getSearchParam('wallet_password')).toBe('50% off%');
-    expect(url.getSearchParam('sslmode')).toBe('require');
-  });
-
-  it('should support the forEachSearchParam method', () => {
-    const url = new SafeURL('postgres://localhost:5432/dbname?param1=value1&param2=value2');
-    const params: Record<string, string> = {};
-    
-    url.forEachSearchParam((value, key) => {
-      params[key] = value;
-    });
-    
-    expect(params).toEqual({ param1: 'value1', param2: 'value2' });
+  it('keeps every entry for validation and the last nonempty value for the driver', () => {
+    const dsn = 'postgres://localhost/db?key=one&flag&key=two&key=';
+    expect([...dsnQueryEntries(dsn)]).toEqual([['key', 'one'], ['flag', ''], ['key', 'two'], ['key', '']]);
+    expect([...new SafeURL(dsn).searchParams]).toEqual([['key', 'two']]);
   });
 
   it('should decode the database name and keep pathname as written', () => {
@@ -141,12 +116,12 @@ describe('SafeURL', () => {
     expect(new SafeURL('mysql://user:pass@localhost').database).toBe('');
   });
 
-  it('should throw an error for empty URLs', () => {
-    expect(() => new SafeURL('')).toThrow('URL string cannot be empty');
-  });
-  
-  it('should throw an error for URLs without a protocol', () => {
-    expect(() => new SafeURL('localhost:5432/dbname')).toThrow('Invalid URL format: missing protocol');
+  it.each([
+    ['', 'URL string cannot be empty'],
+    ['localhost:5432/dbname', 'Invalid URL format: missing protocol'],
+    ['postgres://user:secret@[::1/db', 'Invalid bracketed IPv6 host'],
+  ])('rejects malformed input "%s"', (dsn, message) => {
+    expect(() => new SafeURL(dsn)).toThrow(message);
   });
 });
 
@@ -189,29 +164,13 @@ describe('replaceDSNHostPort', () => {
   });
 });
 
-describe('rawQueryParamValues', () => {
-  const dsn = (query: string) => `postgres://user:pass@localhost:5432/db${query}`;
-
+describe('decodedQuery', () => {
   it.each([
-    ['no query string', '', []],
-    ['the parameter absent', '?application_name=app', []],
-    ['one value', '?sslmode=require', ['require']],
-    ['an empty value', '?sslmode=', ['']],
-    ['a bare parameter', '?sslmode', ['']],
-    ['a repeated parameter, in order', '?sslmode=disable&a=b&sslmode=require', ['disable', 'require']],
-    ['an empty value among valid ones', '?sslmode=require&sslmode=', ['require', '']],
-  ])('returns the values for %s', (_, query, expected) => {
-    expect(rawQueryParamValues(dsn(query), 'sslmode')).toEqual(expected);
-  });
-
-  it('sees what SafeURL drops', () => {
-    // The reason this helper exists: to SafeURL an empty sslmode is no sslmode
-    const empty = dsn('?sslmode=');
-    expect(new SafeURL(empty).getSearchParam('sslmode')).toBeNull();
-    expect(rawQueryParamValues(empty, 'sslmode')).toEqual(['']);
-  });
-
-  it('decodes values', () => {
-    expect(rawQueryParamValues(dsn('?sslrootcert=%2Fetc%2Fca.pem'), 'sslrootcert')).toEqual(['/etc/ca.pem']);
+    ['', []],
+    ['?application_name=app', []],
+    ['?sslmode&sslmode=require&sslmode=', ['', 'require', '']],
+    ['?%73slmode=verify%2Dfull', ['verify-full']],
+  ])('preserves ordered values for decoded keys in %s', (query, expected) => {
+    expect(decodedQuery(`postgres://localhost/db${query}`).getAll('sslmode')).toEqual(expected);
   });
 });

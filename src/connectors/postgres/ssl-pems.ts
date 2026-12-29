@@ -11,12 +11,6 @@ import { expandHomeDir } from "../../utils/home-dir.js";
  * per-connection reload.
  */
 
-/** SSL modes in which a client certificate is presented to the server. */
-export const CLIENT_CERT_SSL_MODES = ["require", "verify-ca", "verify-full"];
-
-/** SSL modes the DSN parser maps to a node-postgres `ssl` setting. */
-export const SUPPORTED_SSL_MODES = ["disable", ...CLIENT_CERT_SSL_MODES];
-
 export const SSL_ROOT_CERT_LABEL = "SSL root certificate";
 export const SSL_CLIENT_CERT_LABEL = "SSL client certificate";
 export const SSL_CLIENT_KEY_LABEL = "SSL client key";

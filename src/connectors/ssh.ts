@@ -1,7 +1,7 @@
 import type { SourceConfig } from "../types/config.js";
 import type { SSHTunnelConfig } from "../types/ssh.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
-import { SafeURL, rawQueryParamValues } from "../utils/safe-url.js";
+import { SafeURL, decodedQuery } from "../utils/safe-url.js";
 import { getDefaultSSHConfigPath, looksLikeSSHAlias, parseSSHConfig, resolveJumpHosts } from "../utils/ssh-config-parser.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { SSHTunnel } from "../utils/ssh-tunnel.js";
@@ -19,7 +19,7 @@ function tunnelTarget(id: string, dsn: string) {
 
   // SafeURL accepts the same raw password characters as the direct connection.
   const url = new SafeURL(dsn);
-  const sslmode = type === "clickhouse" ? rawQueryParamValues(dsn, "sslmode").at(-1) : undefined;
+  const sslmode = type === "clickhouse" ? decodedQuery(dsn).getAll("sslmode").at(-1) : undefined;
   const targetPort = parseInt(url.port, 10) || (type && getDefaultPortForType(type, sslmode)) || 0;
   return { targetHost: url.hostname, targetPort };
 }

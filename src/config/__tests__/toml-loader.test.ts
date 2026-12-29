@@ -524,10 +524,13 @@ dsn = "oracle://app:pass@adb.example.com:1522/svc?${query}"
 `)).toThrow(message);
       });
 
-      it('preserves literal plus and equals signs in a DSN wallet password', () => {
-        const dsn = `oracle://app:pw@db/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=a+b==`;
+      it.each([
+        ['a+b==', 'a+b=='],
+        ['50%25%20off%', '50% off%'],
+      ])('decodes a DSN wallet password like the driver (%s)', (password, expected) => {
+        const dsn = `oracle://app:pw@db/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=${password}`;
         const [source] = loadToml(`[[sources]]\nid = "adb"\ndsn = "${dsn}"`).sources;
-        expect(source.wallet_password).toBe('a+b==');
+        expect(source.wallet_password).toBe(expected);
         expect(buildDSNFromSource(source)).toBe(dsn);
       });
 

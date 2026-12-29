@@ -16,7 +16,8 @@ import {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
-import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
+import { SafeURL } from "../../utils/safe-url.js";
+import { CLIENT_CERT_SSL_MODES, readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
@@ -27,8 +28,6 @@ import { objectRows } from "../../utils/result-columns.js";
 import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
 import { postgresTypeParsers } from "./type-parsers.js";
 import {
-  CLIENT_CERT_SSL_MODES,
-  SUPPORTED_SSL_MODES,
   SSL_ROOT_CERT_LABEL,
   SSL_CLIENT_CERT_LABEL,
   SSL_CLIENT_KEY_LABEL,
@@ -106,8 +105,6 @@ class PostgresDSNParser implements DSNParser {
     assertDSNScheme(dsn, "postgres");
 
     try {
-      // Use the SafeURL helper instead of the built-in URL
-      // This will handle special characters in passwords, etc.
       const url = new SafeURL(dsn);
 
       const poolConfig: pg.PoolConfig = {
@@ -122,40 +119,10 @@ class PostgresDSNParser implements DSNParser {
         fallback_application_name: getApplicationName(),
       };
 
-      let sslrootcert: string | undefined;
-      let sslcert: string | undefined;
-      let sslkey: string | undefined;
-
-      // Handle query parameters (sslrootcert, sslcert, sslkey)
-      url.forEachSearchParam((value, key) => {
-        if (key === "sslrootcert") {
-          sslrootcert = value;
-        } else if (key === "sslcert") {
-          sslcert = value;
-        } else if (key === "sslkey") {
-          sslkey = value;
-        }
-        // Add other parameters as needed
-      });
-
-      // An unrecognised mode (libpq's allow/prefer, or a typo) used to fall
-      // through to `ssl: true`, which verifies against the system CA store and
-      // never falls back to plaintext — the opposite of what allow/prefer ask
-      // for. Reject it instead of guessing.
-      //
-      // sslmode is read from the raw query rather than SafeURL's parameters:
-      // SafeURL drops a parameter with no value, so `?sslmode=` and a bare
-      // `?sslmode` would otherwise look like no sslmode at all and connect
-      // unencrypted. Every occurrence must be valid; the last one applies.
-      const sslmodes = rawQueryParamValues(dsn, "sslmode");
-      for (const mode of sslmodes) {
-        if (!SUPPORTED_SSL_MODES.includes(mode)) {
-          throw new Error(
-            `Unsupported sslmode '${mode}'. Valid values: ${SUPPORTED_SSL_MODES.join(", ")}`
-          );
-        }
-      }
-      const sslmode = sslmodes.at(-1);
+      const sslrootcert = url.searchParams.get("sslrootcert");
+      const sslcert = url.searchParams.get("sslcert");
+      const sslkey = url.searchParams.get("sslkey");
+      const sslmode = readSslMode(dsn, "postgres");
 
       // sslrootcert is only read for verify-ca/verify-full. libpq treats
       // require + a root CA as verify-ca, so a DSN copied from psql would

@@ -17,7 +17,8 @@ import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { isDriverNotInstalled } from "../../utils/module-loader.js";
-import { SafeURL } from "../../utils/safe-url.js";
+import { SafeURL, decodedQuery } from "../../utils/safe-url.js";
+import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { getApplicationName } from "../../utils/app-identity.js";
@@ -73,35 +74,14 @@ export class SQLServerDSNParser implements DSNParser {
     assertDSNScheme(dsn, "sqlserver");
 
     try {
-      // Inspect the same raw query as SafeURL before it drops empty/malformed
-      // pairs or collapses duplicates. Decode query keys as well as values.
-      const queryStart = dsn.indexOf("?");
-      const rawQuery = new URLSearchParams(queryStart === -1 ? "" : dsn.substring(queryStart + 1));
-      const sslmodes = rawQuery.getAll("sslmode");
-      if (sslmodes.length > 1 || (sslmodes.length === 1 && !["disable", "require", "verify-full"].includes(sslmodes[0]))) {
-        throw new Error("Invalid sslmode. Specify exactly one value: disable, require, verify-full");
-      }
-
-      // Use the SafeURL helper to parse DSNs with special characters
+      const sslmode = readSslMode(dsn, "sqlserver");
       const url = new SafeURL(dsn);
-      
-      // Parse additional options from query parameters
-      const options: Record<string, any> = { sslmode: sslmodes[0] };
-      
-      // Process query parameters
-      url.forEachSearchParam((value, key) => {
-        if (key === "authentication") {
-          options.authentication = value;
-        } else if (key === "instanceName") {
-          options.instanceName = value;
-        } else if (key === "domain") {
-          options.domain = value;
-        }
-      });
+      const authentication = url.searchParams.get("authentication");
+      const domain = url.searchParams.get("domain");
 
       // ApplicationIntent=ReadOnly routes to a readable secondary. Key and value are
       // case-insensitive, as in ADO.NET; an empty or repeated value is rejected, not dropped.
-      const intents = [...rawQuery]
+      const intents = [...decodedQuery(dsn)]
         .filter(([key]) => key.toLowerCase() === "applicationintent")
         .map(([, value]) => value.toLowerCase());
       if (intents.length > 1 || (intents.length === 1 && !["readonly", "readwrite"].includes(intents[0]))) {
@@ -110,26 +90,11 @@ export class SQLServerDSNParser implements DSNParser {
       const readOnlyIntent = intents.length === 1 ? intents[0] === "readonly" : undefined;
 
       // Validate NTLM parameter consistency
-      if (options.authentication === "ntlm" && !options.domain) {
+      if (authentication === "ntlm" && !domain) {
         throw new Error("NTLM authentication requires 'domain' parameter");
       }
-      if (options.domain && options.authentication !== "ntlm") {
+      if (domain && authentication !== "ntlm") {
         throw new Error("Parameter 'domain' requires 'authentication=ntlm'");
-      }
-      
-      // Handle sslmode parameter similar to PostgreSQL and MySQL
-      if (options.sslmode) {
-        if (options.sslmode === "disable") {
-          options.encrypt = false;
-          options.trustServerCertificate = false;
-        } else if (options.sslmode === "require") {
-          options.encrypt = true;
-          options.trustServerCertificate = true;
-        } else if (options.sslmode === "verify-full") {
-          options.encrypt = true;
-          options.trustServerCertificate = false;
-        }
-        // Default behavior (certificate verification) is handled by the default values below
       }
       
       // Base configuration
@@ -141,21 +106,21 @@ export class SQLServerDSNParser implements DSNParser {
           // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
           // every connection "node-mssql" when this is unset.
           appName: getApplicationName(),
-          encrypt: options.encrypt ?? false, // Default to unencrypted for development
-          trustServerCertificate: options.trustServerCertificate ?? false,
+          encrypt: sslmode === "require" || sslmode === "verify-full",
+          trustServerCertificate: sslmode === "require",
           ...(connectionTimeoutSeconds !== undefined && {
             connectTimeout: connectionTimeoutSeconds * 1000
           }),
           ...(queryTimeoutSeconds !== undefined && {
             requestTimeout: queryTimeoutSeconds * 1000
           }),
-          instanceName: options.instanceName, // Add named instance support
+          instanceName: url.searchParams.get("instanceName"),
           ...(readOnlyIntent !== undefined && { readOnlyIntent }),
         },
       };
 
       // Handle authentication types
-      switch (options.authentication) {
+      switch (authentication) {
         case "azure-active-directory-access-token": {
           let DefaultAzureCredential: typeof import("@azure/identity")["DefaultAzureCredential"];
           try {
@@ -214,7 +179,7 @@ export class SQLServerDSNParser implements DSNParser {
           config.authentication = {
             type: "ntlm",
             options: {
-              domain: options.domain,
+              domain: domain!,
               userName: url.username,
               password: url.password,
             },
