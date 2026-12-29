@@ -18,8 +18,8 @@
  * This module must not import the `@redis/client` package.
  */
 
-import { CommandInputError } from "./mongodb-command-policy.js";
-import type { StatementClass } from "./sql-access-policy.js";
+import { CommandInputError } from "../connectors/interface.js";
+import type { StatementClass } from "./statement-class.js";
 
 /** Commands whose subcommand is part of the name: SLOWLOG GET reads, SLOWLOG RESET does not. */
 const CONTAINER_COMMANDS: ReadonlySet<string> = new Set(["XINFO", "OBJECT", "MEMORY", "SLOWLOG"]);
@@ -81,7 +81,7 @@ export type RedisArguments = ReadonlyArray<string | number>;
  * a safe integer has already been rounded by JSON parsing (9007199254740993
  * arrives as ...992, 1.10 as 1.1), and its text would name another key.
  */
-export function assertRedisArguments(args: readonly unknown[]): asserts args is RedisArguments {
+function assertRedisArguments(args: readonly unknown[]): asserts args is RedisArguments {
   if (args.length === 0) {
     throw new CommandInputError('The command is empty. Pass the command name and its arguments, e.g. ["GET", "user:1"].');
   }
@@ -112,7 +112,8 @@ export function redisCommandName(args: RedisArguments): string {
   return name;
 }
 
-export function classifyRedisCommand(args: RedisArguments): StatementClass {
+export function classifyRedisCommand(args: readonly unknown[]): StatementClass {
+  assertRedisArguments(args);
   return READ_COMMANDS.has(redisCommandName(args)) ? "read" : "unknown";
 }
 

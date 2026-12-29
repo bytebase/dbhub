@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  assertRedisArguments,
   classifyRedisCommand,
   describeRedisCommand,
   REDIS_READ_COMMANDS,
@@ -11,7 +10,7 @@ import {
   type RedisArguments,
   type RedisReadCommand,
 } from "../redis-command-policy.js";
-import { CommandInputError } from "../mongodb-command-policy.js";
+import { CommandInputError } from "../../connectors/interface.js";
 import { policyFromReadonly } from "../sql-access-policy.js";
 
 /**
@@ -136,30 +135,21 @@ describe("Redis command policy", () => {
     expect(new Set(REDIS_READ_COMMANDS).size).toBe(52);
   });
 
-  describe.each(Object.entries(READS))("%s", (name, args) => {
-    it("is a read, by its listed name", () => {
-      expect(redisCommandName(args)).toBe(name);
-      expect(classifyRedisCommand(args)).toBe("read");
-      expect(() => assertRedisArguments(args)).not.toThrow();
-    });
+  const lower = (args: RedisArguments) => args.map((arg) => typeof arg === "string" ? arg.toLowerCase() : arg);
 
-    it("is a read in any letter case", () => {
-      const lower = args.map((arg, index) => (index < 2 && typeof arg === "string" ? arg.toLowerCase() : arg));
-      expect(classifyRedisCommand(lower)).toBe("read");
-    });
+  it.each(Object.entries(READS))("allows %s in either case", (name, args) => {
+    expect(redisCommandName(args)).toBe(name);
+    expect(classifyRedisCommand(args)).toBe("read");
+    expect(classifyRedisCommand(lower(args))).toBe("read");
   });
 
-  // A Redis source's policy is compiled as for readonly = true, whatever the setting
   const readOnly = policyFromReadonly(true);
-
-  describe.each(WAYS_AROUND)("%s", (_label, args) => {
-    it("is unknown, which the policy denies", () => {
-      expect(classifyRedisCommand(args)).toBe("unknown");
-      expect(readOnly[classifyRedisCommand(args)]).toBe("deny");
-      expect(readOnly[classifyRedisCommand(args.map((arg) => (typeof arg === "string" ? arg.toLowerCase() : arg)))]).toBe(
-        "deny"
-      );
-    });
+  it.each(WAYS_AROUND)("denies %s in either case", (_label, args) => {
+    for (const command of [args, lower(args)]) {
+      const cls = classifyRedisCommand(command);
+      expect(cls).toBe("unknown");
+      expect(readOnly[cls]).toBe("deny");
+    }
   });
 
   it("caps only commands that are on the read list, and no scan command", () => {
@@ -183,18 +173,20 @@ describe("Redis command policy", () => {
       ["an object", ["GET", { key: "k" }]],
       ["a nested list", ["MGET", ["a", "b"]]],
     ])("refuses %s", (_label, args) => {
-      expect(() => assertRedisArguments(args)).toThrow(CommandInputError);
+      expect(() => classifyRedisCommand(args)).toThrow(CommandInputError);
     });
 
     it("says to pass a number it cannot send exactly as a string", () => {
-      expect(() => assertRedisArguments(["ZCOUNT", "z", 1.5, 2])).toThrow(/Argument 3 .* Pass it as a string/);
+      expect(() => classifyRedisCommand(["ZCOUNT", "z", 1.5, 2])).toThrow(/Argument 3 .* Pass it as a string/);
     });
 
-    it("accepts the same values as strings, and integers within 2^53", () => {
-      expect(() => assertRedisArguments(["GET", "9007199254740993"])).not.toThrow();
-      expect(() => assertRedisArguments(["ZCOUNT", "z", "1.5", "2"])).not.toThrow();
-      expect(() => assertRedisArguments(["LRANGE", "q", 0, -1])).not.toThrow();
-      expect(() => assertRedisArguments(["GET", Number.MAX_SAFE_INTEGER])).not.toThrow();
+    it.each([
+      ["GET", "9007199254740993"],
+      ["ZCOUNT", "z", "1.5", "2"],
+      ["LRANGE", "q", 0, -1],
+      ["GET", Number.MAX_SAFE_INTEGER],
+    ])("accepts strings and safe integers for %s (%#)", (...args) => {
+      expect(classifyRedisCommand(args)).toBe("read");
     });
   });
 

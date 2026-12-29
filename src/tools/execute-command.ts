@@ -1,76 +1,42 @@
-import { isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
-import { CommandInputError } from "../utils/mongodb-command-policy.js";
-import { policyFromReadonly } from "../utils/sql-access-policy.js";
+import { CommandInputError, isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
 import type { BuiltinToolConfig } from "../types/config.js";
-import { COMMAND_ENGINES } from "./command-engines.js";
 import { runToolRequest, ToolError, type ToolBinding, type ToolResponse } from "../utils/tool-handler-helpers.js";
+import { COMMAND_ENGINES, commandPolicy, type Command } from "./command-engines.js";
 
-/** Report input the tool refuses as INVALID_INPUT. */
-async function asToolInput<T>(run: () => T | Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof CommandInputError) {
-      throw new ToolError(error.message, "INVALID_INPUT");
-    }
-    throw error;
-  }
+function unsupported(id: string, type = "not configured"): never {
+  throw new ToolError(`Source '${id}' is ${type}, which has no execute_command tool. Use execute_sql.`, "UNSUPPORTED");
 }
 
-/**
- * Create an execute_command tool handler
- * @param binding - The tool and the source this handler is bound to
- * @returns A handler function bound to that tool and source
- */
 export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinToolConfig>) {
-  const toolConfig = binding.tool;
-  // The engine comes from the source's configured type, not its connector:
-  // the trace description and the input check run before a (possibly lazy)
-  // connection is opened.
-  const source = binding.source.config;
-  const engine = isCommandConnectorType(source.type) ? COMMAND_ENGINES[source.type] : undefined;
+  const { tool, source: { config } } = binding;
+  const engine = isCommandConnectorType(config.type) ? COMMAND_ENGINES[config.type] : undefined;
 
-  return async (args: any, extra: any): Promise<ToolResponse> => {
-    return runToolRequest(
-      {
-        binding,
-        sql: engine?.describe(args, source.database) ?? toolConfig.name,
-        extra,
-        traceError: engine?.traceError,
-      },
-      async (connect, effectiveSourceId) => {
-        // The loader keeps this tool off SQL sources, so this is a backstop.
-        // Refused before connecting: opening a lazy source runs its init_script.
-        if (!engine) {
-          throw new ToolError(
-            `Source '${source.id}' is ${source.type ?? "not configured"}, which has no execute_command tool. Use execute_sql.`,
-            "UNSUPPORTED"
-          );
-        }
-
-        // Refused in every mode, before a (possibly lazy) connection is opened.
-        await asToolInput(() => engine.assertRunnable(args));
-
+  return ({ command, database }: { command: Command; database?: string }, extra: unknown): Promise<ToolResponse> => {
+    // Trace only the command name and target. Server errors can echo the whole request.
+    const sql = engine?.describe(command, database ?? config.database) ?? tool.name;
+    return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async (connect, sourceId) => {
+      // Opening a lazy connection may run an init script. Reject unsupported inputs first.
+      if (!engine) unsupported(sourceId, config.type);
+      try {
+        const cls = engine.classify(command);
         const connector = await connect();
-        if (!isCommandConnector(connector)) {
-          throw new ToolError(
-            `Source '${connector.getId()}' is ${connector.name}, which has no execute_command tool. Use execute_sql.`,
-            "UNSUPPORTED"
-          );
+        if (!isCommandConnector(connector)) unsupported(connector.getId(), connector.name);
+
+        const policy = commandPolicy(engine, tool.readonly);
+        if (policy[cls] === "deny") {
+          throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");
         }
 
-        // The same access policy execute_sql compiles from `readonly`; only
-        // the classifier is the engine's own. Nothing in the engine backs this
-        // up, so a command DBHub does not know is denied, not guessed at.
-        // An engine with no write mode is read-only whatever the setting says.
-        const policy = policyFromReadonly(engine.hasWriteMode ? toolConfig.readonly : true);
-        if (policy[engine.classify(args)] === "deny") {
-          throw new ToolError(engine.denyMessage(args), "READONLY_VIOLATION");
-        }
-
-        const payload = await asToolInput(() => engine.run(connector, args, { maxRows: toolConfig.max_rows }));
-        return { ...payload, source_id: effectiveSourceId };
+        const result = await connector.executeCommand(command, { maxRows: tool.max_rows, database });
+        return {
+          ...engine.payload(result),
+          ...(result.truncated ? { truncated: true } : {}),
+          source_id: sourceId,
+        };
+      } catch (error) {
+        if (error instanceof CommandInputError) throw new ToolError(error.message, "INVALID_INPUT");
+        throw error;
       }
-    );
+    });
   };
 }
