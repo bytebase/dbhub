@@ -10,40 +10,28 @@ import { OmniError } from "./omni-runtime.js";
 import { isOmniDialect, requireMySQLLex } from "./mysql-lex.js";
 import { blankCommentsAndStrings } from "./sql-parser.js";
 
-/**
- * Parameter placeholder styles for different database connectors
- */
-const PARAMETER_STYLES = {
-  postgres: "numbered", // $1, $2, $3
-  mysql: "positional", // ?, ?, ?
-  mariadb: "positional", // ?, ?, ?
-  sqlserver: "named", // @p1, @p2, @p3
-  sqlite: "positional", // ?, ?, ?
-  oracle: "colon", // :1, :2, :3
-  clickhouse: "braced", // {p1:String}, {p2:UInt32}
-  duckdb: "positional", // ?, ?, ? (DuckDB also reads $1, but one style per connector)
-} as const;
-
-type ParameterStyle = (typeof PARAMETER_STYLES)[SqlConnectorType];
-
-/** Each style as an error message shows it */
-const PARAMETER_EXAMPLES: Record<ParameterStyle, string> = {
-  numbered: "$1, $2, $3",
-  positional: "?, ?, ?",
-  named: "@p1, @p2, @p3",
-  colon: ":1, :2, :3",
-  braced: "{p1:String}, {p2:UInt32}",
+// Group 1 captures the one-based index. Positional parameters use match order.
+// A placeholder cannot be part of a name (col$1, users@p1, @p1_copy).
+const STYLES = {
+  numbered: { example: "$1, $2, $3", prefix: "$", pattern: /(?<![\p{L}\p{N}_$])\$(\d+)/u },
+  positional: { example: "?, ?, ?", prefix: null, pattern: /\?/ },
+  named: { example: "@p1, @p2, @p3", prefix: "@p", pattern: /(?<![\p{L}\p{N}_$])@p(\d+)(?![\p{L}\p{N}_$#@])/u },
+  colon: { example: ":1, :2, :3", prefix: ":", pattern: /(?<!:):(\d+)/ },
+  braced: { example: "{p1:String}, {p2:UInt32}", prefix: "{p", pattern: /\{p(\d+)\s*:[^{}]*\}/ },
 };
 
-// Capture the index once for validation and preview. A placeholder cannot be
-// part of a name (col$1, users@p1, @p1_copy). ClickHouse includes the type.
-const PLACEHOLDERS: Record<ParameterStyle, RegExp> = {
-  numbered: /(?<![\p{L}\p{N}_$])\$(\d+)/u,
-  positional: /\?/,
-  named: /(?<![\p{L}\p{N}_$])@p(\d+)(?![\p{L}\p{N}_$#@])/u,
-  colon: /(?<!:):(\d+)/,
-  braced: /\{p(\d+)\s*:[^{}]*\}/,
-};
+type ParameterStyle = keyof typeof STYLES;
+
+const STYLE_BY_DIALECT = {
+  postgres: "numbered",
+  mysql: "positional",
+  mariadb: "positional",
+  sqlserver: "named",
+  sqlite: "positional",
+  oracle: "colon",
+  clickhouse: "braced",
+  duckdb: "positional", // DuckDB also reads $1, but DBHub uses one style per connector.
+} satisfies Record<SqlConnectorType, ParameterStyle>;
 
 /**
  * Blank balanced bracket and brace groups, including nested ones.
@@ -74,16 +62,16 @@ function detectParameterStyle(
 ): ParameterStyle | "none" {
   // ClickHouse uses ? and : for conditionals, SQL Server uses $ for money,
   // and MySQL and MariaDB use @ for user variables.
-  if (dialect === "clickhouse") return PLACEHOLDERS.braced.test(blanked) ? "braced" : "none";
-  if (dialect !== "sqlserver" && PLACEHOLDERS.numbered.test(blanked)) return "numbered";
-  if (dialect !== "mysql" && dialect !== "mariadb" && PLACEHOLDERS.named.test(blanked)) return "named";
+  if (dialect === "clickhouse") return STYLES.braced.pattern.test(blanked) ? "braced" : "none";
+  if (dialect !== "sqlserver" && STYLES.numbered.pattern.test(blanked)) return "numbered";
+  if (dialect !== "mysql" && dialect !== "mariadb" && STYLES.named.pattern.test(blanked)) return "named";
 
   // Exclude array slices (tags[1:2]) and DuckDB struct literals ({'n':1}).
   const colonText =
     dialect === "postgres" || dialect === "duckdb" ? blankBracketGroups(blanked) : blanked;
-  if (PLACEHOLDERS.colon.test(colonText)) return "colon";
+  if (STYLES.colon.pattern.test(colonText)) return "colon";
 
-  if (!PLACEHOLDERS.positional.test(blanked)) return "none";
+  if (!STYLES.positional.pattern.test(blanked)) return "none";
   if (dialect === "postgres" && countQuestionMarkOperators(statement) === blanked.split("?").length - 1) {
     return "none";
   }
@@ -104,15 +92,15 @@ export function findPlaceholders(statement: string, dialect: SqlConnectorType) {
       throw error;
     }
   }
-  return matchPlaceholders(blankCommentsAndStrings(statement, dialect), PARAMETER_STYLES[dialect]);
+  return matchPlaceholders(blankCommentsAndStrings(statement, dialect), STYLE_BY_DIALECT[dialect]);
 }
 
 function matchPlaceholders(blanked: string, style: ParameterStyle) {
-  const pattern = new RegExp(PLACEHOLDERS[style], "gu");
-  return Array.from(blanked.matchAll(pattern), (match, order) => ({
+  const { pattern, prefix } = STYLES[style];
+  return Array.from(blanked.matchAll(new RegExp(pattern, "gu")), (match, order) => ({
     start: match.index,
     end: match.index + match[0].length,
-    index: style === "positional" ? order : Number(match[1]) - 1,
+    index: prefix === null ? order : Number(match[1]) - 1,
   }));
 }
 
@@ -127,32 +115,32 @@ function countParameters(statement: string, dialect: SqlConnectorType): number {
   const blanked = reading?.masked ?? blankCommentsAndStrings(statement, dialect);
   const style = detectParameterStyle(statement, blanked, dialect);
   if (style === "none") return 0;
-  const expected = PARAMETER_STYLES[dialect];
+  const expected = STYLE_BY_DIALECT[dialect];
   if (style !== expected) {
     throw new Error(
       `Invalid parameter syntax for ${dialect}. ` +
-        `Expected ${expected} style (${PARAMETER_EXAMPLES[expected]}), ` +
+        `Expected ${expected} style (${STYLES[expected].example}), ` +
         `but found ${style} style in statement.`
     );
   }
 
   if (reading) return reading.parameters.length;
   const matches = matchPlaceholders(blanked, style);
-  if (style === "positional") return matches.length;
+  const { prefix } = STYLES[style];
+  if (prefix === null) return matches.length;
   const indices = new Set(matches.map(({ index }) => index + 1));
-  const sigil = { numbered: "$", named: "@p", colon: ":", braced: "{p" }[style];
   const styleName = style === "colon" ? "colon-numbered" : style;
   if (indices.has(0)) {
     throw new Error(
-      `Invalid ${styleName} parameter ${sigil}0. Parameters must be sequential starting from ${sigil}1.`
+      `Invalid ${styleName} parameter ${prefix}0. Parameters must be sequential starting from ${prefix}1.`
     );
   }
   for (let i = 1; i <= indices.size; i++) {
     if (!indices.has(i)) {
-      const found = Array.from(indices).sort((a, b) => a - b).map((n) => `${sigil}${n}`).join(", ");
+      const found = Array.from(indices).sort((a, b) => a - b).map((n) => `${prefix}${n}`).join(", ");
       throw new Error(
         `Non-sequential ${styleName} parameters detected. Found placeholders: ${found}. ` +
-        `Parameters must be sequential starting from ${sigil}1 (missing ${sigil}${i}).`
+        `Parameters must be sequential starting from ${prefix}1 (missing ${prefix}${i}).`
       );
     }
   }
@@ -169,11 +157,12 @@ export function validatePlaceholders(
   const definedCount = parameters?.length || 0;
 
   if (paramCount !== definedCount) {
+    const style = STYLE_BY_DIALECT[connectorType];
     throw new Error(
       `Parameter count mismatch: SQL statement has ${paramCount} parameter(s), ` +
         `but ${definedCount} parameter(s) defined in tool configuration.` +
         (paramCount === 0
-          ? ` Placeholders for ${connectorType} are ${PARAMETER_EXAMPLES[PARAMETER_STYLES[connectorType]]}.`
+          ? ` Placeholders for ${connectorType} are ${STYLES[style].example}.`
           : "")
     );
   }

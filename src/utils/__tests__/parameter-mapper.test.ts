@@ -5,12 +5,35 @@ import {
   toDriverValues,
 } from "../parameter-mapper.js";
 import type { ParameterConfig } from "../../types/config.js";
-import type { SqlConnectorType } from "../../connectors/interface.js";
+import { CONNECTOR_TYPES, isSqlConnectorType, type SqlConnectorType } from "../../connectors/databases.js";
 
 const idParam: ParameterConfig = { name: "id", type: "integer", description: "User ID" };
 const statusParam: ParameterConfig = { name: "status", type: "string", description: "User status" };
 
+const examples: Record<SqlConnectorType, string[]> = {
+  postgres: ["$1", "$2", "$3"],
+  mysql: ["?", "?", "?"],
+  mariadb: ["?", "?", "?"],
+  sqlserver: ["@p1", "@p2", "@p3"],
+  sqlite: ["?", "?", "?"],
+  oracle: [":1", ":2", ":3"],
+  clickhouse: ["{p1:String}", "{p2:UInt32}"],
+  duckdb: ["?", "?", "?"],
+};
+
 describe("Parameter Mapper", () => {
+  it.each(CONNECTOR_TYPES.filter(isSqlConnectorType))("%s suggests placeholders that validate and preview in order", dialect => {
+    const tokens = examples[dialect];
+    const example = tokens.join(", ");
+    expect(() => validatePlaceholders("SELECT 1", [idParam], dialect)).toThrow(`Placeholders for ${dialect} are ${example}.`);
+
+    const sql = `SELECT ${example}`;
+    const params = tokens.map((_, i) => ({ ...idParam, name: `p${i + 1}` }));
+    expect(() => validatePlaceholders(sql, params, dialect)).not.toThrow();
+    expect(findPlaceholders(sql, dialect).map(({ start, end, index }) => [sql.slice(start, end), index]))
+      .toEqual(tokens.map((token, index) => [token, index]));
+  });
+
   describe("validatePlaceholders", () => {
     it.each<[SqlConnectorType, string, number]>([
       ["postgres", "SELECT '$1 $2 $3', $1::int, $2, $1", 2],
