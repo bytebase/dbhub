@@ -255,7 +255,7 @@ Key points:
 - Integration tests using Testcontainers for real database testing
 - All connectors have comprehensive integration test coverage
 - Test specific databases: `pnpm test src/connectors/__tests__/{db-type}.integration.test.ts`
-- SSH tunnel tests: `pnpm test:unit manager.test.ts ssh-tunnel`
+- SSH tunnel tests: `pnpm test:unit manager.test.ts ssh-`
 
 ## SSH Tunnel Support
 
@@ -264,7 +264,7 @@ DBHub supports SSH tunnels for secure database connections through bastion hosts
 - Configuration via command-line options: `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, `--ssh-key`, `--ssh-passphrase`, `--ssh-agent`, `--ssh-host-key-fingerprint`
 - Configuration via environment variables: `SSH_HOST`, `SSH_PORT`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KEY`, `SSH_PASSPHRASE`, `SSH_AUTH_SOCK`, `SSH_HOST_KEY_FINGERPRINT`
 - SSH config file support: Automatically reads from `~/.ssh/config` when using host aliases
-- Implementation in `src/utils/ssh-tunnel.ts` using the `ssh2` library
+- `src/config/ssh.ts` merges host aliases with source settings. `src/utils/ssh-auth.ts` prepares ssh2 credentials for each hop. `src/utils/ssh-tunnel.ts` manages connections and forwarding.
 - SSH config parsing in `src/utils/ssh-config-parser.ts` using the `ssh-config` library
 - Automatic tunnel establishment when SSH config is detected
 - Support for password, key-based, and SSH agent authentication (agent via `--ssh-agent`, TOML `ssh_agent`, or `SSH_AUTH_SOCK`, offered to every hop after any explicit password/key; makes `ssh_password`/`ssh_key` optional)

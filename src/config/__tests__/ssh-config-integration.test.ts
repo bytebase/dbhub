@@ -44,39 +44,38 @@ afterEach(() => {
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 describe('SSH config and command-line overrides', () => {
-  it.each(['command line', 'environment'])('reads a Host alias from the %s', source => {
-    if (source === 'environment') vi.stubEnv('SSH_HOST', 'bastion');
-    const result = source === 'environment' ? resolve() : resolve('--ssh-host=bastion');
-    expect(result?.config).toMatchObject({
-      host: 'bastion.example.com', username: 'ubuntu', port: 2222, proxyJump: 'gateway',
-      privateKey: realpathSync(join(ssh, 'key')), privateKeyDiscovered: true,
-    });
-    expect(result?.source).toContain("SSH config for host 'bastion'");
-  });
-
-  it('applies environment settings over the file and command-line settings over both', () => {
+  it('retains the discovered key until an explicit environment or CLI key overrides it', () => {
     vi.stubEnv('SSH_HOST', 'bastion');
+    vi.stubEnv('SSH_KEY', '');
+    vi.stubEnv('SSH_PASSPHRASE', '');
+    expect(resolve()).toMatchObject({
+      ssh_host: 'bastion.example.com', ssh_user: 'ubuntu', ssh_port: 2222, ssh_proxy_jump: 'gateway',
+      ssh_key: realpathSync(join(ssh, 'key')), ssh_key_discovered: true, ssh_passphrase: undefined,
+    });
+
     vi.stubEnv('SSH_USER', 'env-user');
     vi.stubEnv('SSH_PORT', '3333');
     vi.stubEnv('SSH_KEY', '~/env-key');
+    vi.stubEnv('SSH_PASSPHRASE', 'env-passphrase');
     vi.stubEnv('SSH_PROXY_JUMP', 'env-jump');
     vi.stubEnv('SSH_KEEPALIVE_INTERVAL', '15');
-    expect(resolve()?.config).toMatchObject({
-      username: 'env-user', port: 3333, privateKey: join(home, 'env-key'),
-      privateKeyDiscovered: false, proxyJump: 'env-jump', keepaliveInterval: 15,
+    expect(resolve()).toMatchObject({
+      ssh_user: 'env-user', ssh_port: 3333, ssh_key: join(home, 'env-key'), ssh_passphrase: 'env-passphrase',
+      ssh_key_discovered: false, ssh_proxy_jump: 'env-jump', ssh_keepalive_interval: 15,
     });
-    expect(resolve('--ssh-user=cli', '--ssh-port=22', '--ssh-key=~/key', '--ssh-proxy-jump=none',
-      '--ssh-keepalive-interval=0', '--ssh-keepalive-count-max=4')?.config).toMatchObject({
-      host: 'bastion.example.com', username: 'cli', port: 22,
-      privateKey: join(home, 'key'), privateKeyDiscovered: false, proxyJump: 'none',
-      keepaliveInterval: 0, keepaliveCountMax: 4,
+    expect(resolve('--ssh-host=bastion', '--ssh-user=cli', '--ssh-port=22', '--ssh-key=~/key',
+      '--ssh-passphrase=cli-passphrase', '--ssh-proxy-jump=none', '--ssh-keepalive-interval=0',
+      '--ssh-keepalive-count-max=4')).toMatchObject({
+      ssh_host: 'bastion.example.com', ssh_user: 'cli', ssh_port: 22,
+      ssh_key: join(home, 'key'), ssh_passphrase: 'cli-passphrase', ssh_key_discovered: false,
+      ssh_proxy_jump: 'none', ssh_keepalive_interval: 0, ssh_keepalive_count_max: 4,
     });
   });
 
   it('skips alias lookup for a direct hostname', () => {
-    const result = resolve(...direct, '--ssh-password=mypass');
-    expect(result?.config).toMatchObject({ host: 'direct.example.com', username: 'myuser', password: 'mypass' });
-    expect(result?.source).not.toContain('SSH config');
+    expect(resolve(...direct, '--ssh-password=mypass')).toMatchObject({
+      ssh_host: 'direct.example.com', ssh_user: 'myuser', ssh_password: 'mypass',
+    });
   });
 
   it.each([
@@ -94,14 +93,13 @@ describe('SSH config and command-line overrides', () => {
 
   it('accepts an ambient agent and expands an explicit socket path', () => {
     vi.stubEnv('SSH_AUTH_SOCK', '/tmp/agent.sock');
-    const config = resolve(...direct)?.config;
-    expect(config?.username).toBe('myuser');
-    expect(config?.password).toBeUndefined();
-    expect(config?.privateKey).toBeUndefined();
+    const config = resolve(...direct);
+    expect(config?.ssh_user).toBe('myuser');
+    expect(config?.ssh_password).toBeUndefined();
+    expect(config?.ssh_key).toBeUndefined();
     vi.stubEnv('SSH_AUTH_SOCK', undefined);
     const explicit = resolve(...direct, '--ssh-agent=~/agent.sock');
-    expect(explicit?.config.agent).toBe(join(home, 'agent.sock'));
-    expect(explicit?.source).toContain('ssh-agent from command line');
+    expect(explicit?.ssh_agent).toBe(join(home, 'agent.sock'));
   });
 
   it.each(['--ssh-agent', '--ssh-host-key-fingerprint'])('requires a value for %s', flag => {
