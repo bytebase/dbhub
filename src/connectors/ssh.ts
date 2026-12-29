@@ -56,9 +56,7 @@ export async function openSourceTunnel(source: SourceConfig, dsn: string) {
     proxyJump: source.ssh_proxy_jump || alias?.proxyJump,
     keepaliveInterval: source.ssh_keepalive_interval,
     keepaliveCountMax: source.ssh_keepalive_count_max,
-    hostKeyFingerprints: source.ssh_host_key_fingerprint === undefined
-      ? undefined
-      : parseHostKeyFingerprints(source.ssh_host_key_fingerprint),
+    hostKeyFingerprints: parseHostKeyFingerprints(source.ssh_host_key_fingerprint),
   };
   if (!config.password && !config.privateKey && !config.agent && !process.env.SSH_AUTH_SOCK) {
     throw new Error(

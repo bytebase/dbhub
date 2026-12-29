@@ -1,5 +1,11 @@
 import ssh2 from 'ssh2';
 
+// OpenSSH fingerprints for the Ed25519 and ECDSA keys in ssh-host-key.test.ts.
+export const SSH_FINGERPRINTS = [
+  'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo',
+  'SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY',
+] as const;
+
 /**
  * A new ed25519 key pair from ssh2 that ssh2 can also read.
  *

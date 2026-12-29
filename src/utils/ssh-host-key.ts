@@ -1,47 +1,51 @@
-import { createHash } from 'crypto';
+import { createHash } from 'node:crypto';
 
-/**
- * An OpenSSH SHA256 fingerprint: `SHA256:` followed by the unpadded base64 of a
- * 32-byte digest (43 characters). The trailing `=` some tools keep is tolerated.
- */
-const SHA256_FINGERPRINT_PATTERN = /^SHA256:([A-Za-z0-9+/]{43})=?$/;
+const EXAMPLE = 'SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE';
 
-/**
- * Fingerprint a raw SSH public key blob the way `ssh-keygen -lf` and `ssh` print
- * it: `SHA256:` plus the unpadded base64 SHA-256 digest of the key.
- */
+// OpenSSH prints the SHA256 digest of the raw public key without base64 padding.
 export function fingerprintHostKey(key: Buffer): string {
-  const digest = createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
-  return `SHA256:${digest}`;
+  return `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=$/, '')}`;
 }
 
-/**
- * Parse a comma-separated list of expected SSH host key fingerprints.
- * Several entries allow for a server with more than one host key type, or a
- * key rotation. Returns the fingerprints in canonical (unpadded) form and
- * throws on any entry that is not a SHA256 fingerprint.
- */
-export function parseHostKeyFingerprints(value: string): string[] {
-  const entries = value
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-
-  if (entries.length === 0) {
-    throw new Error(
-      'Expected at least one SSH host key fingerprint (e.g. SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE).'
-    );
+// Only an omitted setting disables verification. Allow multiple keys during rotation.
+export function parseHostKeyFingerprints(value: unknown): string[] | undefined {
+  if (value === undefined) return;
+  if (typeof value !== 'string') {
+    throw new Error('Must be a string of one or more comma-separated SHA256 fingerprints.');
   }
 
-  return entries.map((entry) => {
-    const match = SHA256_FINGERPRINT_PATTERN.exec(entry);
+  const entries = value.split(',').map(entry => entry.trim()).filter(Boolean);
+  if (!entries.length) {
+    throw new Error(`Expected at least one SSH host key fingerprint (e.g. ${EXAMPLE}).`);
+  }
+
+  return entries.map(entry => {
+    const match = /^(SHA256:[A-Za-z0-9+/]{43})=?$/.exec(entry);
     if (!match) {
       throw new Error(
-        `Invalid SSH host key fingerprint "${entry}". ` +
-          'Expected the SHA256 form printed by `ssh-keygen -lf`, ' +
-          'e.g. SHA256:9MQTWZlOxP235yh4onUlID2jV4CXrhPlvrir7dxTNzE.'
+        `Invalid SSH host key fingerprint "${entry}". Expected the SHA256 form printed by \`ssh-keygen -lf\`, e.g. ${EXAMPLE}.`
       );
     }
-    return `SHA256:${match[1]}`;
+    return match[1];
   });
+}
+
+export function hostKeyVerifier(host: string, pins: readonly string[] | undefined, reject: (error: Error) => void) {
+  return (key: Buffer): boolean => {
+    const fingerprint = fingerprintHostKey(key);
+    if (pins === undefined) {
+      console.error(`SSH host key for ${host}: ${fingerprint} (not verified)`);
+    } else if (pins.includes(fingerprint)) {
+      console.error(`SSH host key verified for ${host}: ${fingerprint}`);
+    } else {
+      // Report the mismatch before ssh2 emits its generic handshake error.
+      reject(new Error(
+        `SSH host key verification failed for ${host}: the server presented ${fingerprint}, ` +
+        'which does not match ssh_host_key_fingerprint. ' +
+        'The host key may have been changed, or the connection may be intercepted.'
+      ));
+      return false;
+    }
+    return true;
+  };
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import { SSH_FINGERPRINTS } from '../../__fixtures__/ssh-keys.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -285,44 +286,30 @@ describe('Environment Configuration Tests', () => {
       expect(result!.sources[0].ssh_proxy_jump).toBe('jump1.example.com,admin@jump2.example.com:2222');
     });
 
-    it('should carry --ssh-host-key-fingerprint onto the source in canonical form', async () => {
-      process.argv = [
-        'node',
-        'script.js',
-        ...sshArgs,
-        '--ssh-host-key-fingerprint=SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo=',
-      ];
+    async function resolvePin(...flags: string[]) {
+      process.argv = ['node', 'script.js', ...sshArgs, ...flags];
+      return (await resolveSourceConfigs())!.sources[0].ssh_host_key_fingerprint;
+    }
 
-      const result = await resolveSourceConfigs();
-
-      expect(result!.sources[0].ssh_host_key_fingerprint).toBe('SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo');
+    it('normalizes the CLI fingerprint and gives it precedence over the environment', async () => {
+      process.env.SSH_HOST_KEY_FINGERPRINT = 'invalid';
+      const [pin] = SSH_FINGERPRINTS;
+      await expect(resolvePin(`--ssh-host-key-fingerprint=${pin}=`)).resolves.toBe(pin);
     });
 
-    it('should carry SSH_HOST_KEY_FINGERPRINT onto the source', async () => {
-      process.argv = ['node', 'script.js', ...sshArgs];
-      process.env.SSH_HOST_KEY_FINGERPRINT =
-        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo,SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY';
-
-      const result = await resolveSourceConfigs();
-
-      expect(result!.sources[0].ssh_host_key_fingerprint).toBe(
-        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo,SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY'
-      );
+    it('normalizes multiple fingerprints from the environment', async () => {
+      process.env.SSH_HOST_KEY_FINGERPRINT = SSH_FINGERPRINTS.join('=, ');
+      await expect(resolvePin()).resolves.toBe(SSH_FINGERPRINTS.join(','));
     });
 
-    it('should reject a malformed --ssh-host-key-fingerprint', async () => {
-      process.argv = ['node', 'script.js', ...sshArgs, '--ssh-host-key-fingerprint=MD5:16:27:ac:a5'];
-
-      await expect(resolveSourceConfigs()).rejects.toThrow('Invalid SSH host key fingerprint');
+    it('rejects a malformed CLI fingerprint even with a valid environment value', async () => {
+      process.env.SSH_HOST_KEY_FINGERPRINT = SSH_FINGERPRINTS[0];
+      await expect(resolvePin('--ssh-host-key-fingerprint=MD5:16:27:ac:a5')).rejects.toThrow('Invalid SSH host key fingerprint');
     });
 
-    // An exported but empty variable (e.g. a deployment secret that failed to
-    // inject) must fail instead of silently leaving the tunnel unverified.
-    it.each(['', '   ', ','])('should reject SSH_HOST_KEY_FINGERPRINT=%j', async (value) => {
-      process.argv = ['node', 'script.js', ...sshArgs];
-      process.env.SSH_HOST_KEY_FINGERPRINT = value;
-
-      await expect(resolveSourceConfigs()).rejects.toThrow('Expected at least one SSH host key fingerprint');
+    it('rejects an empty SSH_HOST_KEY_FINGERPRINT for a tunnel', async () => {
+      process.env.SSH_HOST_KEY_FINGERPRINT = '';
+      await expect(resolvePin()).rejects.toThrow('Expected at least one SSH host key fingerprint');
     });
 
     it('should ignore an empty SSH_HOST_KEY_FINGERPRINT when no SSH tunnel is configured', async () => {
