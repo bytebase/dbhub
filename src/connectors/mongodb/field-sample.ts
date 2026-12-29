@@ -5,9 +5,10 @@
 
 import { DBRef } from "mongodb";
 import type { TableColumn } from "../interface.js";
+import { SEARCH_SAMPLING } from "../search-sampling.js";
 
 /** Paths deeper than this are reported as their parent object, not descended into. */
-export const MAX_FIELD_DEPTH = 4;
+export const MAX_FIELD_DEPTH = SEARCH_SAMPLING.mongodb.maxFieldDepth;
 
 /** The types seen in one place: at a path, or among an array's elements. */
 interface SeenTypes {
