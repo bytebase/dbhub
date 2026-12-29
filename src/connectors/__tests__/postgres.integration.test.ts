@@ -458,6 +458,19 @@ describe('PostgreSQL Connector Integration Tests', () => {
       ]);
     });
 
+    it('should return arrays of built-in types without a pg-types parser as arrays', async () => {
+      const result = await postgresTest.connector.executeSQL(
+        `SELECT
+           ARRAY['pg_catalog', 'my schema']::name[] AS schemas,
+           ARRAY['[1,5)', '[7,9)']::int4range[] AS ranges,
+           ARRAY[B'101', NULL]::bit(3)[] AS flags`,
+        {}
+      );
+      expect(result.resultSets[0].rows).toEqual([
+        { schemas: ['pg_catalog', 'my schema'], ranges: ['[1,5)', '[7,9)'], flags: ['101', null] },
+      ]);
+    });
+
     it('should name the type of array, enum and other user-defined columns', async () => {
       const { connector } = postgresTest;
       await connector.executeSQL(`
