@@ -1112,12 +1112,12 @@ describe('ClickHouseConnector', () => {
           total: 6,
           active: 2,
           idle: 4,
-          idleInTransaction: 0,
-          maxConnections: 4096,
-          longestIdleInTransactionSeconds: null,
-          longestActiveQuerySeconds: 12.5,
+          idle_in_transaction: 0,
+          max_connections: 4096,
+          longest_idle_in_transaction_seconds: null,
+          longest_active_query_seconds: 12.5,
         },
-        bufferCache: { hitRatioPct: 99, blocksHit: 990, blocksRead: 10 },
+        buffer_cache: { hit_ratio_pct: 99, blocks_hit: 990, blocks_read: 10 },
         notes: [MARK_CACHE_NOTE],
       });
     });
@@ -1172,8 +1172,8 @@ describe('ClickHouseConnector', () => {
 
       const health = await connector.getHealthCheck();
 
-      expect(health.connections).toMatchObject({ total: 0, active: 0, idle: 0, longestActiveQuerySeconds: null });
-      expect(health.bufferCache).toEqual({ hitRatioPct: null, blocksHit: 0, blocksRead: 0 });
+      expect(health.connections).toMatchObject({ total: 0, active: 0, idle: 0, longest_active_query_seconds: null });
+      expect(health.buffer_cache).toEqual({ hit_ratio_pct: null, blocks_hit: 0, blocks_read: 0 });
     });
 
     it('does not report fewer than zero idle connections when queries outnumber connections', async () => {
@@ -1206,7 +1206,7 @@ describe('ClickHouseConnector', () => {
       const health = await connector.getHealthCheck();
 
       expect(health.connections).toBeUndefined();
-      expect(health.bufferCache).toBeDefined();
+      expect(health.buffer_cache).toBeDefined();
       expect(health.notes).toEqual([
         'Connected user lacks the SELECT grant on system.processes: connections is not reported.',
         MARK_CACHE_NOTE,
@@ -1219,7 +1219,7 @@ describe('ClickHouseConnector', () => {
 
       const health = await connector.getHealthCheck();
 
-      expect(health.connections).toMatchObject({ total: 6, maxConnections: null });
+      expect(health.connections).toMatchObject({ total: 6, max_connections: null });
       expect(health.notes).toEqual([
         'Connected user lacks the SELECT grant on system.server_settings: max_connections is not reported.',
         MARK_CACHE_NOTE,
@@ -1238,7 +1238,7 @@ describe('ClickHouseConnector', () => {
 
       const health = await connector.getHealthCheck();
 
-      expect(health.connections).toMatchObject({ total: 6, maxConnections: null });
+      expect(health.connections).toMatchObject({ total: 6, max_connections: null });
       expect(health.notes).toEqual([MARK_CACHE_NOTE]);
     });
 

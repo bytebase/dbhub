@@ -690,30 +690,18 @@ describe('Oracle Connector Integration Tests', () => {
     });
 
     it('reports connection pool state and buffer cache hit ratio with SELECT_CATALOG_ROLE', async () => {
-      const health = await oracleTest.connector.getHealthCheck!();
-      expect(health.notes).toBeUndefined();
-
-      expect(health.connections).toBeDefined();
-      expect(health.connections!.total).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.active).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.idle).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.active + health.connections!.idle).toBeLessThanOrEqual(health.connections!.total);
-      expect(health.connections!.idleInTransaction).toBeGreaterThanOrEqual(0);
-      expect(health.connections!.idleInTransactionAborted).toBeUndefined();
-      expect(health.connections!.maxConnections).toBeGreaterThan(0);
-
-      expect(health.bufferCache).toBeDefined();
-      expect(health.bufferCache!.blocksHit + health.bufferCache!.blocksRead).toBeGreaterThan(0);
-      expect(health.bufferCache!.hitRatioPct).not.toBeNull();
-      expect(health.bufferCache!.hitRatioPct).toBeGreaterThanOrEqual(0);
-      expect(health.bufferCache!.hitRatioPct).toBeLessThanOrEqual(100);
+      const { connections, reads, notes } = await oracleTest.checkHealth();
+      expect(notes).toBeUndefined();
+      expect(connections.active + connections.idle).toBeLessThanOrEqual(connections.total);
+      expect(connections.max_connections).toBeGreaterThan(0);
+      expect(reads).toBeGreaterThan(0);
     });
 
     it('degrades to notes, not an error, without the catalog role', async () => {
       const health = await restricted.getHealthCheck!();
 
       expect(health.connections).toBeUndefined();
-      expect(health.bufferCache).toBeUndefined();
+      expect(health.buffer_cache).toBeUndefined();
       expect(health.notes).toEqual([
         expect.stringContaining('V$SESSION'),
         expect.stringContaining('V$SYSSTAT'),

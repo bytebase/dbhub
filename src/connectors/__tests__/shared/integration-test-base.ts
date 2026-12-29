@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { assert, describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { ConnectorRegistry, type Connector, type ConnectorConfig } from '../../interface.js';
 import { DATABASES } from '../../databases.js';
 import { ConnectorManager } from '../../manager.js';
@@ -281,6 +281,30 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     } finally {
       await connector.disconnect();
     }
+  }
+
+  /** Check the common metrics, leaving engine-specific limits and notes to each suite. */
+  async checkHealth() {
+    const { connections, buffer_cache: cache, notes } = await this.connector.getHealthCheck!();
+    assert.isDefined(connections);
+    assert.isDefined(cache);
+    expect(connections.total).toBeGreaterThanOrEqual(0);
+    expect(connections.active).toBeGreaterThanOrEqual(0);
+    expect(connections.idle).toBeGreaterThanOrEqual(0);
+    expect(connections.idle_in_transaction).toBeGreaterThanOrEqual(0);
+    if (this.connector.id === 'postgres') {
+      expect(connections.idle_in_transaction_aborted).toBeGreaterThanOrEqual(0);
+    } else {
+      expect(connections.idle_in_transaction_aborted).toBeUndefined();
+    }
+    const reads = cache.blocks_hit + cache.blocks_read;
+    if (reads > 0) {
+      expect(cache.hit_ratio_pct).toBeGreaterThanOrEqual(0);
+      expect(cache.hit_ratio_pct).toBeLessThanOrEqual(100);
+    } else {
+      expect(cache.hit_ratio_pct).toBeNull();
+    }
+    return { connections, reads, notes };
   }
 
   /** Every shared suite a connector runs; `config` gates what an engine lacks. */

@@ -14,7 +14,7 @@ import {
   HealthCheckResult,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
-import { computeHitRatioPct, toNullableNumber } from "../health-check-utils.js";
+import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { isDriverNotInstalled } from "../../utils/module-loader.js";
 import { SafeURL } from "../../utils/safe-url.js";
@@ -546,25 +546,9 @@ export class SQLServerConnector implements Connector {
           WHERE name = 'user connections'
         `),
       ]);
-      const conn = connResult.recordset[0];
-      // 0 means "auto-configured, no fixed limit" rather than an actual cap.
-      const maxConnections =
-        maxConnResult.recordset.length > 0 && maxConnResult.recordset[0].max_connections > 0
-          ? maxConnResult.recordset[0].max_connections
-          : null;
-
-      result.connections = {
-        total: conn.total ?? 0,
-        active: conn.active ?? 0,
-        idle: conn.idle ?? 0,
-        idleInTransaction: conn.idle_in_transaction ?? 0,
-        // SQL Server has no equivalent of Postgres's "idle in transaction
-        // (aborted)" state - a failed statement doesn't leave the session's
-        // transaction in a distinct aborted-but-open state the way Postgres does.
-        maxConnections,
-        longestIdleInTransactionSeconds: toNullableNumber(conn.longest_idle_in_transaction_seconds),
-        longestActiveQuerySeconds: toNullableNumber(conn.longest_active_query_seconds),
-      };
+      // Zero means auto-configured, with no fixed limit.
+      const maxConnections = maxConnResult.recordset[0]?.max_connections;
+      result.connections = connectionMetrics(connResult.recordset[0], maxConnections > 0 ? maxConnections : null);
     } catch {
       notes.push(
         "Connection pool metrics unavailable: connecting user lacks the VIEW SERVER STATE permission (VIEW DATABASE STATE on Azure SQL Database)."
@@ -581,24 +565,14 @@ export class SQLServerConnector implements Connector {
       const counters = Object.fromEntries(
         bufferResult.recordset.map((row: any) => [row.counter_name.trim(), Number(row.cntr_value)])
       );
-      const pageLookups = counters["Page lookups/sec"] ?? 0;
-      const pageReads = counters["Page reads/sec"] ?? 0;
-
-      result.bufferCache = {
-        hitRatioPct: computeHitRatioPct(pageLookups, pageReads),
-        blocksHit: pageLookups - pageReads,
-        blocksRead: pageReads,
-      };
+      result.buffer_cache = cacheFromReads(counters["Page lookups/sec"] ?? 0, counters["Page reads/sec"] ?? 0);
     } catch {
       notes.push(
         "Buffer cache metrics unavailable: connecting user lacks the VIEW SERVER STATE permission (VIEW DATABASE STATE on Azure SQL Database)."
       );
     }
 
-    if (notes.length > 0) {
-      result.notes = notes;
-    }
-
+    if (notes.length) result.notes = notes;
     return result;
   }
 

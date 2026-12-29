@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { MongoServerError } from "mongodb";
 import { MongoDBConnector } from "../mongodb/index.js";
-import { healthFromServerStatus, SERVER_STATUS_COMMAND, UNAUTHORIZED_NOTE } from "../mongodb/health-check.js";
+import { healthFromServerStatus, UNAUTHORIZED_NOTE } from "../mongodb/health-check.js";
 
 const DURATIONS_NOTE =
   "longest_active_query_seconds and longest_idle_in_transaction_seconds are not measured: serverStatus counts connections and transactions but does not time them.";
@@ -26,33 +26,22 @@ describe("MongoDB health check", () => {
           // 5, less 2 monitoring connections and the check's own
           active: 2,
           idle: 9,
-          idleInTransaction: 3,
-          maxConnections: 838860,
-          longestIdleInTransactionSeconds: null,
-          longestActiveQuerySeconds: null,
+          idle_in_transaction: 3,
+          max_connections: 838860,
+          longest_idle_in_transaction_seconds: null,
+          longest_active_query_seconds: null,
         },
-        bufferCache: { hitRatioPct: 97.5, blocksHit: 19500, blocksRead: 500 },
+        buffer_cache: { hit_ratio_pct: 97.5, blocks_hit: 19500, blocks_read: 500 },
         notes: [DURATIONS_NOTE],
       });
     });
 
-    it("does not count a client that is only connected as active", () => {
-      // Four clients, each with one monitoring connection waiting on the
-      // server, and nothing running but the check.
-      const health = healthFromServerStatus(
-        mongod({ connections: { current: 13, available: 100, active: 5, awaitingTopologyChanges: 4 } })
-      );
-      expect(health.connections).toMatchObject({ total: 12, active: 0, idle: 12 });
-    });
-
-    it("keeps active within 0 and total when the counters disagree", () => {
-      const below = healthFromServerStatus(
-        mongod({ connections: { current: 3, available: 100, active: 1, awaitingTopologyChanges: 2 } })
-      );
-      expect(below.connections).toMatchObject({ total: 2, active: 0, idle: 2 });
-
-      const above = healthFromServerStatus(mongod({ connections: { current: 2, available: 100, active: 9 } }));
-      expect(above.connections).toMatchObject({ total: 1, active: 1, idle: 0 });
+    it.each([
+      [{ current: 13, active: 5, awaitingTopologyChanges: 4 }, { total: 12, active: 0, idle: 12 }],
+      [{ current: 3, active: 1, awaitingTopologyChanges: 2 }, { total: 2, active: 0, idle: 2 }],
+      [{ current: 2, active: 9 }, { total: 1, active: 1, idle: 0 }],
+    ])("excludes monitors and bounds active connections for %j", (connections, expected) => {
+      expect(healthFromServerStatus(mongod({ connections })).connections).toMatchObject(expected);
     });
 
     it("reads Int64 counters that arrive as bigint", () => {
@@ -63,26 +52,26 @@ describe("MongoDB health check", () => {
           wiredTiger: { cache: { "pages requested from the cache": 20000n, "pages read into cache": 500n } },
         })
       );
-      expect(health.connections).toMatchObject({ active: 2, idleInTransaction: 3, maxConnections: 100 });
-      expect(health.bufferCache).toEqual({ hitRatioPct: 97.5, blocksHit: 19500, blocksRead: 500 });
+      expect(health.connections).toMatchObject({ active: 2, idle_in_transaction: 3, max_connections: 100 });
+      expect(health.buffer_cache).toEqual({ hit_ratio_pct: 97.5, blocks_hit: 19500, blocks_read: 500 });
     });
 
     it("reports no idle transactions and no limit when the server names neither", () => {
       const health = healthFromServerStatus(mongod({ connections: { current: 4, active: 1 }, transactions: undefined }));
-      expect(health.connections).toMatchObject({ total: 3, idleInTransaction: 0, maxConnections: null });
+      expect(health.connections).toMatchObject({ total: 3, idle_in_transaction: 0, max_connections: null });
     });
 
     it("has no hit ratio before the cache has served a read", () => {
       const health = healthFromServerStatus(
         mongod({ wiredTiger: { cache: { "pages requested from the cache": 0, "pages read into cache": 0 } } })
       );
-      expect(health.bufferCache).toEqual({ hitRatioPct: null, blocksHit: 0, blocksRead: 0 });
+      expect(health.buffer_cache).toEqual({ hit_ratio_pct: null, blocks_hit: 0, blocks_read: 0 });
     });
 
     it("leaves out the cache on a mongos router, and says whose connections these are", () => {
       const health = healthFromServerStatus(mongod({ process: "mongos", wiredTiger: undefined, transactions: undefined }));
       expect(health.connections).toMatchObject({ total: 11, active: 2 });
-      expect(health.bufferCache).toBeUndefined();
+      expect(health.buffer_cache).toBeUndefined();
       expect(health.notes).toEqual([
         DURATIONS_NOTE,
         "This server is a mongos router: connections are the clients of this router, not of the shards behind it, and buffer_cache is not reported because a router stores no data.",
@@ -92,7 +81,7 @@ describe("MongoDB health check", () => {
     it("leaves out the cache on a server with no WiredTiger statistics", () => {
       const health = healthFromServerStatus(mongod({ wiredTiger: undefined }));
       expect(health.connections).toBeDefined();
-      expect(health.bufferCache).toBeUndefined();
+      expect(health.buffer_cache).toBeUndefined();
       expect(health.notes).toEqual([
         DURATIONS_NOTE,
         "buffer_cache is not reported: serverStatus has no WiredTiger cache statistics on this server.",
@@ -102,7 +91,7 @@ describe("MongoDB health check", () => {
     it("leaves out connections when the reply has no such section", () => {
       const health = healthFromServerStatus(mongod({ connections: undefined }));
       expect(health.connections).toBeUndefined();
-      expect(health.bufferCache).toBeDefined();
+      expect(health.buffer_cache).toBeDefined();
       expect(health.notes).toEqual([
         "connections is not reported: serverStatus has no connections section on this server.",
       ]);
@@ -118,26 +107,15 @@ describe("MongoDB health check", () => {
       return { connector, db };
     };
 
-    it("sends one serverStatus to admin, without the sections it does not read", async () => {
+    it.each([
+      [undefined, {}],
+      [30_000, { maxTimeMS: 30_000 }],
+    ] as const)("requests serverStatus once on admin with query_timeout %s", async (timeout, options) => {
       const command = vi.fn().mockResolvedValue(mongod());
-      const { connector, db } = connectorWith(command);
-
-      const health = await connector.getHealthCheck();
-
+      const { connector, db } = connectorWith(command, timeout);
+      expect((await connector.getHealthCheck()).connections?.total).toBe(11);
       expect(db).toHaveBeenCalledWith("admin");
-      expect(command).toHaveBeenCalledTimes(1);
-      expect(command).toHaveBeenCalledWith({ serverStatus: 1, metrics: 0, locks: 0, repl: 0 });
-      expect(SERVER_STATUS_COMMAND).toEqual({ serverStatus: 1, metrics: 0, locks: 0, repl: 0 });
-      expect(health.connections?.total).toBe(11);
-    });
-
-    it("bounds the command by the source's query_timeout", async () => {
-      const command = vi.fn().mockResolvedValue(mongod());
-      const { connector } = connectorWith(command, 30_000);
-
-      await connector.getHealthCheck();
-
-      expect(command).toHaveBeenCalledWith({ serverStatus: 1, metrics: 0, locks: 0, repl: 0, maxTimeMS: 30_000 });
+      expect(command).toHaveBeenCalledExactlyOnceWith({ serverStatus: 1, metrics: 0, locks: 0, repl: 0, ...options });
     });
 
     it("returns a note naming the role when the user may not run serverStatus", async () => {

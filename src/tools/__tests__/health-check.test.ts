@@ -1,77 +1,70 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cacheFromReads, connectionMetrics } from "../../connectors/health-check-utils.js";
+import type { HealthCheckResult } from "../../connectors/interface.js";
+import { getMySQLFamilyHealthCheck } from "../../connectors/mysql-family-health-check.js";
 import { createHealthCheckToolHandler } from "../health-check.js";
-import type { Connector, HealthCheckResult } from "../../connectors/interface.js";
 import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from "./helpers.js";
 
-describe("health-check tool", () => {
-  // A handler bound to `connector`, exposed under `name`
-  const handlerFor = (connector: Connector, name?: string) =>
-    createHealthCheckToolHandler(bindTool(connector, { name: "health_check", source: "test_source" }, { name }));
+function check(health?: HealthCheckResult, name?: string) {
+  const connector = health
+    ? createMockConnector("postgres", "app", { getHealthCheck: async () => health })
+    : createMockConnector("sqlite", "app");
+  const binding = bindTool(connector, { name: "health_check", source: "app" }, { name });
+  return createHealthCheckToolHandler(binding)({}, null);
+}
 
-  // A handler bound to a postgres connector reporting `health`
-  const useHealthCheck = (health: HealthCheckResult, name?: string) =>
-    handlerFor(
-      createMockConnector("postgres", "test_source", { getHealthCheck: vi.fn().mockResolvedValue(health) }),
-      name
-    );
+describe("health_check", () => {
+  afterEach(() => vi.restoreAllMocks());
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("returns connections and buffer_cache in snake_case", async () => {
-    const handler = useHealthCheck({
-      connections: {
-        total: 10,
-        active: 2,
-        idle: 7,
-        idleInTransaction: 1,
-        idleInTransactionAborted: 0,
-        maxConnections: 100,
-        longestIdleInTransactionSeconds: 12.5,
-        longestActiveQuerySeconds: null,
-      },
-      bufferCache: {
-        hitRatioPct: 99.1,
-        blocksHit: 1000,
-        blocksRead: 9,
-      },
-    });
-
-    const result = await handler({}, null);
-    const parsed = parseToolResponse(result);
-
-    expect(parsed.success).toBe(true);
-    expect(parsed.data).toEqual({
-      source_id: "test_source",
-      connections: {
-        total: 10,
-        active: 2,
-        idle: 7,
-        idle_in_transaction: 1,
-        idle_in_transaction_aborted: 0,
-        max_connections: 100,
-        longest_idle_in_transaction_seconds: 12.5,
-        longest_active_query_seconds: null,
-      },
-      buffer_cache: {
-        hit_ratio_pct: 99.1,
-        blocks_hit: 1000,
-        blocks_read: 9,
+  it("reports numeric counts, zero aborted transactions and nullable durations", async () => {
+    const connections = connectionMetrics({
+      total: "10", active: 2n, idle: "7", idle_in_transaction: "1", idle_in_transaction_aborted: "0",
+      longest_idle_in_transaction_seconds: "12.5", longest_active_query_seconds: null,
+    }, "100");
+    const response = await check({ connections, buffer_cache: cacheFromReads(1009, 9), notes: [] });
+    expect(parseToolResponse(response)).toEqual({
+      success: true,
+      data: {
+        source_id: "app",
+        connections: {
+          total: 10, active: 2, idle: 7, idle_in_transaction: 1, idle_in_transaction_aborted: 0,
+          max_connections: 100, longest_idle_in_transaction_seconds: 12.5, longest_active_query_seconds: null,
+        },
+        buffer_cache: { hit_ratio_pct: 99.11, blocks_hit: 1000, blocks_read: 9 },
       },
     });
   });
 
-  it("returns UNSUPPORTED when the connector has no getHealthCheck implementation", async () => {
-    const handler = handlerFor(createMockConnector("sqlite", "test_source"));
-    const result = await handler({}, null);
+  it.each([
+    { notes: ["No access to metrics"] },
+    { buffer_cache: cacheFromReads(0, 0), notes: ["No access to connections"] },
+    { connections: connectionMetrics({ total: 0 }, null) },
+  ])("returns only available sections for %j", async (health) => {
+    expect(parseToolResponse(await check(health)).data).toEqual({ source_id: "app", ...health });
+  });
 
+  it("keeps MySQL metrics when the transaction query lacks PROCESS", async () => {
+    const health = await getMySQLFamilyHealthCheck(async (sql) => {
+      if (sql.includes("INNODB_TRX")) throw new Error("PROCESS required");
+      if (sql.includes("PROCESSLIST")) return [{ total: "1", active: null, idle: "1" }];
+      return [];
+    });
+    expect(parseToolResponse(await check(health)).data).toEqual({
+      source_id: "app",
+      connections: {
+        total: 1, active: 0, idle: 1, idle_in_transaction: 0, max_connections: null,
+        longest_idle_in_transaction_seconds: null, longest_active_query_seconds: null,
+      },
+      buffer_cache: { hit_ratio_pct: null, blocks_hit: 0, blocks_read: 0 },
+      notes: [expect.stringContaining("PROCESS")],
+    });
+  });
+
+  it("returns UNSUPPORTED for a connector without health metrics", async () => {
+    const result = await check();
     expect(result.isError).toBe(true);
-    const parsed = parseToolResponse(result);
-    expect(parsed.code).toBe("UNSUPPORTED");
+    expect(parseToolResponse(result)).toMatchObject({ code: "UNSUPPORTED", error: expect.stringContaining("sqlite") });
   });
 
-  describeRequestTracking("health_check", async (name) => {
-    await useHealthCheck({} as HealthCheckResult, name)({}, null);
-  });
+  describeRequestTracking("health_check", (name) => check({}, name));
 });

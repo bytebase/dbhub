@@ -17,7 +17,7 @@ import {
   HealthCheckResult,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
-import { computeHitRatioPct, toNullableNumber } from "../health-check-utils.js";
+import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -712,14 +712,7 @@ export class OracleConnector implements Connector {
     try {
       const [sessions, params] = await this.withConnection(tag, (connection) =>
         Promise.all([
-          OracleConnector.fetchRows<{
-            TOTAL: number;
-            ACTIVE: number;
-            IDLE: number;
-            IDLE_IN_TRANSACTION: number;
-            LONGEST_IDLE_IN_TRANSACTION_SECONDS: number | null;
-            LONGEST_ACTIVE_QUERY_SECONDS: number | null;
-          }>(
+          OracleConnector.fetchRows<Record<string, unknown>>(
             connection,
             // STATUS is ACTIVE (running a call), INACTIVE (idle), or one of
             // the transitional states KILLED / SNIPED / CACHED, which count
@@ -728,12 +721,12 @@ export class OracleConnector implements Connector {
             // LAST_CALL_ET is seconds since the current call began (ACTIVE)
             // or since the last call ended (otherwise).
             `SELECT
-               COUNT(*) AS total,
-               SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active,
-               SUM(CASE WHEN status = 'INACTIVE' THEN 1 ELSE 0 END) AS idle,
-               SUM(CASE WHEN status = 'INACTIVE' AND taddr IS NOT NULL THEN 1 ELSE 0 END) AS idle_in_transaction,
-               MAX(CASE WHEN status = 'INACTIVE' AND taddr IS NOT NULL THEN last_call_et END) AS longest_idle_in_transaction_seconds,
-               MAX(CASE WHEN status = 'ACTIVE' THEN last_call_et END) AS longest_active_query_seconds
+               COUNT(*) AS "total",
+               SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS "active",
+               SUM(CASE WHEN status = 'INACTIVE' THEN 1 ELSE 0 END) AS "idle",
+               SUM(CASE WHEN status = 'INACTIVE' AND taddr IS NOT NULL THEN 1 ELSE 0 END) AS "idle_in_transaction",
+               MAX(CASE WHEN status = 'INACTIVE' AND taddr IS NOT NULL THEN last_call_et END) AS "longest_idle_in_transaction_seconds",
+               MAX(CASE WHEN status = 'ACTIVE' THEN last_call_et END) AS "longest_active_query_seconds"
              FROM v$session
              WHERE type = 'USER'
                AND sid <> SYS_CONTEXT('USERENV', 'SID')`
@@ -744,21 +737,8 @@ export class OracleConnector implements Connector {
           ),
         ])
       );
-      const conn = sessions[0];
-      const maxConnections = params.length > 0 ? Number(params[0].VALUE) : null;
-
-      result.connections = {
-        total: Number(conn.TOTAL ?? 0),
-        active: Number(conn.ACTIVE ?? 0),
-        idle: Number(conn.IDLE ?? 0),
-        idleInTransaction: Number(conn.IDLE_IN_TRANSACTION ?? 0),
-        // Oracle has no equivalent of Postgres's "idle in transaction
-        // (aborted)" state: a failed statement is rolled back on its own
-        // and leaves the transaction usable.
-        maxConnections: maxConnections !== null && maxConnections > 0 ? maxConnections : null,
-        longestIdleInTransactionSeconds: toNullableNumber(conn.LONGEST_IDLE_IN_TRANSACTION_SECONDS),
-        longestActiveQuerySeconds: toNullableNumber(conn.LONGEST_ACTIVE_QUERY_SECONDS),
-      };
+      const maxConnections = Number(params[0]?.VALUE);
+      result.connections = connectionMetrics(sessions[0], maxConnections > 0 ? maxConnections : null);
     } catch {
       notes.push(
         "Connection pool metrics unavailable: connecting user lacks SELECT on V$SESSION / V$PARAMETER (grant SELECT_CATALOG_ROLE or SELECT ANY DICTIONARY)."
@@ -777,21 +757,14 @@ export class OracleConnector implements Connector {
       const logicalReads = (byName["db block gets"] ?? 0) + (byName["consistent gets"] ?? 0);
       const physicalReads = byName["physical reads"] ?? 0;
 
-      result.bufferCache = {
-        hitRatioPct: computeHitRatioPct(logicalReads, physicalReads),
-        blocksHit: logicalReads - physicalReads,
-        blocksRead: physicalReads,
-      };
+      result.buffer_cache = cacheFromReads(logicalReads, physicalReads);
     } catch {
       notes.push(
         "Buffer cache metrics unavailable: connecting user lacks SELECT on V$SYSSTAT (grant SELECT_CATALOG_ROLE or SELECT ANY DICTIONARY)."
       );
     }
 
-    if (notes.length > 0) {
-      result.notes = notes;
-    }
-
+    if (notes.length) result.notes = notes;
     return result;
   }
 

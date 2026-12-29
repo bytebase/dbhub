@@ -894,7 +894,7 @@ export class ClickHouseConnector implements Connector {
    * operating system's page cache, which the server keeps no hit counters
    * for. What it does cache and count for every MergeTree read is marks (the
    * offsets that turn a primary key range into file positions), so the mark
-   * cache is what `bufferCache` reports, with a note saying so.
+   * cache is what `buffer_cache` reports, with a note saying so.
    *
    * Every table read here needs its own SELECT grant on servers where system
    * tables are not open to all users (`select_from_system_db_requires_grant`,
@@ -962,11 +962,11 @@ export class ClickHouseConnector implements Connector {
         // The two counts are read by separate requests, and a query need not
         // belong to a counted connection (see above), hence the floor.
         idle: Math.max(0, total - active),
-        idleInTransaction: 0,
-        maxConnections: Number.isFinite(maxConnections) && maxConnections > 0 ? maxConnections : null,
-        longestIdleInTransactionSeconds: null,
+        idle_in_transaction: 0,
+        max_connections: Number.isFinite(maxConnections) && maxConnections > 0 ? maxConnections : null,
+        longest_idle_in_transaction_seconds: null,
         // max() over no rows is 0, not NULL.
-        longestActiveQuerySeconds: active > 0 ? Number(processes[0].longest_seconds) : null,
+        longest_active_query_seconds: active > 0 ? Number(processes[0].longest_seconds) : null,
       };
       if (serverSettings === undefined) {
         notReported.push("max_connections");
@@ -979,10 +979,10 @@ export class ClickHouseConnector implements Connector {
       const counts = Object.fromEntries(events.map((row) => [row.event, Number(row.value)]));
       const hits = counts.MarkCacheHits ?? 0;
       const misses = counts.MarkCacheMisses ?? 0;
-      result.bufferCache = {
-        hitRatioPct: computeHitRatioPct(hits + misses, misses),
-        blocksHit: hits,
-        blocksRead: misses,
+      result.buffer_cache = {
+        hit_ratio_pct: computeHitRatioPct(hits + misses, misses),
+        blocks_hit: hits,
+        blocks_read: misses,
       };
       notes.push(
         "buffer_cache is the mark cache: lookups of MergeTree marks served from memory (blocks_hit) or loaded from disk (blocks_read) since the server started. ClickHouse has no buffer pool; table data is cached by the operating system."

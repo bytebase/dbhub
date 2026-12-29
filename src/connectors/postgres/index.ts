@@ -15,7 +15,7 @@ import {
   HealthCheckResult,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
-import { toNullableNumber } from "../health-check-utils.js";
+import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { SafeURL, rawQueryParamValues } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
@@ -630,24 +630,13 @@ export class PostgresConnector implements Connector {
         ),
       ]);
 
-      const conn = connectionsResult.rows[0];
       const cache = bufferCacheResult.rows[0];
-
       return {
-        connections: {
-          total: Number(conn.total),
-          active: Number(conn.active),
-          idle: Number(conn.idle),
-          idleInTransaction: Number(conn.idle_in_transaction),
-          idleInTransactionAborted: Number(conn.idle_in_transaction_aborted),
-          maxConnections: Number(maxConnectionsResult.rows[0].max_connections),
-          longestIdleInTransactionSeconds: toNullableNumber(conn.longest_idle_in_transaction_seconds),
-          longestActiveQuerySeconds: toNullableNumber(conn.longest_active_query_seconds),
-        },
-        bufferCache: {
-          hitRatioPct: toNullableNumber(cache.hit_ratio_pct),
-          blocksHit: Number(cache.blks_hit),
-          blocksRead: Number(cache.blks_read),
+        connections: connectionMetrics(connectionsResult.rows[0], maxConnectionsResult.rows[0].max_connections),
+        buffer_cache: {
+          hit_ratio_pct: toNullableNumber(cache.hit_ratio_pct),
+          blocks_hit: Number(cache.blks_hit),
+          blocks_read: Number(cache.blks_read),
         },
       };
     } finally {

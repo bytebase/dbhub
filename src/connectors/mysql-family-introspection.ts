@@ -3,7 +3,7 @@ import { groupIndexColumns } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
- * Row-array query adapter, as in mysql-family-health-check.ts: lets MySQL
+ * Shared row-array query adapter for health checks and introspection. Lets MySQL
  * (mysql2, returns [rows, fields]) and MariaDB (mariadb, returns rows directly)
  * share one implementation despite their differing driver response shapes.
  * The connector's adapter also owns the "not connected" check, so every
