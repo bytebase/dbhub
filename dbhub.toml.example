@@ -528,6 +528,25 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # description = "New department number (e.g., d001, d002)"
 # required = true
 
+# Example: Record who made the change (needs [[principals]], see Access Control below)
+# DBHub fills in a parameter with `from`. The caller does not see it and cannot supply it,
+# and only a named HTTP principal can call the tool. Such a parameter has only name, type and from.
+# [[tools]]
+# name = "approve_order"
+# description = "Approve an order"
+# source = "local_pg"
+# statement = "CALL approve_order($1, $2)"
+#
+# [[tools.parameters]]
+# name = "order_id"
+# type = "integer"
+# description = "Order to approve"
+#
+# [[tools.parameters]]
+# name = "actor"
+# type = "integer"
+# from = "principal.claims.employee_id"   # or "principal.id" (type = "string")
+
 # ============================================================================
 # QUICK REFERENCE
 # ============================================================================
@@ -589,11 +608,13 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # Access Control (HTTP only; optional):
 #   Give each caller its own bearer token and the tools it may call.
 #   Defining a principal turns HTTP authentication on. Tokens from --auth-token
-#   keep full access. https://dbhub.ai/docs/config/access-control
+#   keep full access, except to tools that take a parameter from the principal.
+#   https://dbhub.ai/docs/config/access-control
 #
 #   [[principals]]
 #   id = "alice"
 #   token = "${ALICE_TOKEN}"            # a long random value, kept out of this file
+#   claims = { employee_id = 42 }       # optional: strings or integers, for parameters with `from`
 #
 #   [[principals]]
 #   id = "claude-code"

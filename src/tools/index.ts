@@ -23,8 +23,10 @@ import {
   BUILTIN_TOOL_EXPLAIN_SQL,
   BUILTIN_TOOL_HEALTH_CHECK,
   isCustomToolConfig,
+  needsPrincipal,
   type BuiltinToolName,
 } from "./builtin-tools.js";
+import { isGranted } from "../access/grants.js";
 
 /**
  * The executable half of each built-in tool: the input schema it is registered
@@ -111,26 +113,18 @@ export function buildToolDefinitions(config: Config, manager: ConnectorManager):
 }
 
 /**
- * Whether a tool is registered for a caller. It is asked with the source's id
- * and the name the tool is configured under (`execute_sql`), not the name it
- * is exposed under (`execute_sql_prod`).
- */
-export type ToolFilter = (sourceId: string, toolName: string) => boolean;
-
-const allowEveryTool: ToolFilter = () => true;
-
-/**
- * Register the tools of the live configuration that `allows` lets through,
- * every one of them by default, with the definitions built when the
- * configuration was prepared.
+ * Register a caller's tools, with the definitions built when the
+ * configuration was prepared. A named principal gets the ones it is granted.
+ * Every other caller (an operator token, an open server, stdio) gets all but
+ * those that take a parameter from the principal, which it could not call.
  */
 export function registerTools(
   server: McpServer,
   config: Config,
-  allows: ToolFilter = allowEveryTool
+  principal?: string
 ): RegisteredToolHandle[] {
-  const definitions = config.tools.definitions.filter((definition) =>
-    allows(definition.sourceId, definition.tool.name)
+  const definitions = config.tools.definitions.filter(({ sourceId, tool }) =>
+    principal === undefined ? !needsPrincipal(tool) : isGranted(config.access, principal, sourceId, tool.name)
   );
   return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }

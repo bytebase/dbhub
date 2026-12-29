@@ -884,10 +884,13 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   |-------|------|----------|-------------|
   | `name` | string | ✅ | Parameter name (must match SQL placeholder order) |
   | `type` | string | ✅ | Data type: `string`, `integer`, `float`, `boolean`, `array` |
-  | `description` | string | ✅ | Description of the parameter's purpose |
+  | `description` | string | ✅* | Description of the parameter's purpose |
   | `required` | boolean | ❌ | Whether the parameter is required (default: `true`) |
   | `default` | any | ❌ | Default value if parameter not provided |
   | `allowed_values` | array | ❌ | List of allowed values (creates enum validation). For an `array` parameter, every element must be one of them |
+  | `from` | string | ❌ | Fill the parameter in from the caller's identity: `principal.id` or `principal.claims.<name>`. *Such a parameter has only `name`, `type` and `from` |
+
+  Any other field is rejected.
 
   **Parameter Placeholders by Database:**
 
@@ -945,6 +948,16 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   required = false
   allowed_values = ["pending", "processing", "shipped", "delivered"]
   ```
+
+  **Parameter from the Principal:**
+  ```toml
+  [[tools.parameters]]
+  name = "actor"
+  type = "integer"
+  from = "principal.claims.employee_id"
+  ```
+
+  The client does not see this parameter and cannot supply it. See [Parameters from the Principal](/docs/tools/custom-tools#parameters-from-the-principal).
 
   <Tip>
   Use optional parameters with SQL `COALESCE` to create flexible filters:
@@ -1099,6 +1112,7 @@ All three sections are optional, and apply to HTTP callers only. See [Access Con
 | `[[principals]]` | `id` | string | ✅ | Unique principal ID: up to 64 letters, digits, `_` and `-` |
 | `[[principals]]` | `token` | string | ✅ | The principal's bearer token. Use `${VAR}` to keep it out of the file |
 | `[[principals]]` | `description` | string | ❌ | Human-readable description |
+| `[[principals]]` | `claims` | table | ❌ | What other systems know the principal by: names to strings or integers, for [custom tool parameters](/docs/tools/custom-tools#parameters-from-the-principal) |
 | `[[groups]]` | `id` | string | ✅ | Unique group ID |
 | `[[groups]]` | `members` | array | ✅ | Principal IDs |
 | `[[iam]]` | `source` | string | ✅ | The source the rule applies to |

@@ -205,12 +205,18 @@ components:
           example: string
         required:
           type: boolean
-          description: Whether the parameter is required
+          description: Whether the caller must supply the parameter. False when `from` is set
           example: true
         description:
           type: string
           description: Parameter description
           example: SQL query or multiple SQL statements to execute (separated by semicolons)
+        from:
+          type: string
+          description: >-
+            Set on a custom tool's parameter that DBHub fills in from the named principal making the call.
+            It says where the value comes from, never the value. Only a named HTTP principal can call such a tool
+          example: principal.claims.employee_id
 
     Error:
       type: object

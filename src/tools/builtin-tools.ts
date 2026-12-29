@@ -4,7 +4,7 @@
  */
 
 import { isCommandConnectorType } from "../connectors/interface.js";
-import type { CustomToolConfig, ToolConfig } from "../types/config.js";
+import type { BoundParameterConfig, CustomToolConfig, ParameterConfig, ToolConfig } from "../types/config.js";
 
 export const BUILTIN_TOOL_EXECUTE_SQL = "execute_sql";
 export const BUILTIN_TOOL_SEARCH_OBJECTS = "search_objects";
@@ -88,6 +88,19 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
  */
 export function isCustomToolConfig(tool: ToolConfig): tool is CustomToolConfig {
   return !isBuiltinToolName(tool.name);
+}
+
+/** Whether DBHub fills this parameter in from the principal making the call. */
+export function isBoundParameter(param: ParameterConfig): param is BoundParameterConfig {
+  return param.from !== undefined;
+}
+
+/**
+ * Whether a tool takes a parameter from the principal making the call, and so
+ * can be called by a named HTTP principal only.
+ */
+export function needsPrincipal(tool: ToolConfig): tool is CustomToolConfig {
+  return isCustomToolConfig(tool) && (tool.parameters ?? []).some(isBoundParameter);
 }
 
 /** Whether a built-in tool can never write, whatever its configuration. */

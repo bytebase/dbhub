@@ -16,6 +16,7 @@ import {
   BUILTIN_TOOL_HEALTH_CHECK,
   BUILTIN_TOOL_SEARCH_OBJECTS,
   isAlwaysReadOnlyTool,
+  isBoundParameter,
   isCustomToolConfig,
   type BuiltinToolName,
 } from "../tools/builtin-tools.js";
@@ -29,6 +30,8 @@ export interface ToolParameter {
   type: string;
   required: boolean;
   description: string;
+  /** Set when DBHub fills the parameter in from the principal: where from, never the value. */
+  from?: string;
 }
 
 /**
@@ -362,12 +365,22 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
     return [];
   }
 
-  return params.map((param) => ({
-    name: param.name,
-    type: param.type,
-    required: param.required !== false && param.default === undefined,
-    description: param.description,
-  }));
+  return params.map((param) =>
+    isBoundParameter(param)
+      ? {
+          name: param.name,
+          type: param.type,
+          required: false,
+          description: `Filled in by DBHub from ${param.from}`,
+          from: param.from,
+        }
+      : {
+          name: param.name,
+          type: param.type,
+          required: param.required !== false && param.default === undefined,
+          description: param.description,
+        }
+  );
 }
 
 /**

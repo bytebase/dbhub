@@ -20,7 +20,10 @@ const ID_RULE = "Use 1 to 64 letters, digits, underscores or hyphens.";
 
 const GROUP_PREFIX = "group:";
 
-const PRINCIPAL_FIELDS = ["id", "token", "description"];
+/** A claim's name, which a parameter refers to as `principal.claims.<name>`. */
+export const CLAIM_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+const PRINCIPAL_FIELDS = ["id", "token", "description", "claims"];
 const GROUP_FIELDS = ["id", "members"];
 const IAM_FIELDS = ["source", "tools", "members"];
 
@@ -85,6 +88,31 @@ function requireStringList(entry: Table, field: string, label: string): string[]
 }
 
 /**
+ * A principal's claims: names to nonblank strings or safe integers. A name
+ * that is not valid is given by position, like any value written in a place
+ * it does not belong.
+ */
+function checkClaims(claims: unknown, label: string): void {
+  if (!isTable(claims)) {
+    throw new Error(`${label}: 'claims' must be a table, such as claims = { employee_id = 42 }.`);
+  }
+  Object.entries(claims).forEach(([name, value], index) => {
+    if (!CLAIM_NAME_PATTERN.test(name)) {
+      throw new Error(
+        `${label}: the name of claim ${index + 1} is not valid. Use a letter followed by letters, digits or underscores.`
+      );
+    }
+    const valid = typeof value === "string" ? value.trim() !== "" : Number.isSafeInteger(value);
+    if (!valid) {
+      throw new Error(
+        `${label}: claim '${name}' must be a nonblank string or an integer. ` +
+          `Write an integer beyond ${Number.MAX_SAFE_INTEGER} as a string.`
+      );
+    }
+  });
+}
+
+/**
  * Check the access sections of a parsed file and return them, or undefined
  * when the file has no principal. Throws on the first problem.
  *
@@ -122,7 +150,7 @@ export function validateAccessConfig(
     }
     principalIds.add(id);
 
-    const { token, description } = entry;
+    const { token, description, claims } = entry;
     if (typeof token !== "string" || token === "") {
       throw new Error(`${label}: 'token' must be a non-empty string.`);
     }
@@ -136,6 +164,9 @@ export function validateAccessConfig(
     tokens.add(token);
     if (description !== undefined && typeof description !== "string") {
       throw new Error(`${label}: 'description' must be a string.`);
+    }
+    if (claims !== undefined) {
+      checkClaims(claims, label);
     }
   });
 

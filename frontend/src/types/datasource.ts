@@ -12,6 +12,8 @@ export interface ToolParameter {
   type: string;
   required: boolean;
   description: string;
+  /** Where DBHub takes the value from, for a parameter the caller does not supply. */
+  from?: string;
 }
 
 export interface Tool {

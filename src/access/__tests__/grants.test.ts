@@ -6,7 +6,15 @@ import { inspect } from "node:util";
 import { loadTomlConfig } from "../../config/toml-loader.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ACCESS_EXAMPLES } from "../../__fixtures__/access-examples.js";
-import { NO_PRINCIPALS, buildAccessState, describeAccess, digestToken, isGranted, type AccessState } from "../grants.js";
+import {
+  NO_PRINCIPALS,
+  buildAccessState,
+  describeAccess,
+  digestToken,
+  isGranted,
+  resolveBoundParameter,
+  type AccessState,
+} from "../grants.js";
 
 /**
  * The access state of a configuration file: its rules checked against the
@@ -49,7 +57,12 @@ describe("effective grants", () => {
   const POSTGRES = `[[sources]]\nid = "production"\ndsn = "postgres://u:p@localhost/app"\n`;
   const MONGODB = `[[sources]]\nid = "orders"\ndsn = "mongodb://u:p@localhost:27017/orders"\n`;
   const REDIS = `[[sources]]\nid = "cache"\ndsn = "redis://localhost:6379/0"\n`;
-  const principal = (id: string, token = `${id}-token`): string => `[[principals]]\nid = "${id}"\ntoken = "${token}"\n`;
+  const principal = (id: string, token = `${id}-token`, extra = ""): string =>
+    `[[principals]]\nid = "${id}"\ntoken = "${token}"\n${extra}\n`;
+  /** A custom tool that takes one parameter from the principal. */
+  const boundTool = (name: string, from: string, type: string): string =>
+    `[[tools]]\nname = "${name}"\nsource = "production"\ndescription = "d"\nstatement = "SELECT $1"\n` +
+    `[[tools.parameters]]\nname = "actor"\ntype = "${type}"\nfrom = "${from}"\n`;
   const group = (id: string, members: string[]): string =>
     `[[groups]]\nid = "${id}"\nmembers = ${JSON.stringify(members)}\n`;
   const rule = (source: string, tools: string[], members: string[]): string =>
@@ -68,7 +81,7 @@ describe("effective grants", () => {
       const state = stateOfExample("getting started");
 
       expect(grantsOf(state)).toEqual({ alice: { production: ["search_objects"] } });
-      expect(state.summary).toEqual({ principals: 1, groups: 0, rules: 1, withoutGrant: [] });
+      expect(state.summary).toEqual({ principals: 1, groups: 0, rules: 1, withoutGrant: [], needPrincipal: [] });
     });
 
     it("a team and a scheduled report: a group, a direct grant and a custom tool", () => {
@@ -79,7 +92,7 @@ describe("effective grants", () => {
         "claude-code": { production: ["search_objects"] },
         "weekly-report": { production: ["weekly_signups"] },
       });
-      expect(state.summary).toEqual({ principals: 3, groups: 1, rules: 3, withoutGrant: [] });
+      expect(state.summary).toEqual({ principals: 3, groups: 1, rules: 3, withoutGrant: [], needPrincipal: [] });
     });
 
     it("a MongoDB source: one rule per source, each naming that source's own tools", () => {
@@ -94,7 +107,7 @@ describe("effective grants", () => {
         "claude-code": { orders_ro: ["execute_command", "search_objects"], production: ["search_objects"] },
         "weekly-report": { production: ["weekly_signups"] },
       });
-      expect(state.summary).toEqual({ principals: 3, groups: 1, rules: 5, withoutGrant: [] });
+      expect(state.summary).toEqual({ principals: 3, groups: 1, rules: 5, withoutGrant: [], needPrincipal: [] });
     });
   });
 
@@ -240,6 +253,29 @@ describe("effective grants", () => {
       );
     });
 
+    // SQL can return a claim to the caller that has it.
+    it.each<[string, string, string[]]>([
+      ["an operator token", "operator-secret-42", ["operator-secret-42"]],
+      ["an operator token within other text", "id:operator-secret-42@example.com", ["operator-secret-42"]],
+      ["the principal's own token", "bob-token", []],
+      ["the token of another principal, defined after it", "carol-token", []],
+    ])("rejects a claim that contains %s, without printing it", (_name, value, operatorTokens) => {
+      vi.stubEnv("CLAIM_VALUE", value);
+      const toml =
+        POSTGRES +
+        principal("alice") +
+        principal("bob", "bob-token", 'claims = { employee_id = 7, email = "${CLAIM_VALUE}" }') +
+        principal("carol");
+
+      // Whether or not a tool takes the claim.
+      expect(() => stateOf(toml, operatorTokens)).toThrow(
+        new Error(
+          "[[principals]] entry 2: claim 'email' contains a bearer token. " +
+            "SQL can return a claim to the caller. Use a value without it."
+        )
+      );
+    });
+
     it("rejects a principal whose token is also an operator token, without printing it", () => {
       const toml = POSTGRES + principal("alice") + principal("bob", "shared-with-operators");
 
@@ -283,7 +319,93 @@ describe("effective grants", () => {
     });
   });
 
+  describe("parameters taken from the principal", () => {
+    const BY_EMPLOYEE = boundTool("approve", "principal.claims.employee_id", "integer");
+    const alice = principal("alice", "alice-token", "claims = { employee_id = 42 }");
+    const actor = { name: "actor", type: "integer", from: "principal.claims.employee_id" } as const;
+
+    // The page's example, so one that stops loading fails here.
+    it("loads the example of the Custom Tools page", () => {
+      const page = fs.readFileSync(path.resolve("docs/docs/tools/custom-tools.mdx"), "utf8");
+      const example = [...page.matchAll(/```toml[^\n]*\n([\s\S]*?)```/g)]
+        .map((match) => match[1])
+        .find((block) => block.includes('from = "principal.claims.employee_id"'))!;
+      vi.stubEnv("SQLSERVER_DSN", "sqlserver://u:p@localhost:1433/orders");
+      vi.stubEnv("ALICE_TOKEN", "alice-token");
+
+      const state = stateOf(example);
+
+      expect(grantsOf(state)).toEqual({ alice: { orders: ["approve_order"] } });
+      expect(state.summary.needPrincipal).toEqual(["approve_order"]);
+      expect(resolveBoundParameter(state, "alice", actor)).toBe(42);
+    });
+
+    it("resolve to the principal's own ID or claim, and to nothing for anyone else", () => {
+      const state = stateOf(
+        POSTGRES +
+          BY_EMPLOYEE +
+          alice +
+          principal("bob", "bob-token", "claims = { employee_id = 7 }") +
+          principal("carol") +
+          rule("production", ["approve"], ["alice", "bob"])
+      );
+
+      expect(resolveBoundParameter(state, "alice", actor)).toBe(42);
+      expect(resolveBoundParameter(state, "bob", actor)).toBe(7);
+      const id = { name: "actor", type: "string", from: "principal.id" } as const;
+      expect(resolveBoundParameter(state, "alice", id)).toBe("alice");
+      // No claim, a claim of another type, a name every object has, and no such principal.
+      expect(resolveBoundParameter(state, "carol", actor)).toBeUndefined();
+      expect(resolveBoundParameter(state, "alice", { ...actor, type: "string" })).toBeUndefined();
+      expect(resolveBoundParameter(state, "alice", { ...actor, type: "string", from: "principal.claims.constructor" })).toBeUndefined();
+      expect(resolveBoundParameter(state, "nobody", id)).toBeUndefined();
+      expect(resolveBoundParameter(state, undefined, id)).toBeUndefined();
+      expect(resolveBoundParameter(NO_PRINCIPALS, "alice", id)).toBeUndefined();
+      expect(resolveBoundParameter(undefined, "alice", id)).toBeUndefined();
+    });
+
+    it.each([
+      ["missing", "", "is missing"],
+      ["missing beside another", 'claims = { email = "b@example.com" }', "is missing"],
+      ["a string where an integer is declared", 'claims = { employee_id = "42" }', "must be an integer"],
+    ])("reject a file where a granted principal's claim is %s", (_name, claims, problem) => {
+      const head = POSTGRES + BY_EMPLOYEE + alice + principal("bob", "bob-token", claims);
+      const message = `[[principals]] entry 2: claim 'employee_id' ${problem}. Tool 'approve' on source 'production' needs it.`;
+
+      expect(() => stateOf(head + rule("production", ["approve"], ["alice", "bob"]))).toThrow(new Error(message));
+      expect(() =>
+        stateOf(head + group("staff", ["alice", "bob"]) + rule("production", ["approve"], ["group:staff"]))
+      ).toThrow(new Error(message));
+      // Bob needs no claim for a tool he is not granted.
+      expect(() => stateOf(head + rule("production", ["approve"], ["alice"]))).not.toThrow();
+    });
+
+    it("reject an integer claim where a string is declared, without printing it", () => {
+      const toml =
+        POSTGRES +
+        boundTool("approve", "principal.claims.employee_id", "string") +
+        principal("alice", "alice-token", "claims = { employee_id = 987654 }") +
+        rule("production", ["approve"], ["alice"]);
+
+      expect(() => stateOf(toml)).toThrow(
+        new Error("[[principals]] entry 1: claim 'employee_id' must be a string. Tool 'approve' on source 'production' needs it.")
+      );
+    });
+  });
+
   describe("the lines that report it", () => {
+    it.each([
+      [["whoami"], "whoami needs a named HTTP principal. Operator tokens and stdio do not list it."],
+      [["whoami", "me"], "whoami, me need a named HTTP principal. Operator tokens and stdio do not list them."],
+    ])("names the tools that need a principal: %j", (names, line) => {
+      const tools = names.map((name) => boundTool(name, "principal.id", "string")).join("");
+
+      expect(describeAccess(stateOf(POSTGRES + tools + principal("alice") + rule("production", names, ["alice"])))).toEqual([
+        "Access control: 1 principal, 0 groups, 1 grant",
+        `Access control: ${line}`,
+      ]);
+    });
+
     it.each([
       [
         "counts principals, groups and rules as written",

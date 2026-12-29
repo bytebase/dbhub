@@ -1,6 +1,6 @@
 # Bind the authenticated principal to custom SQL tool parameters
 
-**Proposed, 2026-12-28 · [Issue #710](https://github.com/bytebase/dbhub/issues/710)**
+**Implemented as designed, 2026-12-28 · [Issue #710](https://github.com/bytebase/dbhub/issues/710)**
 
 A custom tool can ask DBHub to supply a SQL parameter from the authenticated
 caller. `from = "principal.id"` uses the existing DBHub ID.

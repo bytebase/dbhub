@@ -162,6 +162,10 @@ export default function ToolDetailView() {
   }, [tool]);
 
   const toolType = getToolType();
+  // DBHub fills these in from the principal making the call. The Workbench is
+  // for operators, who are none, so it shows such a tool and cannot run it.
+  const boundParameters = tool?.parameters.filter(parameter => parameter.from) ?? [];
+  const needsPrincipal = boundParameters.length > 0;
 
   // Ignore our own debounced URL writes; hydrate on navigation or a new tool.
   useEffect(() => {
@@ -308,6 +312,9 @@ export default function ToolDetailView() {
 
   // Get SQL with values substituted for preview
   const getSqlPreview = useCallback((): string => {
+    // No form to fill in, so show the statement as it is configured. A value
+    // in the URL must not pass for the bound one.
+    if (needsPrincipal) return tool?.statement ?? '';
     let sqlText = transformedStatement();
 
     Object.entries(parseParameterValues(tool?.parameters ?? [], params)).forEach(([name, value]) => {
@@ -321,7 +328,7 @@ export default function ToolDetailView() {
     });
 
     return sqlText;
-  }, [transformedStatement, params, tool]);
+  }, [transformedStatement, needsPrincipal, params, tool]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
@@ -330,7 +337,7 @@ export default function ToolDetailView() {
 
   // Run query
   const handleRun = useCallback(async () => {
-    if (!tool || !toolName || runningRef.current) return;
+    if (!tool || !toolName || needsPrincipal || runningRef.current) return;
 
     if (toolType === 'search_objects') {
       const nextErrors = validateSearchObjects(searchValues);
@@ -425,7 +432,7 @@ export default function ToolDetailView() {
         setIsRunning(false);
       }
     }
-  }, [tool, toolName, toolType, sql, params, searchValues, getSqlPreview]);
+  }, [tool, toolName, toolType, needsPrincipal, sql, params, searchValues, getSqlPreview]);
 
   const handleCopy = useCallback(async () => {
     const sqlToCopy = toolType === 'execute_sql' ? sql : getSqlPreview();
@@ -521,8 +528,18 @@ export default function ToolDetailView() {
             </div>
           )}
 
+          {needsPrincipal && (
+            <div role="note" {...stylex.props(card.base, card.padded, layout.stack, styles.section)}>
+              <h2 {...stylex.props(text.label, styles.sectionTitle)}>This tool needs a named principal</h2>
+              <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty, text.anywhere)}>
+                DBHub fills in {boundParameters.map(parameter => `${parameter.name} (${parameter.from})`).join(', ')} from
+                the caller. Call it from an MCP client that uses a principal's token. It cannot run in the Workbench.
+              </p>
+            </div>
+          )}
+
           {/* Parameter Form (custom tools only, show before SQL) */}
-          {toolType === 'custom' && tool.parameters.length > 0 && (
+          {toolType === 'custom' && !needsPrincipal && tool.parameters.length > 0 && (
             <div {...stylex.props(layout.stack, styles.section)}>
               <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
               <div {...stylex.props(card.base, card.padded)}>
@@ -568,7 +585,7 @@ export default function ToolDetailView() {
                 ref={sqlEditorRef}
                 value={toolType === 'execute_sql' ? sql : getSqlPreview()}
                 onChange={toolType === 'execute_sql' ? handleSqlChange : undefined}
-                onRunShortcut={handleRun}
+                onRunShortcut={needsPrincipal ? undefined : handleRun}
                 disabled={isRunning}
                 ariaLabelledBy="sql-statement-label"
                 error={sqlError}
@@ -586,20 +603,22 @@ export default function ToolDetailView() {
           )}
 
           {/* Run Button */}
-          <div {...stylex.props(styles.run)}>
-            <RunButton
-              onShortcut={handleRun}
-              loading={isRunning}
-            />
-            <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
-              {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
-            </span>
-          </div>
+          {!needsPrincipal && (
+            <div {...stylex.props(styles.run)}>
+              <RunButton
+                onShortcut={handleRun}
+                loading={isRunning}
+              />
+              <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
+                {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
+              </span>
+            </div>
+          )}
 
         </form>
 
         {/* Results */}
-        <ResultsTabs
+        {!needsPrincipal && <ResultsTabs
           tabs={resultTabs}
           activeTabId={activeTabId}
           onTabSelect={setActiveTabId}
@@ -611,7 +630,7 @@ export default function ToolDetailView() {
             if (input) input.focus();
             else sqlEditorRef.current?.focus();
           }}
-        />
+        />}
       </div>
     </div>
   );

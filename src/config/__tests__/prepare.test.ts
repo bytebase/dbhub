@@ -71,6 +71,20 @@ describe("prepareConfig", () => {
       expect(() => prepareConfig({ sources: [sqlite("app"), mysql] }, manager)).toThrow("Source 'm': password is required");
     });
 
+    it("a tool that takes a parameter from the principal, in a file with no principal", () => {
+      const whoami = {
+        name: "whoami",
+        source: "app",
+        description: "The caller",
+        statement: "SELECT ?",
+        parameters: [{ name: "caller", type: "string" as const, from: "principal.id" as const }],
+      };
+
+      expect(() => prepareConfig({ sources: [sqlite("app")], tools: [whoami] }, manager)).toThrow(
+        "Tool 'whoami' on source 'app' takes a parameter from the principal, but the file has no [[principals]]"
+      );
+    });
+
     // The loader rejects this one with a message about the file; without the
     // loader in front it still cannot get through.
     it("a source description that is not a string", () => {

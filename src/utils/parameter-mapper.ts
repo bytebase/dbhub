@@ -4,7 +4,8 @@
  */
 
 import { SqlConnectorType } from "../connectors/interface.js";
-import { ParameterConfig } from "../types/config.js";
+import type { BoundParameterConfig, ParameterConfig } from "../types/config.js";
+import { isBoundParameter } from "../tools/builtin-tools.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
 import { stripCommentsAndStrings } from "./sql-parser.js";
 
@@ -267,13 +268,19 @@ export function validateParameters(
  * Handles default values and validates required parameters
  * @param parameters Parameter definitions
  * @param args User-provided arguments
+ * @param resolveBound Gives the value of a parameter with `from`, which is
+ *   never read from the arguments, or throws
  * @returns Array of parameter values in order
  */
 export function mapArgumentsToArray(
   parameters: ParameterConfig[] | undefined,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  resolveBound: (param: BoundParameterConfig) => unknown = (param) => {
+    throw new Error(`Parameter '${param.name}' takes its value from the principal, and none was given.`);
+  }
 ): unknown[] {
   return (parameters ?? []).map((param) => {
+    if (isBoundParameter(param)) return resolveBound(param);
     const value = args[param.name];
     if (value !== undefined) return value;
     if (param.default !== undefined) return param.default;

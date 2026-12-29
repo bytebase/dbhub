@@ -200,3 +200,38 @@ describe('stdio server whose file names principals', () => {
     expect(await server.listToolNames()).toEqual(['execute_sql', 'report']);
   });
 });
+
+// Such a tool has no value to run with here: a stdio client is no principal.
+describe.each<[StdioEra]>([['2025-11-25'], ['2026-07-28']])('stdio server with a tool that needs a principal (%s)', (era) => {
+  const config = (dir: string, extra = ''): string =>
+    base(dir) +
+    `[[tools]]\nname = "whoami"\nsource = "app"\ndescription = "The caller"\nstatement = "SELECT ? AS caller"\n` +
+    `[[tools.parameters]]\nname = "caller"\ntype = "string"\nfrom = "principal.id"\n\n` +
+    `[[principals]]\nid = "alice"\ntoken = "alice-token"\n\n` +
+    `[[iam]]\nsource = "app"\ntools = ["whoami"]\nmembers = ["alice"]\n${extra}`;
+  let server: SpawnedStdioServer;
+
+  beforeAll(async () => {
+    server = await spawnStdioServer({ toml: config, era });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  it('serves every other tool, before and after a reload, and says so', async () => {
+    for (const extra of [`\n[[tools]]\nname = "search_objects"\nsource = "app"\n`, '']) {
+      const names = await server.listToolNames();
+      expect(names).not.toContain('whoami');
+      expect(names).toEqual(expect.arrayContaining(['execute_sql', 'report']));
+      const refused = await server.callTool('whoami', { caller: 'alice' });
+      expect(refused.rejected ?? refused.body).toMatch(/whoami.*not found/i);
+
+      expect(await server.reload(config(server.dir, extra))).toBe('reloaded');
+    }
+    expect(await server.listToolNames()).not.toContain('whoami');
+    expect(server.logs.join('')).toContain(
+      'Access control: grants restrict HTTP callers only. This stdio server serves every other tool to its client.\n'
+    );
+  }, 30_000);
+});

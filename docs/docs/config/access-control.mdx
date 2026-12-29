@@ -161,7 +161,7 @@ members = ["group:engineering"]
 
 | Section | Fields | Meaning |
 | --- | --- | --- |
-| `[[principals]]` | `id`, `token`, optional `description` | One named caller and its bearer token |
+| `[[principals]]` | `id`, `token`, optional `description` and `claims` | One named caller and its bearer token |
 | `[[groups]]` | `id`, `members` | A list of principal IDs. A principal may be in several groups. Groups cannot contain groups |
 | `[[iam]]` | `source`, `tools`, `members` | The listed members may call the listed tools on one source |
 
@@ -186,6 +186,15 @@ DBHub never prints a token.
 - It rejects an ID that contains a token, because IDs appear in logs.
 - A tool never receives a token. DBHub removes the `Authorization` header before a request reaches a tool and passes the caller's ID.
 
+### Claims
+
+`claims` says what other systems know a principal by, such as `claims = { employee_id = 42, email = "alice@example.com" }`. A [custom tool can take a parameter from it](/docs/tools/custom-tools#parameters-from-the-principal), so a stored procedure records the right person and the caller cannot choose who that is.
+
+- A name is a letter followed by letters, digits or underscores.
+- A value is a nonblank string or an integer. Write an ID with leading zeros, or one beyond 9007199254740991, as a string.
+- A claim grants nothing, and does not change the principal's ID in logs.
+- Claims are not secrets. SQL can return them or write them to database logs. DBHub rejects a file with a claim that contains a principal's or an operator's token.
+
 ## How a Call Is Decided
 
 DBHub allows a principal's call if any rule names the call's source and tool, and names the principal or one of its groups. It denies every other call.
@@ -205,15 +214,17 @@ Access control: principal 'bob' has no grant and can call no tool.
 
 | HTTP request | `/mcp` | Workbench and `/api/*` |
 | --- | --- | --- |
-| No `--auth-token` and no principal has ever been loaded | Every tool | Full access |
-| An operator token (`--auth-token`) | Every tool | Full access |
+| No `--auth-token` and no principal has ever been loaded | Every tool\* | Full access |
+| An operator token (`--auth-token`) | Every tool\* | Full access |
 | A principal's token | Its granted tools, possibly none | `403` |
 | No token, or an unknown one, while authentication is on | `401` | `401` |
 
-- **Operator tokens keep full access.** Every token in [`--auth-token`](/docs/config/command-line#param-auth-token) reaches every tool and the Workbench, whatever the rules say. Retire a shared token before relying on narrower grants.
+\* Except a custom tool that [takes a parameter from the principal](/docs/tools/custom-tools#parameters-from-the-principal). Only a named principal has a value for it, so no other caller, stdio included, lists it or can call it.
+
+- **Operator tokens keep full access.** Every token in [`--auth-token`](/docs/config/command-line#param-auth-token) reaches every tool above and the Workbench, whatever the rules say. Retire a shared token before relying on narrower grants.
 - **The Workbench is for operators.** It shows every source's settings and every caller's requests, so a principal's token is refused there. People use their token with an MCP client.
 - **`/healthz` needs no token.**
-- **stdio is not restricted.** A stdio server serves every tool to the client that started it, and says so at startup when the file has access sections.
+- **stdio is not restricted.** A stdio server serves the same tools as an operator token to the client that started it, and says so at startup when the file has access sections.
 
 DBHub never tells a principal's client to cache its tool list, because a reload can change it.
 
@@ -271,6 +282,7 @@ To keep one caller's session state away from another:
 
 - Qualify the names in a custom tool's SQL when another principal holds a writable tool on the same source. Use the schema, as in `public.users` above, and the database too on MySQL, MariaDB and SQL Server.
 - Keep user variables out of the queries of a shared source. Assigning one in the statement that reads it does not help. [MySQL](https://dev.mysql.com/doc/refman/8.0/en/user-variables.html) and [MariaDB](https://mariadb.com/docs/server/reference/sql-structure/sql-language-structure/user-defined-variables) leave the order of evaluation undefined, so the read can still see the value the session held. For a value that belongs to one statement, use a custom tool's parameter or a CTE.
+- Do not keep a caller's identity in session state, such as SQL Server's `CONTEXT_INFO`. The next caller's write can be recorded under it. [Bind it to the statement](/docs/tools/custom-tools#parameters-from-the-principal).
 - Give callers separate sources when the session state of one must not reach another, read-only callers included.
 
 ### Login Attempts
@@ -325,6 +337,7 @@ Configuration reloaded: 0 sources added, 0 changed, 0 removed.
 Access control: 3 principals, 1 group, 3 grants
 ```
 
+- A changed claim applies to every call that does not have its database connection yet.
 - A revoked grant applies from the next call. A call that already has its database connection finishes. One still waiting to connect is refused with [`CONFIG_CHANGED`](/docs/config/hot-reload#what-a-tool-call-sees), and its retry finds an unknown tool.
 - A removed principal's token gets `401` from the next request.
 
@@ -345,3 +358,9 @@ A DBHub version from before access control ignores `[[principals]]`, `[[groups]]
 1. Upgrade every instance before relying on the new sections. Keep your existing access controls in place while you do.
 2. Load the new configuration. Check that a request with no token gets `401` and that each principal lists only its tools. Then hand out the individual tokens and retire the shared one.
 3. Before rolling back, restrict traffic and restore a configuration the older version can enforce: an operator token, or separate deployments for callers that need different access. Never roll back the binary alone.
+
+### Claims and Bound Parameters
+
+A version from before `claims` rejects a file that has them, and one with a parameter that has `from`. It never treats the identity as something the caller supplies. Upgrade every instance before using either.
+
+To roll back, remove the tools with such a parameter, the `[[iam]]` references to them and every `claims`. A source left with no `[[tools]]` entry gets the default tools, including a writable `execute_sql`. Add an explicit `search_objects` entry to avoid that.

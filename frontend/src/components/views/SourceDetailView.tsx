@@ -236,7 +236,7 @@ export default function SourceDetailView() {
                             <tr key={param.name} role="row" {...stylex.props(styles.parameter)}>
                               <th role="rowheader" scope="row" {...stylex.props(text.mono, text.anywhere, styles.cell, styles.cellGap, styles.parameterName)}>{param.name}</th>
                               <td role="cell" {...stylex.props(text.caption, text.mono, text.muted, text.anywhere, styles.cell, styles.cellGap)}>{param.type}</td>
-                              <td role="cell" {...stylex.props(text.caption, text.muted, styles.cell, styles.cellGap)}>{param.required ? 'Required' : 'Optional'}</td>
+                              <td role="cell" {...stylex.props(text.caption, text.muted, styles.cell, styles.cellGap)}>{param.from ? 'Bound' : param.required ? 'Required' : 'Optional'}</td>
                               <td role="cell" {...stylex.props(text.anywhere, styles.cell, styles.parameterDescription)}>
                                 {param.description || <span {...stylex.props(a11y.srOnly)}>No description</span>}
                               </td>

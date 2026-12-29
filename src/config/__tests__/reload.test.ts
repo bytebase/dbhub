@@ -894,5 +894,63 @@ describe("configuration reload", () => {
       expect(instances[0].executeSQL).toHaveBeenCalledTimes(1);
       expect(instances[0].executeSQL.mock.calls[0][0]).toBe("DELETE FROM audit_log");
     });
+
+    describe("with a parameter taken from the principal", () => {
+      const APP = source("app", "db", "lazy = true");
+      const APPROVE =
+        tool("approve", "app", 'description = "Approve"\nstatement = "SELECT approve($1, $2)"') +
+        '[[tools.parameters]]\nname = "order_id"\ntype = "integer"\ndescription = "Order"\n' +
+        '[[tools.parameters]]\nname = "actor"\ntype = "integer"\nfrom = "principal.claims.employee_id"\n';
+      const employee = (id: string, number: number | string) =>
+        `${principal(id)}claims = { employee_id = ${JSON.stringify(number)} }\n`;
+      const MAY_APPROVE = grant("app", ["approve"], ["alice", "bob"]);
+      const approve = (id: string, order_id: number) =>
+        call(liveToolHandler(manager, "app", "approve"), { order_id }, as(id));
+      const boundValues = () => instances[0].executeSQL.mock.calls.map(([, , values]) => values);
+
+      it("gives two principals calling at once each their own value", async () => {
+        await startWith(APP + APPROVE + employee("alice", 42) + employee("bob", 7) + MAY_APPROVE);
+        next.holdConnect = true;
+        const calls = [approve("alice", 1), approve("bob", 2), approve("alice", 3)];
+        await vi.waitFor(() => expect(instances).toHaveLength(1));
+        instances[0].finishConnect();
+
+        expect((await Promise.all(calls)).every((result) => result.success)).toBe(true);
+        expect(boundValues().sort()).toEqual([[1, 42], [2, 7], [3, 42]]);
+      });
+
+      it("uses a claim edited, and refuses a grant revoked, while a call waits for its connection", async () => {
+        await startWith(APP + APPROVE + employee("alice", 42) + employee("bob", 7) + MAY_APPROVE);
+        next.holdConnect = true;
+        const [alice, bob] = [approve("alice", 1), approve("bob", 2)];
+        await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+        reloadTo(APP + APPROVE + employee("alice", 43) + employee("bob", 7) + grant("app", ["approve"], ["alice"]));
+        instances[0].finishConnect();
+
+        expect((await alice).success).toBe(true);
+        expect(await bob).toMatchObject(CONFIG_CHANGED("approve", "app"));
+        expect(boundValues()).toEqual([[1, 43]]);
+        expect(
+          logged("Access control: approve needs a named HTTP principal. Operator tokens and stdio do not list it.")
+        ).toBe(true);
+      });
+
+      it.each([
+        ["a claim has the wrong type", () => APP + APPROVE + employee("alice", "43") + employee("bob", 7) + MAY_APPROVE],
+        ["no principal is left", () => APP + APPROVE],
+        [
+          "a claim holds a token",
+          () => `${APP + APPROVE + employee("alice", 43)}${principal("bob")}claims = { employee_id = 7, email = "alice-token" }\n${MAY_APPROVE}`,
+        ],
+      ])("keeps the claims it had when a file is rejected because %s", async (_name, rejected) => {
+        await startWith(APP + APPROVE + employee("alice", 42) + employee("bob", 7) + MAY_APPROVE);
+
+        expect(() => reloadTo(rejected())).toThrow();
+
+        expect((await approve("alice", 1)).success).toBe(true);
+        expect(boundValues()).toEqual([[1, 42]]);
+      });
+    });
   });
 });
