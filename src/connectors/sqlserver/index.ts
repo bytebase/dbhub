@@ -19,7 +19,7 @@ import { groupIndexColumns } from "../introspection-utils.js";
 import { isDriverNotInstalled } from "../../utils/module-loader.js";
 import { SafeURL } from "../../utils/safe-url.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { SQLRowLimiter } from "../../utils/sql-row-limiter.js";
+import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { appendSqlComment, prepareSqlBatch } from "../../utils/sql-comment.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -750,9 +750,7 @@ export class SQLServerConnector implements Connector {
       // The splitter drops the batch's final semicolon, which a trailing MERGE
       // requires, so it is put back when the source had one.
       const limit = (statement: string): string =>
-        options.maxRows
-          ? SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(statement, options.maxRows).sql
-          : statement;
+        limitRows(statement, options.maxRows, "sqlserver").sql;
       // What is sent, and the same text without the tag for the read-only checks.
       let processedSQL = sqlQuery;
       let untaggedSQL = sqlQuery;
@@ -902,7 +900,7 @@ export class SQLServerConnector implements Connector {
     const writesOnly = totalAffected - accountedFor;
 
     for (const set of sets) {
-      SQLRowLimiter.flagTruncation(set, maxRows, true);
+      flagTruncation(set, maxRows, true);
     }
 
     if (sets.length === 0) {
