@@ -21,6 +21,8 @@ export interface Source {
   connection?: Connection;
   /** The connect under way, if any, shared by every caller waiting on it. */
   connecting?: Promise<void>;
+  /** Share concurrent signing requests only within this live source. */
+  pendingIamToken?: Promise<string>;
   /** The next AWS IAM token refresh (MySQL and MariaDB). */
   refreshTimer?: NodeJS.Timeout;
 }

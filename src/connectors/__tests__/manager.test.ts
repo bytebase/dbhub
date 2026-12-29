@@ -208,27 +208,20 @@ describe("ConnectorManager SSH tunnels", () => {
 });
 
 describe("ConnectorManager IAM authentication", () => {
-  it("encodes the token and username, preserves query parameters and requires TLS", async () => {
-    mocks.generateRdsAuthToken.mockResolvedValue("token with spaces/+?=");
+  it("signs the decoded username and IPv6 host and keeps the token out of the DSN", async () => {
+    const token = "token with spaces/+?=";
+    mocks.generateRdsAuthToken.mockResolvedValue(token);
     await start({
-      ...iam, user: "dbuser@example.com", aws_profile: "ngqa",
-      dsn: "mysql://dbuser%40example.com:ignored@mydb.abc123.eu-west-1.rds.amazonaws.com:3306/mydb?connectTimeout=5000&sslmode=disable",
+      ...iam, aws_profile: "ngqa",
+      dsn: "mysql://dbuser%40example.com:ignored@[2001:db8::10]:3307/mydb?connectTimeout=5000&sslmode=disable",
     });
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith({
-      hostname: "mydb.abc123.eu-west-1.rds.amazonaws.com", port: 3306,
-      username: "dbuser@example.com", region: "eu-west-1", profile: "ngqa",
+      hostname: "2001:db8::10", port: 3307, username: "dbuser@example.com", region: "eu-west-1", profile: "ngqa",
     });
-    const dsn = connect.mock.calls[0][0];
-    expect(dsn).toContain("mysql://dbuser%40example.com:token%20with%20spaces%2F%2B%3F%3D@");
-    expect(dsn).toContain("connectTimeout=5000");
-    expect(dsn).toContain("sslmode=require");
-    expect(dsn).not.toContain("sslmode=disable");
-  });
-
-  it("preserves a stronger encoded TLS mode when rebuilding an IAM DSN", async () => {
-    mocks.generateRdsAuthToken.mockResolvedValue("token");
-    await start({ ...iam, dsn: `${iam.dsn}?sslmode=disable&%73slmode=verify-full` });
-    expect(connect.mock.calls[0][0]).toMatch(/\?sslmode=verify-full$/);
+    const [dsn, , config] = connect.mock.calls[0];
+    expect(dsn).toBe("mysql://dbuser%40example.com:@[2001:db8::10]:3307/mydb?sslmode=require&connectTimeout=5000");
+    expect(config.iamToken).toBe(token);
+    expect(errorSpy.mock.calls.flat().join(" ")).not.toContain(token);
   });
 
   it("rejects an invalid TLS mode before requesting an IAM token", async () => {
@@ -236,25 +229,25 @@ describe("ConnectorManager IAM authentication", () => {
     expect(mocks.generateRdsAuthToken).not.toHaveBeenCalled();
   });
 
-  it("passes MariaDB session options through pool rotation and keeps tokens out of logs", async () => {
-    mocks.generateRdsAuthToken.mockResolvedValue("secret-token");
-    await start({
-      ...iam, type: "mariadb", dsn: "mariadb://dbuser:ignored@db/mydb?sslmode=verify-ca",
-      timezone: "Z", charset: "utf8mb4", collation: "utf8mb4_bin",
-    });
-    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
-    expect(connect).toHaveBeenCalledTimes(2);
+  it.each([
+    ["mysql", "disable&%73slmode=verify-full", "verify-full"],
+    ["mariadb", "verify-ca", "verify-ca"],
+  ] as const)("rotates %s pools while keeping TLS and session options", async (type, mode, expected) => {
+    mocks.generateRdsAuthToken.mockResolvedValueOnce("first-token").mockResolvedValueOnce("next-token");
+    const options = { timezone: "Z", charset: "utf8mb4", collation: "utf8mb4_bin" };
+    await start({ ...iam, ...options, type, dsn: `${type}://dbuser:ignored@db/mydb?sslmode=${mode}` });
+    await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS - 1);
+    expect(connect).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connect.mock.calls.map(([, , config]) => config.iamToken)).toEqual(["first-token", "next-token"]);
     for (const [dsn, , config] of connect.mock.calls) {
-      expect(dsn).toBe("mariadb://dbuser:secret-token@db:3306/mydb?sslmode=verify-ca");
-      expect(config).toMatchObject({ timezone: "Z", charset: "utf8mb4", collation: "utf8mb4_bin" });
+      expect(dsn).toBe(`${type}://dbuser:@db:3306/mydb?sslmode=${expected}`);
+      expect(config).toMatchObject(options);
     }
-    expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("secret-token");
-  });
-
-  it("signs an IPv6 host without brackets and keeps them in the DSN", async () => {
-    await start({ ...iam, dsn: "mysql://dbuser:ignored@[2001:db8::10]:3306/mydb" });
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledWith(expect.objectContaining({ hostname: "2001:db8::10" }));
-    expect(connect.mock.calls[0][0]).toContain("@[2001:db8::10]:3306/mydb");
+    expect(instances[0].disconnect).toHaveBeenCalledOnce();
+    expect(errorSpy.mock.calls.flat().join(" ")).not.toMatch(/first-token|next-token/);
+    await manager.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stops rotation on failure, retries on demand and resumes after reauthentication", async () => {
@@ -277,7 +270,7 @@ describe("ConnectorManager IAM authentication", () => {
     mocks.generateRdsAuthToken.mockResolvedValueOnce("token-2");
     await manager.ensureConnected(iam.id);
     expect(manager.getConnector()).toBe(instances[1]);
-    expect(connect.mock.calls[1][0]).toContain("token-2");
+    expect(connect.mock.calls[1][2].iamToken).toBe("token-2");
 
     await vi.advanceTimersByTimeAsync(AWS_IAM_TOKEN_REFRESH_MS);
     expect(instances[1].disconnect).toHaveBeenCalledTimes(1);
@@ -406,35 +399,27 @@ describe("PostgreSQL IAM authentication on demand", () => {
     expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(4);
   });
 
-  it("retries failed initial authentication only when another request arrives", async () => {
-    mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
-    await start(source);
-    await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
-    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
-    await Promise.all(Array.from({ length: 8 }, () => manager.ensureConnected(source.id)));
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(2);
-    expect(manager.getSourceIds()).toEqual([source.id]);
-    expect(manager.getConnector(source.id)).toBeDefined();
-  });
-
-  it("signs the original endpoint through SSH and cleans up a failed authentication", async () => {
+  it("closes the SSH tunnel after IAM fails and signs the original endpoint on retry", async () => {
     const { close } = stubSSHTunnel();
     mocks.generateRdsAuthToken.mockRejectedValueOnce(new Error("SSO session expired"));
     await start({ ...source, ...BASTION, sslmode: "verify-full" });
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("SSO session expired");
-    expect(close).toHaveBeenCalledTimes(1);
-    await manager.ensureConnected(source.id);
-    const dsn = connect.mock.calls[1][0];
-    expect(dsn).toContain("127.0.0.1:55555");
-    expect(dsn).toContain("sslmode=verify-full");
+    expect(close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(mocks.generateRdsAuthToken).toHaveBeenCalledOnce();
+
+    await Promise.all(Array.from({ length: 8 }, () => manager.ensureConnected(source.id)));
+    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(2);
+    expect(connect.mock.calls[1][0]).toContain("127.0.0.1:55555");
+    expect(connect.mock.calls[1][0]).toContain("sslmode=verify-full");
     expect(mocks.generateRdsAuthToken).toHaveBeenLastCalledWith({
       hostname: "db.example.com", port: 5432, username: "db_user",
       region: "us-east-1", profile: "production",
     });
+    expect(manager.getConnector(source.id)).toBeDefined();
   });
 
-  it("shares a still-running credential helper after an initial socket timeout", async () => {
+  it.each([false, true])("shares a pending login only within one profile (changed: %s)", async changed => {
     let finishLogin!: (token: string) => void;
     mocks.generateRdsAuthToken.mockReturnValueOnce(new Promise<string>(resolve => { finishLogin = resolve; }));
     connect.mockImplementationOnce(async (_dsn, _init, options: ConnectorConfig) => {
@@ -443,10 +428,13 @@ describe("PostgreSQL IAM authentication on demand", () => {
     });
     await start(source);
     await expect(manager.ensureConnected(source.id)).rejects.toThrow("Connection timeout");
+    const profile = changed ? "replacement" : source.aws_profile;
+    manager.reload({ sources: [{ ...source, aws_profile: profile }] });
     const retry = manager.ensureConnected(source.id);
     await vi.advanceTimersByTimeAsync(0);
     expect(connect).toHaveBeenCalledTimes(2);
-    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(1);
+    expect(mocks.generateRdsAuthToken).toHaveBeenCalledTimes(changed ? 2 : 1);
+    expect(mocks.generateRdsAuthToken).toHaveBeenLastCalledWith(expect.objectContaining({ profile }));
     finishLogin("token");
     await retry;
     expect(manager.getConnector(source.id)).toBeDefined();
