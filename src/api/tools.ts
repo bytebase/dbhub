@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Config } from "../config/live.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
+import { isRequiredParameter } from "../tools/custom-tool-parameters.js";
 import { isCustomToolConfig } from "../tools/builtin-tools.js";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
@@ -34,7 +35,7 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
       : {
           name: param.name,
           type: param.type,
-          required: param.required !== false && param.default === undefined,
+          required: isRequiredParameter(param),
           description: param.description,
         }
   );

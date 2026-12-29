@@ -1,8 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   findPlaceholders,
-  validateParameters,
-  mapArgumentsToArray,
+  validatePlaceholders,
   toDriverValues,
 } from "../parameter-mapper.js";
 import type { ParameterConfig } from "../../types/config.js";
@@ -12,7 +11,7 @@ const idParam: ParameterConfig = { name: "id", type: "integer", description: "Us
 const statusParam: ParameterConfig = { name: "status", type: "string", description: "User status" };
 
 describe("Parameter Mapper", () => {
-  describe("validateParameters", () => {
+  describe("validatePlaceholders", () => {
     it.each<[SqlConnectorType, string, number]>([
       ["postgres", "SELECT '$1 $2 $3', $1::int, $2, $1", 2],
       ["postgres", "SELECT '1'::int", 0],
@@ -38,8 +37,8 @@ describe("Parameter Mapper", () => {
       ["clickhouse", "SELECT {p1:String}, {p2 : Date}, {p3:Array(UInt32)}, {p1:String}", 3],
     ])("%s expects the right number of parameters in %s", (dialect, sql, count) => {
       const params = [idParam, statusParam, { ...idParam, name: "other" }].slice(0, count);
-      expect(() => validateParameters(sql, params, dialect)).not.toThrow();
-      expect(() => validateParameters(sql, [...params, idParam], dialect)).toThrow(/Parameter count mismatch/);
+      expect(() => validatePlaceholders(sql, params, dialect)).not.toThrow();
+      expect(() => validatePlaceholders(sql, [...params, idParam], dialect)).toThrow(/Parameter count mismatch/);
     });
 
     it.each<[SqlConnectorType, string, RegExp]>([
@@ -55,7 +54,7 @@ describe("Parameter Mapper", () => {
       ["mysql", "SELECT @p1", /has 0 parameter\(s\), but 1 .*Placeholders for mysql are \?, \?, \?/],
       ["clickhouse", "SELECT ?", /has 0 parameter\(s\), but 1/],
     ])("%s rejects an incorrect placeholder in %s", (dialect, sql, message) => {
-      expect(() => validateParameters(sql, [idParam], dialect)).toThrow(message);
+      expect(() => validatePlaceholders(sql, [idParam], dialect)).toThrow(message);
     });
 
     // SQLite silently binds NULL to a placeholder it gets no value for.
@@ -67,7 +66,7 @@ describe("Parameter Mapper", () => {
       ["mysql", "SELECT ?, :1"],
       ["oracle", "SELECT :1, $1 FROM dual"],
     ] as const)("%s rejects mixed styles in %s", (dialect, sql) => {
-      expect(() => validateParameters(sql, [idParam], dialect)).toThrow(`Invalid parameter syntax for ${dialect}`);
+      expect(() => validatePlaceholders(sql, [idParam], dialect)).toThrow(`Invalid parameter syntax for ${dialect}`);
     });
 
     it.each([
@@ -77,7 +76,7 @@ describe("Parameter Mapper", () => {
       ["clickhouse", "{p", ":String}"],
     ] as const)("%s requires consecutive indices starting at one", (dialect, prefix, suffix) => {
       const check = (...indices: number[]) => () =>
-        validateParameters(`SELECT ${indices.map((i) => prefix + i + suffix).join(", ")}`, [idParam], dialect);
+        validatePlaceholders(`SELECT ${indices.map((i) => prefix + i + suffix).join(", ")}`, [idParam], dialect);
       expect(check(1, 1)).not.toThrow();
       expect(check(0)).toThrow(`parameter ${prefix}0`);
       expect(check(3, 1)).toThrow(`missing ${prefix}2`);
@@ -85,8 +84,8 @@ describe("Parameter Mapper", () => {
     });
 
     it("accepts omitted parameters only for a statement without placeholders", () => {
-      expect(() => validateParameters("SELECT 1", undefined, "postgres")).not.toThrow();
-      expect(() => validateParameters("SELECT $1", undefined, "postgres")).toThrow(/Parameter count mismatch/);
+      expect(() => validatePlaceholders("SELECT 1", undefined, "postgres")).not.toThrow();
+      expect(() => validatePlaceholders("SELECT $1", undefined, "postgres")).toThrow(/Parameter count mismatch/);
     });
   });
 
@@ -117,36 +116,6 @@ describe("Parameter Mapper", () => {
       ["sqlite", "SELECT 1", "SELECT 1"],
     ])("finds the placeholders of a %s statement: %s", (type, statement, expected) => {
       expect(marked(statement, type)).toBe(expected);
-    });
-  });
-
-  describe("mapArgumentsToArray", () => {
-    it("should map simple arguments to array in order", () => {
-      const args = { id: 123, status: "active" };
-      expect(mapArgumentsToArray([idParam, statusParam], args)).toEqual([123, "active"]);
-    });
-
-    it("should use default values for missing optional parameters", () => {
-      const params: ParameterConfig[] = [idParam, { ...statusParam, default: "pending" }];
-      expect(mapArgumentsToArray(params, { id: 123 })).toEqual([123, "pending"]);
-    });
-
-    it("should throw for missing required parameters without defaults", () => {
-      expect(() => mapArgumentsToArray([idParam, statusParam], { id: 123 })).toThrow(
-        /Required parameter 'status' is missing/
-      );
-    });
-
-    it.each([
-      ["empty", []],
-      ["undefined", undefined],
-    ])("should return an empty array for %s parameters", (_, params) => {
-      expect(mapArgumentsToArray(params, {})).toEqual([]);
-    });
-
-    it("should use null for optional parameters without default", () => {
-      const params: ParameterConfig[] = [idParam, { ...statusParam, required: false }];
-      expect(mapArgumentsToArray(params, { id: 123 })).toEqual([123, null]);
     });
   });
 
