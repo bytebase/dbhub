@@ -270,7 +270,7 @@ DBHub supports SSH tunnels for secure database connections through bastion hosts
 - Support for password, key-based, and SSH agent authentication (agent via `--ssh-agent`, TOML `ssh_agent`, or `SSH_AUTH_SOCK`, offered to every hop after any explicit password/key; makes `ssh_password`/`ssh_key` optional)
 - A key picked up from `~/.ssh/config` that ssh2 cannot parse (e.g. encrypted, no passphrase) is skipped when a password or agent is available (`privateKeyDiscovered` in `SSHTunnelConfig`); an explicitly configured key never is
 - Default SSH key detection (tries `~/.ssh/id_rsa`, `~/.ssh/id_ed25519`, etc.)
-- Optional host key pinning (`--ssh-host-key-fingerprint`, TOML `ssh_host_key_fingerprint`, `SSH_HOST_KEY_FINGERPRINT`): SHA256 fingerprints parsed by `src/utils/ssh-host-key.ts`, checked by the ssh2 `hostVerifier` for the target host only (not jump hosts); without a pin any key is accepted and its fingerprint logged. `src/utils/__tests__/ssh-tunnel-host-key.test.ts` runs the check against a real in-process ssh2 server
+- Optional host key pinning (`--ssh-host-key-fingerprint`, TOML `ssh_host_key_fingerprint`, `SSH_HOST_KEY_FINGERPRINT`): SHA256 fingerprints parsed by `src/utils/ssh-host-key.ts`, checked by the ssh2 `hostVerifier` for the target host only (not jump hosts); without a pin any key is accepted and its fingerprint logged. `src/utils/__tests__/ssh-tunnel-lifecycle.test.ts` runs the check against a real in-process ssh2 server
 - Tunnel lifecycle managed by `ConnectorManager`
 
 ## Code Style
