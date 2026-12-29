@@ -149,15 +149,6 @@ describe('DSN Parser - PostgreSQL TLS', () => {
         `sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got '${got}')`
       );
     });
-
-    it.each(['prefer', 'allow', 'verify_full', 'true'])(
-      'should reject unsupported sslmode=%s',
-      async (sslmode) => {
-        await expect(parser.parse(`${base}?sslmode=${sslmode}`)).rejects.toThrow(
-          `Unsupported sslmode '${sslmode}'. Valid values: disable, require, verify-ca, verify-full`
-        );
-      }
-    );
   });
 
   describe('client certificate (sslcert/sslkey)', () => {
@@ -393,128 +384,88 @@ describe('DSN Parser - query timeout and pool size', () => {
   });
 });
 
-describe('DSN Parser - MySQL / MariaDB SSL Modes', () => {
-  const mysqlParser = new MySQLConnector().dsnParser;
-  const mariadbParser = new MariaDBConnector().dsnParser;
-  const mysqlDsn = (query: string) => `mysql://user:pass@db.example.com:3306/db${query}`;
-  const mariadbDsn = (query: string) => `mariadb://user:pass@db.example.com:3306/db${query}`;
+const awsToken = 'db:3306/?Action=connect&X-Amz-Credential=example/20240101/us-east-1/rds-db/aws4_request';
+const iamDsn = (scheme: string) => `${scheme}://user:${encodeURIComponent(awsToken)}@db:3306/mydb`;
+
+describe.each([
+  ['mysql', 'MySQL', new MySQLConnector().dsnParser],
+  ['mariadb', 'MariaDB', new MariaDBConnector().dsnParser],
+] as const)('%s DSN', (scheme, label, parser) => {
+  const base = `${scheme}://user:hunter2@db:3306`;
+  const verifyFull = scheme === 'mysql' ? { rejectUnauthorized: true, verifyIdentity: true } : { rejectUnauthorized: true };
+
+  it.each(['', '/', '/?sslmode=disable'])('requires a database and redacts credentials for path "%s"', async (path) => {
+    const result = parser.parse(base + path);
+    await expect(result).rejects.toThrow(`${label} DSN must name a database`);
+    await expect(result).rejects.toThrow('https://dbhub.ai/docs/config/toml');
+    await expect(result).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('hunter2') }));
+  });
 
   it.each([
-    ['no sslmode', '', undefined],
-    ['no sslmode but other parameters', '?charset=utf8mb4', undefined],
-    ['sslmode=disable', '?sslmode=disable', undefined],
-    ['sslmode=require', '?sslmode=require', { rejectUnauthorized: false }],
-    ['the last of a repeated sslmode', '?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
-  ])('should map %s to ssl = %j on both drivers', async (_label, query, ssl) => {
-    expect((await mysqlParser.parse(mysqlDsn(query))).ssl).toEqual(ssl);
-    expect((await mariadbParser.parse(mariadbDsn(query))).ssl).toEqual(ssl);
+    ['', undefined],
+    ['?charset=utf8mb4', undefined],
+    ['?sslmode=disable', undefined],
+    ['?sslmode=require', { rejectUnauthorized: false }],
+    ['?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
+    ['?sslmode=verify-full', verifyFull],
+  ])('maps TLS options for "%s"', async (query, ssl) => {
+    expect((await parser.parse(`${base}/db${query}`)).ssl).toStrictEqual(ssl);
   });
 
-  it('should verify the chain but not the host name for sslmode=verify-ca', async () => {
-    // mysql2 checks the host name only with verifyIdentity
-    expect((await mysqlParser.parse(mysqlDsn('?sslmode=verify-ca'))).ssl).toEqual({ rejectUnauthorized: true });
-
-    // The mariadb driver checks it unless a checkServerIdentity is supplied
-    const ssl = (await mariadbParser.parse(mariadbDsn('?sslmode=verify-ca'))).ssl as any;
-    expect(ssl.rejectUnauthorized).toBe(true);
-    expect(ssl.checkServerIdentity('other.example.com', {})).toBeUndefined();
-  });
-
-  it('should verify the chain and the host name for sslmode=verify-full', async () => {
-    expect((await mysqlParser.parse(mysqlDsn('?sslmode=verify-full'))).ssl).toEqual({
-      rejectUnauthorized: true,
-      verifyIdentity: true,
-    });
-
-    const ssl = (await mariadbParser.parse(mariadbDsn('?sslmode=verify-full'))).ssl as any;
-    expect(ssl).toEqual({ rejectUnauthorized: true });
-    expect(ssl.checkServerIdentity).toBeUndefined();
-  });
-
-  it.each(['prefer', 'allow', 'requier', 'VERIFY_IDENTITY', 'true'])(
-    'should reject unsupported sslmode=%s',
-    async (sslmode) => {
-      const message = `Unsupported sslmode '${sslmode}'. Valid values: disable, require, verify-ca, verify-full`;
-      await expect(mysqlParser.parse(mysqlDsn(`?sslmode=${sslmode}`))).rejects.toThrow(message);
-      await expect(mariadbParser.parse(mariadbDsn(`?sslmode=${sslmode}`))).rejects.toThrow(message);
+  it('verifies the chain only for verify-ca', async () => {
+    const { ssl } = await parser.parse(`${base}/db?sslmode=verify-ca`);
+    if (scheme === 'mysql') {
+      expect(ssl).toEqual({ rejectUnauthorized: true });
+    } else {
+      expect(ssl).toMatchObject({ rejectUnauthorized: true });
+      const { checkServerIdentity } = ssl as { checkServerIdentity: (host: string) => unknown };
+      expect(checkServerIdentity('other.example.com')).toBeUndefined();
     }
-  );
+  });
 
-  it('should hand each parse its own ssl object', async () => {
-    // Both drivers write defaults back onto the object they are given
-    const first = await mysqlParser.parse(mysqlDsn('?sslmode=verify-full'));
-    const second = await mysqlParser.parse(mysqlDsn('?sslmode=verify-full'));
-    expect(first.ssl).not.toBe(second.ssl);
+  it('creates fresh TLS settings because the driver mutates them', async () => {
+    const dsn = `${base}/db?sslmode=verify-full`;
+    expect((await parser.parse(dsn)).ssl).not.toBe((await parser.parse(dsn)).ssl);
+  });
+
+  it.each([
+    ['', { rejectUnauthorized: false }],
+    ['?sslmode=disable', { rejectUnauthorized: false }],
+    ['?sslmode=verify-full', verifyFull],
+  ])('requires TLS for IAM and preserves stronger verification for "%s"', async (query, ssl) => {
+    expect((await parser.parse(iamDsn(scheme) + query)).ssl).toStrictEqual(ssl);
   });
 });
 
-describe('DSN Parser - AWS IAM Authentication', () => {
-  const awsToken = 'mydb.abc123.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=myuser&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE/20240101/us-east-1/rds-db/aws4_request&X-Amz-Date=20240101T000000Z&X-Amz-SignedHeaders=host&X-Amz-Signature=abc123def456';
-  const iamDsn = (scheme: string) =>
-    `${scheme}://myuser:${encodeURIComponent(awsToken)}@mydb.abc123.us-east-1.rds.amazonaws.com:3306/mydb`;
-
-  it('MySQL should detect AWS IAM token and configure cleartext plugin with SSL', async () => {
-    const config = await new MySQLConnector().dsnParser.parse(iamDsn('mysql'));
-
-    // Should auto-enable SSL for AWS IAM authentication
-    expect(config.ssl).toEqual({ rejectUnauthorized: false });
-
-    // mysql2 passes plugin metadata and the server's auth data; the cleartext
-    // plugin ignores both and returns the password with a null terminator.
-    const pluginFunc = config.authPlugins!.mysql_clear_password({} as any);
-    const result = pluginFunc(Buffer.alloc(0)) as Buffer;
-    expect(result).toBeInstanceOf(Buffer);
-    expect(result.toString()).toBe(awsToken + '\0');
-  });
-
-  it('MySQL should not configure cleartext plugin for normal passwords', async () => {
-    const config = await new MySQLConnector().dsnParser.parse('mysql://myuser:regularpassword@localhost:3306/mydb');
-
-    expect(config.authPlugins).toBeUndefined();
-    expect(config.ssl).toBeUndefined();
-  });
-
-  it('MariaDB should detect AWS IAM token and auto-enable SSL', async () => {
-    const config = await new MariaDBConnector().dsnParser.parse(iamDsn('mariadb'));
-
-    // SSL should be auto-enabled for AWS IAM auth
-    // MariaDB connector includes mysql_clear_password in default permitted plugins
-    expect(config.ssl).toEqual({ rejectUnauthorized: false });
-  });
+it('configures the mysql2 cleartext plugin only for IAM and sends the NUL-terminated token', async () => {
+  const parser = new MySQLConnector().dsnParser;
+  const config = await parser.parse(iamDsn('mysql'));
+  const plugin = config.authPlugins!.mysql_clear_password({} as any);
+  expect(plugin(Buffer.alloc(0))).toEqual(Buffer.from(awsToken + '\0'));
+  expect((await parser.parse('mysql://user:regularpassword@localhost/db')).authPlugins).toBeUndefined();
 });
 
-describe('DSN Parser - empty sslmode', () => {
-  const generic = "Unsupported sslmode ''. Valid values: disable, require, verify-ca, verify-full";
-
-  // These parsers read sslmode from the raw query string (rawQueryParamValues):
-  // SafeURL drops a parameter with no value, so each of these used to look like
-  // no sslmode at all and connected without TLS. SQL Server has its own check below.
-  describe.each([
-    ['PostgreSQL', new PostgresConnector().dsnParser, 'postgres://user:pass@localhost:5432/db', generic],
-    ['MySQL', new MySQLConnector().dsnParser, 'mysql://user:pass@db.example.com:3306/db', generic],
-    ['MariaDB', new MariaDBConnector().dsnParser, 'mariadb://user:pass@db.example.com:3306/db', generic],
-    [
-      'Oracle',
-      new OracleConnector().dsnParser,
-      'oracle://app:secret@db:2484/PROD',
-      "Unsupported sslmode '' for Oracle. Supported: disable, require, verify-full",
-    ],
-    [
-      'ClickHouse',
-      new ClickHouseConnector().dsnParser,
-      'clickhouse://reader:secret@ch:8123/analytics',
-      "Unsupported sslmode '' for ClickHouse. Supported: disable, require, verify-full",
-    ],
-  ])('%s', (_name, parser, base, message) => {
-    it.each([
-      ['an empty value', '?sslmode='],
-      ['a bare parameter', '?sslmode'],
-      ['an empty value among other parameters', '?application_name=app&sslmode=&foo=bar'],
-      ['an empty value after a valid one', '?sslmode=require&sslmode='],
-      ['an empty value before a valid one', '?sslmode=&sslmode=require'],
-    ])('rejects %s instead of connecting unencrypted', async (_, query) => {
-      await expect(parser.parse(`${base}${query}`)).rejects.toThrow(message);
-    });
+const standardModes = '. Valid values: disable, require, verify-ca, verify-full';
+describe.each([
+  ['postgres', new PostgresConnector().dsnParser, standardModes],
+  ['mysql', new MySQLConnector().dsnParser, standardModes],
+  ['mariadb', new MariaDBConnector().dsnParser, standardModes],
+  ['oracle', new OracleConnector().dsnParser, ' for Oracle. Supported: disable, require, verify-full'],
+  ['clickhouse', new ClickHouseConnector().dsnParser, ' for ClickHouse. Supported: disable, require, verify-full'],
+] as const)('%s sslmode validation', (scheme, parser, suffix) => {
+  it.each([
+    ['sslmode=', ''],
+    ['sslmode', ''],
+    ['application_name=app&sslmode=&foo=bar', ''],
+    ['sslmode=require&sslmode=', ''],
+    ['sslmode=&sslmode=require', ''],
+    ['%73slmode=prefer&sslmode=require', 'prefer'],
+    ['sslmode=disable&sslmode=verify_full', 'verify_full'],
+    ['sslmode=VERIFY_IDENTITY', 'VERIFY_IDENTITY'],
+  ])('rejects invalid values in %s', async (query, invalid) => {
+    await expect(parser.parse(`${scheme}://user:pass@db/test?${query}`)).rejects.toThrow(
+      `Unsupported sslmode '${invalid}'${suffix}`
+    );
   });
 });
 
@@ -705,35 +656,6 @@ describe('DSN Parser - SQL Server Entra service principal authentication', () =>
     await expect(parser.parse(dsn)).rejects.toThrow(
       'requires environment variables: AZURE_CLIENT_SECRET, AZURE_TENANT_ID'
     );
-  });
-});
-
-describe('DSN Parser - missing database component', () => {
-  describe.each([
-    { label: 'MySQL', connector: () => new MySQLConnector(), scheme: 'mysql' },
-    { label: 'MariaDB', connector: () => new MariaDBConnector(), scheme: 'mariadb' },
-  ])('$label', ({ label, connector, scheme }) => {
-    const parser = connector().dsnParser;
-
-    it.each([
-      { form: 'trailing slash', dsn: `${scheme}://user:pass@localhost:3306/` },
-      { form: 'no path', dsn: `${scheme}://user:pass@localhost:3306` },
-      { form: 'query string only', dsn: `${scheme}://user:pass@localhost:3306/?sslmode=disable` },
-    ])('rejects a DSN with $form and points at the TOML config for multi-database setups', async ({ dsn }) => {
-      const err = await parser.parse(dsn).catch((e: unknown) => e as Error);
-      expect(err).toBeInstanceOf(Error);
-      expect((err as Error).message).toContain(`${label} DSN must name a database`);
-      expect((err as Error).message).toMatch(/https:\/\/dbhub\.ai\/docs\/config\/toml/);
-    });
-
-    it('does not leak the password in the error message', async () => {
-      // The error echoes the DSN back, so it must be obfuscated first
-      await expect(parser.parse(`${scheme}://user:hunter2@localhost:3306/`)).rejects.toThrow(
-        expect.objectContaining({
-          message: expect.not.stringContaining('hunter2'),
-        })
-      );
-    });
   });
 });
 

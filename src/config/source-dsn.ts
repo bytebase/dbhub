@@ -2,7 +2,8 @@ import path from "node:path";
 import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
+import { CLIENT_CERT_SSL_MODES } from "../utils/dsn-ssl.js";
+import { SafeURL, bracketIPv6, decodedQuery, dsnQueryEntries } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_DSN_PREFIX, buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
 import {
@@ -15,27 +16,11 @@ import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
 const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
 const SSL_FILES = ["sslrootcert", "sslcert", "sslkey"] as const;
 export const ORACLE_WALLET_FIELDS = ["wallet_location", "wallet_password", "ssl_server_cert_dn"] as const;
-export const CLIENT_CERT_SSL_MODES: readonly string[] = ["require", "verify-ca", "verify-full"];
 
-// SafeURL drops empty values and keeps the last occurrence. When comparing or
-// appending TOML fields we need to distinguish absent, empty and repeated keys.
-// Preserve literal '+' and '=' in credentials, including Oracle wallet passwords.
+// Keep every occurrence for conflict checks, including empty wallet options.
 function readDsnQuery(dsn: string): Map<string, string[]> {
   const params = new Map<string, string[]>();
-  const start = dsn.indexOf("?");
-  if (start === -1) return params;
-
-  const query = dsn.slice(start + 1);
-  for (const pair of query.split("&")) {
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq === -1 ? pair : pair.slice(0, eq);
-    let value = eq === -1 ? "" : pair.slice(eq + 1);
-    try {
-      value = decodeURIComponent(value);
-    } catch {
-      // Keep a literal '%' just as it was written.
-    }
+  for (const [key, value] of dsnQueryEntries(dsn)) {
     const values = params.get(key);
     if (values) values.push(value);
     else params.set(key, [value]);
@@ -44,7 +29,7 @@ function readDsnQuery(dsn: string): Map<string, string[]> {
   // SQL Server decodes these two keys as well as their values, and accepts
   // ADO.NET casing for ApplicationIntent.
   if (dsn.startsWith("sqlserver://")) {
-    const decoded = new URLSearchParams(query);
+    const decoded = decodedQuery(dsn);
     const modes = decoded.getAll("sslmode");
     if (modes.length) params.set("sslmode", modes);
     const intents = [...decoded].filter(([key]) => key.toLowerCase() === "applicationintent");
@@ -133,10 +118,10 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
     return { info, query };
   }
   if (!isRedisDsn(dsn)) {
-    const sslmode = url.getSearchParam("sslmode");
+    const sslmode = url.searchParams.get("sslmode");
     if (source.sslmode === undefined && sslmode) source.sslmode = sslmode as SourceConfig["sslmode"];
     for (const key of SSL_FILES) {
-      const value = url.getSearchParam(key);
+      const value = url.searchParams.get(key);
       if (!source[key] && value) source[key] = value;
     }
   }

@@ -7,7 +7,8 @@ import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import { parseRedisDsn } from "../utils/redis-dsn.js";
-import { CLIENT_CERT_SSL_MODES, ORACLE_WALLET_FIELDS, checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
+import { CLIENT_CERT_SSL_MODES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
+import { ORACLE_WALLET_FIELDS, checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
 
 function nonEmpty(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "";
@@ -181,16 +182,13 @@ function validateSslMode(source: SourceConfig, prefix: string): void {
         "Remove the sslmode field for DuckDB sources; a remote target's transport follows its scheme (e.g. https://, quack:)."
     );
   }
-  const modes = ["disable", "require", "verify-ca", "verify-full"];
-  if (!modes.includes(sslmode)) {
-    throw new Error(`${prefix} has invalid sslmode '${sslmode}'. Valid values: ${modes.join(", ")}`);
+  if (!SSL_MODES.includes(sslmode)) {
+    throw new Error(`${prefix} has invalid sslmode '${sslmode}'. Valid values: ${SSL_MODES.join(", ")}`);
   }
-  if (sslmode === "disable" || sslmode === "require") return;
-  if (type === "postgres" || type === "mysql" || type === "mariadb") return;
-  const fullOnly = type === "sqlserver" || type === "oracle" || type === "clickhouse";
-  if (fullOnly && sslmode === "verify-full") return;
-  const supported = fullOnly ? "disable, require, verify-full" : "disable, require";
-  throw new Error(`${prefix} has sslmode '${sslmode}' which is not supported for ${type}. Valid values for ${type}: ${supported}`);
+  const supported = supportedSslModes(type);
+  if (!supported.includes(sslmode)) {
+    throw new Error(`${prefix} has sslmode '${sslmode}' which is not supported for ${type}. Valid values for ${type}: ${supported.join(", ")}`);
+  }
 }
 
 function validateReadableFile(prefix: string, field: string, filePath: string): void {

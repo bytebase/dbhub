@@ -25,7 +25,8 @@ import {
 import { DATABASES, getDefaultPortForType } from "../databases.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
-import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
+import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
+import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { parseClickHouseJson } from "../../utils/json-numbers.js";
@@ -37,8 +38,6 @@ import { toClickHouseSettings } from "../../utils/session-settings.js";
 
 /** `disable` is plain HTTP; `require` is HTTPS without certificate checks; `verify-full` checks chain and host name. */
 export type ClickHouseSslMode = "disable" | "require" | "verify-full";
-
-const SSL_MODES: readonly string[] = ["disable", "require", "verify-full"];
 
 /** What the DSN parser hands to the connector. */
 export interface ClickHouseConnectionConfig {
@@ -66,20 +65,7 @@ export class ClickHouseDSNParser implements DSNParser {
     try {
       const url = new SafeURL(dsn);
 
-      // Read from the raw query rather than SafeURL's parameters: SafeURL drops
-      // a parameter with no value, so `?sslmode=` would otherwise look like no
-      // sslmode at all and connect over plain HTTP. Every occurrence must be
-      // valid; the last one applies.
-      const sslmodes = rawQueryParamValues(dsn, "sslmode");
-      for (const mode of sslmodes) {
-        if (!SSL_MODES.includes(mode)) {
-          throw new Error(
-            `Unsupported sslmode '${mode}' for ClickHouse. Supported: ${SSL_MODES.join(", ")}`
-          );
-        }
-      }
-      const sslmode = (sslmodes.at(-1) ?? "disable") as ClickHouseSslMode;
-
+      const sslmode = (readSslMode(dsn, "clickhouse") ?? "disable") as ClickHouseSslMode;
       const host = url.hostname;
       if (!host) {
         throw new Error("ClickHouse DSN must include a host");
