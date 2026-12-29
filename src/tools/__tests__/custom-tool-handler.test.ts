@@ -227,7 +227,7 @@ describe("SQLite parameter types", () => {
       ...tool,
       statement:
         "WITH courses(id, name) AS (SELECT 101, 'Data Structures' UNION ALL SELECT 102, 'Operating Systems' UNION ALL SELECT 103, 'Networks') " +
-        "SELECT id, name FROM courses WHERE id IN (SELECT value FROM json_each(?)) OR name IN (SELECT value FROM json_each(?2))",
+        "SELECT id, name FROM courses WHERE id IN (SELECT value FROM json_each(?)) OR name IN (SELECT value FROM json_each(?))",
       parameters: [param("ids", "array"), param("names", "array")],
     });
     const response = await handler({ ids: [101, 103], names: [] }, {});
