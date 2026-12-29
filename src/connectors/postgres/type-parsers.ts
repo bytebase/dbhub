@@ -5,14 +5,10 @@ import { parseJsonColumn } from "../../utils/json-numbers.js";
 // pg's Date loses microseconds and can shift a wall time by the host offset.
 // Its interval parser returns an object instead of the server's IntervalStyle.
 const VERBATIM_DATE_TIME_OIDS = new Set<number>([
-  pg.types.builtins.DATE,
-  pg.types.builtins.TIMESTAMP,
-  pg.types.builtins.TIMESTAMPTZ,
-  pg.types.builtins.INTERVAL,
-  1182, // date[]
-  1115, // timestamp[]
-  1185, // timestamptz[]
-  1187, // interval[]
+  1082, 1182, // date, date[]
+  1114, 1115, // timestamp, timestamp[]
+  1184, 1185, // timestamptz, timestamptz[]
+  1186, 1187, // interval, interval[]
 ]);
 
 const passthrough = (value: string): string => value;
