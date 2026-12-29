@@ -20,7 +20,7 @@ import { registerTools } from "./tools/index.js";
 import { listSources, getSource } from "./api/sources.js";
 import { listRequests } from "./api/requests.js";
 import { generateStartupTable, buildSourceDisplayInfo } from "./utils/startup-table.js";
-import { getToolsForSource } from "./api/tools.js";
+import { getToolLabelsForSource } from "./api/tools.js";
 import { startConfigWatcher } from "./utils/config-watcher.js";
 import { validateOrigin, buildAllowedHosts, getSelfHosts, ALLOW_ANY_HOST } from "./utils/cross-origin.js";
 import { authStartupLine, bearerAuth, operatorsOnly } from "./utils/auth-token.js";
@@ -142,7 +142,7 @@ function logStartup(config: Config, sources: SourceConfig[], demo: boolean): voi
 
   const rows = buildSourceDisplayInfo(
     sources,
-    id => getToolsForSource(id, config).map(tool => tool.readonly ? `🔒 ${tool.name}` : tool.name),
+    id => getToolLabelsForSource(id, config),
     demo
   );
   console.error(generateStartupTable(rows));

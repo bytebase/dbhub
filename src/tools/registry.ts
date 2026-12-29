@@ -17,11 +17,8 @@ import type { ToolDefinition } from "./index.js";
 export class ToolRegistry {
   private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
-  /**
-   * What each tool is registered with, in source order. Handed over by
-   * prepareConfig after the configuration passes registration checks.
-   */
-  definitions: ToolDefinition[] = [];
+  private allDefinitions: readonly ToolDefinition[] = [];
+  private readonly definitionsBySource = new Map<string, ToolDefinition[]>();
   /**
    * Whether the configuration has one source, which is what decides if
    * built-in tool names carry a source suffix. Read from here and not from
@@ -143,6 +140,26 @@ export class ToolRegistry {
     }
 
     validateCustomParameters(toolConfig.name, toolConfig.parameters);
+  }
+
+  /** Index the checked definitions once per configuration, preserving registration order. */
+  setDefinitions(definitions: readonly ToolDefinition[]): void {
+    this.allDefinitions = definitions;
+    this.definitionsBySource.clear();
+    for (const definition of definitions) {
+      const { sourceId } = definition;
+      const group = this.definitionsBySource.get(sourceId) ?? [];
+      group.push(definition);
+      this.definitionsBySource.set(sourceId, group);
+    }
+  }
+
+  get definitions(): readonly ToolDefinition[] {
+    return this.allDefinitions;
+  }
+
+  getDefinitionsForSource(sourceId: string): readonly ToolDefinition[] {
+    return this.definitionsBySource.get(sourceId) ?? [];
   }
 
   /** The tools that take a parameter from the principal making the call, source by source. */

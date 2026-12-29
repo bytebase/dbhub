@@ -46,7 +46,7 @@ export function prepareConfig(file: ConfigInput, manager: ConnectorManager): Con
   const config: Config = { sources, tools, access };
   const definitions = buildToolDefinitions(config, manager);
   assertRegistrable(definitions);
-  tools.definitions = definitions;
+  tools.setDefinitions(definitions);
   return config;
 }
 

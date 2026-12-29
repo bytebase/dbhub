@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Config } from "../config/live.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { isRequiredParameter } from "../tools/custom-tool-parameters.js";
+import type { ToolDefinition } from "../tools/index.js";
 import { isCustomToolConfig } from "../tools/builtin-tools.js";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
@@ -41,13 +42,13 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
   );
 }
 
-function buildCustomTool(toolConfig: CustomToolConfig, config: Config): Tool {
+function customInputs(
+  toolConfig: CustomToolConfig,
+  config: Config
+): Pick<Tool, "parameters" | "statement" | "placeholders"> {
   const sourceType = resolveSourceType(config.sources.get(toolConfig.source)!.config);
   const parameters = customParamsToToolParams(toolConfig.parameters);
   return {
-    kind: "custom",
-    name: toolConfig.name,
-    description: toolConfig.description,
     parameters,
     statement: toolConfig.statement,
     placeholders: parameters.length && isSqlConnectorType(sourceType)
@@ -57,24 +58,34 @@ function buildCustomTool(toolConfig: CustomToolConfig, config: Config): Tool {
           parameter: parameters[index].name,
         }))
       : [],
-    readonly: toolConfig.readonly,
-    max_rows: toolConfig.max_rows,
   };
+}
+
+// A custom tool's MCP hint describes its SQL. The UI shows its configured
+// read-only mode, even for a SELECT that the server classifies as a read.
+function displayReadonly({ tool, config }: ToolDefinition): boolean | undefined {
+  return isCustomToolConfig(tool) ? tool.readonly : config.annotations.readOnlyHint || tool.readonly;
+}
+
+/** Startup needs only names and locks. Leave parameter schemas and SQL previews to the Workbench. */
+export function getToolLabelsForSource(sourceId: string, config: Config): string[] {
+  return config.tools.getDefinitionsForSource(sourceId).map((definition) =>
+    displayReadonly(definition) ? `🔒 ${definition.name}` : definition.name
+  );
 }
 
 /** The Workbench lists the same definitions that MCP registers. */
 export function getToolsForSource(sourceId: string, config: Config): Tool[] {
-  return config.tools.definitions
-    .filter((definition) => definition.sourceId === sourceId)
-    .map(({ name, tool, config: metadata }) => {
-      if (isCustomToolConfig(tool)) return buildCustomTool(tool, config);
-      return {
-        kind: tool.name,
-        name,
-        description: metadata.description,
-        parameters: builtinParameters(metadata.inputSchema),
-        readonly: metadata.annotations.readOnlyHint || tool.readonly,
-        max_rows: tool.max_rows,
-      };
-    });
+  return config.tools.getDefinitionsForSource(sourceId).map((definition) => {
+    const { name, tool, config: metadata } = definition;
+    const custom = isCustomToolConfig(tool);
+    return {
+      kind: custom ? "custom" : tool.name,
+      name,
+      description: metadata.description,
+      ...(custom ? customInputs(tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
+      readonly: displayReadonly(definition),
+      max_rows: tool.max_rows,
+    };
+  });
 }
