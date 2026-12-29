@@ -1,66 +1,122 @@
 import type { SqlConnectorType } from "../connectors/interface.js";
 
-const TokenType = { Plain: 0, Comment: 1, QuotedBlock: 2 } as const;
-
 interface SQLToken {
-  type: number;
+  type: "plain" | "comment" | "quoted";
   /** Position just past the end of this token (the next unprocessed character) */
   end: number;
 }
 
 function plainToken(i: number): SQLToken {
-  return { type: TokenType.Plain, end: i + 1 };
+  return { type: "plain", end: i + 1 };
 }
 
-function scanSingleLineComment(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "-" || sql[i + 1] !== "-") { return null; }
-  let j = i;
-  while (j < sql.length && sql[j] !== "\n") { j++; }
-  return { type: TokenType.Comment, end: j };
+type TokenScanner = (sql: string, i: number) => SQLToken;
+
+function lineComment(sql: string, i: number, endAtCR = false): SQLToken {
+  while (i < sql.length && sql[i] !== "\n" && !(endAtCR && sql[i] === "\r")) i++;
+  return { type: "comment", end: i };
 }
 
-/**
- * MySQL/MariaDB single-line comment scanner. Unlike ANSI SQL, MySQL and MariaDB
- * only begin a `--` comment when the two dashes are followed by whitespace, a
- * control character, or end of input. Otherwise the dashes are two minus
- * operators and the rest of the line is ordinary SQL (e.g. `SELECT 1--1` is
- * `SELECT 1 - (-1)`). Treating `--x` as a comment here would let a statement
- * hidden after it (`SELECT 1--1;DROP TABLE t`) pass the read-only classifier
- * while the engine still executes the DROP.
- */
-function scanSingleLineCommentMySQL(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "-" || sql[i + 1] !== "-") { return null; }
-  const next = sql[i + 2];
-  // Comment trigger = whitespace, control char, or EOL. MySQL's lexer uses
-  // my_isspace() || my_iscntrl(), so besides bytes <= 0x20 this also includes
-  // ASCII DEL (0x7F). Anything else means the dashes are minus operators.
-  if (next !== undefined && next.charCodeAt(0) > 0x20 && next.charCodeAt(0) !== 0x7f) {
-    return null;
+// The caller has already matched the opening /*.
+function blockComment(sql: string, i: number, nested = false): SQLToken {
+  if (!nested) {
+    const close = sql.indexOf("*/", i + 2);
+    return { type: "comment", end: close === -1 ? sql.length : close + 2 };
   }
-  let j = i;
-  while (j < sql.length && sql[j] !== "\n") { j++; }
-  return { type: TokenType.Comment, end: j };
+  let depth = 1;
+  i += 2;
+  while (i < sql.length && depth > 0) {
+    if (sql.startsWith("/*", i)) { depth++; i += 2; }
+    else if (sql.startsWith("*/", i)) { depth--; i += 2; }
+    else i++;
+  }
+  return { type: "comment", end: i };
 }
+
+/** Strings and quoted identifiers escape their closing delimiter by doubling it. */
+function quoted(sql: string, i: number, backslash = false): SQLToken {
+  const close = sql[i] === "[" ? "]" : sql[i];
+  for (let j = i + 1; j < sql.length; j++) {
+    if (backslash && sql[j] === "\\") {
+      j++;
+    } else if (sql[j] === close) {
+      if (sql[j + 1] !== close) return { type: "quoted", end: j + 1 };
+      j++;
+    }
+  }
+  return { type: "quoted", end: sql.length };
+}
+
+function quotedUntil(sql: string, start: number, close: string): SQLToken {
+  const at = sql.indexOf(close, start);
+  return { type: "quoted", end: at === -1 ? sql.length : at + close.length };
+}
+
+// PostgreSQL and DuckDB also accept non-ASCII characters in dollar tags.
+// Neither pattern accepts a positional parameter such as $1.
+const dollarTag = /\$(?:[a-zA-Z_]\w*)?\$/y;
+const postgresDollarTag = /\$(?:[a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$/y;
+
+function dollarQuoted(sql: string, i: number, pattern: RegExp): SQLToken {
+  pattern.lastIndex = i;
+  const tag = pattern.exec(sql);
+  return tag ? quotedUntil(sql, pattern.lastIndex, tag[0]) : plainToken(i);
+}
+
+function scanAnsi(sql: string, i: number): SQLToken {
+  if (sql[i] === "'" || sql[i] === '"') return quoted(sql, i);
+  if (sql.startsWith("--", i)) return lineComment(sql, i);
+  if (sql.startsWith("/*", i)) return blockComment(sql, i);
+  return plainToken(i);
+}
+
+// PostgreSQL identifier or keyword (scan.l: ident_start, ident_cont).
+const postgresIdentifierRegex = /[A-Za-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*/y;
 
 /**
- * MySQL/MariaDB `#` comment: from a `#` to the end of the line. Unlike `--`,
- * it needs no whitespace after it and does not depend on sql_mode. A quote
- * inside it is not a string start, so reading it as plain text would let the
- * rest of the line open a string that swallows the statements after it.
+ * A whole PostgreSQL identifier, as one plain token. `$` is an identifier
+ * character, so the `$$` in `a$$` belongs to the name and does not open a
+ * dollar quote. Reading it as one would hide the SQL up to the next `$$` from
+ * the statement splitter, while the server still runs it.
  */
-function scanHashComment(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "#") { return null; }
-  let j = i;
-  while (j < sql.length && sql[j] !== "\n") { j++; }
-  return { type: TokenType.Comment, end: j };
+export function scanPostgresIdentifier(sql: string, i: number): SQLToken | null {
+  postgresIdentifierRegex.lastIndex = i;
+  return postgresIdentifierRegex.test(sql)
+    ? { type: "plain", end: postgresIdentifierRegex.lastIndex }
+    : null;
 }
 
-function scanMultiLineComment(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "/" || sql[i + 1] !== "*") { return null; }
-  let j = i + 2;
-  while (j < sql.length && !(sql[j] === "*" && sql[j + 1] === "/")) { j++; }
-  if (j < sql.length) { j += 2; }
-  return { type: TokenType.Comment, end: j };
+// PostgreSQL continues E'...' escape rules across adjacent literals when
+// the intervening whitespace and -- comments include a newline.
+function continuedQuote(sql: string, i: number): number {
+  let newline = false;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "\n" || ch === "\r") newline = true;
+    else if (sql.startsWith("--", i)) {
+      i = lineComment(sql, i, true).end;
+      continue;
+    } else if (ch !== " " && ch !== "\t" && ch !== "\f" && ch !== "\v") break;
+    i++;
+  }
+  return newline && sql[i] === "'" ? i : -1;
+}
+
+function scanPostgres(sql: string, i: number, backslashStrings = false): SQLToken {
+  const ch = sql[i];
+  if (ch === "'") return quoted(sql, i, backslashStrings);
+  if (ch === '"') return quoted(sql, i);
+  if (ch === "$") return dollarQuoted(sql, i, postgresDollarTag);
+  if (sql.startsWith("--", i)) return lineComment(sql, i, true);
+  if (sql.startsWith("/*", i)) return blockComment(sql, i, true);
+  if ((ch === "e" || ch === "E") && sql[i + 1] === "'" && (i === 0 || !/[\w$\u0080-\uFFFF]/.test(sql[i - 1]))) {
+    let token = quoted(sql, i + 1, true);
+    for (let next = continuedQuote(sql, token.end); next !== -1; next = continuedQuote(sql, token.end)) {
+      token = quoted(sql, next, true);
+    }
+    return token;
+  }
+  return scanPostgresIdentifier(sql, i) ?? plainToken(i);
 }
 
 /**
@@ -72,425 +128,99 @@ function scanMultiLineComment(sql: string, i: number): SQLToken | null {
 const selectModifierComment =
   /\/\*M?!\d*\s*(?:(?:sql_no_cache|sql_cache|sql_small_result|sql_big_result|sql_buffer_result|sql_calc_found_rows|straight_join|high_priority)\b\s*)+\*\//iy;
 
-/**
- * MySQL/MariaDB-specific multi-line comment scanner that preserves conditional comments.
- * MySQL conditional comments (`/*!nnnnn ... *\/`) and MariaDB-specific comments
- * (`/*M! ... *\/`) are executable. Stripping them would let malicious SQL bypass
- * read-only checks, so we return null to let them pass through as plain text.
- * The exception is one that is harmless either way (selectModifierComment).
- */
-function scanMultiLineCommentMySQL(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "/" || sql[i + 1] !== "*") { return null; }
-  const next = sql[i + 2];
-  const nextNext = sql[i + 3];
-  if (next === "!" || (next === "M" && nextNext === "!")) {
-    selectModifierComment.lastIndex = i;
-    return selectModifierComment.test(sql)
-      ? { type: TokenType.Comment, end: selectModifierComment.lastIndex }
-      : null;
-  }
-  return scanMultiLineComment(sql, i);
-}
-
-function scanNestedMultiLineComment(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "/" || sql[i + 1] !== "*") { return null; }
-  let j = i + 2;
-  let depth = 1;
-  while (j < sql.length && depth > 0) {
-    if (sql[j] === "/" && sql[j + 1] === "*") { depth++; j += 2; }
-    else if (sql[j] === "*" && sql[j + 1] === "/") { depth--; j += 2; }
-    else { j++; }
-  }
-  return { type: TokenType.Comment, end: j };
-}
-
-function scanSingleQuotedString(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "'") { return null; }
-  let j = i + 1;
-  while (j < sql.length) {
-    if (sql[j] === "'" && sql[j + 1] === "'") { j += 2; }
-    else if (sql[j] === "'") { j++; break; }
-    else { j++; }
-  }
-  return { type: TokenType.QuotedBlock, end: j };
-}
-
-function scanDoubleQuotedString(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== '"') { return null; }
-  let j = i + 1;
-  while (j < sql.length) {
-    if (sql[j] === '"' && sql[j + 1] === '"') { j += 2; }
-    else if (sql[j] === '"') { j++; break; }
-    else { j++; }
-  }
-  return { type: TokenType.QuotedBlock, end: j };
-}
-
-/**
- * Quoted string in which a backslash escapes the next character, as in MySQL and
- * MariaDB strings (unless NO_BACKSLASH_ESCAPES is set) and PostgreSQL E'...'
- * strings. The plain scanners above end such a string at an escaped quote, so
- * the rest of the string would be read as SQL and the SQL after it as a string.
- */
-function scanBackslashQuoted(sql: string, i: number, quote: string): SQLToken {
-  let j = i + 1;
-  while (j < sql.length) {
-    if (sql[j] === "\\") { j += 2; }
-    else if (sql[j] === quote && sql[j + 1] === quote) { j += 2; }
-    else if (sql[j] === quote) { j++; break; }
-    else { j++; }
-  }
-  return { type: TokenType.QuotedBlock, end: Math.min(j, sql.length) };
-}
-
-function scanSingleQuotedStringBackslash(sql: string, i: number): SQLToken | null {
-  return sql[i] === "'" ? scanBackslashQuoted(sql, i, "'") : null;
-}
-
-function scanDoubleQuotedStringBackslash(sql: string, i: number): SQLToken | null {
-  return sql[i] === '"' ? scanBackslashQuoted(sql, i, '"') : null;
-}
-
-/**
- * PostgreSQL escape string E'...'. An E that ends a longer identifier is not a prefix.
- * A string continued after whitespace that holds a newline (E'a'\n'b') is one
- * constant, and the E escape rules apply to every part of it.
- */
-function scanPostgresEscapeString(sql: string, i: number): SQLToken | null {
-  if ((sql[i] !== "e" && sql[i] !== "E") || sql[i + 1] !== "'") { return null; }
-  const prev = i > 0 ? sql[i - 1] : "";
-  if (/[\w$]/.test(prev) || prev.charCodeAt(0) > 0x7f) { return null; }
-  let token = scanBackslashQuoted(sql, i + 1, "'");
-  for (let next = continuedQuote(sql, token.end); next !== -1; next = continuedQuote(sql, token.end)) {
-    token = scanBackslashQuoted(sql, next, "'");
-  }
-  return token;
-}
-
-/**
- * Position of the opening quote of a continued string constant after `j`, or -1.
- * Follows PostgreSQL's lexer (scan.l, quotecontinue): horizontal whitespace or
- * `--` comments, then a newline (\n or \r), then any whitespace (including \v)
- * or `--` comments that each end at a newline, then the quote.
- */
-function continuedQuote(sql: string, j: number): number {
-  const isNewline = (ch: string) => ch === "\n" || ch === "\r";
-  const skipComment = (k: number) => {
-    while (k < sql.length && !isNewline(sql[k])) { k++; }
-    return k;
-  };
-  // Horizontal whitespace and comments before the first newline.
-  while (j < sql.length) {
-    const ch = sql[j];
-    if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") { j++; }
-    else if (ch === "-" && sql[j + 1] === "-") { j = skipComment(j); }
-    else { break; }
-  }
-  if (j >= sql.length || !isNewline(sql[j])) { return -1; }
-  // Any whitespace, and comments that end at a newline.
-  while (j < sql.length) {
-    const ch = sql[j];
-    if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v" || isNewline(ch)) { j++; }
-    else if (ch === "-" && sql[j + 1] === "-") {
-      j = skipComment(j);
-      if (j >= sql.length) { return -1; }
+// sql_mode changes which quotes allow backslash escapes. A backtick
+// identifier never does. Keep the default mode first for execution.
+function mysqlScanners(comments: "executable" | "flat" | "nested"): TokenScanner[] {
+  const modes = ["default", "NO_BACKSLASH_ESCAPES", "ANSI_QUOTES"];
+  return modes.map((mode) => (sql, i) => {
+    const ch = sql[i];
+    if (ch === "'") return quoted(sql, i, mode !== "NO_BACKSLASH_ESCAPES");
+    if (ch === '"') return quoted(sql, i, mode === "default");
+    if (ch === "`") return quoted(sql, i);
+    if (ch === "#") return lineComment(sql, i);
+    if (sql.startsWith("--", i)) {
+      // Without whitespace, a control character (including DEL) or EOF the
+      // dashes are two minus operators. A following statement is still SQL.
+      const next = sql.charCodeAt(i + 2);
+      if (i + 2 === sql.length || next <= 0x20 || next === 0x7f) return lineComment(sql, i);
     }
-    else { break; }
+    if (sql.startsWith("/*", i)) {
+      // The server may run conditional comments. Expose the SQL inside
+      // unless the raw comment consists entirely of safe SELECT modifiers.
+      if (comments === "executable" && (sql[i + 2] === "!" || sql.startsWith("M!", i + 2))) {
+        selectModifierComment.lastIndex = i;
+        return selectModifierComment.test(sql)
+          ? { type: "comment", end: selectModifierComment.lastIndex }
+          : plainToken(i);
+      }
+      return blockComment(sql, i, comments === "nested");
+    }
+    return plainToken(i);
+  });
+}
+
+function scanClickHouse(sql: string, i: number): SQLToken {
+  const ch = sql[i];
+  if (ch === "'" || ch === '"' || ch === "`") return quoted(sql, i, true);
+  if (ch === "$") return dollarQuoted(sql, i, dollarTag);
+  if (sql.startsWith("/*", i)) return blockComment(sql, i, true);
+  if (sql.startsWith("--", i) || sql.startsWith("//", i)) return lineComment(sql, i);
+  if (ch === "#" && (sql[i + 1] === " " || sql[i + 1] === "!")) return lineComment(sql, i);
+  return plainToken(i);
+}
+
+const oracleClosers: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">" };
+
+function scanOracle(sql: string, i: number): SQLToken {
+  // Oracle q'...' uses matching brackets or repeats the opening delimiter.
+  if ((sql[i] === "q" || sql[i] === "Q") && sql[i + 1] === "'") {
+    const open = sql[i + 2];
+    if (open && !/[ \t\n]/.test(open)) return quotedUntil(sql, i + 3, (oracleClosers[open] ?? open) + "'");
   }
-  return sql[j] === "'" ? j : -1;
+  return scanAnsi(sql, i);
 }
 
-// Matches $$ or $tag$ where tag is [a-zA-Z_]\w* (digits after $ do NOT start a tag, so $1 is safe)
-const dollarQuoteOpenRegex = /^\$([a-zA-Z_]\w*)?\$/;
-// PostgreSQL and DuckDB also accept non-ASCII letters in a tag (scan.l: dolq_start, dolq_cont).
-const postgresDollarQuoteOpenRegex = /^\$([a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$/;
-
-function scanDollarQuotedBlock(sql: string, i: number, openRegex = dollarQuoteOpenRegex): SQLToken | null {
-  if (sql[i] !== "$") { return null; }
-  // $N where N is a digit is a positional parameter, not a dollar-quote
-  const next = sql[i + 1];
-  if (next >= "0" && next <= "9") { return null; }
-  const remaining = sql.substring(i);
-  const m = openRegex.exec(remaining);
-  if (!m) { return null; }
-  const tag = m[0];
-  const bodyStart = i + tag.length;
-  const closeIdx = sql.indexOf(tag, bodyStart);
-  const end = closeIdx !== -1 ? closeIdx + tag.length : sql.length;
-  return { type: TokenType.QuotedBlock, end };
+function scanSqlServer(sql: string, i: number, nested = false): SQLToken {
+  if (sql[i] === "[") return quoted(sql, i);
+  if (nested && sql.startsWith("/*", i)) return blockComment(sql, i, true);
+  return scanAnsi(sql, i);
 }
 
-function scanBacktickQuotedIdentifier(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "`") { return null; }
-  let j = i + 1;
-  while (j < sql.length) {
-    if (sql[j] === "`" && sql[j + 1] === "`") { j += 2; }
-    else if (sql[j] === "`") { j++; break; }
-    else { j++; }
-  }
-  return { type: TokenType.QuotedBlock, end: j };
-}
-
-function scanBracketQuotedIdentifier(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "[") { return null; }
-  let j = i + 1;
-  while (j < sql.length) {
-    if (sql[j] === "]" && sql[j + 1] === "]") { j += 2; }
-    else if (sql[j] === "]") { j++; break; }
-    else { j++; }
-  }
-  return { type: TokenType.QuotedBlock, end: j };
-}
-
-function scanTokenAnsi(sql: string, i: number): SQLToken {
-  return scanSingleLineComment(sql, i)
-    ?? scanMultiLineComment(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? plainToken(i);
-}
-
-// PostgreSQL identifier or keyword (scan.l: ident_start, ident_cont).
-const postgresIdentifierRegex = /[A-Za-z_\u0080-￿][\w$\u0080-￿]*/y;
-
-/**
- * A whole PostgreSQL identifier, as one plain token. `$` is an identifier
- * character, so the `$$` in `a$$` belongs to the name and does not open a
- * dollar quote. Reading it as one would hide the SQL up to the next `$$` from
- * the statement splitter, while the server still runs it.
- */
-export function scanPostgresIdentifier(sql: string, i: number): SQLToken | null {
-  postgresIdentifierRegex.lastIndex = i;
-  return postgresIdentifierRegex.test(sql)
-    ? { type: TokenType.Plain, end: postgresIdentifierRegex.lastIndex }
-    : null;
-}
-
-/** A `--` comment ending at CR or LF: the PostgreSQL and DuckDB lexers end it at either. */
-function scanSingleLineCommentCrLf(sql: string, i: number): SQLToken | null {
-  if (sql[i] !== "-" || sql[i + 1] !== "-") { return null; }
-  let j = i;
-  while (j < sql.length && sql[j] !== "\n" && sql[j] !== "\r") { j++; }
-  return { type: TokenType.Comment, end: j };
-}
-
-function scanTokenPostgres(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentCrLf(sql, i)
-    ?? scanNestedMultiLineComment(sql, i)
-    ?? scanPostgresEscapeString(sql, i)
-    ?? scanPostgresIdentifier(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? scanDollarQuotedBlock(sql, i, postgresDollarQuoteOpenRegex)
-    ?? plainToken(i);
-}
-
-function scanTokenMySQL(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentMySQL(sql, i)
-    ?? scanHashComment(sql, i)
-    ?? scanMultiLineCommentMySQL(sql, i)
-    ?? scanSingleQuotedStringBackslash(sql, i)
-    ?? scanDoubleQuotedStringBackslash(sql, i)
-    ?? scanBacktickQuotedIdentifier(sql, i)
-    ?? plainToken(i);
-}
-
-/** MySQL/MariaDB with sql_mode ANSI_QUOTES: "..." is an identifier, with no backslash escapes. */
-function scanTokenMySQLAnsiQuotes(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentMySQL(sql, i)
-    ?? scanHashComment(sql, i)
-    ?? scanMultiLineCommentMySQL(sql, i)
-    ?? scanSingleQuotedStringBackslash(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? scanBacktickQuotedIdentifier(sql, i)
-    ?? plainToken(i);
-}
-
-/**
- * MySQL/MariaDB with sql_mode NO_BACKSLASH_ESCAPES: a backslash is an ordinary
- * character. With ANSI_QUOTES as well, the scan is the same.
- */
-function scanTokenMySQLNoBackslashEscapes(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentMySQL(sql, i)
-    ?? scanHashComment(sql, i)
-    ?? scanMultiLineCommentMySQL(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? scanBacktickQuotedIdentifier(sql, i)
-    ?? plainToken(i);
-}
-
-function scanTokenSQLite(sql: string, i: number): SQLToken {
-  return scanSingleLineComment(sql, i)
-    ?? scanMultiLineComment(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? scanBacktickQuotedIdentifier(sql, i)
-    ?? scanBracketQuotedIdentifier(sql, i)
-    ?? plainToken(i);
-}
-
-function scanTokenSQLServer(sql: string, i: number): SQLToken {
-  return scanSingleLineComment(sql, i)
-    ?? scanMultiLineComment(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? scanBracketQuotedIdentifier(sql, i)
-    ?? plainToken(i);
-}
-
-/**
- * Oracle alternative quoting: q'<delim>...<delim>' where a delimiter of
- * ( [ { < closes with its mirror ) ] } > and any other single character closes
- * with itself. The body can contain single quotes, so the plain single-quote
- * scanner would end the literal early and leak its contents into the "plain"
- * text the read-only classifier inspects.
- */
-function scanOracleAlternativeQuotedString(sql: string, i: number): SQLToken | null {
-  if ((sql[i] !== "q" && sql[i] !== "Q") || sql[i + 1] !== "'") { return null; }
-  const open = sql[i + 2];
-  if (open === undefined || open === " " || open === "\t" || open === "\n") { return null; }
-  const mirrors: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">" };
-  const close = (mirrors[open] ?? open) + "'";
-  const closeIdx = sql.indexOf(close, i + 3);
-  const end = closeIdx !== -1 ? closeIdx + close.length : sql.length;
-  return { type: TokenType.QuotedBlock, end };
-}
-
-function scanTokenOracle(sql: string, i: number): SQLToken {
-  return scanSingleLineComment(sql, i)
-    ?? scanMultiLineComment(sql, i)
-    ?? scanOracleAlternativeQuotedString(sql, i)
-    ?? scanSingleQuotedString(sql, i)
-    ?? scanDoubleQuotedString(sql, i)
-    ?? plainToken(i);
-}
-
-/**
- * ClickHouse single-line comments: `--` and `//` anywhere, and `#` when it is
- * followed by a space or `!` (a `#` followed by anything else is not a
- * comment). All run to the end of the line.
- */
-function scanSingleLineCommentClickHouse(sql: string, i: number): SQLToken | null {
-  const isComment =
-    (sql[i] === "-" && sql[i + 1] === "-") ||
-    (sql[i] === "/" && sql[i + 1] === "/") ||
-    (sql[i] === "#" && (sql[i + 1] === " " || sql[i + 1] === "!"));
-  if (!isComment) { return null; }
-  let j = i;
-  while (j < sql.length && sql[j] !== "\n") { j++; }
-  return { type: TokenType.Comment, end: j };
-}
-
-function scanBacktickQuotedIdentifierBackslash(sql: string, i: number): SQLToken | null {
-  return sql[i] === "`" ? scanBackslashQuoted(sql, i, "`") : null;
-}
-
-/**
- * ClickHouse: nested block comments, backslash escapes in strings and in both
- * kinds of quoted identifier ("..." and `...`), and `$tag$...$tag$` heredocs.
- */
-function scanTokenClickHouse(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentClickHouse(sql, i)
-    ?? scanNestedMultiLineComment(sql, i)
-    ?? scanSingleQuotedStringBackslash(sql, i)
-    ?? scanDoubleQuotedStringBackslash(sql, i)
-    ?? scanBacktickQuotedIdentifierBackslash(sql, i)
-    ?? scanDollarQuotedBlock(sql, i)
-    ?? plainToken(i);
-}
-
-type TokenScanner = (sql: string, i: number) => SQLToken;
-
-const dialectScanners: Record<SqlConnectorType, TokenScanner> = {
-  postgres: scanTokenPostgres,
-  mysql: scanTokenMySQL,
-  mariadb: scanTokenMySQL,
-  sqlite: scanTokenSQLite,
-  sqlserver: scanTokenSQLServer,
-  oracle: scanTokenOracle,
-  clickhouse: scanTokenClickHouse,
-  // DuckDB's parser is derived from PostgreSQL's: the same comments (nested
-  // block comments included), '' and E'' strings, "" identifiers and dollar
-  // quoting.
-  duckdb: scanTokenPostgres,
+// Read-only checks consider every quoting mode. Execution uses the first.
+const mysqlModes = mysqlScanners("executable");
+const dialectScanners: Record<SqlConnectorType, TokenScanner[]> = {
+  postgres: [scanPostgres],
+  duckdb: [scanPostgres],
+  mysql: mysqlModes,
+  mariadb: mysqlModes,
+  sqlite: [(sql, i) => sql[i] === "`" || sql[i] === "[" ? quoted(sql, i) : scanAnsi(sql, i)],
+  sqlserver: [scanSqlServer],
+  oracle: [scanOracle],
+  clickhouse: [scanClickHouse],
 };
-
-function getScanner(dialect?: SqlConnectorType): TokenScanner {
-  return dialect ? (dialectScanners[dialect] ?? scanTokenAnsi) : scanTokenAnsi;
-}
-
-/**
- * Other readings of a dialect whose string syntax depends on a server setting
- * that cannot be seen from the SQL text. The read-only checks scan every reading,
- * so a statement hidden inside a string under one setting is still seen.
- */
-const alternateScanners: Partial<Record<SqlConnectorType, TokenScanner[]>> = {
-  mysql: [scanTokenMySQLNoBackslashEscapes, scanTokenMySQLAnsiQuotes],
-  mariadb: [scanTokenMySQLNoBackslashEscapes, scanTokenMySQLAnsiQuotes],
-};
+const ansi = [scanAnsi];
 
 function getAllScanners(dialect?: SqlConnectorType): TokenScanner[] {
-  return [getScanner(dialect), ...((dialect && alternateScanners[dialect]) || [])];
+  return dialect ? dialectScanners[dialect] ?? ansi : ansi;
 }
 
-/**
- * MySQL/MariaDB readings that differ in what a block comment is. Which of
- * `/*!` and `/*M!` a server runs depends on the server (MySQL does not know
- * `/*M!`) and on its version (`/*!999999`). To one that does not run it, it is
- * a comment, and unlike an ordinary one it can hold another: so both a reading
- * that ends every comment at the first terminator and one that nests them.
- */
-function withBlockComments(scanToken: TokenScanner, scanBlockComment: typeof scanMultiLineComment): TokenScanner {
-  return (sql, i) =>
-    scanSingleLineCommentMySQL(sql, i)
-    ?? scanHashComment(sql, i)
-    ?? scanBlockComment(sql, i)
-    ?? scanToken(sql, i);
+function getScanner(dialect?: SqlConnectorType): TokenScanner {
+  return getAllScanners(dialect)[0];
 }
 
-/**
- * PostgreSQL with standard_conforming_strings off: a backslash escapes the
- * next character in an ordinary '...' string too, not only in E'...'.
- */
-function scanTokenPostgresBackslashStrings(sql: string, i: number): SQLToken {
-  return scanSingleLineCommentCrLf(sql, i)
-    ?? scanNestedMultiLineComment(sql, i)
-    ?? scanPostgresEscapeString(sql, i)
-    ?? scanPostgresIdentifier(sql, i)
-    ?? scanSingleQuotedStringBackslash(sql, i)
-    ?? scanTokenPostgres(sql, i);
-}
+// Appending text also needs agreement about where comments end. Depending
+// on the server version, MySQL may skip executable comments, with or
+// without nesting. PostgreSQL may have standard_conforming_strings off.
+const mysqlAppendModes = [...mysqlModes, ...mysqlScanners("flat"), ...mysqlScanners("nested")];
+const appendScanners: Partial<Record<SqlConnectorType, TokenScanner[]>> = {
+  mysql: mysqlAppendModes,
+  mariadb: mysqlAppendModes,
+  postgres: [scanPostgres, (sql, i) => scanPostgres(sql, i, true)],
+  sqlserver: [scanSqlServer, (sql, i) => scanSqlServer(sql, i, true)],
+};
 
-/** SQL Server nests block comments; the default reading ends one at the first terminator. */
-function scanTokenSQLServerNestedComments(sql: string, i: number): SQLToken {
-  return scanSingleLineComment(sql, i)
-    ?? scanNestedMultiLineComment(sql, i)
-    ?? scanTokenSQLServer(sql, i);
-}
-
-/**
- * Every way a server of the dialect might read the text, for deciding whether
- * something can be appended to it (see sql-comment.ts): the readings above,
- * and those that differ only in where a comment ends. The read-only checks
- * have no use for the extra ones, which only ever hide more text.
- */
 function getAppendScanners(dialect?: SqlConnectorType): TokenScanner[] {
-  const scanners = getAllScanners(dialect);
-  if (dialect === "mysql" || dialect === "mariadb") {
-    return [
-      ...scanners,
-      ...scanners.map((scanToken) => withBlockComments(scanToken, scanMultiLineComment)),
-      ...scanners.map((scanToken) => withBlockComments(scanToken, scanNestedMultiLineComment)),
-    ];
-  }
-  if (dialect === "sqlserver") {
-    return [...scanners, scanTokenSQLServerNestedComments];
-  }
-  if (dialect === "postgres") {
-    return [...scanners, scanTokenPostgresBackslashStrings];
-  }
-  return scanners;
+  return (dialect && appendScanners[dialect]) ?? getAllScanners(dialect);
 }
 
 // DuckDB treats these Unicode spaces as separators. Normalize before scanning
@@ -502,114 +232,61 @@ function scanText(sql: string, dialect?: SqlConnectorType): string {
     : sql;
 }
 
-/**
- * Replace comments, string literals, and dialect-specific quoted blocks with a single space each.
- * When no dialect is specified, only ANSI SQL syntax is recognized.
- */
+type ReplaceBlock = (block: string, type: "quoted" | "comment") => string;
+
+/** Copy runs of plain SQL verbatim, replacing each comment or quoted block once. */
+function stripWith(sql: string, scan: TokenScanner, replace?: ReplaceBlock): string {
+  const parts: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < sql.length) {
+    const { type, end } = scan(sql, i);
+    if (type !== "plain") {
+      if (i > start) parts.push(sql.slice(start, i));
+      parts.push(replace ? replace(sql.slice(i, end), type) : " ");
+      start = end;
+    }
+    i = end;
+  }
+  if (!parts.length) return sql;
+  parts.push(sql.slice(start));
+  return parts.join("");
+}
+
+function stripVariants(text: string, scanners: TokenScanner[], replace?: ReplaceBlock): string[] {
+  return [...new Set(scanners.map((scan) => stripWith(text, scan, replace)))];
+}
+
+/** Collapse each comment, string or quoted identifier to a single space. */
 export function stripCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
   return stripWith(scanText(sql, dialect), getScanner(dialect));
 }
 
-/**
- * stripCommentsAndStrings under every reading of the dialect (see
- * alternateScanners), the default reading first, duplicates removed. For
- * read-only checks: a keyword counts if it is plain text in any reading.
- */
+/** Preserve offsets so matches in the blanked text can be sliced from the original SQL. */
+export function blankCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
+  return stripWith(scanText(sql, dialect), getScanner(dialect), (block) => " ".repeat(block.length));
+}
+
+/** Read-only checks count a keyword if it is plain text in any quoting mode. */
 export function stripCommentsAndStringsVariants(sql: string, dialect?: SqlConnectorType): string[] {
-  const text = scanText(sql, dialect);
-  return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
+  return stripVariants(scanText(sql, dialect), getAllScanners(dialect));
 }
 
-/**
- * stripCommentsAndStrings under every reading a server of the dialect might
- * apply (see getAppendScanners), duplicates removed.
- */
+/** Also consider server settings that change where a comment ends. */
 export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: SqlConnectorType): string[] {
-  const text = scanText(sql, dialect);
-  return [...new Set(getAppendScanners(dialect).map((scanToken) => stripWith(text, scanToken)))];
+  return stripVariants(scanText(sql, dialect), getAppendScanners(dialect));
 }
 
-function stripWith(
-  sql: string,
-  scanToken: TokenScanner,
-  replaceQuoted: (block: string) => string = () => " "
-): string {
-  const parts: string[] = [];
-  let plainStart = -1;
-  let i = 0;
-
-  while (i < sql.length) {
-    const token = scanToken(sql, i);
-
-    if (token.type === TokenType.Plain) {
-      if (plainStart === -1) { plainStart = i; }
-    } else {
-      if (plainStart !== -1) {
-        parts.push(sql.substring(plainStart, i));
-        plainStart = -1;
-      }
-      parts.push(
-        token.type === TokenType.QuotedBlock ? replaceQuoted(sql.substring(i, token.end)) : " "
-      );
-    }
-
-    i = token.end;
-  }
-
-  if (plainStart !== -1) {
-    parts.push(sql.substring(plainStart));
-  }
-
-  return parts.join("");
-}
-
-/** Characters that open a quoted name on some engine. A `'` only ever opens a string. */
 const NAME_QUOTES = new Set(['"', "`", "["]);
 
-/**
- * stripCommentsAndStrings under every reading of the dialect, except that a
- * quoted name made of word characters is kept, without its quotes, so a call
- * reads the same quoted or not (`` `load_file`(...) ``). A quoted name holding a
- * backslash, which some engines read as an escape, becomes a lone backslash.
- * For read-only checks only: `"` counts as a name quote even where it opens a
- * string, so a kept word may be a string's.
- */
+/** Keep simple quoted names for the blocked-call check. A backslash can hide an escaped name. */
 export function stripKeepingQuotedNames(sql: string, dialect: SqlConnectorType): string[] {
-  const text = scanText(sql, dialect);
-  const keepName = (block: string): string => {
-    if (!NAME_QUOTES.has(block[0])) { return " "; }
+  return stripVariants(scanText(sql, dialect), getAllScanners(dialect), (block) => {
+    if (!NAME_QUOTES.has(block[0])) return " ";
     const name = block.slice(1, -1);
-    if (name.includes("\\")) { return " \\ "; }
+    if (name.includes("\\")) return " \\ ";
     return /^[\w$#]+$/.test(name) ? ` ${name} ` : " ";
-  };
-  return [...new Set(getAllScanners(dialect).map((scanToken) => stripWith(text, scanToken, keepName)))];
-}
-
-/**
- * Like stripCommentsAndStrings, but blanks each comment/string/quoted-block
- * character-for-character instead of collapsing it to a single space, so the
- * result is the same length as the input and indices line up with the
- * original string. Callers that need to slice the original SQL at a position
- * found via regex/scanning on the cleaned text (rather than just testing for
- * a match) should use this instead.
- */
-export function blankCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
-  sql = scanText(sql, dialect);
-  const scanToken = getScanner(dialect);
-  let result = "";
-  let i = 0;
-
-  while (i < sql.length) {
-    const token = scanToken(sql, i);
-    if (token.type === TokenType.Plain) {
-      result += sql.substring(i, token.end);
-    } else {
-      result += " ".repeat(token.end - i);
-    }
-    i = token.end;
-  }
-
-  return result;
+  });
 }
 
 /**
@@ -628,7 +305,7 @@ export function quotedRanges(
   let i = 0;
   while (i < sql.length) {
     const token = scanToken(sql, i);
-    if (token.type === TokenType.QuotedBlock) {
+    if (token.type === "quoted") {
       const opener = /^[eE]'/.test(sql.substring(i, i + 2)) ? "'" : sql[i];
       ranges.push({ start: i, end: token.end, quote: opener });
     }
@@ -666,13 +343,13 @@ export function dropCommentOnlyStatements(statements: string[], dialect: SqlConn
   // Keep quoted SQL. A standalone [my_proc] can call a SQL Server procedure.
   const scanner = getScanner(dialect);
   const withSql = statements.filter((statement) =>
-    stripWith(scanText(statement, dialect), scanner, (block) => block).trim()
+    stripWith(scanText(statement, dialect), scanner, (block, type) => type === "quoted" ? block : " ").trim()
   );
   return withSql.length > 0 ? withSql : statements;
 }
 
 /**
- * splitSQLStatements under every reading of the dialect (see alternateScanners),
+ * splitSQLStatements under every reading of the dialect,
  * the default reading first. For read-only checks only: execution uses
  * splitSQLStatements.
  */
@@ -779,8 +456,8 @@ const WORD = /[A-Za-z_][\w$]*/y;
 
 /** Feed the token at `i` to the body tracker: comments and white space are skipped, words are read */
 function observeToken(body: CompoundBody, sql: string, i: number, token: SQLToken, dialect: SqlConnectorType): void {
-  if (token.type === TokenType.Comment) { return; }
-  if (token.type === TokenType.Plain) {
+  if (token.type === "comment") { return; }
+  if (token.type === "plain") {
     if (WORD_START.test(sql[i]) && !(i > 0 && WORD_CHAR.test(sql[i - 1]))) {
       WORD.lastIndex = i;
       const word = WORD.exec(sql);
@@ -1023,8 +700,14 @@ function splitWith(sql: string, scanToken: TokenScanner, dialect?: SqlConnectorT
   if (dialect === "oracle") { return splitOracleStatements(sql); }
   const text = scanText(sql, dialect);
   const statements: string[] = [];
-  const body = hasCompoundBodies(dialect) ? newCompoundBody() : undefined;
+  let body = hasCompoundBodies(dialect) ? newCompoundBody() : undefined;
   let stmtStart = 0;
+  function finish(end: number) {
+    const statement = sql.slice(stmtStart, end).trim();
+    if (statement) statements.push(statement);
+    stmtStart = end + 1;
+  }
+
   let i = 0;
 
   while (i < sql.length) {
@@ -1032,10 +715,8 @@ function splitWith(sql: string, scanToken: TokenScanner, dialect?: SqlConnectorT
       if (body?.open) {
         body.atStatementStart = true;
       } else {
-        const trimmed = sql.substring(stmtStart, i).trim();
-        if (trimmed.length > 0) { statements.push(trimmed); }
-        stmtStart = i + 1;
-        if (body) { Object.assign(body, newCompoundBody()); }
+        finish(i);
+        if (body) body = newCompoundBody();
       }
       i++;
       continue;
@@ -1046,8 +727,6 @@ function splitWith(sql: string, scanToken: TokenScanner, dialect?: SqlConnectorT
     i = token.end;
   }
 
-  const trimmed = sql.substring(stmtStart).trim();
-  if (trimmed.length > 0) { statements.push(trimmed); }
-
+  finish(sql.length);
   return statements;
 }

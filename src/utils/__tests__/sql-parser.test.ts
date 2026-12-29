@@ -9,6 +9,9 @@ import {
   declaresOraclePlsql,
   dropCommentOnlyStatements,
   readBatchEveryWay,
+  quotedRanges,
+  hasConsistentSplit,
+  stripCommentsAndStringsAppendReadings,
 } from "../sql-parser.js";
 
 describe("stripCommentsAndStrings", () => {
@@ -189,19 +192,11 @@ describe("splitSQLStatements", () => {
         "CREATE FUNCTION test() RETURNS void AS $fn$ BEGIN INSERT INTO log VALUES (1); END; $fn$ LANGUAGE plpgsql;",
         ["CREATE FUNCTION test() RETURNS void AS $fn$ BEGIN INSERT INTO log VALUES (1); END; $fn$ LANGUAGE plpgsql"],
       ],
-      ["a semicolon inside a backtick identifier", "mysql", "SELECT * FROM `table; name`; SELECT 1", ["SELECT * FROM `table; name`", "SELECT 1"]],
-      ["a semicolon inside a backtick identifier", "mariadb", "SELECT * FROM `table; name`; SELECT 1", ["SELECT * FROM `table; name`", "SELECT 1"]],
-      ["a semicolon inside a backtick identifier", "sqlite", "SELECT * FROM `table; name`; SELECT 1", ["SELECT * FROM `table; name`", "SELECT 1"]],
-      ["escaped backticks with semicolons", "mysql", "SELECT * FROM `tab``le; name`; SELECT 1", ["SELECT * FROM `tab``le; name`", "SELECT 1"]],
       // PostgreSQL doesn't recognize backtick quoting, so the semicolon inside backticks IS a split point
       ["a semicolon inside backticks, which is a split point here", "postgres", "SELECT * FROM `table; name`", ["SELECT * FROM `table", "name`"]],
-      ["a semicolon inside a bracket identifier", "sqlserver", "SELECT * FROM [table; name]; SELECT 1", ["SELECT * FROM [table; name]", "SELECT 1"]],
-      ["a semicolon inside a bracket identifier", "sqlite", "SELECT * FROM [table; name]; SELECT 1", ["SELECT * FROM [table; name]", "SELECT 1"]],
-      ["escaped brackets with semicolons", "sqlserver", "SELECT * FROM [table]]; name]; SELECT 1", ["SELECT * FROM [table]]; name]", "SELECT 1"]],
       // MySQL doesn't recognize bracket quoting, so semicolons inside brackets ARE split points
       ["a semicolon inside brackets, which is a split point here", "mysql", "SELECT * FROM [table; name]", ["SELECT * FROM [table", "name]"]],
       ["both backtick and bracket identifiers", "sqlite", "SELECT `col; a` FROM [table; b]; SELECT 1", ["SELECT `col; a` FROM [table; b]", "SELECT 1"]],
-      ["a semicolon inside a q-quote", "oracle", "SELECT q'[a;b]' FROM dual; SELECT 2 FROM dual", ["SELECT q'[a;b]' FROM dual", "SELECT 2 FROM dual"]],
     ])("should handle %s (%s)", (_label, dialect, sql, expected) => {
       expect(splitSQLStatements(sql, dialect)).toEqual(expected);
     });
@@ -225,126 +220,72 @@ describe("splitSQLStatements", () => {
   });
 
   describe("compound bodies (SQLite triggers, PostgreSQL BEGIN ATOMIC)", () => {
-    it.each<[string, SqlConnectorType, string, string[]]>([
-      [
-        "a trigger body with several statements",
-        "sqlite",
-        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES (1); INSERT INTO b VALUES (2); END; SELECT 1",
-        ["CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES (1); INSERT INTO b VALUES (2); END", "SELECT 1"],
-      ],
-      [
-        "a temporary trigger with IF NOT EXISTS, in lower case",
-        "sqlite",
-        "create temp trigger if not exists t_ad after delete on t begin delete from a; end; select 1",
-        ["create temp trigger if not exists t_ad after delete on t begin delete from a; end", "select 1"],
-      ],
-      [
-        "CASE ... END inside a trigger body is not the end of the body",
-        "sqlite",
-        "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN UPDATE a SET x = CASE WHEN new.y THEN CASE WHEN 1 THEN 2 END END; DELETE FROM b; END; SELECT 1",
-        [
-          "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN UPDATE a SET x = CASE WHEN new.y THEN CASE WHEN 1 THEN 2 END END; DELETE FROM b; END",
-          "SELECT 1",
-        ],
-      ],
-      [
-        "a CASE in the WHEN clause of a trigger",
-        "sqlite",
-        "CREATE TRIGGER t_ai AFTER INSERT ON t WHEN CASE WHEN new.a THEN 1 END BEGIN DELETE FROM a; END; SELECT 1",
-        ["CREATE TRIGGER t_ai AFTER INSERT ON t WHEN CASE WHEN new.a THEN 1 END BEGIN DELETE FROM a; END", "SELECT 1"],
-      ],
-      [
-        "END inside a string, a comment or a quoted name is not the end of the body",
-        "sqlite",
-        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES ('END;'); /* END; */ INSERT INTO a (\"end\") VALUES (new.[end]); END; SELECT 1",
-        [
-          "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES ('END;'); /* END; */ INSERT INTO a (\"end\") VALUES (new.[end]); END",
-          "SELECT 1",
-        ],
-      ],
-      [
-        "a column named end is not the end of the body",
-        "sqlite",
-        "CREATE TRIGGER t_au AFTER UPDATE OF end ON t BEGIN UPDATE a SET end = 1; INSERT INTO b (end) VALUES (new.end); END; SELECT 1",
-        ["CREATE TRIGGER t_au AFTER UPDATE OF end ON t BEGIN UPDATE a SET end = 1; INSERT INTO b (end) VALUES (new.end); END", "SELECT 1"],
-      ],
-      [
-        "a transaction BEGIN does not open a body",
-        "sqlite",
-        "BEGIN; INSERT INTO a VALUES (1); COMMIT; SELECT 1",
-        ["BEGIN", "INSERT INTO a VALUES (1)", "COMMIT", "SELECT 1"],
-      ],
-      [
-        "BEGIN in a statement that does not create a trigger",
-        "sqlite",
-        "SELECT 'a' AS begin; SELECT 1",
-        ["SELECT 'a' AS begin", "SELECT 1"],
-      ],
-      [
-        "an SQL-standard function body",
-        "postgres",
-        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END; SELECT f()",
-        ["CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END", "SELECT f()"],
-      ],
-      [
-        "an SQL-standard procedure body with CASE and a comment between BEGIN and ATOMIC",
-        "postgres",
-        "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN /* a; */ ATOMIC INSERT INTO t VALUES (CASE WHEN true THEN 1 END); INSERT INTO t VALUES ('END;'); END; SELECT 1",
-        [
-          "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN /* a; */ ATOMIC INSERT INTO t VALUES (CASE WHEN true THEN 1 END); INSERT INTO t VALUES ('END;'); END",
-          "SELECT 1",
-        ],
-      ],
-      [
-        "a transaction BEGIN does not open a body",
-        "postgres",
-        "BEGIN; SELECT 1; COMMIT",
-        ["BEGIN", "SELECT 1", "COMMIT"],
-      ],
-      [
-        "a view that selects a column named begin as atomic does not open a body",
-        "postgres",
-        "CREATE VIEW v AS SELECT begin atomic FROM t; SELECT 2",
-        ["CREATE VIEW v AS SELECT begin atomic FROM t", "SELECT 2"],
-      ],
-      [
-        "a table named begin with a column named atomic does not open a body",
-        "postgres",
-        "CREATE TABLE begin (atomic integer); SELECT 2",
-        ["CREATE TABLE begin (atomic integer)", "SELECT 2"],
-      ],
-      [
-        "a function named begin with a parameter named atomic does not open a body",
-        "postgres",
-        "CREATE FUNCTION begin(atomic int) RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
-        ["CREATE FUNCTION begin(atomic int) RETURNS int LANGUAGE sql RETURN 1", "SELECT 2"],
-      ],
-      [
-        "a parameter named begin of a type named atomic does not open a body",
-        "postgres",
-        "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
-        ["CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1", "SELECT 2"],
-      ],
-      [
-        "BEGIN ATOMIC inside a dollar-quoted body is just text",
-        "postgres",
-        "CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql; SELECT 1",
-        ["CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql", "SELECT 1"],
-      ],
-      [
-        "a body with no END runs to the end of the input",
-        "sqlite",
+    // Each row lists the statements the driver must receive, including any internal semicolons.
+    it.each<[string, SqlConnectorType, string[]]>([
+      ["a trigger body with several statements", "sqlite", [
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES (1); INSERT INTO b VALUES (2); END",
+        "SELECT 1",
+      ]],
+      ["a temporary trigger with IF NOT EXISTS, in lower case", "sqlite", [
+        "create temp trigger if not exists t_ad after delete on t begin delete from a; end",
+        "select 1",
+      ]],
+      ["CASE ... END inside a trigger body is not the end of the body", "sqlite", [
+        "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN UPDATE a SET x = CASE WHEN new.y THEN CASE WHEN 1 THEN 2 END END; DELETE FROM b; END",
+        "SELECT 1",
+      ]],
+      ["a CASE in the WHEN clause of a trigger", "sqlite", [
+        "CREATE TRIGGER t_ai AFTER INSERT ON t WHEN CASE WHEN new.a THEN 1 END BEGIN DELETE FROM a; END",
+        "SELECT 1",
+      ]],
+      ["END inside a string, a comment or a quoted name is not the end of the body", "sqlite", [
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO a VALUES ('END;'); /* END; */ INSERT INTO a (\"end\") VALUES (new.[end]); END",
+        "SELECT 1",
+      ]],
+      ["a column named end is not the end of the body", "sqlite", [
+        "CREATE TRIGGER t_au AFTER UPDATE OF end ON t BEGIN UPDATE a SET end = 1; INSERT INTO b (end) VALUES (new.end); END",
+        "SELECT 1",
+      ]],
+      ["a transaction BEGIN does not open a body", "sqlite", ["BEGIN", "INSERT INTO a VALUES (1)", "COMMIT", "SELECT 1"]],
+      ["BEGIN in a statement that does not create a trigger", "sqlite", ["SELECT 'a' AS begin", "SELECT 1"]],
+      ["an SQL-standard function body", "postgres", [
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END",
+        "SELECT f()",
+      ]],
+      ["an SQL-standard procedure body with CASE and a comment between BEGIN and ATOMIC", "postgres", [
+        "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN /* a; */ ATOMIC INSERT INTO t VALUES (CASE WHEN true THEN 1 END); INSERT INTO t VALUES ('END;'); END",
+        "SELECT 1",
+      ]],
+      ["a transaction BEGIN does not open a body", "postgres", ["BEGIN", "SELECT 1", "COMMIT"]],
+      ["a view that selects a column named begin as atomic does not open a body", "postgres", [
+        "CREATE VIEW v AS SELECT begin atomic FROM t",
+        "SELECT 2",
+      ]],
+      ["a table named begin with a column named atomic does not open a body", "postgres", [
+        "CREATE TABLE begin (atomic integer)",
+        "SELECT 2",
+      ]],
+      ["a function named begin with a parameter named atomic does not open a body", "postgres", [
+        "CREATE FUNCTION begin(atomic int) RETURNS int LANGUAGE sql RETURN 1",
+        "SELECT 2",
+      ]],
+      ["a parameter named begin of a type named atomic does not open a body", "postgres", [
+        "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1",
+        "SELECT 2",
+      ]],
+      ["BEGIN ATOMIC inside a dollar-quoted body is just text", "postgres", [
+        "CREATE FUNCTION m() RETURNS int AS $$ BEGIN ATOMIC SELECT 1; END $$ LANGUAGE sql",
+        "SELECT 1",
+      ]],
+      ["a body with no END runs to the end of the input", "sqlite", [
         "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN DELETE FROM a; DELETE FROM b",
-        ["CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN DELETE FROM a; DELETE FROM b"],
-      ],
-      [
-        "other dialects keep splitting at every semicolon",
-        "mysql",
-        "CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a; END",
-        ["CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a", "END"],
-      ],
-    ])("%s (%s)", (_label, dialect, sql, expected) => {
-      expect(splitSQLStatements(sql, dialect)).toEqual(expected);
+      ]],
+      ["other dialects keep splitting at every semicolon", "mysql", [
+        "CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a",
+        "END",
+      ]],
+    ])("%s (%s)", (_label, dialect, statements) => {
+      expect(splitSQLStatements(statements.join("; "), dialect)).toEqual(statements);
     });
   });
 
@@ -392,6 +333,19 @@ describe("readBatchEveryWay", () => {
     expect(readings[1].stripped.map(squeeze)).toEqual(["SELECT AS path", "SELECT 2 AS n"]);
   });
 
+  it.each([
+    ["postgres", String.raw`SELECT 'a\'; SELECT 2`],
+    ["sqlserver", "SELECT 1 /* a /* b */; SELECT 2 */"],
+    ["mysql", "SELECT 1 /*! ; SELECT 2 */"],
+    ["mariadb", "SELECT 1 /*M! ; SELECT 2 */"],
+  ] as const)("requires consistent boundaries before appending to %s SQL", (dialect, sql) => {
+    const statements = splitSQLStatements(sql, dialect);
+    expect(hasConsistentSplit(sql, statements, dialect)).toBe(false);
+    expect(stripCommentsAndStringsAppendReadings(sql, dialect)).toHaveLength(2);
+    const plain = "SELECT 1; SELECT 2";
+    expect(hasConsistentSplit(plain, splitSQLStatements(plain, dialect), dialect)).toBe(true);
+  });
+
   it("gives a dialect with one reading its one split", () => {
     expect(readBatchEveryWay("SELECT 1; -- done", "sqlite")).toEqual([
       { statements: ["SELECT 1", "-- done"], stripped: ["SELECT 1", " "] },
@@ -399,26 +353,42 @@ describe("readBatchEveryWay", () => {
   });
 });
 
-describe("blankCommentsAndStrings", () => {
-  it("preserves the input length, unlike stripCommentsAndStrings", () => {
-    const sql = "SELECT * FROM users -- a much longer comment than one space";
-    const result = blankCommentsAndStrings(sql);
-    expect(result).toHaveLength(sql.length);
-    expect(result).toBe("SELECT * FROM users                                        ");
+describe("preserving source offsets", () => {
+  it.each([
+    [undefined, "SELECT * FROM users -- a much longer comment than one space", "SELECT * FROM users                                        "],
+    [undefined, "SELECT 'it''s a test' /* note */ FROM users -- trailing", "SELECT                           FROM users            "],
+    ["sqlserver", "SELECT [order] FROM [dbo].[users]", "SELECT         FROM      .       "],
+    ["mysql", "SELECT 'a\\", "SELECT    "],
+    // The escaped quote is followed by a closing quote. The next quote opens an unfinished string.
+    ["mysql", String.raw`SELECT 'it''s\'' ok' FROM t`, "SELECT           ok        "],
+    ["mysql", String.raw`SELECT 'a\'b' FROM t`, "SELECT        FROM t"],
+  ] as const)("blanks each character in %s SQL %j", (dialect, sql, expected) => {
+    const blanked = blankCommentsAndStrings(sql, dialect);
+    expect(blanked).toHaveLength(sql.length);
+    expect(blanked).toBe(expected);
   });
 
-  it("blanks single-line comments, multi-line comments, and string literals in place", () => {
-    const sql = "SELECT 'it''s a test' /* note */ FROM users -- trailing";
-    const result = blankCommentsAndStrings(sql);
-    expect(result).toHaveLength(sql.length);
-    expect(result).toBe("SELECT                           FROM users            ");
-  });
-
-  it("blanks SQL Server bracket-quoted identifiers when given the sqlserver dialect", () => {
-    const sql = "SELECT [order] FROM [dbo].[users]";
-    const result = blankCommentsAndStrings(sql, "sqlserver");
-    expect(result).toHaveLength(sql.length);
-    expect(result).toBe("SELECT         FROM      .       ");
+  it.each([
+    [undefined, "'it''s; fine'", "'"],
+    [undefined, '"table""; name"', '"'],
+    ["postgres", "$tag$body; $$ $tag$", "$"],
+    ["postgres", "E'one' -- note\n 'two; three'", "'"],
+    ["duckdb", "$é$😀; $é$", "$"],
+    ["mysql", "`tab``le; name`", "`"],
+    ["mariadb", "`table; name`", "`"],
+    ["sqlite", "`table; name`", "`"],
+    ["sqlite", "[table; name]", "["],
+    ["sqlserver", "[table]]; name]", "["],
+    ["oracle", "q'[a;b]'", "q"],
+    ["clickhouse", "`a\\`; b`", "`"],
+  ] as const)("keeps %s block %j together across all parser views", (dialect, block, quote) => {
+    const prefix = "SELECT /* ; */ ";
+    const first = prefix + block;
+    const sql = `${first}; SELECT 2`;
+    expect(quotedRanges(sql, dialect)).toEqual([{ start: prefix.length, end: first.length, quote }]);
+    expect(stripCommentsAndStrings(sql, dialect)).toBe("SELECT    ; SELECT 2");
+    expect(blankCommentsAndStrings(sql, dialect)).toBe("SELECT".padEnd(first.length) + "; SELECT 2");
+    expect(splitSQLStatements(sql, dialect)).toEqual([first, "SELECT 2"]);
   });
 });
 
@@ -467,15 +437,6 @@ describe("backslash escapes in string literals", () => {
   it("does not take an identifier ending in e as an E string prefix", () => {
     const sql = String.raw`SELECT type'\' , '; DROP TABLE t; SELECT ''`;
     expect(splitSQLStatements(sql, "postgres")).toEqual([sql]);
-  });
-
-  it("keeps blanked output the same length with escapes and a trailing backslash", () => {
-    for (const sql of ["SELECT 'a\\", String.raw`SELECT 'it''s\'' ok' FROM t`]) {
-      expect(blankCommentsAndStrings(sql, "mysql")).toHaveLength(sql.length);
-    }
-    expect(blankCommentsAndStrings(String.raw`SELECT 'a\'b' FROM t`, "mysql")).toBe(
-      `SELECT${" ".repeat(8)}FROM t`
-    );
   });
 
   it("returns every MySQL/MariaDB reading, since sql_mode is not visible in the SQL", () => {
@@ -726,23 +687,13 @@ describe('splitSQLStatements for Oracle', () => {
     });
   });
 
-  it('drops SQL*Plus slash terminator lines', () => {
-    expect(split('SELECT 1 FROM dual;\n/\n')).toEqual(['SELECT 1 FROM dual']);
-    expect(split('BEGIN NULL; END;\n/')).toEqual(['BEGIN NULL; END;']);
-  });
-
-  it('honours a slash line as the boundary of plain SQL with no semicolon', () => {
-    expect(split('SELECT 1 FROM dual\n/\nSELECT 2 FROM dual')).toEqual([
-      'SELECT 1 FROM dual',
-      'SELECT 2 FROM dual',
-    ]);
-  });
-
-  it('ignores empty statements from consecutive separators', () => {
-    expect(split('SELECT 1 FROM dual;; SELECT 2 FROM dual;\n;\n')).toEqual([
-      'SELECT 1 FROM dual',
-      'SELECT 2 FROM dual',
-    ]);
+  it.each([
+    ["SELECT 1 FROM dual;\n/\n", ["SELECT 1 FROM dual"]],
+    ["BEGIN NULL; END;\n/", ["BEGIN NULL; END;"]],
+    ["SELECT 1 FROM dual\n/\nSELECT 2 FROM dual", ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]],
+    ["SELECT 1 FROM dual;; SELECT 2 FROM dual;\n;\n", ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]],
+  ] as const)("drops SQL*Plus terminators and empty statements in %j", (sql, expected) => {
+    expect(split(sql)).toEqual(expected);
   });
 
   it('keeps a compound trigger whole through its section terminators', () => {
