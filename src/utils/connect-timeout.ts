@@ -96,8 +96,8 @@ const CONNECT_LIMIT: Record<ConnectorType, "limited" | "never"> = {
   duckdb: "never",
 };
 
-/** How long a connector given up on has to close. */
-const DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS = 30_000;
+/** How long a replaced or discarded connector has to close. */
+const CLOSE_TIMEOUT_MS = 30_000;
 
 /**
  * `connector.connect()`, with a limit on the whole of it:
@@ -145,9 +145,9 @@ export async function connectWithinLimit(
     await connecting;
   } catch (error) {
     if (isConnectDeadlineError(error)) {
-      void closeDiscardedConnector(connector);
+      void disconnectWithinLimit(connector);
       connecting.then(
-        () => closeDiscardedConnector(connector),
+        () => disconnectWithinLimit(connector),
         // It failed on its own in the end. The caller already has an answer.
         () => {}
       );
@@ -158,21 +158,17 @@ export async function connectWithinLimit(
   }
 }
 
-/**
- * Close a connector whose connect was given up on. Best effort and silent:
- * it may have nothing open, or be stuck on the server that never answered,
- * so the close is abandoned after a time limit too. Never rejects.
- */
-async function closeDiscardedConnector(connector: Connector): Promise<void> {
+/** Best effort. A discarded connector may have nothing open, so only report failures on replaced pools. */
+export async function disconnectWithinLimit(connector: Connector, onError?: (error: unknown) => void): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    const timeLimit = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, DISCARDED_CONNECTOR_CLOSE_TIMEOUT_MS);
+    const timeLimit = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${CLOSE_TIMEOUT_MS / 1000} s`)), CLOSE_TIMEOUT_MS);
       timer.unref?.();
     });
     await Promise.race([connector.disconnect(), timeLimit]);
-  } catch {
-    // Nothing to close, or it would not close: either way it is discarded.
+  } catch (error) {
+    onError?.(error);
   } finally {
     clearTimeout(timer);
   }
