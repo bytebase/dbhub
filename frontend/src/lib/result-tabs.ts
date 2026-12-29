@@ -1,0 +1,52 @@
+import type { QueryResult } from '../api/tools';
+import type { ResultTab } from '../components/tool/types';
+import { generateId } from './utils';
+
+interface TabState {
+  tabs: ResultTab[];
+  activeTabId: string | null;
+}
+
+type TabAction =
+  | { type: 'add'; tabs: ResultTab[] }
+  | { type: 'select' | 'close'; id: string }
+  | { type: 'reset' };
+
+export const emptyTabs: TabState = { tabs: [], activeTabId: null };
+
+export function resultTabsReducer(state: TabState, action: TabAction): TabState {
+  switch (action.type) {
+    case 'reset':
+      return emptyTabs;
+    case 'add':
+      return { tabs: [...action.tabs, ...state.tabs], activeTabId: action.tabs[0]?.id ?? null };
+    case 'select':
+      return { ...state, activeTabId: action.id };
+    case 'close': {
+      const index = state.tabs.findIndex(tab => tab.id === action.id);
+      if (index < 0) return state;
+      const tabs = state.tabs.filter(tab => tab.id !== action.id);
+      // Prefer the tab to the right, falling back to the previous one at the end.
+      const activeTabId = state.activeTabId === action.id
+        ? (tabs[index] ?? tabs[index - 1])?.id ?? null
+        : state.activeTabId;
+      return { tabs, activeTabId };
+    }
+  }
+}
+
+// Generate IDs and timestamps before dispatch so replaying the reducer is deterministic.
+export function statementTabs(results: QueryResult[], sql: string, duration: number): ResultTab[] {
+  const timestamp = Date.now();
+  const batch = results.length > 1;
+  return results.map((result, index) => ({
+    id: generateId(),
+    timestamp: new Date(timestamp + index),
+    result,
+    error: null,
+    executedSql: result.sql ?? sql,
+    executionTimeMs: index === 0 ? duration : undefined,
+    statementIndex: batch ? index + 1 : undefined,
+    statementTotal: batch ? results.length : undefined,
+  }));
+}
