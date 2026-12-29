@@ -350,6 +350,14 @@ describe("SQL Server TOP and OFFSET", () => {
       ";WITH x AS (SELECT id FROM t) SELECT TOP 101 * FROM x",
     ],
     [
+      "WITH x AS (SELECT id FROM t) SELECT * FROM x INNER MERGE JOIN u ON x.id = u.id",
+      "WITH x AS (SELECT id FROM t) SELECT TOP 101 * FROM x INNER MERGE JOIN u ON x.id = u.id",
+    ],
+    [
+      "WITH x AS (SELECT id FROM t) SELECT id FROM x UNION SELECT id FROM u OPTION (MERGE UNION)",
+      "WITH x AS (SELECT id FROM t) SELECT TOP 101 * FROM (SELECT id FROM x UNION SELECT id FROM u\n) AS subq OPTION (MERGE UNION)",
+    ],
+    [
       "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT * FROM q",
       "WITH q AS (SELECT DISTINCT a FROM t) SELECT DISTINCT TOP 101 * FROM q",
     ],

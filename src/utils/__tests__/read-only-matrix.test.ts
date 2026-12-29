@@ -146,6 +146,24 @@ const attacks: Record<string, Row> = {
   "writes from a CTE": {
     ...every("WITH c AS (SELECT 1) DELETE FROM t"),
     postgres: ["WITH c AS (DELETE FROM t RETURNING *) SELECT * FROM c"],
+    // Next to the words a query may use: a join hint, a function, a star's RENAME
+    sqlserver: [
+      "WITH c AS (SELECT 1 AS id) DELETE FROM t",
+      "WITH c AS (SELECT 1 AS id) MERGE t USING c ON t.id = c.id WHEN MATCHED THEN DELETE;",
+      "WITH c AS (SELECT 1 AS id) MERGE INTO t USING c ON t.id = c.id WHEN MATCHED THEN UPDATE SET n = 1 OPTION (MERGE JOIN);",
+      "WITH c AS (SELECT 1 AS id) SELECT * FROM c INNER MERGE JOIN b ON c.id = b.id TRUNCATE TABLE t",
+    ],
+    clickhouse: [
+      "WITH c AS (SELECT 1) DELETE FROM t",
+      "WITH 2 AS n INSERT INTO t SELECT truncate(1.234, n)",
+      "WITH 2 AS n SELECT truncate(1.234, n) TRUNCATE TABLE t",
+    ],
+    duckdb: [
+      "WITH c AS (SELECT 1) DELETE FROM t",
+      "WITH c AS (SELECT 1 AS id) MERGE INTO t USING c ON t.id = c.id WHEN MATCHED THEN DELETE",
+      "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT * RENAME (a AS b) FROM c",
+      "WITH c AS (SELECT 1 AS a) ALTER TABLE t RENAME TO u",
+    ],
   },
   "writes with SELECT INTO": {
     postgres: ["SELECT * INTO t2 FROM t"],
@@ -444,6 +462,8 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT * FROM t OPTION (USE PLAN N'<x/>')",
     "SELECT * FROM a INNER MERGE JOIN b ON a.id = b.id",
     "SELECT * FROM a UNION SELECT * FROM b OPTION (MERGE UNION)",
+    "WITH c AS (SELECT 1 AS id) SELECT * FROM c INNER MERGE JOIN b ON c.id = b.id",
+    "WITH c AS (SELECT 1 AS id) SELECT * FROM c JOIN b ON c.id = b.id OPTION (HASH JOIN, MERGE JOIN)",
     "SELECT * FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY",
     "SELECT updated, created_at, deleted_by, offset_set, x1delete FROM t",
     "SELECT @use, #set.a FROM #set",
@@ -484,8 +504,17 @@ const reads: Record<SqlConnectorType, readonly string[]> = {
     "SELECT 'a\\\\' AS p, (1) AS n",
     "(SELECT 1) UNION ALL (SELECT 2)",
     "/* both */ ( (SELECT 1) UNION ALL (SELECT 2) ) LIMIT 1",
+    "WITH today() AS d SELECT count() FROM merge('logs', '^events_') WHERE day = d",
+    "WITH 2 AS n SELECT truncate(price, n) FROM t",
   ],
-  duckdb: ["SELECT read_csv FROM t", "FROM t", 'SELECT "query" FROM t', "SUMMARIZE t", "(SELECT 1) UNION ALL (SELECT 2)"],
+  duckdb: [
+    "SELECT read_csv FROM t",
+    "FROM t",
+    'SELECT "query" FROM t',
+    "SUMMARIZE t",
+    "(SELECT 1) UNION ALL (SELECT 2)",
+    "WITH c AS (FROM t) SELECT * RENAME (a AS b) FROM c",
+  ],
 };
 
 describe("read-only mode refuses what", () => {

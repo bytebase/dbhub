@@ -23,14 +23,31 @@ const mysqlWrite = new RegExp(
   `(?:${ddl.source}|${dml.source})(?<!\\bfor\\s+update)(?<!\\b(?:insert|truncate)(?=\\s*\\())`,
   "i"
 );
+// ClickHouse uses truncate() and merge() as functions; its TRUNCATE takes no parens and it has no MERGE statement.
+const clickhouseWrite = new RegExp(
+  `(?:${ddl.source}|${dml.source})(?<!\\b(?:merge|truncate)(?=\\s*\\())`,
+  "i"
+);
+// DuckDB has no bare RENAME statement; SELECT * RENAME (a AS b) is a read.
+const duckdbWrite = new RegExp(`(?:${ddl.source}|${dml.source})(?<!\\brename)`, "i");
+// SQL Server uses MERGE JOIN / MERGE UNION as hints, so match word by word via findSqlServerWord.
+const sqlServerMutatingWords = [
+  "create", "alter", "drop", "truncate", "rename",
+  "insert", "update", "delete", "merge",
+  "grant", "revoke",
+  ...sqlServerDynamicSqlKeywords,
+];
 
 /** Check comment- and string-stripped SQL for a write in a WITH clause. */
 export function hasMutatingKeyword(sql: string, dialect?: SqlConnectorType): boolean {
+  if (dialect === "sqlserver") {
+    return findSqlServerWord(sql, sqlServerMutatingWords) !== null;
+  }
   if (privileges.test(sql)) return true;
   if (dialect === "mysql" || dialect === "mariadb") return mysqlWrite.test(sql) || replaceInto.test(sql);
-  return ddl.test(sql) || dml.test(sql) ||
-    (dialect === "sqlite" && replaceInto.test(sql)) ||
-    (dialect === "sqlserver" && dynamicSql.test(sql));
+  if (dialect === "clickhouse") return clickhouseWrite.test(sql);
+  if (dialect === "duckdb") return duckdbWrite.test(sql);
+  return ddl.test(sql) || dml.test(sql) || (dialect === "sqlite" && replaceInto.test(sql));
 }
 
 /**
