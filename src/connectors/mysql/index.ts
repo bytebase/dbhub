@@ -17,7 +17,6 @@ import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
-import type { SslMode } from "../../utils/dsn-ssl.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
@@ -37,29 +36,10 @@ import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-time
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
-/**
- * mysql2 `ssl` option for an sslmode. mysql2 verifies the certificate chain by
- * default but checks the host name only with `verifyIdentity`. A fresh object
- * per call: the driver writes defaults back onto the one it is given.
- */
-function mysqlSslOptions(mode: SslMode): mysql.PoolOptions["ssl"] {
-  switch (mode) {
-    case "disable":
-      return undefined;
-    case "require":
-      return { rejectUnauthorized: false };
-    case "verify-ca":
-      return { rejectUnauthorized: true };
-    case "verify-full":
-      return { rejectUnauthorized: true, verifyIdentity: true };
-  }
-}
-
 class MySQLDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<mysql.PoolOptions> {
-    const { options, sslmode, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
+    const { options, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
     const pool: mysql.PoolOptions = { ...options, supportBigNumbers: true };
-    if (sslmode) pool.ssl = mysqlSslOptions(sslmode);
     if (config?.poolMaxConnections !== undefined) pool.connectionLimit = config.poolMaxConnections;
 
     // mysql2 accepts a collation or a character set through the same option.

@@ -810,152 +810,61 @@ ${sslmodeLine}
           `sslmode '${sslmode}' which is not supported for ${type}`
         );
       });
-
-      it.each([
-        ['"require"', 'sslmode = "require"'],
-        ['not set', ''],
-      ])('should reject sslrootcert when sslmode is %s', (_label, sslmodeLine) => {
-        const certPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(certPath, 'cert-content');
-
-        expect(() => loadSource(`${sslmodeLine}\nsslrootcert = '${certPath}'`)).toThrow(
-          "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"
-        );
-      });
-
-      it('should accept sslrootcert with sslmode = "verify-ca" when file exists', () => {
-        const certPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(certPath, 'cert-content');
-        const result = loadSource(`sslmode = "verify-ca"\nsslrootcert = '${certPath}'`);
-
-        expect(result?.sources[0].sslmode).toBe('verify-ca');
-        expect(result?.sources[0].sslrootcert).toBe(certPath);
-      });
-
-      it('should reject sslrootcert when file does not exist', () => {
-        expect(() => loadSource('sslmode = "verify-ca"\nsslrootcert = "/nonexistent/ca.pem"')).toThrow(
-          "sslrootcert file not found or not accessible: '/nonexistent/ca.pem'"
-        );
-      });
     });
 
-    describe('client certificate (sslcert/sslkey) validation', () => {
-      let certPath: string;
-      let keyPath: string;
-
+    describe('PostgreSQL certificate files', () => {
       beforeEach(() => {
-        certPath = path.join(tempDir, 'client.crt');
-        keyPath = path.join(tempDir, 'client.key');
-        fs.writeFileSync(certPath, 'cert-content');
-        fs.writeFileSync(keyPath, 'key-content');
+        vi.stubEnv('HOME', tempDir);
+        vi.stubEnv('USERPROFILE', tempDir);
+        for (const name of ['ca.pem', 'client.crt', 'client.key']) {
+          fs.writeFileSync(path.join(tempDir, name), name);
+        }
       });
 
-      it.each(['require', 'verify-ca', 'verify-full'])(
-        'should accept sslcert + sslkey with sslmode = "%s"',
-        (sslmode) => {
-          const result = loadSource(`sslmode = "${sslmode}"\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`);
+      const pair = 'sslcert = "~/client.crt"\nsslkey = "~/client.key"';
+      const ca = 'sslrootcert = "~/ca.pem"';
 
-          expect(result?.sources[0].sslcert).toBe(certPath);
-          expect(result?.sources[0].sslkey).toBe(keyPath);
-          expect(buildDSNFromSource(result!.sources[0])).toBe(
-            `postgres://user:pass@localhost:5432/testdb?sslmode=${sslmode}` +
-              `&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}`
-          );
+      it.each([
+        ['require', pair, ['sslcert', 'sslkey']],
+        ['verify-ca', ca, ['sslrootcert']],
+        ['verify-ca', pair, ['sslcert', 'sslkey']],
+        ['verify-full', pair, ['sslcert', 'sslkey']],
+        ['verify-full', `${ca}\n${pair}`, ['sslrootcert', 'sslcert', 'sslkey']],
+      ] as const)('expands paths and builds the DSN for %s with %s', (mode, fields, expected) => {
+        const source = loadSource(`sslmode = "${mode}"\n${fields}`)!.sources[0];
+        const query = new URL(buildDSNFromSource(source)).searchParams;
+        const paths = { sslrootcert: 'ca.pem', sslcert: 'client.crt', sslkey: 'client.key' };
+        expect([...query.keys()]).toEqual(['sslmode', ...expected]);
+        expect(query.get('sslmode')).toBe(mode);
+        for (const key of expected) {
+          expect(source[key]).toBe(path.join(tempDir, paths[key]));
+          expect(query.get(key)).toBe(source[key]);
         }
-      );
-
-      it('should accept sslcert + sslkey together with sslrootcert', () => {
-        const caPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(caPath, 'ca-content');
-        const result = loadSource(
-          `sslmode = "verify-full"\nsslrootcert = '${caPath}'\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`
-        );
-
-        expect(buildDSNFromSource(result!.sources[0])).toBe(
-          `postgres://user:pass@localhost:5432/testdb?sslmode=verify-full` +
-            `&sslrootcert=${encodeURIComponent(caPath)}` +
-            `&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}`
-        );
       });
 
-      // expandHomeDir binds os.homedir at import time, so a spy cannot redirect
-      // it; write the fixtures under the real home directory instead.
-      const withHomeCerts = (fn: (relDir: string, homeCert: string, homeKey: string) => void): void => {
-        const relDir = `.dbhub-test-${process.pid}-${Date.now()}`;
-        const absDir = path.join(os.homedir(), relDir);
-        fs.mkdirSync(absDir, { recursive: true });
-        try {
-          fs.writeFileSync(path.join(absDir, 'client.crt'), 'cert');
-          fs.writeFileSync(path.join(absDir, 'client.key'), 'key');
-          fn(relDir, path.join(absDir, 'client.crt'), path.join(absDir, 'client.key'));
-        } finally {
-          fs.rmSync(absDir, { recursive: true, force: true });
-        }
-      };
-
-      it('should expand ~ in sslcert and sslkey', () => {
-        withHomeCerts((relDir, homeCert, homeKey) => {
-          const result = loadSource(`sslmode = "require"\nsslcert = "~/${relDir}/client.crt"\nsslkey = "~/${relDir}/client.key"`);
-
-          expect(result?.sources[0].sslcert).toBe(homeCert);
-          expect(result?.sources[0].sslkey).toBe(homeKey);
-        });
+      it.each(['', pair])('accepts matching paths from an encoded DSN with fields %j', fields => {
+        const sslcert = path.join(tempDir, 'client.crt');
+        const sslkey = path.join(tempDir, 'client.key');
+        const dsn = `postgres://u:p@db/test?%73slmode=require&sslcert=${encodeURIComponent(sslcert)}&sslkey=${encodeURIComponent(sslkey)}`;
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\n${fields}`)!.sources[0];
+        expect(source).toMatchObject({ sslmode: 'require', sslcert, sslkey });
+        expect(buildDSNFromSource(source)).toBe(dsn);
       });
 
       it.each([
-        ['sslcert', 'sslkey'],
-        ['sslkey', 'sslcert'],
-      ])('should reject %s without %s', (present, missing) => {
-        const file = present === 'sslcert' ? certPath : keyPath;
-        expect(() => loadSource(`sslmode = "require"\n${present} = '${file}'`)).toThrow(
-          `has ${present} without ${missing}`
-        );
-      });
-
-      it.each([
-        ['"disable"', 'sslmode = "disable"', "sslmode is 'disable'. sslcert/sslkey require sslmode 'require', 'verify-ca' or 'verify-full'"],
-        ['not set', '', "sslmode is 'not set'"],
-      ])('should reject sslcert/sslkey when sslmode is %s', (_label, sslmodeLine, message) => {
-        expect(() => loadSource(`${sslmodeLine}\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`)).toThrow(
-          `sslcert/sslkey but ${message}`
-        );
-      });
-
-      it('should reject sslkey when the file does not exist', () => {
-        expect(() => loadSource(`sslmode = "require"\nsslcert = '${certPath}'\nsslkey = "/nonexistent/client.key"`)).toThrow(
-          "sslkey file not found or not accessible: '/nonexistent/client.key'"
-        );
-      });
-
-      it('should reject sslcert when the path is a directory', () => {
-        expect(() => loadSource(`sslmode = "require"\nsslcert = '${tempDir}'\nsslkey = '${keyPath}'`)).toThrow(
-          `sslcert path is not a regular file: '${tempDir}'`
-        );
-      });
-
-      it('should populate sslcert and sslkey fields from DSN query parameters', () => {
-        const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}"
-`);
-
-        expect(result?.sources[0].sslcert).toBe(certPath);
-        expect(result?.sources[0].sslkey).toBe(keyPath);
-      });
-
-      it('should accept a sslkey field that matches the DSN after ~ expansion', () => {
-        withHomeCerts((relDir, homeCert, homeKey) => {
-          const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=${encodeURIComponent(homeCert)}&sslkey=${encodeURIComponent(homeKey)}"
-sslcert = "~/${relDir}/client.crt"
-sslkey = "~/${relDir}/client.key"
-`);
-
-          expect(result?.sources[0].sslkey).toBe(homeKey);
-        });
+        ['sslmode = "verify-full"\nsslrootcert = 123', 'non-empty path for sslrootcert'],
+        ['sslmode = "require"\nsslcert = "~/client.crt"\nsslkey = ""', 'non-empty path for sslkey'],
+        [ca, "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"],
+        [`sslmode = "require"\n${ca}`, "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"],
+        [pair, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'not set')"],
+        [`sslmode = "disable"\n${pair}`, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'disable')"],
+        ['sslmode = "require"\nsslcert = "~/client.crt"', 'sslcert without sslkey'],
+        ['sslmode = "require"\nsslkey = "~/client.key"', 'sslkey without sslcert'],
+        ['sslmode = "verify-ca"\nsslrootcert = "~/missing"', 'sslrootcert file not found or not accessible'],
+        ['sslmode = "require"\nsslcert = "~/client.crt"\nsslkey = "~/missing"', 'sslkey file not found or not accessible'],
+        ['sslmode = "require"\nsslcert = "~/"\nsslkey = "~/client.key"', 'sslcert path is not a regular file'],
+      ])('rejects invalid certificate settings (%s)', (fields, error) => {
+        expect(() => loadSource(fields)).toThrow(error);
       });
     });
 

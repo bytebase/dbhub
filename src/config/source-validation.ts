@@ -7,7 +7,7 @@ import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
 import { parseRedisDsn } from "../utils/redis-dsn.js";
-import { CLIENT_CERT_SSL_MODES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
+import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS, checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
 
 function nonEmpty(value: unknown): boolean {
@@ -205,47 +205,21 @@ function validateReadableFile(prefix: string, field: string, filePath: string): 
 }
 
 function validatePostgresCertificates(source: SourceConfig, prefix: string): void {
-  if (source.sslrootcert !== undefined) {
-    // Only the PostgreSQL connector consumes sslrootcert. Rejecting it
-    // elsewhere keeps a trust anchor from being silently ignored (Oracle
-    // verify-full validates against the system trust store / wallet).
-    if (source.type !== "postgres") {
+  if (source.type !== "postgres") {
+    if (source.sslrootcert !== undefined) {
       throw new Error(`${prefix} has sslrootcert but it is only supported for PostgreSQL.`);
     }
-    if (source.sslmode !== "verify-ca" && source.sslmode !== "verify-full") {
-      throw new Error(
-        `${prefix} has sslrootcert but sslmode is '${source.sslmode ?? "not set"}'. ` +
-          `sslrootcert requires sslmode 'verify-ca' or 'verify-full'`
-      );
-    }
-
-    validateReadableFile(prefix, "sslrootcert", source.sslrootcert);
-  }
-
-  if (source.sslcert !== undefined || source.sslkey !== undefined) {
-    // Only the PostgreSQL connector presents a client certificate.
-    if (source.type !== "postgres") {
+    if (source.sslcert !== undefined || source.sslkey !== undefined) {
       throw new Error(`${prefix} has sslcert/sslkey but they are only supported for PostgreSQL.`);
     }
-    // A TLS handshake needs both the certificate and its private key.
-    if (source.sslcert === undefined || source.sslkey === undefined) {
-      throw new Error(
-        `${prefix} has ${source.sslcert !== undefined ? "sslcert" : "sslkey"} ` +
-          `without ${source.sslcert !== undefined ? "sslkey" : "sslcert"}. ` +
-          `sslcert and sslkey must be set together for client certificate authentication`
-      );
-    }
-    // libpq sends the client certificate in every SSL mode, but node-postgres
-    // only negotiates TLS for these modes — on a plaintext connection the
-    // certificate would be silently ignored.
-    if (!CLIENT_CERT_SSL_MODES.includes(source.sslmode ?? "")) {
-      throw new Error(
-        `${prefix} has sslcert/sslkey but sslmode is '${source.sslmode ?? "not set"}'. ` +
-          `sslcert/sslkey require sslmode 'require', 'verify-ca' or 'verify-full'`
-      );
-    }
-    validateReadableFile(prefix, "sslcert", source.sslcert);
-    validateReadableFile(prefix, "sslkey", source.sslkey);
+    return;
+  }
+
+  const error = postgresCertificateError(source.sslmode, source);
+  if (error) throw new Error(`${prefix}: ${error}`);
+  for (const field of SSL_FILES) {
+    const file = source[field];
+    if (file !== undefined) validateReadableFile(prefix, field, file);
   }
 }
 

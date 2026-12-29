@@ -12,7 +12,6 @@ import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
-import type { SslMode } from "../../utils/dsn-ssl.js";
 import {
   withReadOnlyTransaction,
   mustDiscardConnection,
@@ -28,30 +27,6 @@ import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
 /**
- * mariadb driver `ssl` option for an sslmode. With certificate verification
- * on, the driver also checks the host name unless `checkServerIdentity` is
- * set — so verify-ca supplies a no-op one, and verify-full leaves it unset.
- * The driver's typings only declare the secure-context half of the TLS
- * options, hence the cast; it reads `checkServerIdentity` off this object.
- * A fresh object per call: the driver writes defaults back onto it.
- */
-function mariadbSslOptions(mode: SslMode): mariadb.ConnectionConfig["ssl"] {
-  switch (mode) {
-    case "disable":
-      return undefined;
-    case "require":
-      return { rejectUnauthorized: false };
-    case "verify-ca":
-      return {
-        rejectUnauthorized: true,
-        checkServerIdentity: () => undefined,
-      } as mariadb.ConnectionConfig["ssl"];
-    case "verify-full":
-      return { rejectUnauthorized: true };
-  }
-}
-
-/**
  * The statement that sets a session's server-side limit to `seconds`. The
  * value goes into SQL as written, so anything but a positive number is
  * refused here, whatever the config loader already checked.
@@ -65,9 +40,8 @@ function maxStatementTimeSql(seconds: number): string {
 
 class MariadbDSNParser implements DSNParser {
   async parse(dsn: string, config?: ConnectorConfig): Promise<mariadb.ConnectionConfig> {
-    const { options, sslmode } = parseMySQLFamilyDsn(dsn, "mariadb", config);
+    const { options } = parseMySQLFamilyDsn(dsn, "mariadb", config);
     const connection: mariadb.ConnectionConfig = { ...options };
-    if (sslmode) connection.ssl = mariadbSslOptions(sslmode);
     if (config?.queryTimeoutSeconds !== undefined) {
       // The driver awaits initSql. Its queryTimeout option can leave an
       // unhandled rejection if the connection closes during setup.

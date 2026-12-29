@@ -2,7 +2,7 @@ import path from "node:path";
 import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
-import { CLIENT_CERT_SSL_MODES } from "../utils/dsn-ssl.js";
+import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
 import { SafeURL, bracketIPv6, decodedQuery, dsnQueryEntries } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_DSN_PREFIX, buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
@@ -14,7 +14,6 @@ import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb
 import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
 
 const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
-const SSL_FILES = ["sslrootcert", "sslcert", "sslkey"] as const;
 export const ORACLE_WALLET_FIELDS = ["wallet_location", "wallet_password", "ssl_server_cert_dn"] as const;
 
 // Keep every occurrence for conflict checks, including empty wallet options.
@@ -26,12 +25,11 @@ function readDsnQuery(dsn: string): Map<string, string[]> {
     else params.set(key, [value]);
   }
 
-  // SQL Server decodes these two keys as well as their values, and accepts
-  // ADO.NET casing for ApplicationIntent.
+  // Match the drivers, which accept percent-encoded sslmode keys.
+  const decoded = decodedQuery(dsn);
+  const modes = decoded.getAll("sslmode");
+  if (modes.length) params.set("sslmode", modes);
   if (dsn.startsWith("sqlserver://")) {
-    const decoded = decodedQuery(dsn);
-    const modes = decoded.getAll("sslmode");
-    if (modes.length) params.set("sslmode", modes);
     const intents = [...decoded].filter(([key]) => key.toLowerCase() === "applicationintent");
     if (intents.length) params.set("applicationIntent", intents.map(([, value]) => value));
   }
@@ -82,9 +80,12 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   delete source.ssh_key_discovered;
   delete source.tools_read_only;
   if (typeof source.ssh_agent === "string") source.ssh_agent = expandHomeDir(source.ssh_agent);
-  for (const field of ["ssh_key", ...SSL_FILES] as const) {
+  if (source.ssh_key) source.ssh_key = expandHomeDir(source.ssh_key);
+  for (const field of SSL_FILES) {
     const value = source[field];
-    if (value) source[field] = expandHomeDir(value);
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`${prefix} requires a non-empty path for ${field}.`);
+    source[field] = expandHomeDir(value);
   }
   resolveFilePaths(source, path.dirname(configPath), prefix);
   const { dsn } = source;
@@ -118,7 +119,7 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
     return { info, query };
   }
   if (!isRedisDsn(dsn)) {
-    const sslmode = url.searchParams.get("sslmode");
+    const sslmode = query.get("sslmode")?.at(-1);
     if (source.sslmode === undefined && sslmode) source.sslmode = sslmode as SourceConfig["sslmode"];
     for (const key of SSL_FILES) {
       const value = url.searchParams.get(key);

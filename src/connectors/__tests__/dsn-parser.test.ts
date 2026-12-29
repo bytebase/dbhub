@@ -79,285 +79,160 @@ describe('DSN Parser - database name', () => {
   });
 });
 
-describe('DSN Parser - PostgreSQL TLS', () => {
+describe.each([
+  ['postgres', new PostgresConnector().dsnParser],
+  ['mysql', new MySQLConnector().dsnParser],
+  ['mariadb', new MariaDBConnector().dsnParser],
+] as const)('%s TLS options', (scheme, parser) => {
+  const base = `${scheme}://user:pass@db/test`;
+  const verifyFull = scheme === 'mysql' ? { rejectUnauthorized: true, verifyIdentity: true } : { rejectUnauthorized: true };
+
+  it.each([
+    ['', undefined],
+    ['?application_name=app', undefined],
+    ['?sslmode=disable', scheme === 'postgres' ? false : undefined],
+    ['?sslmode=require', { rejectUnauthorized: false }],
+    ['?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
+    ['?sslmode=verify-full', verifyFull],
+  ])('maps TLS options for "%s"', async (query, ssl) => {
+    expect((await parser.parse(base + query)).ssl).toStrictEqual(ssl);
+  });
+
+  it('checks the chain but skips hostname verification for verify-ca', async () => {
+    const { ssl } = await parser.parse(`${base}?sslmode=verify-ca`);
+    if (scheme === 'mysql') {
+      expect(ssl).toStrictEqual({ rejectUnauthorized: true });
+    } else {
+      expect(ssl).toMatchObject({ rejectUnauthorized: true });
+      const { checkServerIdentity } = ssl as { checkServerIdentity: (host: string) => unknown };
+      expect(checkServerIdentity('other.example.com')).toBeUndefined();
+    }
+  });
+
+  it('creates fresh TLS settings because drivers mutate them', async () => {
+    const dsn = `${base}?sslmode=verify-full`;
+    expect((await parser.parse(dsn)).ssl).not.toBe((await parser.parse(dsn)).ssl);
+  });
+});
+
+describe('PostgreSQL certificates and pool connections', () => {
   const parser = new PostgresConnector().dsnParser;
-  const CA = '-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n';
-  const CERT = '-----BEGIN CERTIFICATE-----\nclient\n-----END CERTIFICATE-----\n';
-  const KEY = '-----BEGIN PRIVATE KEY-----\nclient\n-----END PRIVATE KEY-----\n';
-  const ENCRYPTED_KEY =
-    '-----BEGIN ENCRYPTED PRIVATE KEY-----\nx\n-----END ENCRYPTED PRIVATE KEY-----\n';
   const base = 'postgres://user:pass@localhost:5432/db';
-  let tempDir: string;
+  const ca = 'sslrootcert=~/ca.pem';
+  const pair = 'sslcert=~/client.crt&sslkey=~/client.key';
+  const dsn = `${base}?sslmode=verify-full&${ca}&${pair}`;
+  const encrypted = '-----BEGIN ENCRYPTED PRIVATE KEY-----';
+  let dir: string;
   let caPath: string;
   let certPath: string;
   let keyPath: string;
 
-  const rootCertParam = () => `sslrootcert=${encodeURIComponent(caPath)}`;
-  const clientCertParams = () =>
-    `sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}`;
-
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-pg-tls-test-'));
-    caPath = writeTempPem(tempDir, 'ca.pem', CA);
-    certPath = writeTempPem(tempDir, 'client.crt', CERT);
-    keyPath = writeTempPem(tempDir, 'client.key', KEY);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-pg-tls-'));
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('USERPROFILE', dir);
+    caPath = writeTempPem(dir, 'ca.pem', 'ca');
+    certPath = writeTempPem(dir, 'client.crt', 'cert');
+    keyPath = writeTempPem(dir, 'client.key', 'key');
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  describe('SSL modes', () => {
-    it.each([
-      ['no sslmode', '', undefined],
-      ['no sslmode but other parameters', '?application_name=app', undefined],
-      ['sslmode=disable', '?sslmode=disable', false],
-      ['sslmode=require', '?sslmode=require', { rejectUnauthorized: false }],
-      // No checkServerIdentity override, so the hostname is verified as well as the chain
-      ['sslmode=verify-full', '?sslmode=verify-full', { rejectUnauthorized: true }],
-      ['the last of a repeated sslmode', '?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
-    ])('should map %s to ssl = %j', async (_label, query, ssl) => {
-      expect((await parser.parse(`${base}${query}`)).ssl).toStrictEqual(ssl);
-    });
+  it.each([
+    [`require&${pair}`, { rejectUnauthorized: false, cert: 'cert', key: 'key' }],
+    [`verify-ca&${pair}`, { rejectUnauthorized: true, checkServerIdentity: expect.any(Function), cert: 'cert', key: 'key' }],
+    [`verify-full&${ca}`, { rejectUnauthorized: true, ca: 'ca' }],
+    [`verify-full&${ca}&${pair}`, { rejectUnauthorized: true, ca: 'ca', cert: 'cert', key: 'key' }],
+  ])('loads PEM files for %s', async (params, expected) => {
+    expect((await parser.parse(`${base}?sslmode=${params}`)).ssl).toEqual(expected);
+  });
 
-    it('should set rejectUnauthorized = true and skip hostname check for sslmode=verify-ca', async () => {
-      const config = await parser.parse(`${base}?sslmode=verify-ca`);
-      const ssl = config.ssl as Record<string, unknown>;
-      expect(ssl.rejectUnauthorized).toBe(true);
-      expect(typeof ssl.checkServerIdentity).toBe('function');
-      expect((ssl.checkServerIdentity as Function)()).toBeUndefined();
-    });
-
-    it('should read CA cert file for sslmode=verify-full with sslrootcert', async () => {
-      const config = await parser.parse(`${base}?sslmode=verify-full&${rootCertParam()}`);
-      expect(config.ssl).toEqual({ rejectUnauthorized: true, ca: CA });
-    });
-
-    it('should throw when sslrootcert points to nonexistent file', async () => {
-      const dsn = `${base}?sslmode=verify-ca&sslrootcert=/nonexistent/ca.pem`;
-      await expect(parser.parse(dsn)).rejects.toThrow("Failed to read SSL root certificate at '/nonexistent/ca.pem'");
-    });
-
-    it.each([
-      { sslmode: 'require', got: 'require' },
-      { sslmode: 'disable', got: 'disable' },
-      { sslmode: undefined, got: 'not set' },
-    ])('should reject sslrootcert when sslmode is $got', async ({ sslmode, got }) => {
-      const query = sslmode === undefined ? '' : `sslmode=${sslmode}&`;
-      await expect(parser.parse(`${base}?${query}${rootCertParam()}`)).rejects.toThrow(
-        `sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got '${got}')`
-      );
+  it.each([
+    [ca, "sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got 'not set')"],
+    [`sslmode=disable&${ca}`, "sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got 'disable')"],
+    [`sslmode=require&${ca}`, "sslrootcert requires sslmode 'verify-ca' or 'verify-full' (got 'require')"],
+    [pair, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'not set')"],
+    [`sslmode=disable&${pair}`, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'disable')"],
+    ['sslmode=require&sslcert=~/client.crt', 'sslcert and sslkey must be set together'],
+    ['sslmode=require&sslkey=~/client.key', 'sslcert and sslkey must be set together'],
+  ])('rejects inconsistent parameters (%s)', async (query, message) => {
+    await expect(parser.parse(`${base}?${query}`)).rejects.toMatchObject({
+      name: 'FailedToReadCertificate', message: expect.stringContaining(message),
     });
   });
 
-  describe('client certificate (sslcert/sslkey)', () => {
-    it('should load cert and key with sslmode=require without verifying the server', async () => {
-      const config = await parser.parse(`${base}?sslmode=require&${clientCertParams()}`);
-      expect(config.ssl).toEqual({ rejectUnauthorized: false, cert: CERT, key: KEY });
-    });
+  type ClientCtor = new (config: pg.PoolConfig) => pg.Client;
+  const newPoolClient = (config: pg.PoolConfig) => new (config.Client as unknown as ClientCtor)(config);
 
-    it('should load cert and key with sslmode=verify-ca', async () => {
-      const config = await parser.parse(`${base}?sslmode=verify-ca&${clientCertParams()}`);
-      const ssl = config.ssl as Record<string, unknown>;
-      expect(ssl.rejectUnauthorized).toBe(true);
-      expect(ssl.cert).toBe(CERT);
-      expect(ssl.key).toBe(KEY);
-      expect(typeof ssl.checkServerIdentity).toBe('function');
-    });
-
-    it('should expand ~ in sslrootcert, sslcert and sslkey paths', async () => {
-      vi.spyOn(os, 'homedir').mockReturnValue(tempDir);
-      const tilde = (file: string) => encodeURIComponent(`~/${file}`);
-      const config = await parser.parse(
-        `${base}?sslmode=verify-ca&sslrootcert=${tilde('ca.pem')}&sslcert=${tilde('client.crt')}&sslkey=${tilde('client.key')}`
-      );
-      expect(config.ssl).toMatchObject({ rejectUnauthorized: true, ca: CA, cert: CERT, key: KEY });
-    });
-
-    it.each([
-      ['sslcert', 'sslkey'],
-      ['sslkey', 'sslcert'],
-    ])('should reject %s without %s', async (given, _missing) => {
-      const file = given === 'sslcert' ? certPath : keyPath;
-      await expect(
-        parser.parse(`${base}?sslmode=require&${given}=${encodeURIComponent(file)}`)
-      ).rejects.toThrow('sslcert and sslkey must be set together');
-    });
-
-    it.each([
-      { sslmode: 'disable', got: 'disable' },
-      { sslmode: undefined, got: 'not set' },
-    ])('should reject a client certificate when sslmode is $got', async ({ sslmode, got }) => {
-      const query = sslmode === undefined ? '' : `sslmode=${sslmode}&`;
-      await expect(parser.parse(`${base}?${query}${clientCertParams()}`)).rejects.toThrow(
-        `sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got '${got}')`
-      );
-    });
-
-    it('should throw FailedToReadCertificate naming the missing key file', async () => {
-      fs.rmSync(keyPath);
-      const err = await parser
-        .parse(`${base}?sslmode=require&${clientCertParams()}`)
-        .catch((e: unknown) => e as Error);
-      expect(err).toBeInstanceOf(Error);
-      expect((err as Error).name).toBe('FailedToReadCertificate');
-      expect((err as Error).message).toContain(`Failed to read SSL client key at '${keyPath}'`);
-    });
-
-    it('should throw FailedToReadCertificate naming the missing cert file', async () => {
-      fs.rmSync(certPath);
-      await expect(parser.parse(`${base}?sslmode=require&${clientCertParams()}`)).rejects.toThrow(
-        `Failed to read SSL client certificate at '${certPath}'`
-      );
-    });
-
-    it.each([
-      ['PKCS#8', ENCRYPTED_KEY],
-      [
-        'legacy PEM',
-        '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nx\n-----END RSA PRIVATE KEY-----\n',
-      ],
-    ])('should reject an encrypted %s private key with a clear message', async (_format, pem) => {
-      fs.writeFileSync(keyPath, pem);
-      await expect(parser.parse(`${base}?sslmode=require&${clientCertParams()}`)).rejects.toThrow(
-        'encrypted private keys are not supported'
-      );
-    });
+  it.each([
+    ['ca.pem', 'root certificate'],
+    ['client.crt', 'client certificate'],
+    ['client.key', 'client key'],
+  ])('names missing %s at startup and rotation without publishing partial changes', async (name, label) => {
+    const config = await parser.parse(dsn);
+    const connect = vi.spyOn(pg.Client.prototype, 'connect');
+    const file = path.join(dir, name);
+    fs.writeFileSync(caPath, 'new ca');
+    fs.writeFileSync(keyPath, 'new key');
+    fs.rmSync(file);
+    const error = { name: 'FailedToReadCertificate', message: expect.stringContaining(`Failed to read SSL ${label} at '${file}'`) };
+    await expect(parser.parse(dsn)).rejects.toMatchObject(error);
+    await expect(newPoolClient(config).connect()).rejects.toMatchObject(error);
+    expect(await new Promise<Error>(resolve => newPoolClient(config).connect(resolve))).toMatchObject(error);
+    expect(connect).not.toHaveBeenCalled();
+    expect(config.ssl).toMatchObject({ ca: 'ca', cert: 'cert', key: 'key' });
   });
 
-  describe('certificate rotation (sslrootcert/sslcert/sslkey)', () => {
-    const NEW_CA = '-----BEGIN CERTIFICATE-----\nca-rotated\n-----END CERTIFICATE-----\n';
-    const NEW_CERT = '-----BEGIN CERTIFICATE-----\nclient-rotated\n-----END CERTIFICATE-----\n';
-    const NEW_KEY = '-----BEGIN PRIVATE KEY-----\nclient-rotated\n-----END PRIVATE KEY-----\n';
+  it.each([encrypted, 'Proc-Type: 4,ENCRYPTED'])('rejects encrypted keys at startup and rotation (%s)', async marker => {
+    const config = await parser.parse(dsn);
+    fs.writeFileSync(keyPath, marker);
+    await expect(parser.parse(dsn)).rejects.toThrow('encrypted private keys are not supported');
+    await expect(newPoolClient(config).connect()).rejects.toThrow('encrypted private keys are not supported');
+  });
 
-    const dsn = () => `${base}?sslmode=verify-full&${rootCertParam()}&${clientCertParams()}`;
+  it('does not start a connection if the pool closes its socket during a PEM reload', async () => {
+    const client = newPoolClient(await parser.parse(dsn));
+    const connect = vi.spyOn(pg.Client.prototype, 'connect');
+    const pending = new Promise<Error>(resolve => client.connect(resolve));
+    client.connection.stream.destroy();
+    expect((await pending).message).toContain('Connection terminated before TLS setup');
+    expect(connect).not.toHaveBeenCalled();
+  });
 
-    type ClientCtor = new (config: pg.PoolConfig) => pg.Client;
-    /** The pool constructs one client per physical connection from config.Client. */
-    const newPoolClient = (config: pg.PoolConfig): pg.Client =>
-      new (config.Client as unknown as ClientCtor)(config);
-    const pems = (config: pg.PoolConfig) => {
-      const ssl = config.ssl as { ca?: string; cert?: string; key?: string };
-      return { ca: ssl.ca, cert: ssl.cert, key: ssl.key };
-    };
+  it('reloads rotated PEM files before opening a socket', async () => {
+    const config = await parser.parse(dsn);
+    const connect = vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(() => Promise.resolve());
+    fs.writeFileSync(caPath, 'new ca');
+    fs.writeFileSync(certPath, 'new cert');
+    fs.writeFileSync(keyPath, 'new key');
+    const client = newPoolClient(config);
+    await client.connect();
+    expect(client.ssl).toMatchObject({ ca: 'new ca', cert: 'new cert', key: 'new key' });
+    expect(Object.keys(client.ssl)).not.toContain('key');
+    expect(connect).toHaveBeenCalledOnce();
+  });
 
-    beforeEach(() => {
-      // Stop at the point where pg would open a socket; the PEM reload happens before it.
-      vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(function (
-        this: pg.Client,
-        callback?: (err: Error) => void
-      ) {
-        if (callback) {
-          callback(undefined as unknown as Error);
-          return;
-        }
-        return Promise.resolve();
-      } as typeof pg.Client.prototype.connect);
-    });
+  it.each([dsn, `${base}?sslmode=require`])('keeps the default timeout on the client and preserves the pool password (%s)', async url => {
+    const config = await parser.parse(url);
+    expect(config.connectionTimeoutMillis).toBeUndefined();
+    const options = new pg.Pool(config).options;
+    expect(Object.keys(options)).not.toContain('password');
+    const client = newPoolClient(options);
+    expect(client).toMatchObject({ password: 'pass', _connectionTimeoutMillis: 30_000 });
+    expect(client.ssl).toBe(options.ssl);
+  });
 
-    // With connection_timeout set, nothing else gives the pool a Client of
-    // its own (without one, the default connect timeout does; see below).
-    it('installs a custom pool Client only when PEM files are configured', async () => {
-      const withPems = await parser.parse(dsn(), { connectionTimeoutSeconds: 5 });
-      expect(withPems.Client).toBeDefined();
-      const withoutPems = await parser.parse(`${base}?sslmode=require`, { connectionTimeoutSeconds: 5 });
-      expect(withoutPems.Client).toBeUndefined();
-    });
-
-    // pg has no connect timeout of its own. The default goes on the client:
-    // the pool's connectionTimeoutMillis is also how long a query waits for
-    // a free connection, and that wait stays unlimited.
-    it('gives each new connection 30 s to connect when no connection_timeout is set', async () => {
-      const config = await parser.parse(`${base}?sslmode=require`);
-      expect(config.connectionTimeoutMillis).toBeUndefined();
-      const client = newPoolClient(config) as unknown as { _connectionTimeoutMillis: number };
-      expect(client._connectionTimeoutMillis).toBe(30_000);
-
-      const withPems = await parser.parse(dsn());
-      const pemClient = newPoolClient(withPems) as unknown as { _connectionTimeoutMillis: number };
-      expect(pemClient._connectionTimeoutMillis).toBe(30_000);
-    });
-
-    // pg-pool keeps the password on its options as a property that is not
-    // enumerable, and builds each client from those options.
-    it('keeps the password the pool hides when it adds the default', async () => {
-      const config = await parser.parse(`${base}?sslmode=require`);
-      const poolOptions = new pg.Pool(config).options;
-      expect(Object.keys(poolOptions)).not.toContain('password');
-
-      const client = newPoolClient(poolOptions) as unknown as {
-        _connectionTimeoutMillis: number;
-        password: string;
-        ssl: unknown;
-      };
-
-      expect(client.password).toBe(poolOptions.password);
-      expect(client.password).toBeTruthy();
-      expect(client.ssl).toBe(poolOptions.ssl);
-      expect(client._connectionTimeoutMillis).toBe(30_000);
-    });
-
-    it('leaves the client alone when connection_timeout is set', async () => {
-      const config = await parser.parse(`${base}?sslmode=require`, { connectionTimeoutSeconds: 5 });
-      expect(config.connectionTimeoutMillis).toBe(5000);
-      expect(config.Client).toBeUndefined();
-    });
-
-    it('re-reads rotated PEM files when a new connection is opened', async () => {
-      const config = await parser.parse(dsn());
-      // At parse time: verify-full with the CA and the client certificate loaded together
-      expect(config.ssl).toEqual({ rejectUnauthorized: true, ca: CA, cert: CERT, key: KEY });
-
-      fs.writeFileSync(caPath, NEW_CA);
-      fs.writeFileSync(certPath, NEW_CERT);
-      fs.writeFileSync(keyPath, NEW_KEY);
-
-      await newPoolClient(config).connect();
-      // pg marks ssl.key non-enumerable when a Client is constructed, so
-      // compare the fields explicitly rather than with toEqual.
-      expect(pems(config)).toEqual({ ca: NEW_CA, cert: NEW_CERT, key: NEW_KEY });
-      expect(pg.Client.prototype.connect).toHaveBeenCalledTimes(1);
-    });
-
-    it('fails the new connection, naming the file, when a PEM file cannot be read', async () => {
-      const config = await parser.parse(dsn());
-      fs.rmSync(keyPath);
-
-      const err = await newPoolClient(config).connect().catch((e: unknown) => e as Error);
-      expect((err as Error).name).toBe('FailedToReadCertificate');
-      expect((err as Error).message).toContain(`Failed to read SSL client key at '${keyPath}'`);
-      expect(pg.Client.prototype.connect).not.toHaveBeenCalled();
-    });
-
-    it('reports the failure through the callback form of connect as well', async () => {
-      const config = await parser.parse(dsn());
-      fs.rmSync(certPath);
-
-      const err = await new Promise<Error>((resolve) => newPoolClient(config).connect(resolve));
-      expect(err.message).toContain(`Failed to read SSL client certificate at '${certPath}'`);
-      expect(pg.Client.prototype.connect).not.toHaveBeenCalled();
-    });
-
-    it('never publishes a half-rotated cert/key pair', async () => {
-      const config = await parser.parse(dsn());
-      fs.writeFileSync(certPath, NEW_CERT);
-      fs.rmSync(keyPath);
-
-      await expect(newPoolClient(config).connect()).rejects.toThrow('Failed to read SSL client key');
-      // The pair in the pool config is still the one that was read together.
-      expect(pems(config)).toEqual({ ca: CA, cert: CERT, key: KEY });
-    });
-
-    it('rejects a rotated key that is encrypted', async () => {
-      const config = await parser.parse(dsn());
-      fs.writeFileSync(keyPath, ENCRYPTED_KEY);
-
-      await expect(newPoolClient(config).connect()).rejects.toThrow(
-        'encrypted private keys are not supported'
-      );
-      expect(pg.Client.prototype.connect).not.toHaveBeenCalled();
-    });
+  it('with an explicit timeout only PEM files require a custom client', async () => {
+    const timeout = { connectionTimeoutSeconds: 5 };
+    const withPems = await parser.parse(dsn, timeout);
+    expect(withPems.Client).toBeDefined();
+    const withoutPems = await parser.parse(`${base}?sslmode=require`, timeout);
+    expect(withoutPems.connectionTimeoutMillis).toBe(5000);
+    expect(withoutPems.Client).toBeUndefined();
   });
 });
 
@@ -399,33 +274,6 @@ describe.each([
     await expect(result).rejects.toThrow(`${label} DSN must name a database`);
     await expect(result).rejects.toThrow('https://dbhub.ai/docs/config/toml');
     await expect(result).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('hunter2') }));
-  });
-
-  it.each([
-    ['', undefined],
-    ['?charset=utf8mb4', undefined],
-    ['?sslmode=disable', undefined],
-    ['?sslmode=require', { rejectUnauthorized: false }],
-    ['?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
-    ['?sslmode=verify-full', verifyFull],
-  ])('maps TLS options for "%s"', async (query, ssl) => {
-    expect((await parser.parse(`${base}/db${query}`)).ssl).toStrictEqual(ssl);
-  });
-
-  it('verifies the chain only for verify-ca', async () => {
-    const { ssl } = await parser.parse(`${base}/db?sslmode=verify-ca`);
-    if (scheme === 'mysql') {
-      expect(ssl).toEqual({ rejectUnauthorized: true });
-    } else {
-      expect(ssl).toMatchObject({ rejectUnauthorized: true });
-      const { checkServerIdentity } = ssl as { checkServerIdentity: (host: string) => unknown };
-      expect(checkServerIdentity('other.example.com')).toBeUndefined();
-    }
-  });
-
-  it('creates fresh TLS settings because the driver mutates them', async () => {
-    const dsn = `${base}/db?sslmode=verify-full`;
-    expect((await parser.parse(dsn)).ssl).not.toBe((await parser.parse(dsn)).ssl);
   });
 
   it.each([

@@ -4,7 +4,8 @@ import type { ConfigInput, SourceConfig } from "../types/config.js";
 import { buildDSNFromSource } from "../config/source-dsn.js";
 import { getDefaultPortForType, supportsAwsIam } from "./databases.js";
 import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6, replaceDSNHostPort } from "../utils/safe-url.js";
+import { iamSslMode, readSslMode } from "../utils/dsn-ssl.js";
+import { SafeURL, bracketIPv6, decodePart, replaceDSNHostPort } from "../utils/safe-url.js";
 import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
 import { errorLine } from "../utils/error-text.js";
 import { connectWithinLimit, disconnectWithinLimit } from "../utils/connect-timeout.js";
@@ -374,6 +375,14 @@ export class ConnectorManager {
       );
     }
 
+    // Validate every occurrence before rebuilding the query with a single TLS mode.
+    const sslmode = iamSslMode(readSslMode(dsn, source.type));
+    const queryParams = parsed.searchParams;
+    for (const key of queryParams.keys()) {
+      if (decodePart(key) === "sslmode") queryParams.delete(key);
+    }
+    queryParams.set("sslmode", sslmode);
+
     // Share concurrent authentication attempts, never retain a failed promise or
     // cache a token's lifetime ourselves. The AWS provider owns credential refresh.
     const password = () => {
@@ -388,12 +397,6 @@ export class ConnectorManager {
     };
     const onDemand = source.type === "postgres";
     const token = onDemand ? "" : await password();
-
-    const queryParams = parsed.searchParams;
-    const currentSslMode = queryParams.get("sslmode");
-    if (currentSslMode !== "verify-ca" && currentSslMode !== "verify-full") {
-      queryParams.set("sslmode", "require");
-    }
 
     const credentials = `${encodeURIComponent(username)}:${encodeURIComponent(token)}`;
     const query = Array.from(queryParams, ([key, value]) =>
