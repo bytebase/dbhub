@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CliOptions } from '../cli-options.js';
 import { resolveSSHConfig } from '../env.js';
 
 const home = mkdtempSync(join(tmpdir(), 'dbhub-ssh-cli-'));
@@ -20,12 +21,10 @@ Host direct.example.com
   User ignored
 `);
 
-const argv = process.argv;
 const direct = ['--ssh-host=direct.example.com', '--ssh-user=myuser'];
 
 function resolve(...flags: string[]) {
-  process.argv = ['node', 'index.js', ...flags];
-  return resolveSSHConfig();
+  return resolveSSHConfig(new CliOptions(flags));
 }
 
 beforeEach(() => {
@@ -37,7 +36,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.argv = argv;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });

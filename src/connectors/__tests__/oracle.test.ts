@@ -137,9 +137,11 @@ describe('OracleConnector thick mode', () => {
   });
 
   it.each([
-    { thick: 'true', expected: ['initOracleClient', 'createPool'] },
-    { thick: undefined, expected: ['createPool'] },
-  ])('with DBHUB_ORACLE_THICK=$thick calls $expected in order', async ({ thick, expected }) => {
+    { thick: 'true', oracleThick: undefined, expected: ['initOracleClient', 'createPool'] },
+    { thick: undefined, oracleThick: undefined, expected: ['createPool'] },
+    { thick: 'false', oracleThick: true, expected: ['initOracleClient', 'createPool'] },
+    { thick: 'true', oracleThick: false, expected: ['createPool'] },
+  ])('with DBHUB_ORACLE_THICK=$thick and startup mode $oracleThick calls $expected in order', async ({ thick, oracleThick, expected }) => {
     vi.stubEnv('DBHUB_ORACLE_THICK', thick);
     const calls: string[] = [];
     const connection = {
@@ -162,7 +164,7 @@ describe('OracleConnector thick mode', () => {
     }) as unknown as typeof oracledb.createPool);
 
     const connector = new OracleConnector();
-    await connector.connect('oracle://app:secret@db/FREEPDB1');
+    await connector.connect('oracle://app:secret@db/FREEPDB1', undefined, { oracleThick });
     await connector.disconnect();
 
     // Thick mode is process-wide and must be enabled before the first pool exists.

@@ -2,10 +2,8 @@ import fs from "fs";
 import path from "path";
 import toml from "@iarna/toml";
 import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
-import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { validateAccessConfig } from "./access-config.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
-import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_MEMORY_PATH, parseSqliteDsnPath } from "../utils/sqlite-dsn.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
 import { DATABASES, isSqlConnectorType } from "../connectors/databases.js";
@@ -24,9 +22,10 @@ function configError(configPath: string, error: unknown): Error {
   return new Error(`Failed to load TOML configuration from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-export function loadTomlConfig(): LoadedConfig | null {
-  const configPath = resolveTomlConfigPath();
-  if (!configPath) return null;
+export function loadTomlConfig(configPath: string): LoadedConfig {
+  if (!fs.existsSync(configPath)) {
+    throw new Error(`Configuration file specified by --config flag not found: ${configPath}`);
+  }
   let text: string;
   try {
     text = fs.readFileSync(configPath, "utf-8");
@@ -108,28 +107,6 @@ function parseToml(fileContent: string): TomlConfig {
     }
     throw error;
   }
-}
-
-/**
- * Resolve the path to the TOML configuration file.
- *
- * TOML config is loaded only when --config names it. Keep it that way: TOML
- * selects the database outright and cannot be combined with a DSN, so
- * discovering a file implicitly (from the working directory, say) would let
- * DBHub silently connect somewhere the user never named, and make an
- * explicitly supplied DSN look ignored for no visible reason.
- */
-export function resolveTomlConfigPath(): string | null {
-  // A bare `--config`, or `--config=`, otherwise resolves to the sentinel
-  // "true" and surfaces as `not found: true`.
-  const configValue = requireFlagValue("config", parseCommandLineArgs(), "./dbhub.toml");
-
-  if (!configValue) return null;
-  const configPath = expandHomeDir(configValue);
-  if (!fs.existsSync(configPath)) {
-    throw new Error(`Configuration file specified by --config flag not found: ${configPath}`);
-  }
-  return configPath;
 }
 
 // Collect missing names during substitution. A value from the environment may

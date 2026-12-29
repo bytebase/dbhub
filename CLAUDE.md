@@ -30,6 +30,8 @@ src/
 ├── access/              # Per-principal tool access over HTTP
 │   └── grants.ts        # Access sections + tool registry → effective grants and token digests
 ├── config/              # Reading configuration, and the configuration being served
+│   ├── cli-options.ts      # CLI flags, environment variables, defaults and parsers
+│   ├── env.ts              # Source selection and .env loading
 │   ├── toml-loader.ts   # TOML parsing, interpolation and tool validation
 │   ├── source-dsn.ts    # Source paths, DSN fields, conflict checks and connection strings
 │   ├── source-validation.ts # Per-source and engine-specific option checks
@@ -120,7 +122,7 @@ DBHub supports three configuration methods:
 ### 1. TOML Configuration File (Multi-Database)
 **Recommended for projects requiring multiple database connections**
 
-- Load with `--config=path/to/config.toml` (see `resolveTomlConfigPath` in `src/config/toml-loader.ts`)
+- Load with `--config=path/to/config.toml` (see `resolveSourceConfigs` in `src/config/env.ts`)
 - Configuration structure:
   - `[[sources]]` - Database connection definitions with unique `id` fields
   - `[[tools]]` - Tool configuration (execution settings, custom tools)
@@ -182,10 +184,10 @@ DBHub supports three configuration methods:
 - `--host`: HTTP bind host (default: `0.0.0.0`; env `DBHUB_HOST`)
 - `--allowed-hosts`: Comma-separated extra hostnames accepted in the HTTP `Host`/`Origin` headers, for DNS-rebinding protection (env `DBHUB_ALLOWED_HOSTS`). Loopback is always allowed; on a wildcard bind (`0.0.0.0`/`::`) this machine's hostname and IPs are auto-allowed so local/by-IP access needs no config. Set the flag for other names (e.g. a reverse-proxy/public DNS name); use `*` to disable the check when fronted by your own auth/proxy. See `buildAllowedHosts`/`getSelfHosts` in `src/utils/cross-origin.ts`.
 - `--auth-token`: Comma-separated bearer token(s) required on every HTTP request via `Authorization: Bearer <token>` (env `DBHUB_AUTH_TOKEN`). Unset by default (no auth); configuring a token is itself the opt-in — there is no separate enforcement flag. These are operator tokens: each reaches every tool (but those with a bound parameter), the Workbench and `/api/*`, whatever the TOML access sections say, and a principal's token must not be one of them. A comma-separated list supports zero-downtime rotation (add the new token, redeploy, drop the old one). `/healthz` is exempt. Not OAuth — shared secrets, compared as SHA-256 digests in constant time against every operator and principal token with no early exit; see `resolveCaller` in `src/utils/auth-token.ts`; which routes ask for a token is tested end to end in `src/__tests__/http-auth.integration.test.ts`.
-- `--oracle-thick`: Run node-oracledb in Thick mode (env `DBHUB_ORACLE_THICK`; needs Oracle Instant Client), for servers that require Native Network Encryption. Process-wide, so a server setting rather than a source option; see `resolveOracleThick` in `src/config/env.ts`. TLS/wallet source options are rejected in Thick mode.
+- `--oracle-thick`: Run node-oracledb in Thick mode (env `DBHUB_ORACLE_THICK`; needs Oracle Instant Client), for servers that require Native Network Encryption. Process-wide, so a server setting rather than a source option; see `oracleThick` in `src/config/cli-options.ts`. TLS/wallet source options are rejected in Thick mode.
 - `--config`: Path to TOML configuration file
 - `--demo`: Use bundled SQLite employee database
-- `--readonly` / `--max-rows` (and the `READONLY` / `MAX_ROWS` environment variables): removed. Using one exits at startup with a pointer to the TOML `[[tools]]` `readonly` / `max_rows` settings — see `rejectRemovedEnvVars` / `failRemovedSetting` in `src/config/env.ts`
+- `--readonly` / `--max-rows` (and the `READONLY` / `MAX_ROWS` environment variables): removed. Using one exits at startup with a pointer to the TOML `[[tools]]` `readonly` / `max_rows` settings — see `REMOVED` in `src/config/cli-options.ts`
 - SSH tunnel options: `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, `--ssh-key`, `--ssh-passphrase`, `--ssh-agent`
 - Documentation: https://dbhub.ai/docs/config/command-line
 
@@ -205,12 +207,12 @@ Without `--config`, the DSN is resolved in this order:
 3. Individual `DB_*` environment variables
 4. `.env` files (`.env.local` in development, `.env` in production)
 
-**All other settings** (`--transport`, `--port`, `--host`, `--allowed-hosts`, …) live
-outside TOML and follow the same order:
-1. Command-line arguments
-2. Environment variables
-3. `.env` files
-4. Built-in defaults
+**Server options** are declared in `OPTIONS` in `src/config/cli-options.ts`.
+Parse the command line once at startup. Resolve each option when needed, in order of
+CLI flag, environment variable, then default. The environment includes values from
+`.env` only when source selection loaded it. TOML loads it before interpolation.
+A complete DSN or set of exported database parameters skips file loading on the
+single-source path. Reload reads the same TOML path the server started watching.
 
 ## Database Connectors
 
@@ -273,6 +275,13 @@ DBHub supports SSH tunnels for secure database connections through bastion hosts
 - Default SSH key detection (tries `~/.ssh/id_rsa`, `~/.ssh/id_ed25519`, etc.)
 - Optional host key pinning (`--ssh-host-key-fingerprint`, TOML `ssh_host_key_fingerprint`, `SSH_HOST_KEY_FINGERPRINT`): SHA256 fingerprints parsed by `src/utils/ssh-host-key.ts`, checked by the ssh2 `hostVerifier` for the target host only (not jump hosts); without a pin any key is accepted and its fingerprint logged. `src/utils/__tests__/ssh-tunnel-lifecycle.test.ts` runs the check against a real in-process ssh2 server
 - Tunnel lifecycle managed by `ConnectorManager`
+
+## Spec-driven and table-driven code
+
+- When several cases follow the same steps, declare what varies in a typed table beside the code that uses it. Put related facts in the same entry. For example, `src/tools/builtin-tools.ts` declares each tool once for MCP and the Workbench.
+- Derive names and types from the table when it defines the set of cases, as in `src/connectors/databases.ts`. When the set already exists, use `Record<ConnectorType, Rule>` or `satisfies Record<ConnectorType, Rule>` so adding a connector exposes missing decisions at typecheck time.
+- Keep entries short. Refer to named functions for exceptions and keep ordered work such as connection setup, rollback and cleanup explicit. A simple conditional is fine when a table adds no clarity.
+- Use `it.each` for cases that differ only in input and expected output. Write expectations independently of the implementation. For cross-engine rules, follow `src/utils/__tests__/read-only-matrix.test.ts` and give each engine a case or a reason it does not apply.
 
 ## Code Style
 

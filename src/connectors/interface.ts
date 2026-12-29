@@ -151,6 +151,8 @@ export interface ExecuteOptions {
  * Different databases may use different subset of these options
  */
 export interface ConnectorConfig {
+  /** Process-wide driver mode selected at startup. */
+  oracleThick?: boolean;
   /** Password resolved for each new physical connection (PostgreSQL). */
   password?: () => Promise<string>;
   /** AWS IAM password for one MySQL or MariaDB pool. */

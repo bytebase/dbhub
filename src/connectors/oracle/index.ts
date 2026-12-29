@@ -33,7 +33,7 @@ import { classifyByKeywords } from "../../utils/allowed-keywords.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import { resolveOracleWallet } from "./wallet.js";
-import { resolveOracleThick } from "../../config/env.js";
+import { CliOptions } from "../../config/cli-options.js";
 
 /**
  * End-to-end tracing attributes for V$SESSION / ASH: `module` is the DBHub
@@ -183,7 +183,7 @@ async function withLoginTimeout(seconds: number | undefined, login: () => Promis
  * Oracle connector, built on node-oracledb's Thin mode by default (pure
  * JavaScript, no Oracle Instant Client needed). `--oracle-thick` /
  * DBHUB_ORACLE_THICK switches the process to Thick mode instead, which requires
- * Oracle Instant Client (see resolveOracleThick).
+ * Oracle Instant Client.
  *
  * Identifier case: Oracle folds unquoted identifiers to upper case, so the
  * catalog stores `users` as `USERS`. Metadata lookups apply the same folding
@@ -219,7 +219,7 @@ export class OracleConnector implements Connector {
       // mode, which needs Oracle Instant Client. The mode is process-wide and must
       // be set before the first pool; node-oracledb ignores repeat calls with the
       // same arguments.
-      if (resolveOracleThick().thick) {
+      if (config?.oracleThick ?? new CliOptions().get("oracle-thick")) {
         // node-oracledb honors sslServerDNMatch, sslServerCertDN and the wallet
         // attributes only in Thin mode; Thick mode would silently skip the
         // certificate checks this source asked for. The parser sets

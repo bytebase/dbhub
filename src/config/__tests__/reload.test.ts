@@ -103,7 +103,6 @@ const CONFIG_CHANGED = (toolName: string, sourceId: string) => ({
 describe("configuration reload", () => {
   let dir: string;
   let configPath: string;
-  let originalArgv: string[];
   let manager: ConnectorManager;
   let instances: StubConnector[];
   let next: ReturnType<typeof stubConnectors>["next"];
@@ -112,14 +111,14 @@ describe("configuration reload", () => {
   /** Start the server's configuration from a file, as startup does. */
   async function startWith(toml: string, operatorTokens: string[] = []): Promise<void> {
     fs.writeFileSync(configPath, toml);
-    const file = loadTomlConfig()!;
+    const file = loadTomlConfig(configPath);
     await manager.start({ ...file, operatorTokens });
   }
 
   /** Save the file and reload it, as the watcher does once the file is quiet. */
   function reloadTo(toml: string, operatorTokens: string[] = []): void {
     fs.writeFileSync(configPath, toml);
-    reloadConfig(manager, operatorTokens);
+    reloadConfig(manager, configPath, operatorTokens);
   }
 
   const liveSource = (id: string): Source => manager.config.sources.get(id)!;
@@ -142,15 +141,12 @@ describe("configuration reload", () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-reload-"));
     configPath = path.join(dir, "dbhub.toml");
-    originalArgv = process.argv;
-    process.argv = ["node", "dbhub", `--config=${configPath}`];
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     ({ instances, next } = stubConnectors());
     manager = new ConnectorManager();
   });
 
   afterEach(async () => {
-    process.argv = originalArgv;
     await manager.disconnect();
     vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -165,7 +161,7 @@ describe("configuration reload", () => {
     const other = new ConnectorManager();
     try {
       fs.writeFileSync(configPath, source("app", "second"));
-      await other.start(loadTomlConfig()!);
+      await other.start(loadTomlConfig(configPath));
       expect(published).not.toHaveBeenCalled();
       expect(answeredBy(await call(handler, { sql: "SELECT 1" }))).toBe("postgres://u:p@first/app");
       expect(other.getConnector("app")).toBe(instances[0]);
@@ -263,7 +259,7 @@ describe("configuration reload", () => {
       const before = manager.config;
       fs.rmSync(configPath);
 
-      expect(() => reloadConfig(manager)).toThrow("not found");
+      expect(() => reloadConfig(manager, configPath)).toThrow("not found");
       expect(manager.config).toBe(before);
       expect(instances[0].disconnect).not.toHaveBeenCalled();
     });
