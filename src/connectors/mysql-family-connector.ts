@@ -18,7 +18,7 @@ import { parseJsonColumn } from "../utils/json-parser.js";
 import { parseQueryResultSets } from "../utils/multi-statement-result-parser.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
 import { OmniError, type OmniDialect } from "../utils/omni-runtime.js";
-import { appendSqlComment, canTag, definesRoutine } from "../utils/sql-comment.js";
+import { appendSqlComment, checkSqlStatements } from "../utils/sql-comment.js";
 import { flagTruncation, limitRows } from "../utils/sql-row-limiter.js";
 
 /** The part of the typeCast hook shared by mysql2 and mariadb. */
@@ -152,12 +152,12 @@ export abstract class MySQLFamilyConnector implements Connector {
     }
 
     const { statements, tail } = batch;
-    const sqlComment = options.sqlComment && statements.every(({ text }) => canTag(text, dialect))
-      ? options.sqlComment
-      : undefined;
+    const texts = statements.map(({ text }) => text);
+    const checks = options.sqlComment || options.maxRows ? checkSqlStatements(texts, dialect) : undefined;
+    const sqlComment = checks?.canTag ? options.sqlComment : undefined;
     // Omni can mistake a column named `end` for the end of a routine
     // (bytebase/omni#2437). Never store a LIMIT in the rest of its body.
-    const limitable = options.maxRows && !statements.some(({ text }) => definesRoutine(text, dialect));
+    const limitable = options.maxRows && !checks?.definesRoutine;
     const probes: boolean[] = [];
     const processedSQL = statements.map(({ raw, text, pieces }) => {
       const rewrite = limitable && pieces.length === 1
@@ -174,7 +174,7 @@ export abstract class MySQLFamilyConnector implements Connector {
     }).join(";") + tail;
 
     const [results, fields] = await runQuery(processedSQL);
-    const resultSets = parseQueryResultSets(results, statements.map((statement) => statement.text), fields);
+    const resultSets = parseQueryResultSets(results, texts, fields);
     // More results than statements: a CALL, or a statement boundary that was
     // missed. No LIMIT can be matched to a result then, so every one is capped.
     const matched = resultSets.length === statements.length;
