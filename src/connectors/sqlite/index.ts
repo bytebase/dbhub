@@ -397,15 +397,17 @@ export class SQLiteConnector implements Connector {
     // compares the schema as text and can be hidden by a table of that name.
     // SQLite can also label an ordinary table `docs_data` as shadow because of a
     // virtual table `docs` in another database, so that one must be in this schema.
+    // Its name is all of the shadow table's name before the last underscore, in the
+    // same case.
     const tableList = this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`);
-    const shadowPrefixes = tableList
-      .filter((row) => row.type === "virtual")
-      .map((row) => `${row.name.toLowerCase()}_`);
+    const virtualTables = new Set(
+      tableList.filter((row) => row.type === "virtual").map((row) => row.name)
+    );
     const shadowTables = new Set(
       tableList
         .filter((row) => row.type === "shadow")
         .map((row) => row.name)
-        .filter((name) => shadowPrefixes.some((prefix) => name.toLowerCase().startsWith(prefix)))
+        .filter((name) => virtualTables.has(name.slice(0, name.lastIndexOf("_"))))
     );
 
     return rows.map((row) => row.name).filter((name) => !shadowTables.has(name));

@@ -464,7 +464,8 @@ describe("SQLite Connector Integration Tests", () => {
     });
 
     it("should list an ordinary table attached after a virtual table that could own it", async () => {
-      // SQLite labels Search.notes_data as shadow here, although notes is in main
+      // SQLite labels Search.blog_notes_data as shadow here, although blog_notes is
+      // in main. The name of the R*Tree is only the start of blog_notes.
       const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-sqlite-shadow-"));
       const attachedPath = path.join(workDir, "ordinary.db");
       const attached = new SQLiteConnector();
@@ -473,18 +474,19 @@ describe("SQLite Connector Integration Tests", () => {
         await attached.connect(`sqlite:///${attachedPath}`);
         await attached.executeSQL(
           `
-          CREATE TABLE notes_data (id INTEGER PRIMARY KEY);
-          CREATE VIRTUAL TABLE Areas USING rtree(id, min_x, max_x);
+          CREATE TABLE blog_notes_data (id INTEGER PRIMARY KEY);
+          CREATE VIRTUAL TABLE blog USING rtree(id, min_x, max_x);
+          CREATE VIRTUAL TABLE Blog_Areas USING rtree(id, min_x, max_x);
           `,
           {}
         );
         await attached.disconnect();
 
         await connector.connect("sqlite:///:memory:");
-        await connector.executeSQL("CREATE VIRTUAL TABLE main.notes USING fts5(title, body)", {});
+        await connector.executeSQL("CREATE VIRTUAL TABLE main.blog_notes USING fts5(title, body)", {});
         await connector.executeSQL(`ATTACH DATABASE '${attachedPath}' AS Search`, {});
-        expect(await connector.getTables("Search")).toEqual(["Areas", "notes_data"]);
-        expect(await connector.getTables("main")).toEqual(["notes"]);
+        expect(await connector.getTables("Search")).toEqual(["Blog_Areas", "blog", "blog_notes_data"]);
+        expect(await connector.getTables("main")).toEqual(["blog_notes"]);
       } finally {
         await attached.disconnect();
         await connector.disconnect();
