@@ -924,19 +924,20 @@ describe("SQLite Connector Integration Tests", () => {
       });
     });
 
-    it("should name repeated columns the same with and without maxRows", async () => {
-      const queries: [sql: string, parameters?: any[]][] = [
-        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id"],
-        ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id LIMIT ?", [3n]],
-        ["SELECT id, id FROM users UNION ALL VALUES (98, 98), (99, 99)"],
-      ];
-      for (const [sql, parameters] of queries) {
-        const all = await sqliteTest.connector.executeSQL(sql, {}, parameters);
-        const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 1 }, parameters);
-        expect(Object.keys(all.resultSets[0].rows[0])).toEqual(["id", "id_1"]);
-        expect(capped.resultSets[0].rows).toEqual(all.resultSets[0].rows.slice(0, 1));
-        expect(capped.resultSets[0].truncated).toBe(true);
-      }
+    it.each<[string, string[], bigint[]?]>([
+      ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id", ["id", "id_1"]],
+      ["SELECT a.id, b.id FROM users a JOIN users b ON a.id = b.id ORDER BY a.id LIMIT ?", ["id", "id_1"], [3n]],
+      ["SELECT id, id FROM users UNION ALL VALUES (98, 98), (99, 99)", ["id", "id_1"]],
+      ["SELECT 1 AS n, 2 AS n LIMIT -1", ["n", "n_1"]],
+      ["SELECT 1 AS limit$1, 2 AS n, 3 AS n", ["limit$1", "n", "n_1"]],
+      ["SELECT 1 AS id, 2 AS id, 3 AS id_1 LIMIT ?", ["id", "id_2", "id_1"], [5n]],
+    ])("keeps duplicate columns with and without maxRows for %s", async (sql, names, parameters) => {
+      const plain = await sqliteTest.connector.executeSQL(sql, {}, parameters);
+      const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 1 }, parameters);
+      const rows = plain.resultSets[0].rows;
+      expect(Object.keys(rows[0])).toEqual(names);
+      expect(capped.resultSets[0].rows).toEqual(rows.slice(0, 1));
+      expect(capped.resultSets[0].truncated).toBe(rows.length > 1 ? true : undefined);
     });
 
     it('should apply maxRows to LIMIT -1 OFFSET n, the only way SQLite skips rows without a cap', async () => {
@@ -980,17 +981,6 @@ describe("SQLite Connector Integration Tests", () => {
       expect(resultSets[0].rows.map((row) => Object.values(row).map(Number))).toEqual([[1], [2]]);
       expect(resultSets[0].truncated).toBe(true);
     });
-
-    it.each([
-      'SELECT 1 AS n, 2 AS n LIMIT -1',
-      'SELECT 1 AS limit$1, 2 AS n, 3 AS n',
-    ])('should keep repeated column names with maxRows for %s', async (sql) => {
-      const plain = await sqliteTest.connector.executeSQL(sql, {});
-      const capped = await sqliteTest.connector.executeSQL(sql, { maxRows: 5 });
-
-      expect(Object.keys(capped.resultSets[0].rows[0])).toEqual(Object.keys(plain.resultSets[0].rows[0]));
-    });
-
   });
 
   describe("DSN Path Parsing", () => {

@@ -3,12 +3,6 @@ import type { OmniDialect } from "../utils/omni-runtime.js";
 import { objectRows } from "../utils/result-columns.js";
 import { readBatchEveryWay } from "../utils/sql-parser.js";
 
-// mysql2 exposes a name property and MariaDB a name() method.
-function columnName(field: { name?: string | (() => string) }): string {
-  const name = typeof field?.name === "function" ? field.name() : field?.name;
-  return String(name ?? "");
-}
-
 function isWrite(result: unknown): result is { affectedRows?: number } {
   return (
     result !== null &&
@@ -27,7 +21,7 @@ function resultSet(result: unknown, fields: unknown): SQLResultSet {
   }
   const rows =
     Array.isArray(fields) && result.some(Array.isArray)
-      ? objectRows(fields.map(columnName), result)
+      ? objectRows(fields, result)
       : result;
   return { rows, rowCount: rows.length };
 }
