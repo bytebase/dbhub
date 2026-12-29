@@ -23,32 +23,10 @@ import {
   type BuiltinToolName,
 } from "../tools/builtin-tools.js";
 import type { CustomToolConfig, ParameterConfig, ToolConfig } from "../types/config.js";
+import type { components } from "../api/openapi.js";
 
-/**
- * Tool parameter definition for API responses
- */
-export interface ToolParameter {
-  name: string;
-  type: string;
-  required: boolean;
-  description: string;
-  /** Set when DBHub fills the parameter in from the principal: where from, never the value. */
-  from?: string;
-}
-
-/**
- * Tool metadata for API responses
- */
-export interface Tool {
-  name: string;
-  description: string;
-  parameters: ToolParameter[];
-  statement?: string;
-  /** Where in `statement` ([start, end)) each parameter's value goes */
-  placeholders?: { start: number; end: number; parameter: string }[];
-  readonly?: boolean;
-  max_rows?: number;
-}
+export type ToolParameter = components["schemas"]["ToolParameter"];
+export type Tool = components["schemas"]["Tool"];
 
 /**
  * Tool metadata with Zod schema (used internally for registration)
@@ -365,11 +343,7 @@ export function getHealthCheckMetadata(sourceId: string, config: Config): ToolMe
  * @returns Array of tool parameters
  */
 function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolParameter[] {
-  if (!params || params.length === 0) {
-    return [];
-  }
-
-  return params.map((param) =>
+  return (params ?? []).map((param) =>
     isBoundParameter(param)
       ? {
           name: param.name,
@@ -493,16 +467,17 @@ function buildBuiltinTool(name: BuiltinToolName, sourceId: string, toolConfig: T
  */
 function buildCustomTool(toolConfig: CustomToolConfig, config: Config): Tool {
   const sourceType = resolveSourceType(config.sources.get(toolConfig.source)!.config);
+  const parameters = customParamsToToolParams(toolConfig.parameters);
   return {
     name: toolConfig.name,
     description: toolConfig.description,
-    parameters: customParamsToToolParams(toolConfig.parameters),
+    parameters,
     statement: toolConfig.statement,
-    placeholders: isSqlConnectorType(sourceType)
+    placeholders: parameters.length && isSqlConnectorType(sourceType)
       ? findPlaceholders(toolConfig.statement, sourceType).map(({ start, end, index }) => ({
           start,
           end,
-          parameter: toolConfig.parameters![index].name,
+          parameter: parameters[index].name,
         }))
       : [],
     readonly: toolConfig.readonly,

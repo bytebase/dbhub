@@ -18,7 +18,9 @@ import type { AccessConfig, SourceConfig } from "../types/config.js";
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const ID_RULE = "Use 1 to 64 letters, digits, underscores or hyphens.";
 
-const GROUP_PREFIX = "group:";
+export const GROUP_PREFIX = "group:";
+export const PRINCIPAL_ID = "principal.id";
+export const CLAIM_PREFIX = "principal.claims.";
 
 /** A claim's name, which a parameter refers to as `principal.claims.<name>`. */
 export const CLAIM_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;

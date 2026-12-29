@@ -367,6 +367,7 @@ describe("dropCommentOnlyStatements", () => {
   it.each<[string, SqlConnectorType, string, string[]]>([
     ["a comment after the last semicolon", "postgres", "SELECT 1; -- done", ["SELECT 1"]],
     ["a block comment between statements", "sqlite", "SELECT 1; /* then */; SELECT 2", ["SELECT 1", "SELECT 2"]],
+    ["a quoted procedure call", "sqlserver", "[p]; SELECT 1; -- end", ["[p]", "SELECT 1"]],
     ["a # comment", "mysql", "SELECT 1; # done", ["SELECT 1"]],
     ["a comment in front of a statement, kept with it", "postgres", "-- first\nSELECT 1", ["-- first\nSELECT 1"]],
     ["a MySQL executable comment, which is SQL", "mysql", "SELECT 1; /*!50000 SELECT 2 */", ["SELECT 1", "/*!50000 SELECT 2 */"]],
@@ -656,70 +657,33 @@ describe('splitSQLStatements for Oracle', () => {
       expect(split(`${sql};\nSELECT 2 FROM dual`)).toEqual([sql, 'SELECT 2 FROM dual']);
     });
 
-    it('reads a quoted subprogram name, and a comment before it', () => {
-      const quoted = 'WITH FUNCTION "as" RETURN NUMBER IS BEGIN RETURN 1; END; SELECT "as" FROM dual';
-      expect(split(quoted)).toEqual([quoted]);
-      const commented = 'WITH FUNCTION /* as ( */ f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual';
-      expect(split(commented)).toEqual([commented]);
+    it.each([
+      'WITH FUNCTION "as" RETURN NUMBER IS BEGIN RETURN 1; END; SELECT "as" FROM dual',
+      'WITH FUNCTION /* as ( */ f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual',
+      'WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual',
+      'WITH FUNCTION function RETURN NUMBER IS BEGIN RETURN 1; END function; SELECT function FROM dual',
+      'WITH FUNCTION f(d NUMBER DEFAULT CAST(1 AS NUMBER)) RETURN NUMBER IS BEGIN RETURN d; END; SELECT f FROM dual',
+      'WITH FUNCTION f RETURN NUMBER IS BEGIN CASE WHEN 1=1 THEN RETURN 1; ELSE RETURN 0; END CASE; END; SELECT f FROM dual',
+      'WITH FUNCTION f RETURN NUMBER IS x NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; y NUMBER := 2; BEGIN RETURN x + y; END; SELECT f FROM dual',
+      'WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; function AS (SELECT f AS n FROM dual) SELECT n FROM function',
+      'WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; procedure (a) AS (SELECT f FROM dual) SELECT a FROM procedure',
+    ])('keeps the declarations with the query in %s', (sql) => {
+      expect(declaresOraclePlsql(sql)).toBe(true);
+      expect(split(`${sql}; SELECT 2 FROM dual;`)).toEqual([sql, 'SELECT 2 FROM dual']);
     });
 
-    it('leaves a CTE named function or procedure to end at its first semicolon', () => {
-      expect(split('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function; SELECT 2 FROM dual')).toEqual([
-        'WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function',
-        'SELECT 2 FROM dual',
-      ]);
-      expect(split('WITH procedure (a) AS (SELECT 1 FROM dual) SELECT a FROM procedure; SELECT 2 FROM dual')).toEqual([
-        'WITH procedure (a) AS (SELECT 1 FROM dual) SELECT a FROM procedure',
-        'SELECT 2 FROM dual',
-      ]);
-    });
-
-    it('ends a name where Oracle does, not at the first character outside ASCII', () => {
-      // A CTE whose name only starts with `function`
-      expect(split('WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名; SELECT 2 FROM dual;')).toEqual([
-        'WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名',
-        'SELECT 2 FROM dual',
-      ]);
-      expect(split('WITH procedure$1 AS (SELECT 1 n FROM dual) SELECT n FROM procedure$1; SELECT 2 FROM dual')).toHaveLength(2);
-      // A function whose name only starts with `as`
-      const named = 'WITH FUNCTION as$fn RETURN NUMBER IS BEGIN RETURN 1; END; SELECT as$fn FROM dual';
-      expect(split(`${named}; SELECT 2 FROM dual`)).toEqual([named, 'SELECT 2 FROM dual']);
-      expect(declaresOraclePlsql(named)).toBe(true);
-      expect(declaresOraclePlsql('WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名')).toBe(false);
-    });
-
-    it('does not end a function at the END of a CASE', () => {
-      const statement =
-        'WITH FUNCTION f RETURN NUMBER IS BEGIN CASE WHEN 1=1 THEN RETURN 1; ELSE RETURN 0; END CASE; END; SELECT f FROM dual';
-      expect(split(`${statement}; SELECT 2 FROM dual`)).toEqual([statement, 'SELECT 2 FROM dual']);
-      const initializer =
-        'WITH FUNCTION f RETURN NUMBER IS x NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; y NUMBER := 2; BEGIN RETURN x + y; END; SELECT f FROM dual';
-      expect(split(`${initializer}; SELECT 2 FROM dual`)).toEqual([initializer, 'SELECT 2 FROM dual']);
-    });
-
-    it('takes a CTE named function or procedure after the declarations for the query', () => {
-      const withCte =
-        'WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; function AS (SELECT f AS n FROM dual) SELECT n FROM function';
-      expect(split(`${withCte}; SELECT 2 FROM dual;`)).toEqual([withCte, 'SELECT 2 FROM dual']);
-      const withColumns =
-        'WITH PROCEDURE p IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN p; RETURN 1; END; procedure (a) AS (SELECT f FROM dual) SELECT a FROM procedure';
-      expect(split(`${withColumns}; SELECT 2 FROM dual`)).toEqual([withColumns, 'SELECT 2 FROM dual']);
-    });
-
-    it('reads the name after END with it, a routine named function included', () => {
-      const named = 'WITH FUNCTION function RETURN NUMBER IS\nBEGIN RETURN 1; END function;\nSELECT function FROM dual';
-      expect(split(`${named};\nSELECT 2 FROM dual;`)).toEqual([named, 'SELECT 2 FROM dual']);
-    });
-
-    it('reads a default that holds AS as part of the heading', () => {
-      const withDefault =
-        'WITH FUNCTION f(d NUMBER DEFAULT CAST(1 AS NUMBER)) RETURN NUMBER IS BEGIN RETURN d; END; SELECT f FROM dual';
-      expect(split(`${withDefault}; SELECT 2 FROM dual`)).toEqual([withDefault, 'SELECT 2 FROM dual']);
+    it.each([
+      'WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function',
+      'WITH procedure (a) AS (SELECT 1 FROM dual) SELECT a FROM procedure',
+      'WITH function名 AS (SELECT 1 n FROM dual) SELECT n FROM function名',
+      'WITH procedure$1 AS (SELECT 1 n FROM dual) SELECT n FROM procedure$1',
+    ])('recognizes a CTE name in %s', (sql) => {
+      expect(declaresOraclePlsql(sql)).toBe(false);
+      expect(split(`${sql}; SELECT 2 FROM dual;`)).toEqual([sql, 'SELECT 2 FROM dual']);
     });
 
     it('is told from its text alone', () => {
       expect(declaresOraclePlsql(`  -- note\n${fn} SELECT f(1) FROM dual`)).toBe(true);
-      expect(declaresOraclePlsql('WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function')).toBe(false);
       expect(declaresOraclePlsql("SELECT 'WITH FUNCTION f' FROM dual")).toBe(false);
     });
   });

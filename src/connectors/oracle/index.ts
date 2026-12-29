@@ -921,20 +921,17 @@ export class OracleConnector implements Connector {
       const resultSets: SQLResultSet[] = [];
       for (const statement of statements) {
         // Oracle runs one statement per round trip, so the cap is applied per statement.
-        const { sql: processedSQL, probeApplied } =
-          SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(statement, options.maxRows);
-
-        // A query the cap could not be written into (a locking read, or one
-        // that declares PL/SQL) is cut as it is fetched instead, with the same
-        // extra row to tell a cut result from a whole one.
-        const fetchCap = options.maxRows && !probeApplied ? options.maxRows + 1 : undefined;
+        // Fetch one extra row to detect truncation. When the statement cannot
+        // be wrapped, apply the same cap in the driver.
+        const fetchCap = options.maxRows && options.maxRows + 1;
+        const processedSQL = SQLRowLimiter.applyMaxRowsForOracle(statement, fetchCap);
         const result = await connection.execute<Record<string, unknown>>(
           processedSQL,
           OracleConnector.bindsFor(statement, parameters ?? []),
           {
             outFormat: oracledb.OUT_FORMAT_OBJECT,
             fetchTypeHandler: OracleConnector.fetchTypeHandler,
-            ...(fetchCap ? { maxRows: fetchCap } : {}),
+            ...(fetchCap && processedSQL === statement ? { maxRows: fetchCap } : {}),
           }
         );
 

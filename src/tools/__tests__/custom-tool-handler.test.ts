@@ -1,11 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { z } from "zod";
 import { asPrincipal, bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
-import {
-  buildZodSchemaFromParameters,
-  createCustomToolHandler,
-  getCustomToolInputSchema,
-} from "../custom-tool-handler.js";
+import { buildCustomToolInputSchema, createCustomToolHandler } from "../custom-tool-handler.js";
 import type { Connector } from "../../connectors/interface.js";
 import { SQLiteConnector } from "../../connectors/sqlite/index.js";
 import { requestStore } from "../../requests/index.js";
@@ -17,13 +13,10 @@ const param = (
   extra: Partial<CallerParameterConfig> = {}
 ): CallerParameterConfig => ({ name, type, description: `${name} value`, ...extra });
 
-const zodSchemaFor = (params: ParameterConfig[] | undefined) =>
-  z.object(buildZodSchemaFromParameters(params));
-
 describe("Custom Tool Handler", () => {
-  describe("buildZodSchemaFromParameters", () => {
+  describe("buildCustomToolInputSchema", () => {
     it("should require a parameter without default or required=false", () => {
-      const schema = zodSchemaFor([param("email", "string")]);
+      const schema = buildCustomToolInputSchema([param("email", "string")]);
       expect(schema.safeParse({ email: "test@example.com" }).success).toBe(true);
       expect(schema.safeParse({}).success).toBe(false);
     });
@@ -39,7 +32,7 @@ describe("Custom Tool Handler", () => {
         ["not-array"],
       ],
     ] as const)("should build schema with %s parameter", (type, validValues, invalidValues) => {
-      const schema = zodSchemaFor([param("value", type)]);
+      const schema = buildCustomToolInputSchema([param("value", type)]);
 
       for (const value of validValues) {
         expect(schema.safeParse({ value }).success).toBe(true);
@@ -53,7 +46,7 @@ describe("Custom Tool Handler", () => {
       ["has default", { default: "pending" }],
       ["required=false", { required: false }],
     ])("should build schema with optional parameter (%s)", (_, extra) => {
-      const schema = zodSchemaFor([param("status", "string", extra)]);
+      const schema = buildCustomToolInputSchema([param("status", "string", extra)]);
 
       expect(schema.safeParse({}).success).toBe(true); // Optional, so missing is ok
       expect(schema.safeParse({ status: "active" }).success).toBe(true);
@@ -63,7 +56,7 @@ describe("Custom Tool Handler", () => {
       ["string", ["pending", "active", "completed"], "invalid"],
       ["integer", [1, 2, 3], 4],
     ] as const)("enforces allowed_values for %s", (type, allowed, invalid) => {
-      const schema = zodSchemaFor([param("value", type, { allowed_values: [...allowed] })]);
+      const schema = buildCustomToolInputSchema([param("value", type, { allowed_values: [...allowed] })]);
       for (const value of allowed) {
         expect(schema.safeParse({ value }).success).toBe(true);
       }
@@ -71,14 +64,14 @@ describe("Custom Tool Handler", () => {
     });
 
     it("checks each element of an array against allowed_values", () => {
-      const schema = zodSchemaFor([param("value", "array", { allowed_values: ["a", "b"] })]);
+      const schema = buildCustomToolInputSchema([param("value", "array", { allowed_values: ["a", "b"] })]);
       expect(schema.safeParse({ value: ["a", "b"] }).success).toBe(true);
       expect(schema.safeParse({ value: ["a", "c"] }).success).toBe(false);
       expect(z.toJSONSchema(schema).properties?.value).toMatchObject({
         items: { type: "string", enum: ["a", "b"] },
       });
 
-      const numbers = zodSchemaFor([param("value", "array", { allowed_values: [1, 2] })]);
+      const numbers = buildCustomToolInputSchema([param("value", "array", { allowed_values: [1, 2] })]);
       expect(numbers.safeParse({ value: [1, 2] }).success).toBe(true);
       expect(numbers.safeParse({ value: [[1]] }).success).toBe(false);
     });
@@ -87,7 +80,7 @@ describe("Custom Tool Handler", () => {
       ["undefined parameters", undefined],
       ["empty parameters array", []],
     ])("should build empty schema for %s", (_, params) => {
-      const schema = zodSchemaFor(params);
+      const schema = buildCustomToolInputSchema(params);
       expect(schema.safeParse({}).success).toBe(true);
     });
   });
@@ -217,12 +210,13 @@ describe("Custom Tool Handler", () => {
 
     it("publishes and accepts the caller's parameters only", async () => {
       const tool = toolWith("SELECT approve($1, $2)", [order, actor]);
-      expect(z.toJSONSchema(getCustomToolInputSchema(tool))).toMatchObject({
+      const schema = z.toJSONSchema(buildCustomToolInputSchema(tool.parameters));
+      expect(schema).toMatchObject({
         properties: { order_id: { type: "integer" } },
         required: ["order_id"],
         additionalProperties: false,
       });
-      expect(JSON.stringify(z.toJSONSchema(getCustomToolInputSchema(tool)))).not.toMatch(/actor|employee_id/);
+      expect(JSON.stringify(schema)).not.toMatch(/actor|employee_id/);
 
       const { handler, executeSQL } = setup("postgres", tool);
       const refused = parseToolResponse(await handler({ order_id: 123, actor: 7 }, asPrincipal("alice")));

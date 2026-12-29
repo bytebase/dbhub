@@ -1,6 +1,6 @@
 import { TableColumn, TableIndex, StoredProcedure } from "./interface.js";
 import { groupIndexColumns } from "./introspection-utils.js";
-import { quoteIdentifier } from "../utils/identifier-quoter.js";
+import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
  * Row-array query adapter, as in mysql-family-health-check.ts: lets MySQL
@@ -227,45 +227,20 @@ export async function getStoredProcedures(query: MySQLFamilyQuery, schema?: stri
 
 export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedureName: string, schema?: string): Promise<StoredProcedure> {
   try {
-    // In MySQL and MariaDB, if no schema is provided, use the current database context
-    const schemaClause = schema
-      ? "WHERE r.ROUTINE_SCHEMA = ?"
-      : "WHERE r.ROUTINE_SCHEMA = DATABASE()";
-
-    const queryParams = schema ? [schema, procedureName] : [procedureName];
-
-    // Get details of the stored procedure
-    const rows = await query(
-      `
-      SELECT 
-        r.ROUTINE_SCHEMA AS routine_schema,
-        r.ROUTINE_NAME AS procedure_name,
-        CASE 
-          WHEN r.ROUTINE_TYPE = 'PROCEDURE' THEN 'procedure'
-          ELSE 'function'
-        END AS procedure_type,
-        LOWER(r.ROUTINE_TYPE) AS routine_type,
-        r.ROUTINE_DEFINITION,
-        r.DTD_IDENTIFIER AS return_type
-      FROM INFORMATION_SCHEMA.ROUTINES r
-      ${schemaClause}
-      AND r.ROUTINE_NAME = ?
-    `,
-      queryParams
+    const [routine] = await query(
+      `SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, ROUTINE_BODY, DTD_IDENTIFIER
+       FROM INFORMATION_SCHEMA.ROUTINES
+       WHERE ROUTINE_SCHEMA = ${schema ? "?" : "DATABASE()"} AND ROUTINE_NAME = ?`,
+      schema ? [schema, procedureName] : [procedureName]
     );
-
-    if (rows.length === 0) {
-      const schemaName = schema || "current schema";
-      throw new Error(`Stored procedure '${procedureName}' not found in ${schemaName}`);
+    if (!routine) {
+      throw new Error(`Stored procedure '${procedureName}' not found in ${schema || "current schema"}`);
     }
 
-    const procedure = rows[0];
-    // The queries below can run on other pooled connections, where DATABASE()
-    // may be another one, so they all use the schema the routine was found in.
-    const routineSchema = procedure.routine_schema;
-
-    // Joined here and not with GROUP_CONCAT, which MySQL cuts off at
-    // group_concat_max_len (1024 bytes by default) with only a warning.
+    // A pooled connection can have a different DATABASE(). Use the schema,
+    // name and type of the same row for both follow-up queries.
+    const { ROUTINE_SCHEMA: database, ROUTINE_NAME: name, ROUTINE_TYPE: type } = routine;
+    // GROUP_CONCAT can silently truncate long parameter lists at 1024 bytes.
     const parameterRows = await query(
       `
       SELECT CONCAT(PARAMETER_NAME, ' ', PARAMETER_MODE, ' ', DATA_TYPE) AS parameter
@@ -276,74 +251,28 @@ export async function getStoredProcedureDetail(query: MySQLFamilyQuery, procedur
       AND PARAMETER_NAME IS NOT NULL
       ORDER BY ORDINAL_POSITION
     `,
-      [routineSchema, procedureName, procedure.routine_type.toUpperCase()]
+      [database, name, type]
     );
 
-    // If ROUTINE_DEFINITION is NULL, try to get the procedure body from mysql.proc
-    let definition = procedure.ROUTINE_DEFINITION;
-
+    // SHOW CREATE includes the signature. If it is unavailable, the same
+    // catalog row already has the body, even for routines sharing a name.
+    const isProcedure = type === "PROCEDURE";
+    let definition = routine.ROUTINE_DEFINITION || routine.ROUTINE_BODY;
     try {
-      // For full definition - different approaches based on type
-      const quotedSchema = quoteIdentifier(routineSchema, "mysql");
-      const quotedProcName = quoteIdentifier(procedureName, "mysql");
-      if (procedure.procedure_type === "procedure") {
-        // Try to get the definition from SHOW CREATE PROCEDURE
-        try {
-          const defRows = await query(`
-            SHOW CREATE PROCEDURE ${quotedSchema}.${quotedProcName}
-          `);
-
-          if (defRows && defRows.length > 0) {
-            definition = defRows[0]["Create Procedure"];
-          }
-        } catch (err) {
-          console.error(`Error getting procedure definition with SHOW CREATE: ${err}`);
-        }
-      } else {
-        // Try to get the definition for functions
-        try {
-          const defRows = await query(`
-            SHOW CREATE FUNCTION ${quotedSchema}.${quotedProcName}
-          `);
-
-          if (defRows && defRows.length > 0) {
-            definition = defRows[0]["Create Function"];
-          }
-        } catch (innerErr) {
-          console.error(`Error getting function definition with SHOW CREATE: ${innerErr}`);
-        }
-      }
-
-      // Last attempt - try to get from information_schema.routines if not found yet
-      if (!definition) {
-        const bodyRows = await query(
-          `
-          SELECT ROUTINE_DEFINITION, ROUTINE_BODY 
-          FROM INFORMATION_SCHEMA.ROUTINES
-          WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ?
-        `,
-          [routineSchema, procedureName]
-        );
-
-        if (bodyRows && bodyRows.length > 0) {
-          if (bodyRows[0].ROUTINE_DEFINITION) {
-            definition = bodyRows[0].ROUTINE_DEFINITION;
-          } else if (bodyRows[0].ROUTINE_BODY) {
-            definition = bodyRows[0].ROUTINE_BODY;
-          }
-        }
-      }
+      const qualified = quoteQualifiedIdentifier(name, database, "mysql");
+      const kind = isProcedure ? "PROCEDURE" : "FUNCTION";
+      const [ddl] = await query(`SHOW CREATE ${kind} ${qualified}`);
+      definition = ddl?.[isProcedure ? "Create Procedure" : "Create Function"] || definition;
     } catch (error) {
-      // Ignore errors when getting definition - it's optional
-      console.error(`Error getting procedure/function details: ${error}`);
+      console.error(`Error getting routine definition with SHOW CREATE: ${error}`);
     }
 
     return {
-      procedure_name: procedure.procedure_name,
-      procedure_type: procedure.procedure_type,
-      language: "sql", // MySQL/MariaDB procedures are generally in SQL
+      procedure_name: name,
+      procedure_type: isProcedure ? "procedure" : "function",
+      language: "sql",
       parameter_list: parameterRows.map((row) => row.parameter).join(", "),
-      return_type: procedure.routine_type === "function" ? procedure.return_type : undefined,
+      return_type: type === "FUNCTION" ? routine.DTD_IDENTIFIER : undefined,
       definition: definition || undefined,
     };
   } catch (error) {

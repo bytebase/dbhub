@@ -29,6 +29,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   const tag = `\n/*${sqlComment}*/`;
 
   it.each([
+    "SELECT 'é;😀' ;\n SELECT 2 ; ",
     'SELECT 1',
     '  SELECT 1 ;  \n',
     'SELECT 1;   SELECT 2 -- two\n;',
@@ -69,35 +70,21 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     expect(await sentFor(sql, { maxRows: 2, sqlComment })).toBe(sql);
   });
 
-  it.each([
-    { rows: [[1], [2], [3]], truncated: true },
-    { rows: [[1], [2]], truncated: undefined },
-  ])('caps an ambiguous batch locally when the driver returns $rows', async ({ rows, truncated }) => {
-    const connector = new RecordingConnector();
-    const sql = `SELECT 'it\\'s'; SELECT 2`;
-    const { resultSets } = await connector.run(sql, { maxRows: 2 }, rows);
-    expect(connector.sent).toEqual([sql]);
-    expect(resultSets).toHaveLength(1);
-    expect(resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
-    expect(resultSets[0].rowCount).toBe(2);
-    expect(resultSets[0].truncated).toBe(truncated);
-  });
-
-  // MariaDB 11 reads /*!80000 ... */ as a comment, so the INTO never runs and
-  // the rows come back.
-  it.each([
-    { rows: [[1], [2], [3]], truncated: true },
-    { rows: [[1], [2]], truncated: undefined },
-  ])('sends a SELECT ... INTO as written and caps locally when the driver returns $rows', async ({ rows, truncated }) => {
-    const connector = new RecordingConnector();
-    const sql = 'SELECT n FROM t /*!80000 INTO @v */';
-    const { resultSets } = await connector.run(sql, { maxRows: 2 }, rows);
-    expect(connector.sent).toEqual([sql]);
-    expect(resultSets).toHaveLength(1);
-    expect(resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
-    expect(resultSets[0].rowCount).toBe(2);
-    expect(resultSets[0].truncated).toBe(truncated);
-  });
+  // The split depends on sql_mode, or MariaDB treats the conditional INTO
+  // as a comment. Both cases must cap any rows returned without rewriting.
+  it.each([`SELECT 'it\\'s'; SELECT 2`, 'SELECT n FROM t /*!80000 INTO @v */'])(
+    'caps results locally for %j', async (sql) => {
+      const connector = new RecordingConnector();
+      for (const rows of [[[1], [2]], [[1], [2], [3]]]) {
+        const { resultSets } = await connector.run(sql, { maxRows: 2 }, rows);
+        expect(connector.sent.at(-1)).toBe(sql);
+        expect(resultSets).toHaveLength(1);
+        expect(resultSets[0].rows).toEqual([{ n: 1 }, { n: 2 }]);
+        expect(resultSets[0].rowCount).toBe(2);
+        expect(resultSets[0].truncated).toBe(rows.length > 2 ? true : undefined);
+      }
+    }
+  );
 
   it('tags a batch that every sql_mode splits the same way', async () => {
     const batch = `SELECT 'it''s', "a;b" -- one; two\n; SELECT \`x;y\` /* ; */ FROM t # three\n`;
@@ -156,17 +143,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     'CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END',
     'CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO u SELECT * FROM t; END;',
     'DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END',
-  ])('writes no row limit into the body of %j', async (sql) => {
-    expect(await sentFor(sql, { maxRows: 5 })).toBe(sql);
-    expect(await sentFor(sql, { maxRows: 5, sqlComment })).toBe(sql);
-  });
-
-  // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
-  // what follows in the body as statements of the batch. With a LIMIT on one of them the servers
-  // stored it, and every later call of the routine returned that many rows
-  // (MySQL 8.0.42, MariaDB 10.11.20). So where a batch defines a routine, no
-  // statement of it gets one.
-  it.each([
+    // Omni can end a body at a column named `end` (bytebase/omni#2437).
     'CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT * FROM t; END',
     'CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; SELECT * FROM u; END;',
     'CREATE FUNCTION f() RETURNS INT BEGIN DECLARE end INT; SELECT COUNT(*) INTO end FROM t; RETURN end; END',

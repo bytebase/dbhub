@@ -53,7 +53,6 @@ describe("SQLRowLimiter", () => {
       ["applyMaxRowsForOracle", (sql, maxRows) => SQLRowLimiter.applyMaxRowsForOracle(sql, maxRows), unchanged],
       ["applyMaxRowsWithTruncationProbe", (sql, maxRows) => SQLRowLimiter.applyMaxRowsWithTruncationProbe(sql, maxRows), unprobed],
       ["applyMaxRowsForSQLServerWithTruncationProbe", (sql, maxRows) => SQLRowLimiter.applyMaxRowsForSQLServerWithTruncationProbe(sql, maxRows), unprobed],
-      ["applyMaxRowsForOracleWithTruncationProbe", (sql, maxRows) => SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(sql, maxRows), unprobed],
     ];
 
     it.each(entryPoints)("%s should not modify SQL when maxRows is undefined", (_name, apply, expected) => {
@@ -514,61 +513,23 @@ describe("SQLRowLimiter", () => {
   });
 
   describe("applyMaxRowsForOracle", () => {
-    it("wraps a SELECT in an inline view capped with FETCH FIRST, probing with one extra row", () => {
-      expect(SQLRowLimiter.applyMaxRowsForOracle("SELECT * FROM users", 100)).toBe(
-        "SELECT * FROM (SELECT * FROM users\n) FETCH FIRST 100 ROWS ONLY"
-      );
-      // The cap always wraps, so the probe applies to every row-returning statement.
-      expect(
-        SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe("SELECT * FROM users", 100)
-      ).toEqual({
-        sql: "SELECT * FROM (SELECT * FROM users\n) FETCH FIRST 101 ROWS ONLY",
-        probeApplied: true,
-      });
+    it.each([
+      "SELECT * FROM users",
+      "SELECT id FROM a UNION ALL SELECT id FROM b ORDER BY id",
+      "WITH x AS (SELECT q'[DELETE FROM t]' AS s FROM dual) SELECT * FROM x",
+      "SELECT 'for update' AS s FROM dual",
+      "WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function",
+    ])("wraps the entire query and drops any trailing semicolon in %s", (sql) => {
+      const expected = `SELECT * FROM (${sql}\n) FETCH FIRST 10 ROWS ONLY`;
+      expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 10)).toBe(expected);
+      expect(SQLRowLimiter.applyMaxRowsForOracle(sql + ";", 10)).toBe(expected);
     });
 
-    it("drops the trailing semicolon, which Oracle rejects on a plain statement", () => {
-      expect(SQLRowLimiter.applyMaxRowsForOracle("SELECT * FROM users;", 10)).toBe(
-        "SELECT * FROM (SELECT * FROM users\n) FETCH FIRST 10 ROWS ONLY"
-      );
-    });
-
-    it("caps a set operation as a whole, keeping ORDER BY inside the view", () => {
-      const sql = "SELECT id FROM a UNION ALL SELECT id FROM b ORDER BY id";
-      expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 5)).toBe(
-        `SELECT * FROM (${sql}\n) FETCH FIRST 5 ROWS ONLY`
-      );
-    });
-
-    it("does not mistake a q-quoted literal for a data-modifying CTE", () => {
-      const sql = "WITH x AS (SELECT q'[DELETE FROM t]' AS s FROM dual) SELECT * FROM x";
-      expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 100)).toBe(
-        `SELECT * FROM (${sql}\n) FETCH FIRST 100 ROWS ONLY`
-      );
-    });
-
-    it("leaves a FOR UPDATE locking read uncapped", () => {
-      const sql = "SELECT * FROM users WHERE id = 1 FOR UPDATE";
+    it.each([
+      "SELECT * FROM users WHERE id = 1 FOR UPDATE",
+      "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM t",
+    ])("leaves a query Oracle refuses in an inline view unchanged: %s", (sql) => {
       expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 10)).toBe(sql);
-      expect(SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(sql, 10)).toEqual({
-        sql,
-        probeApplied: false,
-      });
-      // ... but not one that only mentions it inside a string or subquery.
-      expect(SQLRowLimiter.applyMaxRowsForOracle("SELECT 'for update' AS s FROM dual", 10)).toContain("FETCH FIRST 10");
-    });
-
-    it("leaves a query that declares PL/SQL as written, since Oracle refuses it in an inline view", () => {
-      const sql = "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM t";
-      expect(SQLRowLimiter.applyMaxRowsForOracle(sql, 10)).toBe(sql);
-      expect(SQLRowLimiter.applyMaxRowsForOracleWithTruncationProbe(sql, 10)).toEqual({
-        sql,
-        probeApplied: false,
-      });
-      // ... but not a CTE that is only named `function`.
-      expect(
-        SQLRowLimiter.applyMaxRowsForOracle("WITH function AS (SELECT 1 a FROM dual) SELECT a FROM function", 10)
-      ).toContain("FETCH FIRST 10");
     });
   });
 

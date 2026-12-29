@@ -21,7 +21,7 @@ import { SqlConnectorType } from "../connectors/interface.js";
 import { isReadOnlySQL, findSqlServerWord, hasBlockedCall } from "./allowed-keywords.js";
 import { classifyPostgresSQL } from "./postgres-sql.js";
 import { sqlServerDynamicSqlKeywords } from "./read-only-rules.js";
-import { isOnlyComments, splitSQLStatementVariants, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { dropCommentOnlyStatements, splitSQLStatementVariants, stripCommentsAndStringsVariants } from "./sql-parser.js";
 import { stricterClass, type StatementClass } from "./statement-class.js";
 
 export { stricterClass, type StatementClass };
@@ -89,10 +89,7 @@ export function classifySQL(sql: string, connectorType: SqlConnectorType): State
   if (isOmniDialect(connectorType)) return classifyMySQL(sql, connectorType);
   let strictest: StatementClass = "read";
   for (const statements of splitSQLStatementVariants(sql, connectorType)) {
-    // A comment after the last `;` splits off as a piece with nothing to run.
-    // When no piece holds SQL, they are all checked, and refused.
-    const withSql = statements.filter((statement) => !isOnlyComments(statement, connectorType));
-    for (const statement of withSql.length > 0 ? withSql : statements) {
+    for (const statement of dropCommentOnlyStatements(statements, connectorType)) {
       const cls = classifyStatement(statement, connectorType);
       strictest = stricterClass(strictest, cls);
     }

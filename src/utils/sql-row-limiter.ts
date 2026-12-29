@@ -654,39 +654,13 @@ export class SQLRowLimiter {
     return `SELECT * FROM (${sqlWithoutSemicolon}\n) FETCH FIRST ${maxRows} ROWS ONLY`;
   }
 
-  /**
-   * A statement-level `FOR UPDATE` (locking read). Oracle allows neither
-   * `FOR UPDATE` inside an inline view nor a row-limiting clause alongside
-   * it, so such a statement cannot be capped and is left as written.
-   */
-  private static hasOracleForUpdate(sql: string): boolean {
-    return this.findTopLevelMatch(sql, /\(|\)|\bfor\s+update\b/gi, "first", "oracle") !== null;
-  }
-
-  /**
-   * A query Oracle refuses inside an inline view: a locking read, or one that
-   * declares PL/SQL in its WITH clause (ORA-32034, with the WITH_PLSQL hint
-   * too). The connector caps what such a query returns as it fetches.
-   */
+  // Oracle rejects locking reads and WITH FUNCTION in an inline view.
+  // The connector caps these at fetch time instead.
   private static cannotWrapForOracle(sql: string): boolean {
-    return this.hasOracleForUpdate(sql) || declaresOraclePlsql(sql);
-  }
-
-  /**
-   * Oracle variant of applyMaxRowsWithTruncationProbe. Because the cap always
-   * wraps (see applyMaxRowsForOracle), the probe is applied to every
-   * row-returning statement; a query whose own cap is tighter than maxRows
-   * returns fewer than maxRows + 1 rows and is therefore never flagged.
-   * A query that cannot be wrapped is left as written (see cannotWrapForOracle).
-   */
-  static applyMaxRowsForOracleWithTruncationProbe(
-    sql: string,
-    maxRows: number | undefined
-  ): MaxRowsRewrite {
-    if (!maxRows || !this.isSelectQuery(sql, "oracle") || this.cannotWrapForOracle(sql)) {
-      return { sql, probeApplied: false };
-    }
-    return { sql: this.applyMaxRowsForOracle(sql, maxRows + 1), probeApplied: true };
+    return (
+      declaresOraclePlsql(sql) ||
+      this.findTopLevelMatch(sql, /\(|\)|\bfor\s+update\b/gi, "first", "oracle") !== null
+    );
   }
 
   /**

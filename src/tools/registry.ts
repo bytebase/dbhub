@@ -16,7 +16,7 @@ import {
   needsPrincipal,
   type BuiltinToolName,
 } from "./builtin-tools.js";
-import { CLAIM_NAME_PATTERN } from "../config/access-config.js";
+import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { validateParameters } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
@@ -24,9 +24,6 @@ import type { ToolDefinition } from "./index.js";
 
 const CALLER_PARAMETER_FIELDS = ["name", "type", "description", "required", "default", "allowed_values"];
 const BOUND_PARAMETER_FIELDS = ["name", "type", "from"];
-
-const PRINCIPAL_ID = "principal.id";
-const CLAIM_PREFIX = "principal.claims.";
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
@@ -220,20 +217,18 @@ export class ToolRegistry {
       );
     }
 
-    for (const param of toolConfig.parameters ?? []) {
-      this.validateParameter(toolConfig.name, param);
-    }
-
-    // The input schema would show the caller, and accept, a name that is
-    // meant to be hidden.
+    // Repeated names are allowed, but exposing a bound name as caller input
+    // would defeat the strict schema.
     const parameters = toolConfig.parameters ?? [];
     const boundNames = new Set(parameters.filter(isBoundParameter).map((param) => param.name));
-    const shared = parameters.find((param) => !isBoundParameter(param) && boundNames.has(param.name));
-    if (shared) {
-      throw new Error(
-        `Tool '${toolConfig.name}', parameter '${shared.name}': a parameter the caller supplies ` +
-          `cannot share its name with one that has 'from'. Rename one of them.`
-      );
+    for (const param of parameters) {
+      this.validateParameter(toolConfig.name, param);
+      if (!isBoundParameter(param) && boundNames.has(param.name)) {
+        throw new Error(
+          `Tool '${toolConfig.name}', parameter '${param.name}': a parameter the caller supplies ` +
+            `cannot share its name with one that has 'from'. Rename one of them.`
+        );
+      }
     }
   }
 

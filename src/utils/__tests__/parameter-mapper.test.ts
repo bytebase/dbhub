@@ -1,8 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  detectParameterStyle,
-  validateParameterStyle,
-  countParameters,
   findPlaceholders,
   validateParameters,
   mapArgumentsToArray,
@@ -15,283 +12,81 @@ const idParam: ParameterConfig = { name: "id", type: "integer", description: "Us
 const statusParam: ParameterConfig = { name: "status", type: "string", description: "User status" };
 
 describe("Parameter Mapper", () => {
-  // The masking rules themselves (comments, strings, escaped quotes, dialects)
-  // are covered in sql-parser.test.ts. These two only prove that
-  // detectParameterStyle and countParameters strip before matching.
-  describe("comment and string masking", () => {
-    it("should detect real parameter after string containing $1", () => {
-      const sql = "SELECT 'cost is $1' AS label, * FROM products WHERE id = $1";
-      expect(detectParameterStyle(sql)).toBe("numbered");
-    });
-
-    it("should not count parameters inside strings", () => {
-      const sql = "SELECT '$1 $2 $3' AS text FROM test WHERE id = $1";
-      expect(countParameters(sql)).toBe(1);
-    });
-  });
-
-  describe("detectParameterStyle", () => {
-    it.each([
-      ["SELECT * FROM users WHERE id = $1 AND status = $2", "numbered"],
-      ["SELECT * FROM users WHERE id = ? AND status = ?", "positional"],
-      ["SELECT * FROM users WHERE id = @p1 AND status = @p2", "named"],
-      ["SELECT * FROM users WHERE id = :1 AND status = :2", "colon"],
-      ["SELECT * FROM users", "none"],
-      // A PostgreSQL cast is not a colon parameter
-      ["SELECT '1'::int FROM t", "none"],
-      ["SELECT * FROM t WHERE id = $1 AND x = '5'::int", "numbered"],
-    ])("should detect %j as %s", (sql, style) => {
-      expect(detectParameterStyle(sql)).toBe(style);
-    });
-  });
-
-  describe("validateParameterStyle", () => {
-    it.each<[string, SqlConnectorType]>([
-      ["SELECT * FROM users WHERE id = $1", "postgres"],
-      ["SELECT * FROM users WHERE id = ?", "mysql"],
-      ["SELECT * FROM users WHERE id = @p1", "sqlserver"],
-      ["SELECT * FROM users WHERE id = :1", "oracle"],
-      ["SELECT * FROM users WHERE id = {p1:UInt64}", "clickhouse"],
-      // `?` and `:` are the conditional operator in ClickHouse, not placeholders
-      ["SELECT x > 0 ? 1 : 2 FROM t", "clickhouse"],
-      ["SELECT '{}'::jsonb ? $\u00e9$?$\u00e9$", "postgres"],
-      // `?`, `?|` and `?&` are jsonb operators in PostgreSQL
-      ["SELECT id FROM docs WHERE data ? 'tags'", "postgres"],
-      ["SELECT id FROM docs WHERE data ?| array['a', 'b'] OR data ?& array['c']", "postgres"],
-      ["SELECT id FROM docs WHERE data @? '$.tags' AND data ? ANY (SELECT name FROM tags)", "postgres"],
-      // SQL without parameters is valid for any connector: the style check
-      // returns before the connector is consulted
-      ["SELECT * FROM users", "postgres"],
-    ])("should accept %j for %s", (sql, connector) => {
-      expect(() => validateParameterStyle(sql, connector)).not.toThrow();
-    });
-
-    it.each<[string, SqlConnectorType, RegExp]>([
-      ["SELECT * FROM users WHERE id = ?", "postgres", /Invalid parameter syntax for postgres/],
-      ["SELECT id FROM docs WHERE data ? 'tags' AND id = ?", "postgres", /Invalid parameter syntax for postgres/],
-      // PostgreSQL's parser reads these placeholders as part of an operator
-      ["SELECT id FROM docs WHERE data ? 'tags' AND 2 = ? + 1", "postgres", /Invalid parameter syntax for postgres/],
-      ["SELECT 1 WHERE 2=?+1", "postgres", /Invalid parameter syntax for postgres/],
-      // The comment ends at the carriage return, so the jsonb operator is not part of it
-      ["SELECT 2 = ? + 1 -- note\r AND '{}'::jsonb ? 'x'", "postgres", /Invalid parameter syntax for postgres/],
-      ["SELECT * FROM users WHERE id = $1", "mysql", /Invalid parameter syntax for mysql/],
-      ["SELECT * FROM users WHERE id = ?", "oracle", /Expected colon style \(:1, :2, :3\)/],
-    ])("should reject %j for %s", (sql, connector, message) => {
-      expect(() => validateParameterStyle(sql, connector)).toThrow(message);
-    });
-  });
-
-  describe("DuckDB list slices and struct literals", () => {
-    it.each([
-      "SELECT tags[1:2] FROM items",
-      "SELECT {'n': 1} AS s",
-      "SELECT MAP {'k': 1}",
-    ])("should read %j as having no parameters", (sql) => {
-      expect(countParameters(sql, "duckdb")).toBe(0);
-      expect(() => validateParameters(sql, undefined, "duckdb")).not.toThrow();
-    });
-
-    it("should still bind a ? placeholder next to a struct literal", () => {
-      const sql = "SELECT {'n': 1} AS s WHERE id = ?";
-      expect(countParameters(sql, "duckdb")).toBe(1);
-      expect(() => validateParameters(sql, [idParam], "duckdb")).not.toThrow();
-    });
-  });
-
-  describe("PostgreSQL array slices", () => {
-    const rejected =
-      /Invalid parameter syntax for postgres\. Expected numbered style \(\$1, \$2, \$3\), but found colon style/;
-
-    // `tags[1:2]` is a slice, not an Oracle-style `:2` placeholder
-    it.each([
-      "SELECT tags[1:2] AS first_two FROM items",
-      "SELECT tags[:3] FROM items",
-      "SELECT tags[2:] FROM items",
-      "SELECT matrix[1:2][2:3] FROM grids",
-      "SELECT (ARRAY[1,2,3])[1:2]",
-      "SELECT arr[idx[1]:3] FROM t",
-      "SELECT tags[1:2]::text[] FROM items",
-    ])("should read %j as having no parameters", (sql) => {
-      expect(detectParameterStyle(sql, "postgres")).toBe("none");
-      expect(countParameters(sql, "postgres")).toBe(0);
-      expect(() => validateParameterStyle(sql, "postgres")).not.toThrow();
-      expect(() => validateParameters(sql, undefined, "postgres")).not.toThrow();
-      expect(() => validateParameters(sql, [], "postgres")).not.toThrow();
-    });
-
-    it("should still bind a $N placeholder next to a slice", () => {
-      const sql = "SELECT tags[1:2] FROM items WHERE id = $1";
-      expect(detectParameterStyle(sql, "postgres")).toBe("numbered");
-      expect(countParameters(sql, "postgres")).toBe(1);
-      expect(() => validateParameters(sql, [idParam], "postgres")).not.toThrow();
-    });
-
-    it.each([
-      "SELECT * FROM items WHERE id = :1",
-      "SELECT tags[1:2] FROM items WHERE id = :1",
-      "SELECT tags[:3] FROM items WHERE id = :1",
-    ])("should still reject a :1 outside brackets in %j", (sql) => {
-      expect(detectParameterStyle(sql, "postgres")).toBe("colon");
-      expect(() => validateParameterStyle(sql, "postgres")).toThrow(rejected);
-      expect(() => validateParameters(sql, [idParam], "postgres")).toThrow(rejected);
-    });
-
-    it("should not count slice bounds as placeholders", () => {
-      expect(countParameters("SELECT tags[1:2] FROM items WHERE id = :1", "postgres")).toBe(1);
-    });
-  });
-
-  describe("SQL that looks like another database's placeholder", () => {
-    it.each<[string, string, SqlConnectorType, number]>([
-      ["a money constant", "SELECT id FROM orders WHERE total > $100 AND customer_id = @p1", "sqlserver", 1],
-      ["a money constant without parameters", "SELECT id FROM orders WHERE total > $1000.50", "sqlserver", 0],
-      ["a longer variable name", "DECLARE @p2_copy int = @p1; SELECT @p2_copy", "sqlserver", 1],
-      ["a user variable", "SELECT @p1 := 5, name FROM users WHERE id = ?", "mysql", 1],
-      ["a user variable without parameters", "SELECT @p1 := MAX(id) FROM users", "mariadb", 0],
-      ["a name with a $", "SELECT tab$1.col$2 FROM tab$1 WHERE id = :1", "oracle", 1],
-      ["a name with a $ and its own placeholder", "SELECT col$2 FROM t WHERE id = $1", "postgres", 1],
-      ["a name with a $ without parameters", "SELECT col$1 FROM t", "duckdb", 0],
-      ["a database link", "SELECT name FROM users@p1", "oracle", 0],
-    ])("should not read %s as a parameter: %j for %s", (_label, sql, connector, count) => {
-      expect(countParameters(sql, connector)).toBe(count);
-      expect(() => validateParameters(sql, [idParam].slice(0, count), connector)).not.toThrow();
-    });
-
-    it.each<[string, SqlConnectorType, RegExp]>([
-      ["SELECT * FROM users WHERE id = $1", "sqlserver", /has 0 parameter\(s\), but 1 .*Placeholders for sqlserver are @p1, @p2, @p3/],
-      ["SELECT * FROM users WHERE id = @p1", "mysql", /has 0 parameter\(s\), but 1 .*Placeholders for mysql are \?, \?, \?/],
-      ["SELECT * FROM users WHERE id = @p1", "postgres", /Invalid parameter syntax for postgres/],
-      ["SELECT * FROM users WHERE id = $1", "sqlite", /Invalid parameter syntax for sqlite/],
-    ])("should still reject a tool whose parameter is not in its database's style: %j for %s", (sql, connector, message) => {
-      expect(() => validateParameters(sql, [idParam], connector)).toThrow(message);
-    });
-
-    // SQLite binds NULL to a placeholder it gets no value for, so a mix that
-    // loads returns no rows instead of an error
-    it.each<[string, SqlConnectorType]>([
-      ["SELECT * FROM users WHERE id = ? AND name = $1", "sqlite"],
-      ["SELECT * FROM users WHERE id = ? AND name = :1", "sqlite"],
-      ["SELECT * FROM users WHERE id = ? AND name = @p1", "sqlite"],
-      ["SELECT * FROM users WHERE id = ? AND name = $1", "mysql"],
-      ["SELECT * FROM users WHERE id = ? AND name = :1", "mysql"],
-      ["SELECT * FROM users WHERE id = :1 AND name = $1", "oracle"],
-    ])("should reject a mix of placeholder styles: %j for %s", (sql, connector) => {
-      expect(() => validateParameters(sql, [idParam], connector)).toThrow(`Invalid parameter syntax for ${connector}`);
-    });
-  });
-
-  describe("ClickHouse {pN:Type} placeholders", () => {
-    it("should count placeholders by their highest index, whatever the type", () => {
-      const sql =
-        "SELECT * FROM events WHERE tenant = {p1:String} AND day >= {p2 : Date} " +
-        "AND id IN {p3:Array(UInt32)} AND owner = {p1:String}";
-      expect(detectParameterStyle(sql, "clickhouse")).toBe("braced");
-      expect(countParameters(sql, "clickhouse")).toBe(3);
-    });
-
-    it("should ignore placeholders inside strings and comments, and other dialects' styles", () => {
-      const sql = "SELECT '{p2:String}', a ? b : 1 /* {p3:String} */ FROM t WHERE id = {p1:UInt64} -- $1 @p1";
-      expect(countParameters(sql, "clickhouse")).toBe(1);
-    });
-
-    it("should not read a map literal or a named placeholder as a positional one", () => {
-      expect(detectParameterStyle("SELECT {'p1': 1} AS m, {tenant:String} AS t", "clickhouse")).toBe("none");
-    });
-
-    it("should require placeholders to be sequential from p1", () => {
-      expect(() => countParameters("SELECT {p2:String}", "clickhouse")).toThrow(/missing \{p1/);
-      expect(() => countParameters("SELECT {p0:String}", "clickhouse")).toThrow(/parameter \{p0/);
-    });
-
-    it("should validate the placeholder count against the tool's parameters", () => {
-      const parameters = [{ name: "tenant", type: "string" as const, description: "tenant" }];
-      expect(() =>
-        validateParameters("SELECT * FROM t WHERE tenant = {p1:String}", parameters, "clickhouse")
-      ).not.toThrow();
-      // A `?` is not a placeholder here, so the statement has none to bind.
-      expect(() => validateParameters("SELECT * FROM t WHERE tenant = ?", parameters, "clickhouse")).toThrow(
-        /SQL statement has 0 parameter\(s\), but 1 parameter\(s\) defined/
-      );
-    });
-  });
-
-  describe("countParameters", () => {
-    it("should ignore a :N inside an Oracle q-quoted literal when given the dialect", () => {
-      const sql = "SELECT q'[it's :1]' AS s FROM t WHERE id = :1";
-      expect(countParameters(sql, "oracle")).toBe(1);
-      expect(() => validateParameters(sql, [{ name: "id", type: "integer", description: "id" }], "oracle")).not.toThrow();
-    });
-
-    it("should reject a zero index in every indexed style", () => {
-      expect(() => countParameters("SELECT * FROM t WHERE id = $0")).toThrow(/parameter \$0/);
-      expect(() => countParameters("SELECT * FROM t WHERE id = @p0")).toThrow(/parameter @p0/);
-      expect(() => countParameters("SELECT * FROM t WHERE id = :0", "oracle")).toThrow(/parameter :0/);
-    });
-
-    it.each([
-      // [style, placeholder for index n]
-      ["numbered", (n: number) => `$${n}`],
-      ["positional", () => "?"],
-      ["named", (n: number) => `@p${n}`],
-    ])("should count %s parameters correctly", (_style, p) => {
-      expect(countParameters(`SELECT * FROM users WHERE id = ${p(1)}`)).toBe(1);
-      expect(countParameters(`SELECT * FROM users WHERE id = ${p(1)} AND status = ${p(2)}`)).toBe(2);
-      expect(
-        countParameters(`SELECT * FROM users WHERE id = ${p(1)} AND status = ${p(2)} AND role = ${p(3)}`)
-      ).toBe(3);
-    });
-
-    it("should return 0 for SQL without parameters", () => {
-      expect(countParameters("SELECT * FROM users")).toBe(0);
-    });
-
-    // The three indexed styles share one rule: placeholders must run from 1
-    // without gaps, and a reused placeholder counts once.
-    it.each([
-      // [style as named in the error, sigil]
-      ["numbered", "$"],
-      ["named", "@p"],
-      ["colon-numbered", ":"],
-    ])("should require %s parameters to be sequential from 1, counting a reused one once", (style, s) => {
-      expect(countParameters(`SELECT * WHERE id = ${s}1 OR parent_id = ${s}1`)).toBe(1);
-      expect(countParameters(`SELECT * WHERE (id = ${s}1 OR parent_id = ${s}1) AND status = ${s}2`)).toBe(2);
-      // A gap: 1, 3 (missing 2)
-      expect(() => countParameters(`SELECT * WHERE a = ${s}1 AND b = ${s}3`)).toThrow(
-        `Non-sequential ${style} parameters detected. Found placeholders: ${s}1, ${s}3. ` +
-          `Parameters must be sequential starting from ${s}1 (missing ${s}2).`
-      );
-      // Not starting from 1: 2, 5, 7
-      expect(() => countParameters(`SELECT * WHERE a = ${s}2 AND b = ${s}5 AND c = ${s}7`)).toThrow(
-        `Non-sequential ${style} parameters detected. Found placeholders: ${s}2, ${s}5, ${s}7. ` +
-          `Parameters must be sequential starting from ${s}1 (missing ${s}1).`
-      );
-    });
-  });
-
   describe("validateParameters", () => {
-    it("should accept matching parameter count for postgres", () => {
-      const sql = "SELECT * FROM users WHERE id = $1 AND status = $2";
-      expect(() => validateParameters(sql, [idParam, statusParam], "postgres")).not.toThrow();
+    it.each<[SqlConnectorType, string, number]>([
+      ["postgres", "SELECT '$1 $2 $3', $1::int, $2, $1", 2],
+      ["postgres", "SELECT '1'::int", 0],
+      ["postgres", "SELECT col$2 FROM t WHERE id = $1", 1],
+      ["postgres", "SELECT '{}'::jsonb ? $é$?$é$", 0],
+      ["postgres", "SELECT data ? 'tags' FROM docs", 0],
+      ["postgres", "SELECT data ?| array['a', 'b'] OR data ?& array['c'] FROM docs", 0],
+      ["postgres", "SELECT data @? '$.tags' AND data ? ANY (SELECT name FROM tags) FROM docs", 0],
+      ["postgres", "SELECT tags[1:2], tags[:3], tags[2:], matrix[1:2][2:3] FROM items", 0],
+      ["postgres", "SELECT (ARRAY[1,2,3])[1:2], arr[idx[1]:3], tags[1:2]::text[] FROM t", 0],
+      ["postgres", "SELECT tags[1:2] FROM t WHERE id = $1", 1],
+      ["duckdb", "SELECT tags[1:2], {'n':1}, MAP {'k':1}, col$1 FROM items", 0],
+      ["duckdb", "SELECT {'n': 1} AS s WHERE id = ?", 1],
+      ["mysql", "SELECT @p1 := 5, name FROM users WHERE id = ? AND status = ?", 2],
+      ["mariadb", "SELECT @p1 := MAX(id) FROM users", 0],
+      ["sqlserver", "SELECT $1000.50", 0],
+      ["sqlserver", "SELECT $100, @p1, @p2, @p1", 2],
+      ["sqlserver", "DECLARE @p2_copy int = @p1; SELECT @p2_copy", 1],
+      ["oracle", "SELECT name FROM users@p1", 0],
+      ["oracle", "SELECT q'[it's :2]', tab$1.col$2 FROM tab$1 WHERE id = :1", 1],
+      ["clickhouse", "SELECT {'p1': 1}, {tenant:String}, x > 0 ? 1 : 2 FROM t", 0],
+      ["clickhouse", "SELECT '{p2:String}', a ? b : 1 /* {p3:String} */ FROM t WHERE id = {p1:UInt64} -- $1 @p1", 1],
+      ["clickhouse", "SELECT {p1:String}, {p2 : Date}, {p3:Array(UInt32)}, {p1:String}", 3],
+    ])("%s expects the right number of parameters in %s", (dialect, sql, count) => {
+      const params = [idParam, statusParam, { ...idParam, name: "other" }].slice(0, count);
+      expect(() => validateParameters(sql, params, dialect)).not.toThrow();
+      expect(() => validateParameters(sql, [...params, idParam], dialect)).toThrow(/Parameter count mismatch/);
     });
 
-    it("should reject mismatched parameter count", () => {
-      const sql = "SELECT * FROM users WHERE id = $1";
-      expect(() => validateParameters(sql, [idParam, statusParam], "postgres")).toThrow(
-        /Parameter count mismatch/
-      );
+    it.each<[SqlConnectorType, string, RegExp]>([
+      ["postgres", "SELECT * FROM users WHERE id = ?", /Invalid parameter syntax for postgres/],
+      ["postgres", "SELECT data ? 'tags' AND id = ? FROM docs", /Invalid parameter syntax/],
+      ["postgres", "SELECT data ? 'tags' AND 2 = ? + 1 FROM docs", /Invalid parameter syntax/],
+      ["postgres", "SELECT 1 WHERE 2=?+1", /Invalid parameter syntax/],
+      ["postgres", "SELECT 2 = ? + 1 -- note\r AND '{}'::jsonb ? 'x'", /Invalid parameter syntax/],
+      ["postgres", "SELECT tags[1:2] FROM items WHERE id = :1", /Expected numbered style .*but found colon style/],
+      ["postgres", "SELECT @p1", /Invalid parameter syntax/],
+      ["oracle", "SELECT * FROM users WHERE id = ?", /Expected colon style \(:1, :2, :3\)/],
+      ["sqlserver", "SELECT $1", /has 0 parameter\(s\), but 1 .*Placeholders for sqlserver are @p1, @p2, @p3/],
+      ["mysql", "SELECT @p1", /has 0 parameter\(s\), but 1 .*Placeholders for mysql are \?, \?, \?/],
+      ["clickhouse", "SELECT ?", /has 0 parameter\(s\), but 1/],
+    ])("%s rejects an incorrect placeholder in %s", (dialect, sql, message) => {
+      expect(() => validateParameters(sql, [idParam], dialect)).toThrow(message);
     });
 
-    it("should accept SQL without parameters and empty params array", () => {
-      const sql = "SELECT * FROM users";
-      expect(() => validateParameters(sql, [], "postgres")).not.toThrow();
-      expect(() => validateParameters(sql, undefined, "postgres")).not.toThrow();
+    // SQLite silently binds NULL to a placeholder it gets no value for.
+    it.each([
+      ["sqlite", "SELECT ?, $1"],
+      ["sqlite", "SELECT ?, :1"],
+      ["sqlite", "SELECT ?, @p1"],
+      ["mysql", "SELECT ?, $1"],
+      ["mysql", "SELECT ?, :1"],
+      ["oracle", "SELECT :1, $1 FROM dual"],
+    ] as const)("%s rejects mixed styles in %s", (dialect, sql) => {
+      expect(() => validateParameters(sql, [idParam], dialect)).toThrow(`Invalid parameter syntax for ${dialect}`);
     });
 
-    it("should reject SQL with parameters but no params array", () => {
-      const sql = "SELECT * FROM users WHERE id = $1";
-      expect(() => validateParameters(sql, undefined, "postgres")).toThrow(
-        /Parameter count mismatch/
-      );
+    it.each([
+      ["postgres", "$", ""],
+      ["sqlserver", "@p", ""],
+      ["oracle", ":", ""],
+      ["clickhouse", "{p", ":String}"],
+    ] as const)("%s requires consecutive indices starting at one", (dialect, prefix, suffix) => {
+      const check = (...indices: number[]) => () =>
+        validateParameters(`SELECT ${indices.map((i) => prefix + i + suffix).join(", ")}`, [idParam], dialect);
+      expect(check(1, 1)).not.toThrow();
+      expect(check(0)).toThrow(`parameter ${prefix}0`);
+      expect(check(3, 1)).toThrow(`missing ${prefix}2`);
+      expect(check(2, 5, 7)).toThrow(`missing ${prefix}1`);
+    });
+
+    it("accepts omitted parameters only for a statement without placeholders", () => {
+      expect(() => validateParameters("SELECT 1", undefined, "postgres")).not.toThrow();
+      expect(() => validateParameters("SELECT $1", undefined, "postgres")).toThrow(/Parameter count mismatch/);
     });
   });
 
