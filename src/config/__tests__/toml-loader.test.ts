@@ -462,86 +462,60 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
     });
 
     describe('Oracle wallet options', () => {
-      // wallet_location only has to be an existing directory, so the temporary
-      // directory stands in for a wallet.
-      it('should accept a wallet directory and pass the options to the DSN', () => {
-        const source = loadSource(
-          `sslmode = "require"\nwallet_location = '${tempDir}'\nwallet_password = "w@llet"\nssl_server_cert_dn = "CN=adb.example.com"`,
-          'oracle'
-        )!.sources[0];
-        const dsn = buildDSNFromSource(source);
+      const base = 'oracle://app:pw@db/svc?';
+      const load = (query: string, fields = '') =>
+        loadToml(`[[sources]]\nid = "adb"\ndsn = "${base}${query}"\n${fields}`)!.sources[0];
 
-        expect(dsn).toContain(`wallet_location=${encodeURIComponent(tempDir)}`);
-        expect(dsn).toContain('wallet_password=w%40llet');
-        expect(dsn).toContain('ssl_server_cert_dn=CN%3Dadb.example.com');
+      it('builds the same wallet query from fields and a partially configured DSN', () => {
+        const fields = 'wallet_password = "p&w"\nssl_server_cert_dn = "CN=adb"';
+        const query = `sslmode=require&wallet_location=${encodeURIComponent(tempDir)}`;
+        const source = loadSource(`sslmode = "require"\nwallet_location = '${tempDir}'\n${fields}`, 'oracle')!.sources[0];
+        const mixed = load(query, fields);
+        for (const config of [source, mixed]) {
+          expect(config).toMatchObject({ wallet_location: tempDir, wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' });
+          expect(buildDSNFromSource(config).split('?')[1]).toBe(`${query}&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb`);
+        }
       });
 
       it.each([
-        ['sslmode not set', 'ssl_server_cert_dn = "CN=db"', "sslmode is 'not set'. Oracle wallet/TLS options require sslmode 'require' or 'verify-full'"],
-        ['sslmode disable', 'sslmode = "disable"\nssl_server_cert_dn = "CN=db"', "sslmode is 'disable'"],
-        ['wallet_password alone', 'sslmode = "require"\nwallet_password = "x"', 'has wallet_password but no wallet_location'],
-        ['missing wallet directory', 'sslmode = "require"\nwallet_location = "/nonexistent/dbhub-wallet"', 'wallet_location is not an accessible directory'],
-        ['empty value', 'sslmode = "require"\nssl_server_cert_dn = " "', 'has invalid ssl_server_cert_dn'],
-      ])('should reject %s', (_case, extra, message) => {
-        expect(() => loadSource(extra, 'oracle')).toThrow(message);
-      });
-
-      it('should complete wallet_location from the DSN with a wallet_password field', () => {
-        const source = loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}"
-wallet_password = "w@llet"
-`)!.sources[0];
-        expect(source.wallet_location).toBe(tempDir);
-        expect(source.wallet_password).toBe('w@llet');
-
-        const dsn = buildDSNFromSource(source);
-        expect(dsn).toContain(`wallet_location=${encodeURIComponent(tempDir)}`);
-        expect(dsn).toContain('wallet_password=w%40llet');
-        expect(dsn.match(/wallet_location=/g)).toHaveLength(1);
-      });
-
-      it.each([
-        ['missing wallet directory', 'sslmode=require&wallet_location=%2Fnonexistent%2Fdbhub-wallet', 'wallet_location is not an accessible directory'],
-        ['wallet_password alone', 'sslmode=require&wallet_password=x', 'has wallet_password but no wallet_location'],
-        ['sslmode disable', 'sslmode=disable&ssl_server_cert_dn=CN%3Ddb', "sslmode is 'disable'"],
-        // Present but empty is rejected like an empty field, not ignored
-        ['empty value', 'sslmode=require&ssl_server_cert_dn=', 'has invalid ssl_server_cert_dn'],
-        ['duplicate parameter', 'sslmode=require&wallet_location=%2Fmissing&wallet_location=%2Ftmp', 'has wallet_location more than once in the DSN'],
-      ])('should validate wallet options given only in the DSN (%s)', (_case, query, message) => {
-        expect(() => loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?${query}"
-`)).toThrow(message);
+        ['ssl_server_cert_dn = "CN=db"', 'ssl_server_cert_dn=CN=db', "sslmode is 'not set'"],
+        ['sslmode = "disable"\nssl_server_cert_dn = "CN=db"', 'sslmode=disable&ssl_server_cert_dn=CN=db', "sslmode is 'disable'"],
+        ['sslmode = "require"\nwallet_password = "x"', 'sslmode=require&wallet_password=x', 'wallet_password but no wallet_location'],
+        ['sslmode = "require"\nwallet_location = "/nonexistent/dbhub-wallet"', 'sslmode=require&wallet_location=%2Fnonexistent%2Fdbhub-wallet', 'not an accessible directory'],
+        ['sslmode = "require"\nssl_server_cert_dn = " "', 'sslmode=require&ssl_server_cert_dn=', 'invalid ssl_server_cert_dn'],
+      ])('rejects invalid fields and equivalent DSN options (%s)', (fields, query, message) => {
+        expect(() => loadSource(fields, 'oracle')).toThrow(message);
+        expect(() => load(query)).toThrow(message);
       });
 
       it.each([
         ['a+b==', 'a+b=='],
         ['50%25%20off%', '50% off%'],
-      ])('decodes a DSN wallet password like the driver (%s)', (password, expected) => {
-        const dsn = `oracle://app:pw@db/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=${password}`;
-        const [source] = loadToml(`[[sources]]\nid = "adb"\ndsn = "${dsn}"`).sources;
-        expect(source.wallet_password).toBe(expected);
-        expect(buildDSNFromSource(source)).toBe(dsn);
+      ])('preserves the raw DSN and resolves a matching wallet password (%s)', (raw, password) => {
+        const query = `sslmode=verify-full&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=${raw}`;
+        expect(load(query).wallet_password).toBe(password);
+        expect(buildDSNFromSource(load(query, `wallet_password = "${password}"`))).toBe(base + query);
       });
 
-      it('should reject a wallet_password that conflicts with the DSN without echoing either value', () => {
-        let error: Error | undefined;
-        try {
-          loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=dsnSecret"
-wallet_password = "fieldSecret"
-`);
-        } catch (e) {
-          error = e as Error;
-        }
-        expect(error?.message).toContain('conflicting wallet_password');
-        expect(error?.message).not.toContain('dsnSecret');
-        expect(error?.message).not.toContain('fieldSecret');
+      it('compares expanded wallet paths without rewriting the DSN', () => {
+        const query = 'sslmode=require&wallet_location=~%2F';
+        const source = load(query, `wallet_location = '${os.homedir()}'`);
+        expect(buildDSNFromSource(source)).toBe(base + query);
+      });
+
+      it('rejects conflicting passwords without echoing either value', () => {
+        const conflict = () => load('sslmode=require&wallet_location=%2Fw&wallet_password=dsnSecret', 'wallet_password = "fieldSecret"');
+        expect(conflict).toThrow('conflicting wallet_password');
+        expect(conflict).not.toThrow(/dsnSecret|fieldSecret/);
+      });
+
+      it.each([
+        ['wallet_location=%2Fa&wallet_location=%2Fb', 'lazy = true', 'wallet_location more than once'],
+        ['wallet_location=%2Fa', 'wallet_location = true', 'invalid wallet_location'],
+        ['wallet_location=%2Fa', 'wallet_location = "/b"', 'conflicting wallet_location'],
+        ['ssl_server_cert_dn=CN=a', 'ssl_server_cert_dn = "CN=b"', 'conflicting ssl_server_cert_dn'],
+      ])('checks mixed wallet settings (%s, %s)', (query, fields, message) => {
+        expect(() => load('sslmode=require&' + query, fields)).toThrow(message);
       });
     });
 
@@ -984,15 +958,6 @@ aws_profile = "development"
       ['sqlserver', '', { authentication: 'ntlm', domain: 'CORP' }, '?authentication=ntlm&domain=CORP'],
       ['sqlserver', '?sslmode=require', { applicationIntent: 'ReadOnly' }, '?sslmode=require&applicationIntent=ReadOnly'],
       ['sqlserver', '?ApplicationIntent=ReadOnly', { applicationIntent: 'ReadOnly' }, '?ApplicationIntent=ReadOnly'],
-      [
-        'oracle', '',
-        { sslmode: 'require', wallet_location: '/opt/wallet', wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' },
-        '?sslmode=require&wallet_location=%2Fopt%2Fwallet&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb',
-      ],
-      [
-        'oracle', '?sslmode=require&wallet_location=%2Fw',
-        { sslmode: 'require', wallet_location: '/w' }, '?sslmode=require&wallet_location=%2Fw',
-      ],
       [
         'postgres', '', { sslmode: 'verify-ca', sslrootcert: '/etc/ssl/ca bundle.pem' },
         '?sslmode=verify-ca&sslrootcert=%2Fetc%2Fssl%2Fca%20bundle.pem',

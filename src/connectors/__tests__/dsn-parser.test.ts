@@ -641,47 +641,31 @@ describe('DSN Parser - Oracle', () => {
     expect(config.callTimeoutMs).toBe(30000);
   });
 
-  it('passes a PEM wallet for mutual TLS', async () => {
-    const config = await parser.parse(
-      'oracle://app:secret@adb.example.com:1522/svc_tp?sslmode=require&wallet_location=%2Fopt%2Fwallet&wallet_password=w%40llet'
-    );
-    expect(config.pool.connectString).toBe('tcps://adb.example.com:1522/svc_tp');
-    expect(config.pool.walletLocation).toBe('/opt/wallet');
-    expect(config.pool.walletPassword).toBe('w@llet');
-    expect(config.pool.sslServerDNMatch).toBe(false);
-    expect(config.pool.sslServerCertDN).toBeUndefined();
-  });
-
-  it('expands ~/ in wallet_location', async () => {
-    const config = await parser.parse(
-      'oracle://app:secret@adb.example.com:1522/svc_tp?sslmode=require&wallet_location=~%2Fwallets%2Fmydb'
-    );
-    expect(config.pool.walletLocation).toBe(path.join(os.homedir(), 'wallets/mydb'));
-  });
-
-  it('accepts a server certificate DN and wallet password written without percent-encoding', async () => {
-    const config = await parser.parse(
-      'oracle://app:secret@10.0.0.5:1522/svc_tp?sslmode=require&wallet_location=%2Fw&wallet_password=abc==&ssl_server_cert_dn=CN=db,O=Acme'
-    );
-    expect(config.pool.walletPassword).toBe('abc==');
-    expect(config.pool.sslServerCertDN).toBe('CN=db,O=Acme');
-  });
-
-  it('checks an explicit server certificate DN even with sslmode=require', async () => {
-    const dn = 'CN=adb.eu-frankfurt-1.oraclecloud.com, O=Oracle Corporation, L=Redwood City, ST=California, C=US';
-    const config = await parser.parse(
-      `oracle://app:secret@10.0.0.5:1522/svc_tp?sslmode=require&ssl_server_cert_dn=${encodeURIComponent(dn)}`
-    );
-    expect(config.pool.sslServerCertDN).toBe(dn);
-    expect(config.pool.sslServerDNMatch).toBe(true);
+  it.each([
+    ['wallet_location=%2Fopt%2Fwallet&wallet_password=w%40llet', '/opt/wallet', 'w@llet', undefined],
+    ['wallet_location=~%2Fwallets%2Fmydb', path.join(os.homedir(), 'wallets/mydb'), undefined, undefined],
+    ['wallet_location=%2Fw&wallet_password=a+b==&ssl_server_cert_dn=CN=db,O=Acme', '/w', 'a+b==', 'CN=db,O=Acme'],
+    ['ssl_server_cert_dn=CN%3Ddb%2C%20O%3DAcme', undefined, undefined, 'CN=db, O=Acme'],
+  ])('passes wallet options and checks any explicit DN with sslmode=require (%s)', async (query, dir, password, dn) => {
+    const { pool } = await parser.parse(`oracle://app:secret@db:1522/svc?sslmode=require&${query}`);
+    expect(pool).toMatchObject({ user: 'app', password: 'secret', connectString: 'tcps://db:1522/svc' });
+    expect(pool.walletLocation).toBe(dir);
+    expect(pool.walletPassword).toBe(password);
+    expect(pool.sslServerCertDN).toBe(dn);
+    expect(pool.sslServerDNMatch).toBe(dn !== undefined);
   });
 
   it.each([
-    ['oracle://app:secret@db:1522/X?wallet_location=%2Fw', 'require sslmode=require or sslmode=verify-full'],
-    ['oracle://app:secret@db:1522/X?sslmode=disable&ssl_server_cert_dn=CN%3Dx', 'require sslmode=require or sslmode=verify-full'],
-    ['oracle://app:secret@db:1522/X?sslmode=require&wallet_password=x', 'wallet_password requires wallet_location'],
-  ])('rejects invalid wallet options in %s', async (dsn, message) => {
-    await expect(parser.parse(dsn)).rejects.toThrow(message);
+    ['wallet_location=%2Fw', "sslmode is 'not set'"],
+    ['sslmode=disable&ssl_server_cert_dn=CN%3Dx', "sslmode is 'disable'"],
+    ['sslmode=require&wallet_password=x', 'wallet_password but no wallet_location'],
+    ['sslmode=require&wallet_location', 'invalid wallet_location'],
+    ['sslmode=require&wallet_location=%2Fw&wallet_password=%20', 'invalid wallet_password'],
+    ['sslmode=require&ssl_server_cert_dn=', 'invalid ssl_server_cert_dn'],
+    ['sslmode=verify-full&ssl_server_cert_dn=CN=a&ssl_server_cert_dn=CN=b', 'ssl_server_cert_dn more than once'],
+    ['sslmode=require&wallet_password=a&wallet_password=b', 'wallet_password more than once'],
+  ])('rejects invalid Oracle wallet options (%s)', async (query, message) => {
+    await expect(parser.parse(`oracle://app:secret@db:1522/svc?${query}`)).rejects.toThrow(message);
   });
 
   it.each([

@@ -3,6 +3,7 @@ import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
+import { ORACLE_WALLET_FIELDS } from "../connectors/oracle/wallet.js";
 import { isEntraAuthentication } from "../connectors/sqlserver/auth.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -15,7 +16,6 @@ import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb
 import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
 
 const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
-export const ORACLE_WALLET_FIELDS = ["wallet_location", "wallet_password", "ssl_server_cert_dn"] as const;
 
 // A backslash in a POSIX filename is literal. Drive-letter paths follow
 // Windows separator rules on every host.
@@ -83,14 +83,6 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   }
 
   const query = readDsnQuery(dsn);
-  // Even empty wallet options must reach validation, including on a lazy
-  // source whose host cannot be parsed yet.
-  if (source.type === "oracle") {
-    for (const key of ORACLE_WALLET_FIELDS) {
-      const value = query.get(key)?.[0];
-      if (value !== undefined) source[key] ??= value;
-    }
-  }
   if (isMongodbDsn(dsn)) return { info, query };
   let url: SafeURL;
   try {
@@ -167,25 +159,15 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
 }
 
 function checkQueryFields(source: SourceConfig, query: Map<string, string[]>, prefix: string): void {
-  for (const key of ORACLE_WALLET_FIELDS) {
-    if ((query.get(key)?.length ?? 0) > 1) {
-      throw new Error(`${prefix} has ${key} more than once in the DSN. Set it once.`);
-    }
-  }
-  for (const key of ["sslmode", ...SSL_FILES, ...SQLSERVER_FIELDS, ...ORACLE_WALLET_FIELDS] as const) {
+  for (const key of ["sslmode", ...SSL_FILES, ...SQLSERVER_FIELDS] as const) {
     const value = source[key];
     const param = query.get(key)?.[0];
     if (!value || param === undefined || value === param) continue;
-    if (key === "wallet_password") {
-      throw new Error(
-        `${prefix} has conflicting wallet_password: the DSN and the wallet_password field differ. Set wallet_password in only one place.`
-      );
-    }
     if (key === "sslmode" && source.type === "sqlserver") {
       throw new Error("Conflicting SQL Server sslmode. Set sslmode in only one place, or make the two values match.");
     }
     if (key === "applicationIntent" && String(value).toLowerCase() === param.toLowerCase()) continue;
-    if (key === "wallet_location" || key === "sslrootcert" || key === "sslcert" || key === "sslkey") {
+    if (key === "sslrootcert" || key === "sslcert" || key === "sslkey") {
       const path = expandHomeDir(value);
       const dsnPath = expandHomeDir(param);
       if (path !== dsnPath) conflict(prefix, key, path, dsnPath);
