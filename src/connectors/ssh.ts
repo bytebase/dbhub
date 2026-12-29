@@ -70,7 +70,6 @@ export async function openSourceTunnel(source: SourceConfig, dsn: string) {
   try {
     if (config.proxyJump) config.resolvedJumpHosts = resolveJumpHosts(config.proxyJump, path);
     const { localPort } = await tunnel.establish(config, target);
-    console.error(`  SSH tunnel established through localhost:${localPort}`);
     return { tunnel, localPort };
   } catch (error) {
     // Classify jump-host resolution failures just like tunnel failures.

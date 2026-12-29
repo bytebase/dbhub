@@ -1,245 +1,143 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi, type MockInstance } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import { Client, type ConnectConfig } from 'ssh2';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SSHTunnel } from '../ssh-tunnel.js';
 import type { SSHTunnelConfig } from '../../types/ssh.js';
 import { generateEd25519KeyPair } from '../../__fixtures__/ssh-keys.js';
 
 const host = { host: 'ssh.example.com', username: 'testuser' };
-const connectCalls: ConnectConfig[] = [];
-const options = {
-  targetHost: 'database.local',
-  targetPort: 5432,
-};
+const target = { targetHost: 'database.local', targetPort: 5432 };
+const password = 'secret';
+const keys = generateEd25519KeyPair({ cipher: 'aes256-cbc', passphrase: password, rounds: 16 });
+const privateKey = Buffer.from(keys.private).toString('base64');
 
-async function connectWith(config: Partial<SSHTunnelConfig>): Promise<ConnectConfig> {
-  await expect(new SSHTunnel().establish({ ...host, ...config }, options)).rejects.toThrow(/SSH connection error.*mock connect failure/);
-  expect(connectCalls).toHaveLength(1);
-  return connectCalls[0];
+// Only the existence of the socket paths is checked before ssh2 takes over.
+const dir = mkdtempSync(join(tmpdir(), 'dbhub-ssh-'));
+const ambient = join(dir, 'ambient.sock');
+const agent = join(dir, 'agent.sock');
+const missing = join(dir, 'missing.sock');
+const publicKey = join(dir, 'id_ed25519.pub');
+writeFileSync(ambient, '');
+writeFileSync(agent, '');
+writeFileSync(publicKey, keys.public);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const calls: ConnectConfig[] = [];
+beforeEach(() => {
+  calls.length = 0;
+  vi.stubEnv('SSH_AUTH_SOCK', '');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  // Inspect the real options and exercise ssh2's error event without dialing a host.
+  vi.spyOn(Client.prototype, 'connect').mockImplementation(function (this: Client, config) {
+    calls.push(config);
+    queueMicrotask(() => this.emit('error', new Error('mock connect failure')));
+    return this;
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+async function connectWith(config: Partial<SSHTunnelConfig>) {
+  await expect(new SSHTunnel().establish({ ...host, ...config }, target)).rejects.toThrow(
+    /SSH connection error.*mock connect failure/
+  );
+  expect(calls).toHaveLength(1);
+  return calls[0];
 }
 
-describe('SSHTunnel', () => {
-  beforeEach(() => {
-    // Exercise ssh2's real event handling and key parser without opening a socket.
-    connectCalls.length = 0;
-    vi.spyOn(Client.prototype, 'connect').mockImplementation(function (this: Client, config) {
-      connectCalls.push(config);
-      queueMicrotask(() => this.emit('error', new Error('mock connect failure')));
-      return this;
-    });
-    // An agent socket exported in the developer's shell would satisfy SSH auth
-    vi.stubEnv('SSH_AUTH_SOCK', '');
+describe('SSHTunnel setup', () => {
+  it('rejects concurrent establishment and allows retry after failure', async () => {
+    const tunnel = new SSHTunnel();
+    const config = { ...host, password };
+    const first = tunnel.establish(config, target);
+    await expect(tunnel.establish(config, target)).rejects.toThrow('SSH tunnel is already established');
+    await expect(first).rejects.toThrow('mock connect failure');
+    await expect(tunnel.establish(config, target)).rejects.toThrow('mock connect failure');
+    expect(calls).toHaveLength(2);
+    await expect(tunnel.close()).resolves.toBeUndefined();
   });
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
+  it.each([
+    [{}, 'must be provided for SSH authentication'],
+    [{ privateKey: 'not-a-file-or-key' }, 'neither a valid file path nor a base64-encoded private key'],
+  ] as const)('rejects invalid credentials %j before connecting', async (config, message) => {
+    const tunnel = new SSHTunnel();
+    await expect(tunnel.establish({ ...host, ...config }, target)).rejects.toThrow(message);
+    expect(calls).toHaveLength(0);
+    await expect(tunnel.establish({ ...host, password }, target)).rejects.toThrow('mock connect failure');
   });
 
-  describe('Tunnel State Management', () => {
-    const config = { ...host, password: 'testpass' };
+  it.each([
+    [{}, undefined, undefined],
+    [{ keepaliveInterval: 0 }, undefined, undefined],
+    [{ keepaliveInterval: -1 }, undefined, undefined],
+    [{ keepaliveInterval: 5 }, 5000, 3],
+    [{ proxyJump: 'jump', keepaliveInterval: 2, keepaliveCountMax: 7 }, 2000, 7],
+  ] as const)('passes keepalives to ssh2 for %j', async (config, interval, count) => {
+    const call = await connectWith({ password, ...config });
+    expect(call.keepaliveInterval).toBe(interval);
+    expect(call.keepaliveCountMax).toBe(count);
+  });
+});
 
-    it('should reject concurrent establish calls', async () => {
-      const tunnel = new SSHTunnel();
-
-      const first = tunnel.establish(config, options);
-      await expect(tunnel.establish(config, options)).rejects.toThrow('SSH tunnel is already established');
-      await expect(first).rejects.toThrow('mock connect failure');
-    });
-
-    it('should reset connection state after a failed establish', async () => {
-      const tunnel = new SSHTunnel();
-
-      await expect(tunnel.establish(host, options)).rejects.toThrow(
-        'Either password, privateKey, or an SSH agent (agent or SSH_AUTH_SOCK) must be provided for SSH authentication'
-      );
-      expect(connectCalls).toHaveLength(0);
-      await expect(tunnel.establish(config, options)).rejects.toThrow('mock connect failure');
-    });
-
-    it('should handle close when not connected', async () => {
-      await expect(new SSHTunnel().close()).resolves.toBeUndefined();
-    });
+describe('SSH agent and key selection', () => {
+  it.each([
+    ['', { password }, { password, agent: undefined }],
+    [ambient, {}, { agent: ambient, password: undefined }],
+    [ambient, { password }, { password, agent: ambient }],
+    [ambient, { agent }, { agent }],
+    ['', { agent, proxyJump: 'other@jump:2222' }, { host: 'jump', port: 2222, username: 'other', agent }],
+  ] as const)('resolves SSH_AUTH_SOCK=%s with %j', async (socket, config, expected) => {
+    vi.stubEnv('SSH_AUTH_SOCK', socket);
+    const call = await connectWith(config);
+    expect(call).toMatchObject(expected);
+    expect(call.privateKey).toBeUndefined();
   });
 
-  describe('Private Key Resolution', () => {
-    it('should accept base64-encoded private key', async () => {
-      // A minimal PEM private key structure, base64-encoded
-      const fakeKey = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg==\n-----END PRIVATE KEY-----\n';
-      const base64Key = Buffer.from(fakeKey).toString('base64');
-
-      const call = await connectWith({ privateKey: base64Key });
-      expect(call.privateKey).toEqual(Buffer.from(fakeKey));
-    });
-
-    it('should reject invalid private key that is neither file nor base64', async () => {
-      const config: SSHTunnelConfig = {
-        ...host,
-        privateKey: 'not-a-file-and-not-base64-key',
-      };
-
-      await expect(new SSHTunnel().establish(config, options)).rejects.toThrow(
-        'SSH key is neither a valid file path nor a base64-encoded private key'
-      );
-
-      // Fails during local key resolution — ssh2 is never asked to connect.
-      expect(connectCalls).toHaveLength(0);
-    });
+  it.skipIf(process.platform === 'win32')('rejects a missing configured socket but ignores a stale ambient one', async () => {
+    await expect(new SSHTunnel().establish({ ...host, password, agent: missing }, target)).rejects.toThrow(
+      `SSH agent socket not found: ${missing}`
+    );
+    vi.stubEnv('SSH_AUTH_SOCK', missing);
+    await expect(new SSHTunnel().establish(host, target)).rejects.toThrow('must be provided for SSH authentication');
+    expect((await connectWith({ password })).agent).toBeUndefined();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring SSH_AUTH_SOCK'));
   });
 
-  describe('SSH Agent', () => {
-    // The tunnel only checks that the socket path exists, so plain files stand in
-    // for agent sockets.
-    const sockDir = mkdtempSync(join(tmpdir(), 'dbhub-ssh-agent-'));
-    const ambientSock = join(sockDir, 'agent.sock');
-    const configuredSock = join(sockDir, 'configured.sock');
-    const missingSock = join(sockDir, 'missing.sock');
-    writeFileSync(ambientSock, '');
-    writeFileSync(configuredSock, '');
+  it.each([
+    ['encrypted key with an agent', privateKey, { agent }],
+    ['encrypted key with a password', privateKey, { password }],
+    ['public IdentityFile', publicKey, { agent }],
+  ] as const)('skips a discovered %s', async (_, key, fallback) => {
+    const call = await connectWith({ privateKey: key, privateKeyDiscovered: true, ...fallback });
+    expect(call.privateKey).toBeUndefined();
+    expect(call).toMatchObject(fallback);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(
+      key === publicKey ? 'not a private key' : 'Skipping unusable SSH private key'
+    ));
+  });
 
-    let warnSpy: MockInstance;
-
-    beforeEach(() => {
-      warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('uses the fallback for an unusable jump key even with an explicit target key', async () => {
+    const call = await connectWith({
+      agent, privateKey, resolvedJumpHosts: [{ host: 'jump', port: 22, privateKey: publicKey }],
     });
+    expect(call).toMatchObject({ host: 'jump', agent });
+    expect(call.privateKey).toBeUndefined();
+  });
 
-    afterAll(() => {
-      rmSync(sockDir, { recursive: true, force: true });
-    });
-
-    it('should authenticate with the agent alone when SSH_AUTH_SOCK is set', async () => {
-      vi.stubEnv('SSH_AUTH_SOCK', ambientSock);
-
-      const call = await connectWith({});
-
-      expect(call.agent).toBe(ambientSock);
-      expect(call.password).toBeUndefined();
-      expect(call.privateKey).toBeUndefined();
-    });
-
-    it('should offer the agent alongside an explicit password', async () => {
-      vi.stubEnv('SSH_AUTH_SOCK', ambientSock);
-
-      const call = await connectWith({ password: 'secret' });
-
-      expect(call).toMatchObject({ password: 'secret', agent: ambientSock });
-    });
-
-    it('should prefer a configured agent over SSH_AUTH_SOCK', async () => {
-      vi.stubEnv('SSH_AUTH_SOCK', ambientSock);
-
-      const call = await connectWith({ agent: configuredSock });
-
-      expect(call.agent).toBe(configuredSock);
-    });
-
-    // Windows agents are named pipes, so socket paths are not checked there
-    it.skipIf(process.platform === 'win32')('should reject a configured agent socket that does not exist', async () => {
-      await expect(
-        new SSHTunnel().establish(
-          { ...host, password: 'secret', agent: missingSock },
-          options
-        )
-      ).rejects.toThrow(`SSH agent socket not found: ${missingSock}`);
-
-      expect(connectCalls).toHaveLength(0);
-    });
-
-    // Windows agents are named pipes, so socket paths are not checked there
-    it.skipIf(process.platform === 'win32')('should ignore a stale SSH_AUTH_SOCK', async () => {
-      vi.stubEnv('SSH_AUTH_SOCK', missingSock);
-
-      // With another auth method the connection proceeds without the agent...
-      const call = await connectWith({ password: 'secret' });
-      expect(call.agent).toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Ignoring SSH_AUTH_SOCK'));
-
-      // ...and on its own it does not count as an auth method.
-      await expect(
-        new SSHTunnel().establish(host, options)
-      ).rejects.toThrow('must be provided for SSH authentication');
-    });
-
-    it('should offer the configured agent to jump hosts', async () => {
-      const call = await connectWith({ agent: configuredSock, proxyJump: 'jump.example.com' });
-      expect(call).toMatchObject({ host: 'jump.example.com', agent: configuredSock });
-    });
-
-    describe('with an encrypted private key', () => {
-      const { private: encryptedKey, public: publicKey } = generateEd25519KeyPair({
-        cipher: 'aes256-cbc', passphrase: 'secret', rounds: 16,
-      });
-      const base64Key = Buffer.from(encryptedKey).toString('base64');
-
-      it.each([
-        ['the agent', { agent: configuredSock }],
-        ['the password', { password: 'secret' }],
-      ])('should skip an undecryptable key from ~/.ssh/config and use %s', async (_method, fallback) => {
-        const call = await connectWith({
-          privateKey: base64Key,
-          privateKeyDiscovered: true,
-          ...fallback,
-        });
-
-        expect(call.privateKey).toBeUndefined();
-        expect(call).toMatchObject(fallback);
-        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping unusable SSH private key'));
-      });
-
-      it('should skip an undecryptable jump host key', async () => {
-        const call = await connectWith({
-          agent: configuredSock,
-          resolvedJumpHosts: [{ host: 'jump.example.com', port: 22, privateKey: base64Key }],
-        });
-        expect(call).toMatchObject({ host: 'jump.example.com', agent: configuredSock });
-        expect(call.privateKey).toBeUndefined();
-      });
-
-      it('should skip a public key from ~/.ssh/config and use the agent', async () => {
-        // e.g. `IdentityFile ~/.ssh/id_ed25519.pub`, which 1Password uses to pick an agent key
-        const publicKeyPath = join(sockDir, 'id_ed25519.pub');
-        writeFileSync(publicKeyPath, publicKey);
-
-        const call = await connectWith({
-          privateKey: publicKeyPath,
-          privateKeyDiscovered: true,
-          agent: configuredSock,
-        });
-
-        expect(call.privateKey).toBeUndefined();
-        expect(call.agent).toBe(configuredSock);
-        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('not a private key'));
-      });
-
-      // Handed to ssh2 as-is, which rejects the connection with a parse error.
-      it.each([
-        ['an explicitly configured key', { privateKey: base64Key, agent: configuredSock }],
-        ['a key from ~/.ssh/config that is the only method', { privateKey: base64Key, privateKeyDiscovered: true }],
-      ])('should still hand %s to ssh2', async (_desc, auth) => {
-        const call = await connectWith(auth);
-
-        expect(Buffer.isBuffer(call.privateKey)).toBe(true);
-      });
-
-      it('should keep a key from ~/.ssh/config that the passphrase decrypts', async () => {
-        const call = await connectWith({
-          privateKey: base64Key,
-          privateKeyDiscovered: true,
-          passphrase: 'secret',
-          agent: configuredSock,
-        });
-
-        expect(Buffer.isBuffer(call.privateKey)).toBe(true);
-        expect(call).toMatchObject({ passphrase: 'secret', agent: configuredSock });
-      });
-    });
-
-    it('should not set agent when SSH_AUTH_SOCK is unset', async () => {
-      const call = await connectWith({ password: 'secret' });
-
-      expect(call.agent).toBeUndefined();
-    });
+  it.each([
+    ['explicit', { agent }],
+    ['only authentication method', { privateKeyDiscovered: true }],
+    ['unlocked', { privateKeyDiscovered: true, agent, passphrase: password }],
+    ['inherited by a jump host', { proxyJump: 'jump', agent }],
+  ] as const)('passes the decoded private key to ssh2 when %s', async (_, config) => {
+    const call = await connectWith({ privateKey, ...config });
+    expect(call.privateKey).toEqual(Buffer.from(keys.private));
+    if ('passphrase' in config) expect(call).toMatchObject({ agent, passphrase: password });
   });
 });

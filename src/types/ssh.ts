@@ -92,13 +92,4 @@ export interface SSHTunnelOptions {
   localPort?: number;
 }
 
-export interface SSHTunnelInfo {
-  /** Local port where the tunnel is listening */
-  localPort: number;
-  
-  /** Original target host */
-  targetHost: string;
-  
-  /** Original target port */
-  targetPort: number;
-}
+export type SSHTunnelInfo = Required<SSHTunnelOptions>;
