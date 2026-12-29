@@ -2,7 +2,7 @@
 
 DBHub loads this Go WebAssembly adapter on the first MySQL or MariaDB
 source. Omni supplies statement boundaries (`splitSQL`), quote, comment
-and parameter ranges (`lexSQL`), and AST facts or a row-limit rewrite
+and parameter ranges (`lexSQL`), and AST facts with an optional row-limit rewrite
 (`inspectSQL`). DBHub applies its access rules to those facts. It compares
 Omni's readings under `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` because a
 pooled connection's settings can change, even within a batch. If boundaries

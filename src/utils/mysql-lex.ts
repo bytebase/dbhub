@@ -1,4 +1,4 @@
-import { omni, OmniError, type OmniDialect } from "./omni-runtime.js";
+import { lexMySQL, splitMySQL, OmniError, type OmniDialect } from "./omni-runtime.js";
 
 export function isOmniDialect(type?: string): type is OmniDialect {
   return type === "mysql" || type === "mariadb";
@@ -24,7 +24,7 @@ const QUOTE = 1,
   PARAMETER = 3;
 
 export function mysqlLex(sql: string, dialect: OmniDialect, mode = 0) {
-  const tokens = omni.lex(dialect, sql, mode);
+  const tokens = lexMySQL(dialect, sql, mode);
   if (!tokens) return null;
 
   const parameters: number[] = [];
@@ -59,6 +59,8 @@ export function mysqlLex(sql: string, dialect: OmniDialect, mode = 0) {
   }
   const tail = sql.slice(at);
   return {
+    first: tokens.first,
+    definition: tokens.definition,
     complete: tokens.complete,
     parameters,
     quotes,
@@ -85,8 +87,7 @@ export function mysqlReadings(sql: string, dialect: OmniDialect) {
 
 export function mysqlPieces(sql: string, dialect: OmniDialect, mode = 0) {
   return (
-    omni
-      .split(dialect, sql, mode)
+    splitMySQL(dialect, sql, mode)
       ?.map(({ start, end }) => sql.slice(start, end).trim())
       .filter(Boolean) ?? []
   );

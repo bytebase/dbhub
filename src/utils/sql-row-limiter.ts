@@ -1,5 +1,5 @@
 import { consistentReading, isOmniDialect } from "./mysql-lex.js";
-import { omni } from "./omni-runtime.js";
+import { inspectMySQL } from "./omni-runtime.js";
 import { isPostgresSelect } from "./postgres-sql.js";
 import { blankCommentsAndStrings, declaresOraclePlsql, quotedRanges } from "./sql-parser.js";
 import type { SqlConnectorType, SQLResultSet } from "../connectors/interface.js";
@@ -11,6 +11,8 @@ interface MaxRowsRewrite {
   probeApplied: boolean;
   /** SQLite needs the original column names when a derived table renames duplicates. */
   wrapped?: true;
+  /** UTF-16 offset of the outer MySQL/MariaDB LIMIT count marker. */
+  limitParameter?: number;
 }
 
 /** Position and value of a clause found at parenthesis depth 0. */
@@ -116,13 +118,15 @@ export function limitRows(
       return { sql, probeApplied: true };
     }
     const cap = maxRows + 1;
-    const rewrite = omni.limit(dialect, sql, cap);
-    if (rewrite !== "parameterLimit") return rewrite;
-    // A bound count can be arbitrarily large. Keep it intact inside a
-    // derived table and ask the server for at most one extra row.
-    const text = reading.masked.trimEnd();
-    const end = text.endsWith(";") ? text.length - 1 : sql.length;
-    return wrapSelect(sql.slice(0, end), cap, sql.slice(end));
+    if (!Number.isSafeInteger(cap) || cap <= 0) return { sql, probeApplied: true };
+    const facts = inspectMySQL(dialect, sql, 0, cap);
+    if (facts?.limit?.parameter !== undefined) {
+      return { sql, probeApplied: true, limitParameter: facts.limit.parameter };
+    }
+    return {
+      sql: facts?.limit?.sql ?? sql,
+      probeApplied: !facts || facts.form === "unknown" || facts.form === "select" || facts.into,
+    };
   }
   // PostgreSQL's AST recognizes TABLE, VALUES and data-modifying CTEs. Fall
   // back to keywords for syntax specific to PostgreSQL-compatible engines.

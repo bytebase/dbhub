@@ -1,4 +1,4 @@
-import { omni, type OmniDialect } from "./omni-runtime.js";
+import { splitMySQL, type OmniDialect } from "./omni-runtime.js";
 import { mysqlLex, quotingModes } from "./mysql-lex.js";
 
 interface BatchStatement {
@@ -18,11 +18,11 @@ export interface MySQLBatch {
  * An unsettled writable batch goes to the driver verbatim.
  */
 export function readMySQLBatch(sql: string, dialect: OmniDialect): MySQLBatch | undefined {
-  const segments = omni.split(dialect, sql);
+  const segments = splitMySQL(dialect, sql);
   if (!segments) return undefined;
   for (const mode of quotingModes(sql)) {
     if (mode) {
-      const other = omni.split(dialect, sql, mode);
+      const other = splitMySQL(dialect, sql, mode);
       if (
         !other ||
         other.length !== segments.length ||
@@ -60,17 +60,24 @@ export function readMySQLBatch(sql: string, dialect: OmniDialect): MySQLBatch | 
 /** Candidate source ranges for result attribution when the SQL ran verbatim. */
 export function mysqlResultReadings(sql: string, dialect: OmniDialect) {
   return quotingModes(sql).map((mode) => {
-    const segments = omni.split(dialect, sql, mode);
-    const masked = mysqlLex(sql, dialect, mode)?.masked;
-    if (!segments || masked === undefined) return undefined;
+    const segments = splitMySQL(dialect, sql, mode);
+    if (!segments) return undefined;
     const statements: string[] = [];
-    const stripped: string[] = [];
-    for (const { start, end } of segments) {
-      const text = sql.slice(start, end).trim();
+    const firstTokens: string[] = [];
+    for (const { start, end, empty } of segments) {
+      const raw = sql.slice(start, end);
+      const text = raw.trim();
       if (!text) continue;
       statements.push(text);
-      stripped.push(masked.slice(start, end));
+      // A comment-only statement gets an OK. For all others use the
+      // first token under the same quoting mode that split this range.
+      if (empty) firstTokens.push("");
+      else {
+        const reading = mysqlLex(raw, dialect, mode);
+        if (!reading?.first || reading.conditional) return undefined;
+        firstTokens.push(reading.first);
+      }
     }
-    return { statements, stripped };
+    return { statements, firstTokens };
   });
 }

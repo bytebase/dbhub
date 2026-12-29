@@ -64,14 +64,6 @@ const ONE_RESULT_STATEMENTS = new Set([
   "rollback",
 ]);
 
-/** `stripped` is a statement without its comments and strings. One that is only a comment is answered with an OK. */
-function returnsOneResult(stripped: string): boolean {
-  const text = stripped.trim();
-  if (text === "") return true;
-  const firstWord = /^[(\s]*([a-z_][\w$]*)/i.exec(text)?.[1].toLowerCase();
-  return firstWord !== undefined && ONE_RESULT_STATEMENTS.has(firstWord);
-}
-
 /** For SQL sent as written, all readings that fit the result count must agree. */
 export function statementsOfResults(
   sql: string,
@@ -81,9 +73,9 @@ export function statementsOfResults(
   let match: string[] | undefined;
   for (const reading of mysqlResultReadings(sql, dialect)) {
     if (!reading) return undefined;
-    const { statements, stripped } = reading;
+    const { statements, firstTokens } = reading;
     // Even a reading with a different count might have run a CALL or SET.
-    if (!stripped.every(returnsOneResult)) return undefined;
+    if (firstTokens.some((token) => token && !ONE_RESULT_STATEMENTS.has(token))) return undefined;
     if (statements.length !== resultCount) continue;
     if (match?.some((text, i) => text !== statements[i])) return undefined;
     match = statements;

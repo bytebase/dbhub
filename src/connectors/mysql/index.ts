@@ -18,7 +18,6 @@ import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
 import type { SslMode } from "../../utils/dsn-ssl.js";
-import { requireMySQLLex } from "../../utils/mysql-lex.js";
 import { buildMySQLSessionStatement } from "../../utils/session-settings.js";
 import {
   withReadOnlyTransaction,
@@ -459,32 +458,17 @@ export class MySQLConnector extends MySQLFamilyConnector {
         options.readonly,
         this.readOnlyBackstop,
         () =>
-          this.executeStatements(sql, options, (processedSQL) => {
-            // mysql2's text formatter substitutes every question mark,
-            // including those in quotes and comments. Bind only Omni's
-            // markers in the final SQL, after adding limits and tags.
-            let text = processedSQL;
-            if (parameters?.length) {
-              const { parameters: offsets } = requireMySQLLex(processedSQL, "mysql");
-              if (offsets.length !== parameters.length) {
-                throw new Error("MySQL parameter count mismatch after rewriting SQL.");
-              }
-              const parts: string[] = [];
-              let start = 0;
-              for (const [i, offset] of offsets.entries()) {
-                parts.push(processedSQL.slice(start, offset), conn.escape(parameters[i]));
-                start = offset + 1;
-              }
-              parts.push(processedSQL.slice(start));
-              text = parts.join("");
-            }
-            return conn.query({
+          this.executeStatements(
+            sql,
+            options,
+            (text) => conn.query({
               sql: text,
               timeout,
               rowsAsArray: true,
               typeCast: castMySQLColumn,
-            }) as Promise<[any, any]>;
-          })
+            }) as Promise<[any, any]>,
+            { parameters, escape: (value) => conn.escape(value) }
+          )
       );
     } catch (error) {
       if (mustDiscardConnection(error)) {

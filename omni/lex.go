@@ -27,8 +27,10 @@ const (
 )
 
 type lexical struct {
-	Complete bool     `json:"complete"`
-	Spans    [][3]int `json:"spans"`
+	First      string   `json:"first"`
+	Definition string   `json:"definition,omitempty"`
+	Complete   bool     `json:"complete"`
+	Spans      [][3]int `json:"spans"`
 }
 
 // lex returns the ranges needed by the host. Between tokens Omni has
@@ -84,11 +86,46 @@ func lex(dialect, sql string, mode int) string {
 		}
 		add(start, start+len(raw), commentSpan)
 	}
+	// The logger also sees incomplete and version-dependent definitions
+	// (including mysqldump headers split across executable comments). Track
+	// their headers using Omni tokens even when there is no complete AST.
+	header, paren := false, false
 	pos := 0
 	for {
 		typ, start, end := next()
 		if start < 0 || end < start || end > len(sql) || (typ != 0 && start == end) {
 			return "analysisError"
+		}
+		if typ != 0 {
+			raw := sql[start:end]
+			word := ""
+			if len(raw) <= 16 && (raw[0] >= 'A' && raw[0] <= 'Z' || raw[0] >= 'a' && raw[0] <= 'z') {
+				word = strings.ToLower(raw)
+			}
+			if result.First == "" && raw != "(" {
+				result.First = word
+				if word == "" {
+					result.First = "other"
+				}
+			}
+			// CURRENT_USER() can precede a routine. A nonempty column
+			// list ends the header, e.g. CREATE TABLE t (event int).
+			if paren && raw != ")" {
+				header = false
+			}
+			paren = raw == "("
+			switch word {
+			case "create", "alter":
+				header = true
+			case "procedure", "function", "trigger", "event", "package":
+				if header {
+					result.Definition = "routine"
+				}
+			case "view", "proc":
+				if header && result.Definition == "" {
+					result.Definition = "view"
+				}
+			}
 		}
 		for len(comments) > 0 && comments[0][0] <= start {
 			c := comments[0]
