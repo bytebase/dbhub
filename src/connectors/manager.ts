@@ -2,7 +2,7 @@ import { Connector, ConnectorRegistry, ConnectorConfig } from "./interface.js";
 import { SSHTunnel } from "../utils/ssh-tunnel.js";
 import type { SSHTunnelConfig, SSHTunnelInfo } from "../types/ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
-import { buildDSNFromSource } from "../config/toml-loader.js";
+import { buildDSNFromSource } from "../config/source-dsn.js";
 import { inferDatabaseType, getDefaultPortForType, supportsAwsIam } from "./databases.js";
 import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
 import { SafeURL, bracketIPv6, rawQueryParamValues, replaceDSNHostPort } from "../utils/safe-url.js";

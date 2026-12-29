@@ -1,9 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
-import { loadTomlConfig } from "../../config/toml-loader.js";
+import { parseTomlConfig } from "../../config/toml-loader.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ACCESS_EXAMPLES } from "../../__fixtures__/access-examples.js";
 import {
@@ -21,27 +20,11 @@ import {
  * tools the same file gives each source, and its groups expanded.
  */
 describe("effective grants", () => {
-  let dir: string;
-  let configPath: string;
-  let originalArgv: string[];
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-grants-"));
-    configPath = path.join(dir, "dbhub.toml");
-    originalArgv = process.argv;
-    process.argv = ["node", "dbhub", `--config=${configPath}`];
-  });
-
-  afterEach(() => {
-    process.argv = originalArgv;
-    vi.unstubAllEnvs();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  afterEach(() => vi.unstubAllEnvs());
 
   /** Load a file as the server does, and build its access state from its own registry. */
   const stateOf = (toml: string, operatorTokens: string[] = []): AccessState => {
-    fs.writeFileSync(configPath, toml);
-    const file = loadTomlConfig()!;
+    const file = parseTomlConfig(toml, "dbhub.toml");
     return buildAccessState(file.access!, new ToolRegistry(file), operatorTokens);
   };
 

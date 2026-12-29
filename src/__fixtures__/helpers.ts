@@ -7,9 +7,8 @@
 
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { loadTomlConfig } from '../config/toml-loader.js';
+import { parseTomlConfig } from '../config/toml-loader.js';
 import { ConnectorManager } from '../connectors/manager.js';
-import type { SourceConfig } from '../types/config.js';
 import fs from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,43 +31,11 @@ export function fixtureTomlPath(fixtureName: string): string {
   return path.join(__dirname, 'toml', name);
 }
 
-/**
- * Load a TOML fixture and return its parsed configuration
- *
- * @param fixtureName - Name of the fixture file (without .toml extension)
- * @returns Object containing sources array and optional tools array
- * @throws Error if fixture file doesn't exist or is invalid
- *
- * @example
- * ```ts
- * const { sources, tools } = loadFixtureConfig('multi-sqlite');
- * // Returns: { sources: [...], tools: [...] }
- * ```
- */
-export function loadFixtureConfig(fixtureName: string): { sources: SourceConfig[]; tools?: any[] } {
+/** Resolve relative database paths against the fixture, as --config would. */
+export function loadFixtureConfig(fixtureName: string) {
   const fixturePath = fixtureTomlPath(fixtureName);
-
-  if (!fs.existsSync(fixturePath)) {
-    throw new Error(`Fixture file not found: ${fixturePath}`);
-  }
-
-  // Temporarily set --config flag to point to fixture
-  const originalArgv = process.argv;
-  try {
-    process.argv = ['node', 'test', '--config', fixturePath];
-    const config = loadTomlConfig();
-
-    if (!config || !config.sources) {
-      throw new Error(`Failed to load fixture: ${fixtureName}`);
-    }
-
-    return {
-      sources: config.sources,
-      tools: config.tools,
-    };
-  } finally {
-    process.argv = originalArgv;
-  }
+  const { sources, tools } = parseTomlConfig(fs.readFileSync(fixturePath, 'utf8'), fixturePath);
+  return { sources, tools };
 }
 
 /**
