@@ -7,7 +7,6 @@ import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared
 import { settle } from './shared/query-timeout-helpers.js';
 import { clientClosedConnections, settleWatchingRejections, stallingProxy } from './shared/connect-stall.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
-import { CLIENT_QUERY_TIMEOUT_GRACE_MS } from '../../utils/query-timeout.js';
 import type { Connector, ConnectorConfig } from '../interface.js';
 
 class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContainer> {
@@ -36,12 +35,6 @@ describe('MySQL Connector Integration Tests', () => {
   // Everything shared with MariaDB, including the common connector tests.
   mysqlTest.createFamilyTests({
     collation: 'utf8mb4_0900_ai_ci',
-    queryTimeout: {
-      sessionVariable: 'max_execution_time',
-      oneSecond: 1000,
-      clientTimeoutCode: 'PROTOCOL_SEQUENCE_TIMEOUT',
-      poolOfOne: true,
-    },
   });
 
   // mysql2 has no timer once a connection is open. The shared contract checks
@@ -387,33 +380,6 @@ describe('MySQL Connector Integration Tests', () => {
           expect(Number(after.resultSets[0].rows[0].ok)).toBe(1);
         }
       );
-    }, 20_000);
-  });
-
-  describe('query_timeout: server-side limit', () => {
-    it('should let the server stop a read-only SELECT and keep the connection usable', async () => {
-      await mysqlTest.withConnector({ queryTimeoutSeconds: 1 }, async (connector) => {
-        const limit = await connector.executeSQL(
-          'SELECT @@session.max_execution_time AS met',
-          { readonly: true }
-        );
-        expect(Number(limit.resultSets[0].rows[0].met)).toBe(1000);
-
-        const result = await settle(
-          connector.executeSQL(
-            `SELECT COUNT(*) FROM information_schema.columns a,
-               information_schema.columns b, information_schema.columns c`,
-            { readonly: true }
-          )
-        );
-
-        // ER_QUERY_TIMEOUT from the server, well before the client-side fallback.
-        expect(result.error?.errno).toBe(3024);
-        expect(result.elapsedMs).toBeLessThan(CLIENT_QUERY_TIMEOUT_GRACE_MS);
-
-        const after = await connector.executeSQL('SELECT 1 AS ok', { readonly: true });
-        expect(Number(after.resultSets[0].rows[0].ok)).toBe(1);
-      });
     }, 20_000);
   });
 

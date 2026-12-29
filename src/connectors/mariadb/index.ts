@@ -21,7 +21,7 @@ import {
   MARIADB_READ_ONLY_BACKSTOP,
 } from "../../utils/readonly-transaction.js";
 import {
-  clientQueryTimeoutMs,
+  queryTimeouts,
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
@@ -249,10 +249,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
       const connectionConfig = await this.dsnParser.parse(dsn, config);
-      this.clientQueryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? clientQueryTimeoutMs(config.queryTimeoutSeconds * 1000)
-          : undefined;
+      this.clientQueryTimeoutMs = queryTimeouts(config?.queryTimeoutSeconds)?.clientMs;
 
       // Identifies DBHub in performance_schema.session_connect_attrs, on a
       // server that has performance_schema on (it is off by default).
