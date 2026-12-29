@@ -1,3 +1,5 @@
+import { isOmniDialect, mysqlLex, mysqlPieces, mysqlReadings, quotingModes } from "./mysql-lex.js";
+import { omni, type OmniDialect } from "./omni-runtime.js";
 import type { SqlConnectorType } from "../connectors/interface.js";
 
 interface SQLToken {
@@ -119,46 +121,6 @@ function scanPostgres(sql: string, i: number, backslashStrings = false): SQLToke
   return scanPostgresIdentifier(sql, i) ?? plainToken(i);
 }
 
-/**
- * An executable comment holding nothing but SELECT modifiers, which does no harm
- * whether the server runs it or skips it: with no quote, parenthesis, `;` or
- * comment mark inside, it ends at the same place both ways. Matched on the raw
- * text, so that nothing stripped out of a comment can make it look like one.
- */
-const selectModifierComment =
-  /\/\*M?!\d*\s*(?:(?:sql_no_cache|sql_cache|sql_small_result|sql_big_result|sql_buffer_result|sql_calc_found_rows|straight_join|high_priority)\b\s*)+\*\//iy;
-
-// sql_mode changes which quotes allow backslash escapes. A backtick
-// identifier never does. Keep the default mode first for execution.
-function mysqlScanners(comments: "executable" | "flat" | "nested"): TokenScanner[] {
-  const modes = ["default", "NO_BACKSLASH_ESCAPES", "ANSI_QUOTES"];
-  return modes.map((mode) => (sql, i) => {
-    const ch = sql[i];
-    if (ch === "'") return quoted(sql, i, mode !== "NO_BACKSLASH_ESCAPES");
-    if (ch === '"') return quoted(sql, i, mode === "default");
-    if (ch === "`") return quoted(sql, i);
-    if (ch === "#") return lineComment(sql, i);
-    if (sql.startsWith("--", i)) {
-      // Without whitespace, a control character (including DEL) or EOF the
-      // dashes are two minus operators. A following statement is still SQL.
-      const next = sql.charCodeAt(i + 2);
-      if (i + 2 === sql.length || next <= 0x20 || next === 0x7f) return lineComment(sql, i);
-    }
-    if (sql.startsWith("/*", i)) {
-      // The server may run conditional comments. Expose the SQL inside
-      // unless the raw comment consists entirely of safe SELECT modifiers.
-      if (comments === "executable" && (sql[i + 2] === "!" || sql.startsWith("M!", i + 2))) {
-        selectModifierComment.lastIndex = i;
-        return selectModifierComment.test(sql)
-          ? { type: "comment", end: selectModifierComment.lastIndex }
-          : plainToken(i);
-      }
-      return blockComment(sql, i, comments === "nested");
-    }
-    return plainToken(i);
-  });
-}
-
 function scanClickHouse(sql: string, i: number): SQLToken {
   const ch = sql[i];
   if (ch === "'" || ch === '"' || ch === "`") return quoted(sql, i, true);
@@ -186,13 +148,10 @@ function scanSqlServer(sql: string, i: number, nested = false): SQLToken {
   return scanAnsi(sql, i);
 }
 
-// Read-only checks consider every quoting mode. Execution uses the first.
-const mysqlModes = mysqlScanners("executable");
-const dialectScanners: Record<SqlConnectorType, TokenScanner[]> = {
+type ScannerDialect = Exclude<SqlConnectorType, OmniDialect>;
+const dialectScanners: Record<ScannerDialect, TokenScanner[]> = {
   postgres: [scanPostgres],
   duckdb: [scanPostgres],
-  mysql: mysqlModes,
-  mariadb: mysqlModes,
   sqlite: [(sql, i) => sql[i] === "`" || sql[i] === "[" ? quoted(sql, i) : scanAnsi(sql, i)],
   sqlserver: [scanSqlServer],
   oracle: [scanOracle],
@@ -200,26 +159,21 @@ const dialectScanners: Record<SqlConnectorType, TokenScanner[]> = {
 };
 const ansi = [scanAnsi];
 
-function getAllScanners(dialect?: SqlConnectorType): TokenScanner[] {
+function getAllScanners(dialect?: ScannerDialect): TokenScanner[] {
   return dialect ? dialectScanners[dialect] ?? ansi : ansi;
 }
 
-function getScanner(dialect?: SqlConnectorType): TokenScanner {
+function getScanner(dialect?: ScannerDialect): TokenScanner {
   return getAllScanners(dialect)[0];
 }
 
-// Appending text also needs agreement about where comments end. Depending
-// on the server version, MySQL may skip executable comments, with or
-// without nesting. PostgreSQL may have standard_conforming_strings off.
-const mysqlAppendModes = [...mysqlModes, ...mysqlScanners("flat"), ...mysqlScanners("nested")];
-const appendScanners: Partial<Record<SqlConnectorType, TokenScanner[]>> = {
-  mysql: mysqlAppendModes,
-  mariadb: mysqlAppendModes,
+// PostgreSQL may have standard_conforming_strings off.
+const appendScanners: Partial<Record<ScannerDialect, TokenScanner[]>> = {
   postgres: [scanPostgres, (sql, i) => scanPostgres(sql, i, true)],
   sqlserver: [scanSqlServer, (sql, i) => scanSqlServer(sql, i, true)],
 };
 
-function getAppendScanners(dialect?: SqlConnectorType): TokenScanner[] {
+function getAppendScanners(dialect?: ScannerDialect): TokenScanner[] {
   return (dialect && appendScanners[dialect]) ?? getAllScanners(dialect);
 }
 
@@ -259,28 +213,31 @@ function stripVariants(text: string, scanners: TokenScanner[], replace?: Replace
 
 /** Collapse each comment, string or quoted identifier to a single space. */
 export function stripCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
+  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.stripped ?? "";
   return stripWith(scanText(sql, dialect), getScanner(dialect));
 }
 
 /** Preserve offsets so matches in the blanked text can be sliced from the original SQL. */
 export function blankCommentsAndStrings(sql: string, dialect?: SqlConnectorType): string {
+  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.masked ?? "";
   return stripWith(scanText(sql, dialect), getScanner(dialect), (block) => " ".repeat(block.length));
 }
 
 /** Read-only checks count a keyword if it is plain text in any quoting mode. */
 export function stripCommentsAndStringsVariants(sql: string, dialect?: SqlConnectorType): string[] {
+  if (isOmniDialect(dialect)) return [...new Set(mysqlReadings(sql, dialect).map((r) => r?.stripped ?? ""))];
   return stripVariants(scanText(sql, dialect), getAllScanners(dialect));
 }
 
 /** Also consider server settings that change where a comment ends. */
-export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: SqlConnectorType): string[] {
+export function stripCommentsAndStringsAppendReadings(sql: string, dialect?: ScannerDialect): string[] {
   return stripVariants(scanText(sql, dialect), getAppendScanners(dialect));
 }
 
 const NAME_QUOTES = new Set(['"', "`", "["]);
 
 /** Keep simple quoted names for the blocked-call check. A backslash can hide an escaped name. */
-export function stripKeepingQuotedNames(sql: string, dialect: SqlConnectorType): string[] {
+export function stripKeepingQuotedNames(sql: string, dialect: ScannerDialect): string[] {
   return stripVariants(scanText(sql, dialect), getAllScanners(dialect), (block) => {
     if (!NAME_QUOTES.has(block[0])) return " ";
     const name = block.slice(1, -1);
@@ -299,6 +256,7 @@ export function quotedRanges(
   sql: string,
   dialect?: SqlConnectorType
 ): { start: number; end: number; quote: string }[] {
+  if (isOmniDialect(dialect)) return mysqlLex(sql, dialect)?.quotes ?? [];
   sql = scanText(sql, dialect);
   const scanToken = getScanner(dialect);
   const ranges: { start: number; end: number; quote: string }[] = [];
@@ -330,6 +288,7 @@ export const LEADING_SQL_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/;
  * When no dialect is specified, only ANSI SQL syntax is recognized.
  */
 export function splitSQLStatements(sql: string, dialect?: SqlConnectorType): string[] {
+  if (isOmniDialect(dialect)) return mysqlPieces(sql, dialect);
   return splitWith(sql, getScanner(dialect), dialect);
 }
 
@@ -340,6 +299,10 @@ export function splitSQLStatements(sql: string, dialect?: SqlConnectorType): str
  * is only a comment), they are all returned, so the engine answers for it.
  */
 export function dropCommentOnlyStatements(statements: string[], dialect: SqlConnectorType): string[] {
+  if (isOmniDialect(dialect)) {
+    const kept = statements.filter((s) => omni.split(dialect, s)?.some((seg) => !seg.empty));
+    return kept.length ? kept : statements;
+  }
   // Keep quoted SQL. A standalone [my_proc] can call a SQL Server procedure.
   const scanner = getScanner(dialect);
   const withSql = statements.filter((statement) =>
@@ -354,39 +317,21 @@ export function dropCommentOnlyStatements(statements: string[], dialect: SqlConn
  * splitSQLStatements.
  */
 export function splitSQLStatementVariants(sql: string, dialect?: SqlConnectorType): string[][] {
+  if (isOmniDialect(dialect)) return quotingModes(sql).map((mode) => mysqlPieces(sql, dialect, mode));
   return getAllScanners(dialect).map((scanToken) => splitWith(sql, scanToken, dialect));
 }
 
 /** Rebuilding a batch is unsafe if a server setting can change which semicolons separate statements. */
 export function hasConsistentSplit(sql: string, statements: string[], dialect: SqlConnectorType): boolean {
+  if (isOmniDialect(dialect)) {
+    return mysqlReadings(sql, dialect).every((r) => r?.complete && !r.unstable)
+      && splitSQLStatementVariants(sql, dialect).every((v) => v.length === statements.length && v.every((s, i) => s === statements[i]));
+  }
   if (!sql.includes(";")) return true;
   // The caller already split with the default scanner.
   return getAppendScanners(dialect).slice(1).every((scanToken) => {
     const other = splitWith(sql, scanToken, dialect);
     return other.length === statements.length && other.every((statement, i) => statement === statements[i]);
-  });
-}
-
-/** One way a server of the dialect might read a batch. */
-export interface BatchReading {
-  /** The statements, split as this reading splits them */
-  statements: string[];
-  /** Each statement with its comments and strings stripped, as this reading sees them */
-  stripped: string[];
-}
-
-/**
- * A batch under every reading a server of the dialect might apply (see
- * getAppendScanners), the default reading first. For a batch that
- * hasConsistentSplit says cannot be split from its text alone.
- */
-export function readBatchEveryWay(sql: string, dialect: SqlConnectorType): BatchReading[] {
-  return getAppendScanners(dialect).map((scanToken) => {
-    const statements = splitWith(sql, scanToken, dialect);
-    return {
-      statements,
-      stripped: statements.map((statement) => stripWith(scanText(statement, dialect), scanToken)),
-    };
   });
 }
 

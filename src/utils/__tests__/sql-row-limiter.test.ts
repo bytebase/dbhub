@@ -120,9 +120,9 @@ describe("MySQL and MariaDB", () => {
     ],
     [
       "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s",
-      "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s\nLIMIT 11",
+      "SELECT id FROM (SELECT id FROM t FOR UPDATE) AS s LIMIT 11",
     ],
-    ["SELECT 'for update' AS s FROM t", "SELECT 'for update' AS s FROM t\nLIMIT 11"],
+    ["SELECT 'for update' AS s FROM t", "SELECT 'for update' AS s FROM t LIMIT 11"],
     // A numeric literal ends where the keyword starts, an identifier does not
     [
       "SELECT id FROM t WHERE id >= 1.0FOR UPDATE",
@@ -136,20 +136,7 @@ describe("MySQL and MariaDB", () => {
       "SELECT id FROM t WHERE id >= 1e0FOR UPDATE",
       "SELECT id FROM t WHERE id >= 1e0LIMIT 11 FOR UPDATE",
     ],
-    ["SELECT t1.0for share FROM t1", "SELECT t1.0for share FROM t1\nLIMIT 11"],
-    // The server may skip a conditional comment, so the LIMIT stays outside it
-    [
-      "SELECT id FROM t /*!80000 FOR UPDATE */",
-      "SELECT id FROM t /*!80000 */ LIMIT 11 /*!80000 FOR UPDATE */",
-    ],
-    [
-      "SELECT id FROM t /*!80000FOR UPDATE */",
-      "SELECT id FROM t /*!80000*/ LIMIT 11 /*!80000 FOR UPDATE */",
-    ],
-    [
-      "SELECT id FROM t /*M! WHERE id > 0 FOR UPDATE */",
-      "SELECT id FROM t /*M! WHERE id > 0 */ LIMIT 11 /*M! FOR UPDATE */",
-    ],
+    ["SELECT t1.0for share FROM t1", "SELECT t1.0for share FROM t1 LIMIT 11"],
     [
       "SELECT /*! SQL_NO_CACHE */ id FROM t FOR UPDATE",
       "SELECT /*! SQL_NO_CACHE */ id FROM t LIMIT 11 FOR UPDATE",
@@ -159,26 +146,64 @@ describe("MySQL and MariaDB", () => {
     (sql, expected) => {
       for (const dialect of ["mysql", "mariadb"] as const) {
         expect(limitRows(sql, 10, dialect)).toEqual({
-          sql: expected,
+          sql: dialect === "mariadb" && sql.includes("FOR SHARE") ? sql : expected,
           probeApplied: true,
         });
       }
     }
   );
 
+  it.each<[Dialect, string]>([
+    ["mysql", "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id"],
+    ["mysql", "SELECT @limit AS n, 2 AS n"],
+    ["mysql", "SELECT 1_000.limit FROM 1_000"],
+    ["mariadb", "SELECT 1_000.limit FROM 1_000"],
+    ["mysql", "SELECT `t`.limit FROM `t`"],
+  ])("appends a LIMIT after a qualified name or variable on %s: %s", (dialect, sql) => {
+    expect(limitRows(sql, 100, dialect)).toEqual({ sql: sql + " LIMIT 101", probeApplied: true });
+  });
+
+  it.each<[Dialect, string]>([
+    ["mariadb", "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
+    ["mysql", "SELECT a.limit FROM a LIMIT (5)"],
+    ["mariadb", "SELECT t . limit, t\n.\nlimit FROM t"],
+    ["mysql", "SELECT fetch first FROM t"],
+    ["mysql", "SELECT fetch first, first FROM t LIMIT 200"],
+  ])("caps unsupported syntax locally on %s: %s", (dialect, sql) => {
+    expect(limitRows(sql, 100, dialect)).toEqual({ sql, probeApplied: true });
+  });
+
+  it.each([
+    "SELECT id FROM t /*!80000 FOR UPDATE */",
+    "SELECT id FROM t /*!80000FOR UPDATE */",
+    "SELECT id FROM t /*M! WHERE id > 0 FOR UPDATE */",
+    "SELECT 1 UNION SELECT 2 INTO @n",
+    "SELECT * FROM t LIMIT ?",
+    "SELECT * FROM t LIMIT 11",
+  ])("preserves %j and checks returned rows against the cap", (sql) => {
+    for (const dialect of ["mysql", "mariadb"] as const) {
+      expect(limitRows(sql, 10, dialect)).toEqual({ sql, probeApplied: true });
+    }
+  });
+
+  // A name can look like a write keyword too.
   // INSERT() and TRUNCATE() are functions, and FOR UPDATE is a lock.
   it.each([
     [
+      "WITH c AS (SELECT 1 AS truncate) SELECT truncate FROM c",
+      "WITH c AS (SELECT 1 AS truncate) SELECT truncate FROM c LIMIT 11",
+    ],
+    [
       "WITH c AS (SELECT 1 n) SELECT TRUNCATE(n, 0) FROM c",
-      "WITH c AS (SELECT 1 n) SELECT TRUNCATE(n, 0) FROM c\nLIMIT 11",
+      "WITH c AS (SELECT 1 n) SELECT TRUNCATE(n, 0) FROM c LIMIT 11",
     ],
     [
       "WITH c AS (SELECT 1 n) (SELECT truncate (n, 0) FROM c)",
-      "WITH c AS (SELECT 1 n) (SELECT truncate (n, 0) FROM c)\nLIMIT 11",
+      "WITH c AS (SELECT 1 n) (SELECT truncate (n, 0) FROM c) LIMIT 11",
     ],
     [
       "WITH c AS (SELECT 1 n) SELECT INSERT('a', 1, 1, n) FROM c",
-      "WITH c AS (SELECT 1 n) SELECT INSERT('a', 1, 1, n) FROM c\nLIMIT 11",
+      "WITH c AS (SELECT 1 n) SELECT INSERT('a', 1, 1, n) FROM c LIMIT 11",
     ],
     [
       "WITH c AS (SELECT 1 n) SELECT n FROM c FOR UPDATE",
@@ -199,12 +224,11 @@ describe("MySQL and MariaDB", () => {
     "WITH c AS (SELECT 1 n) DELETE FROM t WHERE a IN (SELECT n FROM c)",
     "WITH c AS (SELECT 1 n) UPDATE t JOIN c ON a = n SET a = 2",
     "WITH c AS (SELECT n FROM s FOR UPDATE) UPDATE t JOIN c ON a = n SET a = 2",
-    "WITH c AS (SELECT 1 AS truncate) SELECT truncate FROM c",
   ])(
-    "sends a MySQL and MariaDB WITH that may be a write as written, to be capped on arrival: %s",
+    "leaves a WITH write intact: %s",
     (sql) => {
       for (const dialect of ["mysql", "mariadb"] as const) {
-        expect(limitRows(sql, 10, dialect)).toEqual({ sql, probeApplied: true });
+        expect(limitRows(sql, 10, dialect).sql).toBe(sql);
       }
     }
   );
@@ -467,7 +491,6 @@ describe("top-level LIMIT and FETCH clauses", () => {
   it.each<[Dialect, string]>([
     [undefined, "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
     ["postgres", "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
-    ["mariadb", "SELECT * FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY"],
     [undefined, "SELECT * FROM users LIMIT ALL"],
     [undefined, "SELECT * FROM users LIMIT ? -- cap"],
     [undefined, "SELECT * FROM users LIMIT 500, ?"],
@@ -488,7 +511,6 @@ describe("top-level LIMIT and FETCH clauses", () => {
     ["postgres", "SELECT 1.\nLIMIT ALL"],
     ["postgres", "SELECT 1_000_000. FETCH FIRST 5 ROWS ONLY"],
     ["postgres", "SELECT a.limit FROM a LIMIT ALL"],
-    ["mysql", "SELECT a.limit FROM a LIMIT (5)"],
     ["sqlite", "SELECT :limit AS m FROM t LIMIT :n"],
     ["sqlite", "SELECT 1 LIMIT -(1)"],
     ["sqlite", "SELECT 1 LIMIT -:n"],
@@ -559,14 +581,12 @@ describe("top-level LIMIT and FETCH clauses", () => {
   // A nested clause, qualified column, parameter or alias leaves the outer query uncapped.
   it.each<[Dialect, string]>([
     [undefined, "WITH x AS (SELECT * FROM t FETCH FIRST 5 ROWS ONLY) SELECT * FROM x"],
-    ["mysql", "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id"],
     ["postgres", "SELECT * FROM t WHERE note = 'limit'"],
     ["postgres", "SELECT fetch_limit FROM t ORDER BY 1"],
     ["postgres", "SELECT * FROM (SELECT * FROM t LIMIT 5) s"],
     ["postgres", "(SELECT * FROM t) ORDER BY 1"],
     ["postgres", "SELECT a.limit FROM a"],
     ["postgres", "SELECT 1 AS limit"],
-    ["mariadb", "SELECT t . limit, t\n.\nlimit FROM t"],
     ["sqlite", "SELECT 1 UNION VALUES (2) UNION SELECT 3"],
     ["sqlite", "WITH x(n) AS (VALUES (1), (2)) SELECT n FROM x"],
     ["sqlite", "SELECT 'values' AS \"values\""],
@@ -574,7 +594,6 @@ describe("top-level LIMIT and FETCH clauses", () => {
     ["sqlite", "SELECT :values, @values, $values"],
     ["sqlite", "SELECT x\uFEFFvalues FROM t"],
     ["sqlite", "SELECT :limit AS n, 2 AS n"],
-    ["mysql", "SELECT @limit AS n, 2 AS n"],
     ["sqlite", "SELECT $limit AS n, 2 AS n"],
     ["sqlite", "SELECT 1 AS limit$1, 2 AS n, 3 AS n"],
     ["sqlite", "SELECT 1 AS limit字, 2 AS 字limit, 3 AS n"],
@@ -583,11 +602,7 @@ describe("top-level LIMIT and FETCH clauses", () => {
     ["postgres", "SELECT limit$1 FROM t"],
     ["sqlite", "SELECT t1.limit FROM t1"],
     ["postgres", "SELECT t1_000.limit FROM t1_000"],
-    ["mysql", "SELECT 1_000.limit FROM 1_000"],
-    ["mariadb", "SELECT 1_000.limit FROM 1_000"],
     ["postgres", 'SELECT "t".limit FROM "t"'],
-    ["mysql", "SELECT `t`.limit FROM `t`"],
-    ["mysql", "SELECT fetch first FROM t"],
   ])("appends on %s: %s", (dialect, sql) => {
     expect(limitRows(sql, 100, dialect)).toEqual({
       sql: `${sql}\nLIMIT 101`,
@@ -604,7 +619,6 @@ describe("top-level LIMIT and FETCH clauses", () => {
     [undefined, "SELECT 1_000. LIMIT "],
     ["mysql", "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id LIMIT "],
     ["sqlite", "SELECT fetch first, first FROM t LIMIT "],
-    ["mysql", "SELECT fetch first, first FROM t LIMIT "],
   ])("tightens the literal count on %s: %s", (dialect, prefix) => {
     const sql = `${prefix}200`;
     expect(limitRows(sql, 100, dialect)).toEqual({

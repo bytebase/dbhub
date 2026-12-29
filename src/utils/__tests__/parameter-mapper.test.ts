@@ -83,6 +83,13 @@ describe("Parameter Mapper", () => {
       expect(check(2, 5, 7)).toThrow(`missing ${prefix}1`);
     });
 
+    it.each(["mysql", "mariadb"] as const)("requires stable %s parameter positions", (dialect) => {
+      const sql = "SELECT '😀?', /* ? */ ? AS n";
+      expect(findPlaceholders(sql, dialect)).toEqual([{ start: sql.lastIndexOf("?"), end: sql.lastIndexOf("?") + 1, index: 0 }]);
+      expect(() => validatePlaceholders("SELECT 'a\\', ?", [idParam], dialect)).toThrow(/SQL modes/);
+      expect(() => validatePlaceholders("SELECT 1 /*! + ? */", [idParam], dialect)).toThrow(/version-dependent/);
+    });
+
     it("accepts omitted parameters only for a statement without placeholders", () => {
       expect(() => validatePlaceholders("SELECT 1", undefined, "postgres")).not.toThrow();
       expect(() => validatePlaceholders("SELECT $1", undefined, "postgres")).toThrow(/Parameter count mismatch/);

@@ -22,8 +22,7 @@
  * can be overwritten by a `SELECT @v := 0`, which the classifier allows and a
  * read-only transaction permits. Stacked-DDL payloads (e.g.
  * `SELECT 1--1;DROP TABLE t`) are additionally rejected upstream by the
- * read-only classifier, which splits `--`-hidden statements (see
- * scanSingleLineCommentMySQL in sql-parser.ts).
+ * read-only classifier, which checks each statement returned by Omni.
  *
  * Flag and transaction control ride in one multi-statement batch on each side
  * (both connectors enable multipleStatements); with the read of the flag's

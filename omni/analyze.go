@@ -7,8 +7,10 @@ import (
 
 	ma "github.com/bytebase/omni/mariadb/ast"
 	maria "github.com/bytebase/omni/mariadb/parser"
+	mariaLimit "github.com/bytebase/omni/mariadb/resultlimit"
 	my "github.com/bytebase/omni/mysql/ast"
 	mysql "github.com/bytebase/omni/mysql/parser"
+	mysqlLimit "github.com/bytebase/omni/mysql/resultlimit"
 )
 
 const maxSQL = 100 * 1024
@@ -17,6 +19,7 @@ const maxReply = 512 * 1024
 // Only facts cross the bridge. The function restrictions and the decision
 // about an executing plan live in DBHub's TypeScript policy.
 type facts struct {
+	tooDeep bool
 	Form    string   `json:"form"`
 	Target  string   `json:"target"`
 	Analyze bool     `json:"analyze"`
@@ -116,19 +119,28 @@ func collect[N any](root N, inspect func(N, func(N) bool)) facts {
 	if f.Form != "select" && f.Form != "show" && f.Form != "plan" {
 		return f
 	}
-	stack := []N{root}
+	type entry struct {
+		node  N
+		depth int
+	}
+	stack := []entry{{root, 1}}
+	var depth int
 	var first bool
 	child := func(n N) bool {
 		if first {
 			first = false
 			return true
 		}
-		stack = append(stack, n)
+		stack = append(stack, entry{n, depth + 1})
 		return false
 	}
 	for len(stack) > 0 {
 		last := len(stack) - 1
-		n := stack[last]
+		n := stack[last].node
+		depth = stack[last].depth
+		if depth > limit {
+			f.tooDeep = true
+		}
 		stack = stack[:last]
 		if !reviewed[reflect.TypeOf(n).Elem().Name()] {
 			f.Form = "unknown"
@@ -156,23 +168,36 @@ func collect[N any](root N, inspect func(N, func(N) bool)) facts {
 }
 
 func analyze(dialect, sql string) string {
+	return inspect(dialect, sql, 0, 0)
+}
+
+// A positive cap requests a rewrite using the same bounded parser.
+func inspect(dialect, sql string, mode, cap int) string {
 	if len(sql) > maxSQL {
 		return "parseError"
 	}
 	var f facts
 	switch dialect {
 	case "mysql":
-		list, err := mysql.Parse(sql)
+		list, err := mysql.ParseWithOptions(sql, mysql.ParseOptions{Lex: mysqlMode(mode), MaxNestingDepth: limit})
 		if err != nil || list == nil || len(list.Items) != 1 {
 			return "parseError"
 		}
 		f = collect(list.Items[0], my.Inspect)
+		if cap > 0 {
+			stmt, _ := list.Items[0].(*my.SelectStmt)
+			return rewrite(sql, f, stmt, cap, mysqlLimit.RewriteSelect)
+		}
 	case "mariadb":
-		list, err := maria.Parse(sql)
+		list, err := maria.ParseWithOptions(sql, maria.ParseOptions{Lex: mariaMode(mode), MaxNestingDepth: limit})
 		if err != nil || list == nil || len(list.Items) != 1 {
 			return "parseError"
 		}
 		f = collect(list.Items[0], ma.Inspect)
+		if cap > 0 {
+			stmt, _ := list.Items[0].(*ma.SelectStmt)
+			return rewrite(sql, f, stmt, cap, mariaLimit.RewriteSelect)
+		}
 	default:
 		return "parseError"
 	}
@@ -181,4 +206,23 @@ func analyze(dialect, sql string) string {
 		return "analysisError"
 	}
 	return string(data)
+}
+
+// The full walk catches INTO on the last operand of a UNION too.
+// RewriteSelect walks recursively, so leave deep trees for local capping.
+func rewrite[T any](sql string, f facts, stmt *T, cap int, apply func(string, *T, int) (string, error)) string {
+	if f.Into || f.Form == "unknown" {
+		return "parseError"
+	}
+	if stmt == nil {
+		return "notSelect"
+	}
+	if f.Form != "select" || f.tooDeep {
+		return "parseError"
+	}
+	out, err := apply(sql, stmt, cap)
+	if err != nil || len(out) > maxReply {
+		return "parseError"
+	}
+	return out
 }

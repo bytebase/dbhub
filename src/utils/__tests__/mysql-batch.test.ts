@@ -44,6 +44,7 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     'SELECT "a\\" -- "; DROP TABLE victim\n',
     "SELECT 1 /*M! ; SELECT 2 */",
     "SELECT 1 /*!99999 /* x */ ; SELECT 2 */",
+    "SELECT 1 --\x7fc; SELECT 2",
     // The mysql client's own command. The servers reject it.
     "SELECT 1;\nDELIMITER $$\nSELECT 2$$",
     "DELIMITER $$\nSELECT 1$$\nDELIMITER ;",
@@ -56,8 +57,7 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     expect(readMySQLBatch(`SELECT 1; SELECT '${"x".repeat(256 * 1024)}'`, dialect)).toBeUndefined();
   });
 
-  // Omni can mistake a name or a scalar IF for the start of a body
-  // (bytebase/omni#2431, #2438). The policy must still check both statements.
+  // Names and scalar IF expressions must not start a compound body (#2431, #2438).
   const missedBoundary = [
     "SELECT 1 AS begin, 2 AS b; SELECT 2",
     "SELECT begin.x FROM (SELECT 1 AS x) begin; SELECT 2",
@@ -76,11 +76,26 @@ describe.each(["mysql", "mariadb"] as const)("readMySQLBatch on %s", (dialect) =
     "CREATE TEMPORARY TABLE t1 (begin int); SELECT 2",
     "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END",
     "SELECT 1; CREATE TRIGGER g BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.a = 1; END",
-    // Omni may split a body at a column named end (bytebase/omni#2437).
+    // A column named end must not split a body (bytebase/omni#2437).
     "CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT 2; END",
     "SELECT 1; CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; DELETE FROM t; END",
   ])("does not classify %j as a read", (sql) => {
     expect(classifySQL(sql, dialect)).not.toBe("read");
+  });
+
+  it("does not split across a change of quoting mode", () => {
+    const sql = "SET sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'a\\'; SELECT 2";
+    expect(readMySQLBatch(sql, dialect)).toBeUndefined();
+    expect(classifySQL(sql, dialect)).toBe("unknown");
+  });
+
+  it("recognizes reads and preserves outer INTO", () => {
+    expect(classifySQL("SELECT SCHEMA()", dialect)).toBe("read");
+    expect(classifySQL("(SELECT 1) INTO @v", dialect)).toBe("unknown");
+    expect(classifySQL("SELECT 1 /* note */ /*M! INTO @a */", dialect)).toBe("unknown");
+    if (dialect === "mariadb") {
+      expect(classifySQL("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<3) CYCLE n RESTRICT SELECT * FROM c", dialect)).toBe("read");
+    }
   });
 
   // The adapter tests the exact byte limit. Check the runtime survives it.

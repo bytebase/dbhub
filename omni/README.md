@@ -1,9 +1,15 @@
 # DBHub's bundled Omni parser
 
 DBHub loads this Go WebAssembly adapter on the first MySQL or MariaDB
-source. The adapter returns statement facts (`inspectSQL`) and where the
-statements of a batch start and end (`splitSQL`). TypeScript owns the access
-policy and what is sent to the database. Users get the parser in DBHub, including with `--omit=optional`.
+source. Omni supplies statement boundaries (`splitSQL`), quote, comment
+and parameter ranges (`lexSQL`), and AST facts or a row-limit rewrite
+(`inspectSQL`). DBHub applies its access rules to those facts. It compares
+Omni's readings under `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` because a
+pooled connection's settings can change, even within a batch. If boundaries
+disagree, read-only calls fail closed. Writable calls send the original
+text and cap returned rows locally.
+
+The parser ships with DBHub even with `--omit=optional`.
 No Go installation or separate parser package is needed at runtime.
 
 ## Development
@@ -38,12 +44,13 @@ Integration tests still use Docker for databases.
 2. Review the upstream diff for changes to recursion, read effects and
    traversal. Inspect the manifest diff from
    `UPDATE_MANIFEST=1 go test -run TestManifest` in this directory. Both
-   private `maxNestingDepth` symbols must still be Go ints with default
-   value 10000.
+   dialects use `ParseOptions.MaxNestingDepth` for inspection and rewriting.
 3. Run `pnpm build:omni` from the root, then `go test -v ./...` and
    `sh verify.sh` here. The latter checks the shipping 128 limit and a
    temporary test build with twice the limit in fresh Node processes.
-   Run `pnpm test:unit` from the root and check the packed size and notices.
+   Run `pnpm test:unit` from the root. The regression check measures the
+   adapter compressed with gzip level 6 to track its download cost. Review
+   changes to the packed size and notices.
 4. From the repo root, run `node omni/prebuilt.mjs --update` with the
    pinned Go version and commit the updated `omni/prebuilt.json`. The
    [Omni workflow](../.github/workflows/omni.yml) rebuilds and checks the

@@ -611,6 +611,11 @@ export class MySQLConnector extends MySQLFamilyConnector {
               rowsAsArray: true,
               typeCast: castMySQLColumn,
             };
+            // mysql2's text formatter also binds '?' inside strings and
+            // comments. Let the server bind when the counts differ.
+            if (parameters?.length && processedSQL.split("?").length - 1 !== parameters.length) {
+              return conn.execute(queryOptions, parameters);
+            }
             return (
               parameters && parameters.length > 0
                 ? conn.query(queryOptions, parameters)

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
@@ -17,13 +16,6 @@ import (
 	"testing"
 	"unicode/utf8"
 )
-
-func TestMain(m *testing.M) {
-	if !configure() {
-		panic("Omni nesting limit changed")
-	}
-	os.Exit(m.Run())
-}
 
 func TestAnalyze(t *testing.T) {
 	for _, d := range []string{"mysql", "mariadb"} {
@@ -120,60 +112,33 @@ func moduleDir(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Record fields including embedded and scalar fields, plus every use of the
-// private nesting state. Review the diff before refreshing this file.
+// Review changes to every AST type the access policy traverses.
 func TestManifest(t *testing.T) {
 	var manifest []string
 	files := token.NewFileSet()
 	for _, dialect := range []string{"mysql", "mariadb"} {
-		for _, pkg := range []string{"ast", "parser"} {
-			paths, err := filepath.Glob(filepath.Join(moduleDir(t), dialect, pkg, "*.go"))
-			if err != nil || len(paths) == 0 {
-				t.Fatal("missing Omni sources")
+		paths, err := filepath.Glob(filepath.Join(moduleDir(t), dialect, "ast", "*.go"))
+		if err != nil || len(paths) == 0 {
+			t.Fatal("missing Omni sources")
+		}
+		for _, path := range paths {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
 			}
-			for _, path := range paths {
-				if strings.HasSuffix(path, "_test.go") {
-					continue
-				}
-				src, err := parser.ParseFile(files, path, nil, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, decl := range src.Decls {
-					scope := "package"
-					if fn, ok := decl.(*ast.FuncDecl); ok {
-						scope = fn.Name.Name
+			src, err := parser.ParseFile(files, path, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(src, func(n ast.Node) bool {
+				if v, ok := n.(*ast.TypeSpec); ok && reviewed[v.Name.Name] {
+					var buf bytes.Buffer
+					if err := format.Node(&buf, files, v.Type); err != nil {
+						t.Fatal(err)
 					}
-					ast.Inspect(decl, func(n ast.Node) bool {
-						switch v := n.(type) {
-						case *ast.TypeSpec:
-							if pkg == "ast" && reviewed[v.Name.Name] {
-								var buf bytes.Buffer
-								if err := format.Node(&buf, files, v.Type); err != nil {
-									t.Fatal(err)
-								}
-								manifest = append(manifest, dialect+"."+v.Name.Name+" "+strings.Join(strings.Fields(buf.String()), " "))
-							}
-						case *ast.ValueSpec:
-							if pkg == "parser" && v.Names[0].Name == "maxNestingDepth" {
-								var buf bytes.Buffer
-								if err := format.Node(&buf, files, v); err != nil {
-									t.Fatal(err)
-								}
-								manifest = append(manifest, dialect+" "+buf.String())
-							}
-						case *ast.Ident:
-							if pkg == "parser" {
-								switch v.Name {
-								case "depth", "maxNestingDepth", "enterNesting", "leaveNesting":
-									manifest = append(manifest, fmt.Sprintf("%s/%s %s %s", dialect, filepath.Base(path), scope, v.Name))
-								}
-							}
-						}
-						return true
-					})
+					manifest = append(manifest, dialect+"."+v.Name.Name+" "+strings.Join(strings.Fields(buf.String()), " "))
 				}
-			}
+				return true
+			})
 		}
 	}
 	sort.Strings(manifest)
@@ -186,7 +151,7 @@ func TestManifest(t *testing.T) {
 	}
 	expected, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(expected, actual) {
-		t.Fatal("Omni AST or nesting checks changed. Review UPDATE_MANIFEST=1 go test -run TestManifest and the source diff.")
+		t.Fatal("Omni AST changed. Review UPDATE_MANIFEST=1 go test -run TestManifest and the source diff.")
 	}
 }
 

@@ -371,6 +371,15 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(seen.endsWith(`\n/*${sqlComment}*/`)).toBe(true);
       });
 
+      it('binds only parameter markers outside strings and comments', async () => {
+        const result = await this.connector.executeSQL(
+          "SELECT '?' AS label, /* ? */ ? AS n",
+          { maxRows: 1, sqlComment },
+          [7]
+        );
+        expect(result.resultSets[0].rows[0]).toEqual({ label: '?', n: 7 });
+      });
+
       it('works with bound parameters and a trailing line comment', async () => {
         const result = await this.connector.executeSQL(
           `SELECT ? AS n, info AS q FROM information_schema.processlist WHERE id = CONNECTION_ID() -- note`,
@@ -659,9 +668,7 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
-      // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
-      // the body's next statement as one of the batch. A LIMIT added to it was stored, and the
-      // routine returned that many rows from then on.
+      // A LIMIT inserted inside a routine would become part of its stored definition.
       it('adds no row limit to a routine whose body names a column `end`', async () => {
         const define = `CREATE PROCEDURE batch_end_probe() BEGIN SELECT 1 AS end; SELECT n FROM ${THREE} ORDER BY n; END`;
         await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_end_probe', {});
@@ -706,12 +713,12 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[0].truncated).toBe(true);
       });
 
-      // Omni reads a scalar IF() inside CASE as the start of a body
-      // (bytebase/omni#2438), and the two statements as one piece. A read-only tool still runs them.
-      it('runs two reads that Omni takes for one piece, read-only', async () => {
+      // Regression for bytebase/omni#2438.
+      it('keeps the read following CASE with a scalar IF separate', async () => {
         const sql = `SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END AS a; SELECT n FROM ${THREE} ORDER BY n`;
         expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
         const result = await this.connector.executeSQL(sql, { maxRows: 2, readonly: true, sqlComment });
+        expect(result.resultSets.map((set) => set.sql)).toEqual(sql.split('; '));
         expect(result.resultSets.map((set) => set.rows)).toEqual([[{ a: 2 }], [{ n: 1 }, { n: 2 }]]);
         expect(result.resultSets[1].truncated).toBe(true);
       });
@@ -745,15 +752,14 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[2].rows).toEqual([{ z: 9 }]);
       });
 
-      // bytebase/omni#2431: Omni reads the alias `begin` as the start of a
-      // body and the batch as one statement. The server runs two, so the rows
-      // are capped here and the results go unnamed.
-      it('still caps the rows of a batch whose statements Omni does not tell apart', async () => {
+      // Regression for bytebase/omni#2431.
+      it('caps and attributes each statement after an alias named begin', async () => {
         const result = await this.connector.executeSQL(
           `SELECT n AS begin, 2 AS b FROM ${THREE} ORDER BY n; SELECT 9 AS z`,
           { maxRows: 2 }
         );
         expect(result.resultSets).toHaveLength(2);
+        expect(result.resultSets[1].sql).toBe('SELECT 9 AS z');
         expect(result.resultSets[0].rows).toEqual([{ begin: 1, b: 2 }, { begin: 2, b: 2 }]);
         expect(result.resultSets[0].truncated).toBe(true);
         expect(result.resultSets[1].rows).toEqual([{ z: 9 }]);
