@@ -4,6 +4,7 @@ import { useParams, Navigate, useSearchParams } from 'react-router-dom';
 import { fetchSource } from '../../api/sources';
 import { executeTool, type QueryResult } from '../../api/tools';
 import { ApiError } from '../../api/errors';
+import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
 import type { Tool } from '../../types/datasource';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
@@ -285,26 +286,12 @@ export default function ToolDetailView() {
     return () => clearTimeout(timer);
   }, [searchValues, toolType, isLoading, setSearchParams]);
 
-  // The statement with each placeholder shown as its value, or as :name while
-  // it has none. The server says where they are: a `?` can also be part of a
-  // string, a comment or an operator.
   const getSqlPreview = useCallback((): string => {
-    const statement = tool?.statement ?? '';
+    if (!tool) return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
-    if (needsPrincipal) return statement;
-
-    const values = parseParameterValues(tool?.parameters ?? [], params);
-    let preview = '';
-    let end = 0;
-    for (const placeholder of tool?.placeholders ?? []) {
-      const value = values[placeholder.parameter];
-      preview += statement.slice(end, placeholder.start);
-      if (value === undefined || value === '') preview += `:${placeholder.parameter}`;
-      else preview += typeof value === 'string' ? `'${value.replace(/'/g, "''")}'` : String(value);
-      end = placeholder.end;
-    }
-    return preview + statement.slice(end);
+    if (needsPrincipal) return tool.statement ?? '';
+    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params));
   }, [needsPrincipal, params, tool]);
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {

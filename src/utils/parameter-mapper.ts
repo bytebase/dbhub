@@ -37,9 +37,10 @@ const PARAMETER_EXAMPLES: Record<ParameterStyle, string> = {
 /**
  * PostgreSQL `$1` and SQL Server `@p1`. Neither is a placeholder at the end of a
  * name: `col$1` is a column, and `users@p1` a table over an Oracle database link.
+ * Nor is `@p1` at the start of one: `@p1_copy` is another variable.
  */
 const NUMBERED_PARAMETER = /(?<![\p{L}\p{N}_$])\$\d+/u;
-const NAMED_PARAMETER = /(?<![\p{L}\p{N}_$])@p\d+/u;
+const NAMED_PARAMETER = /(?<![\p{L}\p{N}_$])@p\d+(?![\p{L}\p{N}_$#@])/u;
 
 /**
  * ClickHouse placeholder: `{p1:Type}`. The type is part of the placeholder

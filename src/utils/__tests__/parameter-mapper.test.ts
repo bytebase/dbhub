@@ -145,6 +145,7 @@ describe("Parameter Mapper", () => {
     it.each<[string, string, SqlConnectorType, number]>([
       ["a money constant", "SELECT id FROM orders WHERE total > $100 AND customer_id = @p1", "sqlserver", 1],
       ["a money constant without parameters", "SELECT id FROM orders WHERE total > $1000.50", "sqlserver", 0],
+      ["a longer variable name", "DECLARE @p2_copy int = @p1; SELECT @p2_copy", "sqlserver", 1],
       ["a user variable", "SELECT @p1 := 5, name FROM users WHERE id = ?", "mysql", 1],
       ["a user variable without parameters", "SELECT @p1 := MAX(id) FROM users", "mariadb", 0],
       ["a name with a $", "SELECT tab$1.col$2 FROM tab$1 WHERE id = :1", "oracle", 1],
@@ -315,6 +316,7 @@ describe("Parameter Mapper", () => {
       ["postgres", "SELECT data ? 'k' FROM t WHERE id = $1", "SELECT data ? 'k' FROM t WHERE id = <0>"],
       ["postgres", "SELECT col$1, $1::int FROM t", "SELECT col$1, <0>::int FROM t"],
       ["sqlserver", "EXEC dbo.f @x = @p1, @p = @p2, @s = '@p1'", "EXEC dbo.f @x = <0>, @p = <1>, @s = '@p1'"],
+      ["sqlserver", "DECLARE @p1_copy int = @p1; SELECT @p1_copy, @p1$, @p1#", "DECLARE @p1_copy int = <0>; SELECT @p1_copy, @p1$, @p1#"],
       ["oracle", "SELECT ':1', q'[:1]', :2, :1 FROM dual", "SELECT ':1', q'[:1]', <1>, <0> FROM dual"],
       ["clickhouse", "SELECT a ? 1 : 2, {p1:Enum8('}' = 1)}, {p2: String}", "SELECT a ? 1 : 2, <0>, <1>"],
       ["sqlite", "SELECT 1", "SELECT 1"],
