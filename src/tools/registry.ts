@@ -1,24 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
-import { isBoundParameter } from "../types/config.js";
 import type {
-  BoundParameterConfig,
   CustomToolConfig,
-  ParameterConfig,
   SourceConfig,
   TomlConfig,
   ToolConfig,
   UnvalidatedToolConfig,
 } from "../types/config.js";
 import { builtinToolNames, defaultBuiltinTools, isBuiltinToolName, needsPrincipal } from "./builtin-tools.js";
-import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
+import { validateCustomParameters } from "./custom-tool-parameters.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
-import { validateParameters } from "../utils/parameter-mapper.js";
+import { validatePlaceholders } from "../utils/parameter-mapper.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
-
-const CALLER_PARAMETER_FIELDS = ["name", "type", "description", "required", "default", "allowed_values"];
-const BOUND_PARAMETER_FIELDS = ["name", "type", "from"];
 
 export class ToolRegistry {
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
@@ -99,76 +93,6 @@ export class ToolRegistry {
     }
   }
 
-  /**
-   * A field nothing reads must not load. A mistyped `from` (`form =
-   * "principal.id"`) would otherwise leave an ordinary parameter, and let the
-   * caller choose the identity.
-   */
-  private rejectUnknownParameterFields(param: ParameterConfig, label: string): void {
-    const bound = isBoundParameter(param);
-    const allowed = bound ? BOUND_PARAMETER_FIELDS : CALLER_PARAMETER_FIELDS;
-    const unknown = Object.keys(param).find((field) => !allowed.includes(field));
-    if (unknown === undefined) return;
-    throw new Error(
-      bound
-        ? `${label}: '${unknown}' cannot be used with 'from'. A parameter with 'from' has only ${BOUND_PARAMETER_FIELDS.join(", ")}.`
-        : `${label}: unknown field '${unknown}'. Its fields are ${CALLER_PARAMETER_FIELDS.join(", ")}, ` +
-          `or ${BOUND_PARAMETER_FIELDS.join(", ")} for a value taken from the principal.`
-    );
-  }
-
-  private validateBoundParameter(param: BoundParameterConfig, label: string): void {
-    const from: unknown = param.from;
-    const isClaim =
-      typeof from === "string" &&
-      from.startsWith(CLAIM_PREFIX) &&
-      CLAIM_NAME_PATTERN.test(from.slice(CLAIM_PREFIX.length));
-    if (from !== PRINCIPAL_ID && !isClaim) {
-      throw new Error(`${label} has invalid 'from'. Use "${PRINCIPAL_ID}" or "${CLAIM_PREFIX}<name>".`);
-    }
-    const types = isClaim ? ["string", "integer"] : ["string"];
-    if (!types.includes(param.type)) {
-      throw new Error(`${label}: a value from "${from}" must have type ${types.map((type) => `'${type}'`).join(" or ")}`);
-    }
-  }
-
-  private validateParameter(toolName: string, param: ParameterConfig): void {
-    if (!param.name?.trim()) {
-      throw new Error(`Tool '${toolName}' has parameter missing 'name' field`);
-    }
-    const label = `Tool '${toolName}', parameter '${param.name}'`;
-    this.rejectUnknownParameterFields(param, label);
-    if (!param.type) {
-      throw new Error(`${label} missing 'type' field`);
-    }
-    const validTypes = ["string", "integer", "float", "boolean", "array"];
-    if (!validTypes.includes(param.type)) {
-      throw new Error(`${label} has invalid type '${param.type}'. Valid types: ${validTypes.join(", ")}`);
-    }
-    if (isBoundParameter(param)) {
-      this.validateBoundParameter(param, label);
-      return;
-    }
-    if (!param.description?.trim()) {
-      throw new Error(`${label} missing 'description' field`);
-    }
-
-    const allowed = param.allowed_values;
-    if (!allowed) return;
-    if (!Array.isArray(allowed)) {
-      throw new Error(`${label}: allowed_values must be an array`);
-    }
-    if (allowed.length === 0) {
-      throw new Error(`${label}: allowed_values cannot be empty`);
-    }
-    // An array parameter's default is checked element by element, as its arguments are.
-    const defaults =
-      param.type === "array" && Array.isArray(param.default) ? param.default : [param.default];
-    if (param.default !== undefined && !defaults.every((value) => allowed.includes(value))) {
-      throw new Error(`${label}: default value '${param.default}' is not in allowed_values: ${allowed.join(", ")}`);
-    }
-  }
-
   private validateCustomTool(toolConfig: UnvalidatedToolConfig, sourceTypes: Map<string, SourceConfig["type"]>): void {
     if (!toolConfig.name?.trim()) {
       throw new Error("Tool definition missing required field: name");
@@ -208,26 +132,12 @@ export class ToolRegistry {
     }
 
     try {
-      validateParameters(toolConfig.statement, toolConfig.parameters, connectorType);
+      validatePlaceholders(toolConfig.statement, toolConfig.parameters, connectorType);
     } catch (error) {
-      throw new Error(
-        `Tool '${toolConfig.name}' validation failed: ${(error as Error).message}`
-      );
+      throw new Error(`Tool '${toolConfig.name}' validation failed: ${(error as Error).message}`);
     }
 
-    // Repeated names are allowed, but exposing a bound name as caller input
-    // would defeat the strict schema.
-    const parameters = toolConfig.parameters ?? [];
-    const boundNames = new Set(parameters.filter(isBoundParameter).map((param) => param.name));
-    for (const param of parameters) {
-      this.validateParameter(toolConfig.name, param);
-      if (!isBoundParameter(param) && boundNames.has(param.name)) {
-        throw new Error(
-          `Tool '${toolConfig.name}', parameter '${param.name}': a parameter the caller supplies ` +
-            `cannot share its name with one that has 'from'. Rename one of them.`
-        );
-      }
-    }
+    validateCustomParameters(toolConfig.name, toolConfig.parameters);
   }
 
   /** The tools that take a parameter from the principal making the call, source by source. */

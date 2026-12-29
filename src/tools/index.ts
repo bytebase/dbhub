@@ -8,7 +8,7 @@ import type { ToolResponse } from "../utils/tool-handler-helpers.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL, policyFromReadonly, isReadOnlyPolicy } from "../utils/sql-access-policy.js";
-import { buildCustomToolInputSchema, createCustomToolHandler } from "./custom-tool-handler.js";
+import { createCustomTool } from "./custom-tool-handler.js";
 import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
 import { builtinTools, isCustomToolConfig, needsPrincipal } from "./builtin-tools.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
@@ -142,7 +142,7 @@ function buildCustomToolDefinition(
     if (!(error instanceof OmniError)) throw error;
   }
 
-  const inputSchema = buildCustomToolInputSchema(toolConfig.parameters);
+  const { inputSchema, handler } = createCustomTool({ name: toolConfig.name, manager, source, tool: toolConfig });
   return {
     name: toolConfig.name,
     sourceId: id,
@@ -158,6 +158,6 @@ function buildCustomToolDefinition(
         openWorldHint: false,
       },
     },
-    handler: createCustomToolHandler({ name: toolConfig.name, manager, source, tool: toolConfig }, inputSchema),
+    handler,
   };
 }

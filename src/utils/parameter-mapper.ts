@@ -4,7 +4,7 @@
  */
 
 import type { SqlConnectorType } from "../connectors/interface.js";
-import { isBoundParameter, type BoundParameterConfig, type ParameterConfig } from "../types/config.js";
+import type { ParameterConfig } from "../types/config.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
 import { blankCommentsAndStrings } from "./sql-parser.js";
 
@@ -138,14 +138,8 @@ function countParameters(statement: string, dialect: SqlConnectorType): number {
   return indices.size;
 }
 
-/**
- * Validate that parameter definitions match the SQL statement
- * @param statement SQL statement
- * @param parameters Parameter definitions
- * @param connectorType Database connector type
- * @throws Error if validation fails
- */
-export function validateParameters(
+/** Check that the SQL placeholders match the configured parameters. */
+export function validatePlaceholders(
   statement: string,
   parameters: ParameterConfig[] | undefined,
   connectorType: SqlConnectorType
@@ -162,32 +156,6 @@ export function validateParameters(
           : "")
     );
   }
-}
-
-/**
- * Map user-provided arguments to an array suitable for connector execution
- * Handles default values and validates required parameters
- * @param parameters Parameter definitions
- * @param args User-provided arguments
- * @param resolveBound Gives the value of a parameter with `from`, which is
- *   never read from the arguments, or throws
- * @returns Array of parameter values in order
- */
-export function mapArgumentsToArray(
-  parameters: ParameterConfig[] | undefined,
-  args: Record<string, unknown>,
-  resolveBound: (param: BoundParameterConfig) => unknown = (param) => {
-    throw new Error(`Parameter '${param.name}' takes its value from the principal, and none was given.`);
-  }
-): unknown[] {
-  return (parameters ?? []).map((param) => {
-    if (isBoundParameter(param)) return resolveBound(param);
-    const value = args[param.name];
-    if (value !== undefined) return value;
-    if (param.default !== undefined) return param.default;
-    if (param.required === false) return null;
-    throw new Error(`Required parameter '${param.name}' is missing and has no default value.`);
-  });
 }
 
 /**
