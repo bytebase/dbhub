@@ -791,6 +791,10 @@ describe('ClickHouse Connector Integration Tests', () => {
       expect(names.get('events')).toEqual(columns.map(column => column.column_name));
       const view = await clickhouseTest.connector.getTableSchema('active_users');
       expect(names.get('active_users')).toEqual(view.map(column => column.column_name));
+      // A group of relations shows what each shows alone, and leaves out one that is not there
+      const details = await clickhouseTest.connector.getColumns!(APP_DATABASE, ['events', 'missing', 'active_users']);
+      expect(details).toEqual(new Map([['events', columns], ['active_users', view]]));
+      expect(await clickhouseTest.connector.getColumns!(APP_DATABASE, [])).toEqual(new Map());
       const byName = Object.fromEntries(columns.map((column) => [column.column_name, column]));
 
       expect(columns.map((column) => column.column_name)).toEqual([
