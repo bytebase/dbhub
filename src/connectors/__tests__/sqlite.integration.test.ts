@@ -549,6 +549,7 @@ describe("SQLite Connector Integration Tests", () => {
         expect(await connector.getSchemas()).toContain("");
         expect(await connector.getTables("")).toEqual(["areas", "users"]);
         expect(await connector.getViews("")).toEqual(["codes"]);
+        expect(await connector.getTablesAndViews!("")).toEqual({ tables: ["areas", "users"], views: ["codes"] });
         // main has a table named users too
         expect((await connector.getTableSchema("users", "")).map((column) => column.column_name)).toEqual(["code"]);
         expect((await connector.getTableIndexes("users", "")).map((index) => index.index_name)).toEqual(["users_code"]);
