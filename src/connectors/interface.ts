@@ -313,6 +313,13 @@ export interface Connector {
    */
   getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure>;
 
+  /** Read table metadata together when a single catalog row supplies several fields. */
+  getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{
+    rowCount: number | null;
+    comment: string | null;
+    indexes: TableIndex[];
+  }>;
+
   /**
    * Get estimated row count for a table using database statistics.
    * Uses catalog statistics (e.g. pg_class.reltuples) instead of COUNT(*) for performance.

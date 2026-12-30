@@ -206,6 +206,31 @@ describe('search_objects', () => {
       expect(db.getTableIndexes).toHaveBeenCalledTimes(table && detail_level === 'full' ? 1 : 0);
     });
 
+    it.each(['summary', 'full'] as const)('uses combined metadata for %s tables only', async detail_level => {
+      const full = detail_level === 'full';
+      db.getTableMetadata = vi.fn().mockResolvedValue({ rowCount: null, comment: 'Users', indexes: [primary] });
+      db.getTableComment = vi.fn().mockResolvedValue('View');
+      const data = await search({ object_type: 'table', detail_level, limit: 1 });
+      expect(data.results).toEqual([{
+        name: 'users', schema: 'public', column_count: 2, row_count: null, comment: 'Users',
+        ...(full ? { columns, indexes: [indexes[0]] } : {}),
+      }]);
+      expect(db.getTableComment).not.toHaveBeenCalled();
+      await search({ object_type: 'view', detail_level });
+      expect(db.getTableMetadata).toHaveBeenCalledExactlyOnceWith('users', 'public', full);
+      expect(db.getTableComment).toHaveBeenCalledWith('active_users', 'public');
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      expect(db.executeSQL).not.toHaveBeenCalled();
+    });
+
+    it('keeps readable fields when the combined metadata lookup fails', async () => {
+      db.getTableMetadata = vi.fn().mockRejectedValue(new Error('access denied'));
+      db.getTableComment = vi.fn().mockRejectedValue(new Error('access denied'));
+      db.getTableRowCount = vi.fn().mockResolvedValue(12);
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data.results).toEqual([{ name: 'users', schema: 'public', column_count: 2, row_count: 12, columns, indexes }]);
+    });
+
     it.each([42, null])('keeps the native row estimate %s without falling back to COUNT(*)', async (row_count) => {
       db.getTableRowCount = vi.fn().mockResolvedValue(row_count);
       db.getTableComment = vi.fn().mockResolvedValue(null);
