@@ -640,12 +640,24 @@ export class DuckDBConnector implements Connector {
     });
   }
 
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "column");
+  }
+
   async getIndexNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "index");
+  }
+
+  private async memberNames(schema: string, tables: readonly string[], kind: "column" | "index") {
     if (!tables.length) return new Map<string, string[]>();
     return this.serialize(async () => {
       const filter = `IN (${tables.map((_, i) => `$${i + 2}`).join(", ")})`;
-      const rows = await this.query(DuckDBConnector.indexSql(filter, true), [schema, ...tables]);
-      return groupMemberNames(rows.map(row => ({ table_name: String(row.table_name), name: String(row.index_name) })));
+      const sql = kind === "index" ? DuckDBConnector.indexSql(filter, true) : `
+        SELECT table_name, column_name FROM duckdb_columns()
+        WHERE ${CATALOG_SCOPE} AND table_name ${filter}
+        ORDER BY table_name, column_index`;
+      const rows = await this.query(sql, [schema || null, ...tables]);
+      return groupMemberNames(rows.map(row => ({ table_name: String(row.table_name), name: String(row[`${kind}_name`]) })));
     });
   }
 
