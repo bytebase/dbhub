@@ -33,7 +33,14 @@ const specs = new Map<string, ParameterSpec>([
   ['integer', {
     ...decimal,
     inputMode: 'numeric',
-    validate: value => value !== '' && !Number.isInteger(Number(value)) ? 'Enter a whole number.' : '',
+    // Keep rounded integers out of the SQL preview as well as the submitted arguments.
+    parse: value => value !== '' && Number.isSafeInteger(Number(value)) ? Number(value) : undefined,
+    validate: value => {
+      if (value === '') return '';
+      const number = Number(value);
+      if (!Number.isInteger(number)) return 'Enter a whole number.';
+      return Number.isSafeInteger(number) ? '' : `Enter a whole number between ${Number.MIN_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}.`;
+    },
   }],
   ['array', {
     inputType: 'text',
