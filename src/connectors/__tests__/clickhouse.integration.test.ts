@@ -829,6 +829,14 @@ describe('ClickHouse Connector Integration Tests', () => {
         expect.arrayContaining(['dbhub_add', 'dbhub_user_label'])
       );
 
+      expect(await clickhouseTest.connector.getRoutineSummaries!('test_schema', 'procedure')).toEqual([]);
+      expect(await clickhouseTest.connector.getRoutineSummaries!('test_schema', 'function')).toEqual(
+        expect.arrayContaining([
+          { name: 'dbhub_add', type: 'function', language: 'sql' },
+          { name: 'dbhub_user_label', type: 'function', language: 'sql' },
+        ])
+      );
+
       const detail = await clickhouseTest.connector.getStoredProcedureDetail('dbhub_add');
       expect(detail).toMatchObject({
         procedure_name: 'dbhub_add',

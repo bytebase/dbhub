@@ -7,6 +7,7 @@ import type {
   DatabaseMessage,
   TableColumn,
   TableIndex,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
@@ -399,6 +400,11 @@ export class ClickHouseConnector implements Connector {
       `SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name`
     );
     return rows.map((row) => row.name);
+  }
+
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    const names = await this.getStoredProcedures(schema, type);
+    return names.map((name) => ({ name, type, language: "sql" }));
   }
 
   async getStoredProcedureDetail(procedureName: string, _schema?: string): Promise<StoredProcedure> {
