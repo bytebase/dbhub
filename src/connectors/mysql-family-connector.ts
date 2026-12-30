@@ -145,7 +145,7 @@ export abstract class MySQLFamilyConnector<Pool extends { end(): Promise<void> }
   }
 
   async getRelationSummaries(schema: string, type: "table" | "view") {
-    return type === "view" ? introspection.getViewSummaries(this.requireQuery(), schema) : null;
+    return introspection.getRelationSummaries(this.requireQuery(), schema, type);
   }
 
   async getTablesAndViews(schema?: string) {
