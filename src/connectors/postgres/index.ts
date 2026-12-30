@@ -379,24 +379,32 @@ export class PostgresConnector implements Connector {
   }
 
   async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    const stats = await this.tableStats(tableName, schema, true).catch(() => null);
+    const stats = await this.tableStats(tableName, schema, includeIndexes ? "full" : "summary").catch(() => null);
     if (!stats) return null;
     const indexes = includeIndexes ? await this.getTableIndexes(tableName, schema) : [];
     return { ...stats, indexes };
   }
 
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    return (await this.tableStats(tableName, schema, false)).rowCount;
+    return (await this.tableStats(tableName, schema, "count")).rowCount;
   }
 
-  private async tableStats(tableName: string, schema: string | undefined, includeComment: boolean) {
+  private async tableStats(tableName: string, schema: string | undefined, level: "count" | "summary" | "full") {
     // Autovacuum never analyzes a partitioned table itself, only its
     // partitions, so the parent's reltuples stays -1 unless someone runs
     // ANALYZE on it by hand. Add up the leaf partitions instead, walking
     // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
-    const rows = await this.catalogRows<{ count: string | null; comment?: string | null }>(
+
+    // Match getTableSchema's column grants. Materialized views are absent
+    // from information_schema.columns, so leave those to the detail reader.
+    const columnCount = level === "summary" ? `
+          CASE WHEN c.relkind <> 'm' THEN (
+            SELECT count(*)::int FROM information_schema.columns col
+            WHERE col.table_schema = n.nspname AND col.table_name = c.relname
+          ) END AS column_count,` : "";
+    const rows = await this.catalogRows<{ count: string | null; comment?: string | null; column_count?: number | null }>(
       `
-        SELECT ${includeComment ? "pg_catalog.obj_description(c.oid) AS comment," : ""}
+        SELECT ${level !== "count" ? "pg_catalog.obj_description(c.oid) AS comment," : ""}${columnCount}
           (CASE WHEN c.relkind = 'p' THEN (
             WITH RECURSIVE tree AS (
               SELECT c.oid
@@ -417,7 +425,11 @@ export class PostgresConnector implements Connector {
     );
 
     const count = toNullableNumber(rows[0]?.count);
-    return { rowCount: count !== null && count >= 0 ? count : null, comment: rows[0]?.comment || null };
+    return {
+      rowCount: count !== null && count >= 0 ? count : null,
+      comment: rows[0]?.comment || null,
+      columnCount: rows[0]?.column_count ?? undefined,
+    };
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
