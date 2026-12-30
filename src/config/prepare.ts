@@ -33,14 +33,14 @@ import { NO_PRINCIPALS, buildAccessState, type AccessState } from "../access/gra
  */
 export function prepareConfig(file: ConfigInput, manager: ConnectorManager): Config {
   const live = manager.configIfLive;
-  prepareSources(file.sources);
+  const prepared = prepareSources(file.sources);
 
   const tools = new ToolRegistry(file, live?.tools);
   const sources = new Map<string, Source>();
-  for (const config of file.sources) {
+  for (const { config, dsn } of prepared) {
     const current = live?.sources.get(config.id);
     const type = tools.getSourceType(config.id)!;
-    sources.set(config.id, current && keepsSource(current, config) ? current : { config, type });
+    sources.set(config.id, current && keepsSource(current, config) ? current : { config, type, dsn });
   }
 
   const access = prepareAccess(file, tools, live);
@@ -77,12 +77,14 @@ function prepareAccess(file: ConfigInput, tools: ToolRegistry, live?: Config): A
  * make one are found (a network source with no password), and require the SQL
  * parsers required by the configured sources.
  */
-function prepareSources(sources: SourceConfig[]): void {
-  const types = sources.map((source) => inferDatabaseType(buildDSNFromSource(source)));
+function prepareSources(sources: SourceConfig[]) {
+  const prepared = sources.map(config => ({ config, dsn: buildDSNFromSource(config) }));
+  const types = prepared.map(({ dsn }) => inferDatabaseType(dsn));
   if (types.includes("mysql") || types.includes("mariadb")) omni.prepare();
   if (types.includes("postgres")) {
     assertPostgresParserLoaded();
   }
+  return prepared;
 }
 
 /**

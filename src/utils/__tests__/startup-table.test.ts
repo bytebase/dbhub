@@ -13,7 +13,7 @@ const source: SourceDisplayInfo = {
 
 describe("buildSourceDisplayInfo", () => {
   function display(type: Source["type"], fields: Partial<Source["config"]>) {
-    return buildSourceDisplayInfo([{ type, config: { id: "db", type, ...fields } }], () => [], false)[0];
+    return buildSourceDisplayInfo([{ type, dsn: fields.dsn ?? "", config: { id: "db", type, ...fields } }], () => [], false)[0];
   }
 
   it.each([
