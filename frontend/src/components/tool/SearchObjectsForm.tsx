@@ -36,6 +36,17 @@ const styles = stylex.create({
   error: { color: colors.destructiveForeground },
 });
 
+function SearchLabel({ id, label, required }: { id: string; label: string; required?: boolean }) {
+  return (
+    <label htmlFor={id} {...stylex.props(text.label, styles.label)}>
+      {label}
+      <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
+        {required ? 'Required' : 'Optional'}
+      </span>
+    </label>
+  );
+}
+
 interface SearchSelectProps<Value extends string> {
   label: string;
   required?: boolean;
@@ -48,12 +59,7 @@ function SearchSelect<Value extends string>({ label, required, options, value, o
   const id = useId();
   return (
     <div {...stylex.props(layout.stack, styles.field)}>
-      <label htmlFor={id} {...stylex.props(text.label, styles.label)}>
-        {label}
-        <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
-          {required ? 'Required' : 'Optional'}
-        </span>
-      </label>
+      <SearchLabel id={id} label={label} required={required} />
       <Select<Value>
         items={options}
         value={value}
@@ -76,6 +82,45 @@ function SearchSelect<Value extends string>({ label, required, options, value, o
   );
 }
 
+interface SearchFieldProps {
+  name: 'pattern' | 'limit' | 'schema' | 'table';
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  required?: boolean;
+  hint?: React.ReactNode;
+  error?: string;
+}
+
+function SearchField({ name, label, value, onChange, placeholder, required, hint, error }: SearchFieldProps) {
+  const id = useId();
+  const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined;
+  return (
+    <div {...stylex.props(layout.stack, styles.field)}>
+      <SearchLabel id={id} label={label} required={required} />
+      <Input
+        id={id}
+        name={name}
+        {...(name === 'limit'
+          ? { type: 'number', inputMode: 'numeric', min: SEARCH_LIMIT.min, max: SEARCH_LIMIT.max, step: 1 } as const
+          : { type: 'text', spellCheck: false, 'data-1p-ignore': true } as const)}
+        value={value}
+        onChange={event => onChange(event.currentTarget.value)}
+        placeholder={placeholder}
+        autoComplete="off"
+        aria-required={required || undefined}
+        aria-describedby={describedBy}
+        aria-invalid={error ? true : undefined}
+        sx={styles.control}
+        inputSx={styles.input}
+      />
+      {hint && <p id={`${id}-hint`} {...stylex.props(text.caption, text.muted)}>{hint}</p>}
+      {error && <p id={`${id}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>{error}</p>}
+    </div>
+  );
+}
+
 interface SearchObjectsFormProps {
   values: SearchObjectsValues;
   errors: SearchObjectsErrors;
@@ -83,11 +128,6 @@ interface SearchObjectsFormProps {
 }
 
 export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFormProps) {
-  const patternId = useId();
-  const limitId = useId();
-  const schemaId = useId();
-  const tableId = useId();
-
   const { showSchema, showTable, table } = getSearchFilters(values);
 
   return (
@@ -109,118 +149,37 @@ export function SearchObjectsForm({ values, errors, onChange }: SearchObjectsFor
       </div>
 
       <div {...stylex.props(styles.rowPatternLimit)}>
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={patternId} {...stylex.props(text.label, styles.label)}>
-            Pattern
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Optional</span>
-          </label>
-          <Input
-            id={patternId}
-            name="pattern"
-            type="text"
-            value={values.pattern}
-            onChange={(event) => onChange({ ...values, pattern: event.currentTarget.value })}
-            placeholder="e.g., %user% or exact_name"
-            autoComplete="off"
-            spellCheck={false}
-            data-1p-ignore
-            aria-describedby={`${patternId}-hint`}
-            sx={styles.control}
-            inputSx={styles.input}
-          />
-          <p id={`${patternId}-hint`} {...stylex.props(text.caption, text.muted)}>
-            SQL LIKE pattern (<code>%</code> = any chars, <code>_</code> = one char, default <code>{DEFAULT_SEARCH_OBJECTS_VALUES.pattern}</code>).
-          </p>
-        </div>
-
-        <div {...stylex.props(layout.stack, styles.field)}>
-          <label htmlFor={limitId} {...stylex.props(text.label, styles.label)}>
-            Limit
-            <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Optional</span>
-          </label>
-          <Input
-            id={limitId}
-            name="limit"
-            type="number"
-            inputMode="numeric"
-            min={SEARCH_LIMIT.min}
-            max={SEARCH_LIMIT.max}
-            step={1}
-            value={values.limit}
-            onChange={(event) => onChange({ ...values, limit: event.currentTarget.value })}
-            placeholder={DEFAULT_SEARCH_OBJECTS_VALUES.limit}
-            autoComplete="off"
-            aria-describedby={[`${limitId}-hint`, errors.limit && `${limitId}-error`].filter(Boolean).join(' ')}
-            aria-invalid={errors.limit ? true : undefined}
-            sx={styles.control}
-            inputSx={styles.input}
-          />
-          <p id={`${limitId}-hint`} {...stylex.props(text.caption, text.muted)}>
-            Max {SEARCH_LIMIT.max} (default {DEFAULT_SEARCH_OBJECTS_VALUES.limit}).
-          </p>
-          {errors.limit && (
-            <p id={`${limitId}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>
-              {errors.limit}
-            </p>
-          )}
-        </div>
+        <SearchField
+          name="pattern" label="Pattern" value={values.pattern}
+          onChange={pattern => onChange({ ...values, pattern })}
+          placeholder="e.g., %user% or exact_name"
+          hint={<>SQL LIKE pattern (<code>%</code> = any chars, <code>_</code> = one char, default <code>{DEFAULT_SEARCH_OBJECTS_VALUES.pattern}</code>).</>}
+        />
+        <SearchField
+          name="limit" label="Limit" value={values.limit}
+          onChange={limit => onChange({ ...values, limit })}
+          placeholder={DEFAULT_SEARCH_OBJECTS_VALUES.limit}
+          hint={`Max ${SEARCH_LIMIT.max} (default ${DEFAULT_SEARCH_OBJECTS_VALUES.limit}).`}
+          error={errors.limit}
+        />
       </div>
 
       {showSchema && (
         <div {...stylex.props(showTable ? styles.rowTwoCol : layout.stack)}>
-          <div {...stylex.props(layout.stack, styles.field)}>
-            <label htmlFor={schemaId} {...stylex.props(text.label, styles.label)}>
-              Schema
-              <span {...stylex.props(text.caption, text.muted, styles.requirement)}>
-                {table ? 'Required' : 'Optional'}
-              </span>
-            </label>
-            <Input
-              id={schemaId}
-              name="schema"
-              type="text"
-              value={values.schema}
-              onChange={(event) => onChange({ ...values, schema: event.currentTarget.value })}
-              placeholder="e.g., public"
-              autoComplete="off"
-              spellCheck={false}
-              data-1p-ignore
-              aria-describedby={errors.schema ? `${schemaId}-error` : undefined}
-              aria-invalid={errors.schema ? true : undefined}
-              sx={styles.control}
-              inputSx={styles.input}
-            />
-            {errors.schema && (
-              <p id={`${schemaId}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>
-                {errors.schema}
-              </p>
-            )}
-          </div>
-
+          <SearchField
+            name="schema" label="Schema" value={values.schema}
+            onChange={schema => onChange({ ...values, schema })}
+            placeholder="e.g., public"
+            required={Boolean(table)}
+            error={errors.schema}
+          />
           {showTable && (
-            <div {...stylex.props(layout.stack, styles.field)}>
-              <label htmlFor={tableId} {...stylex.props(text.label, styles.label)}>
-                Table
-                <span {...stylex.props(text.caption, text.muted, styles.requirement)}>Optional</span>
-              </label>
-              <Input
-                id={tableId}
-                name="table"
-                type="text"
-                value={values.table}
-                onChange={(event) => onChange({ ...values, table: event.currentTarget.value })}
-                placeholder="e.g., users"
-                autoComplete="off"
-                spellCheck={false}
-                data-1p-ignore
-                aria-describedby={`${tableId}-hint`}
-                sx={styles.control}
-                inputSx={styles.input}
-              />
-              <p id={`${tableId}-hint`} {...stylex.props(text.caption, text.muted)}>
-                Filter to one table (requires schema).
-              </p>
-            </div>
+            <SearchField
+              name="table" label="Table" value={values.table}
+              onChange={table => onChange({ ...values, table })}
+              placeholder="e.g., users"
+              hint="Filter to one table (requires schema)."
+            />
           )}
         </div>
       )}
