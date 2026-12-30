@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Check, Copy, History } from 'lucide-react';
@@ -8,7 +8,7 @@ import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDe
 import { fetchRequests } from '../../api/requests';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
-import { formatRequestTimestamp, parseUserAgent, sourceCounts } from '../../lib/request-history';
+import { formatRequestTimestamp, parseUserAgent, groupRequests } from '../../lib/request-history';
 import { Button } from '../ui/button';
 import { useClipboard } from '../../hooks/use-clipboard';
 import LockIcon from '../icons/LockIcon';
@@ -252,6 +252,7 @@ function StatusBadge({ success, error }: { success: boolean; error?: string }) {
 
 export default function RequestView() {
   const { data, error, retry } = usePageData(fetchRequests);
+  const { bySource, sources, showPrincipal } = useMemo(() => groupRequests(data?.requests ?? []), [data]);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
 
   if (error) return <PageLoadError title="Could not load recent requests" message={error.message} onRetry={retry} />;
@@ -259,16 +260,8 @@ export default function RequestView() {
 
   const { requests } = data;
 
-  const counts = sourceCounts(requests);
-
-  // Shown only when access control is in use. Decided over every request, so
-  // the table keeps its columns when the source filter changes.
-  const columns = requestColumns(requests.some(r => r.principal !== undefined));
-
-  // Filter requests based on selected source
-  const filteredRequests = selectedSource
-    ? requests.filter((r) => r.sourceId === selectedSource)
-    : requests;
+  const columns = requestColumns(showPrincipal);
+  const filteredRequests = selectedSource === null ? requests : bySource.get(selectedSource) ?? [];
 
   const filter = [styles.filter, text.label, text.tabular, transition.colors, focus.ring, focus.offset];
   const columnHeader = [styles.columnHeader, text.label, text.muted];
@@ -293,7 +286,7 @@ export default function RequestView() {
               >
                 All ({requests.length})
               </button>
-              {counts.map(([sourceId, { count, sourceType }]) => (
+              {sources.map(({ sourceId, count, sourceType }) => (
                 <button
                   key={sourceId}
                   aria-pressed={selectedSource === sourceId}

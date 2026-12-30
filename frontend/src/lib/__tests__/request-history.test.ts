@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatRequestTimestamp, parseUserAgent, sourceCounts } from '../request-history';
+import { formatRequestTimestamp, parseUserAgent, groupRequests } from '../request-history';
 
 describe('request history', () => {
   it('formats each timestamp relative to the same local day', () => {
@@ -31,9 +31,13 @@ describe('request history', () => {
 
   it('counts sources in the original case-sensitive sort order', () => {
     const requests = ['z', 'a', 'Z', 'constructor'].map(sourceId => ({ sourceId, sourceType: 'sqlite' as const }));
-    const counts = sourceCounts([...requests, { sourceId: 'z', sourceType: 'postgres' }]);
-    expect(counts.map(([id, { count }]) => [id, count])).toEqual([['Z', 1], ['a', 1], ['constructor', 1], ['z', 2]]);
-    expect(counts.at(-1)?.[1].sourceType).toBe('sqlite');
-    expect(sourceCounts([])).toEqual([]);
+    const older = { sourceId: 'z', sourceType: 'postgres' as const, principal: 'alice' };
+    const { sources, bySource, showPrincipal } = groupRequests([...requests, older]);
+    expect(sources.map(({ sourceId, count }) => [sourceId, count])).toEqual([['Z', 1], ['a', 1], ['constructor', 1], ['z', 2]]);
+    expect(sources.at(-1)?.sourceType).toBe('sqlite');
+    expect(bySource.get('z')).toEqual([requests[0], older]);
+    expect(showPrincipal).toBe(true);
+    expect(groupRequests(requests).showPrincipal).toBe(false);
+    expect(groupRequests([])).toEqual({ sources: [], bySource: new Map(), showPrincipal: false });
   });
 });

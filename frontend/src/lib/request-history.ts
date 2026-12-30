@@ -36,13 +36,18 @@ export function parseUserAgent(ua: string): string {
   return /^(\w+)\/[\d.]+/.exec(ua)?.[1] ?? (ua.length > 20 ? ua.slice(0, 20) + '...' : ua);
 }
 
-export function sourceCounts(requests: Pick<Request, 'sourceId' | 'sourceType'>[]) {
-  const counts = new Map<string, { sourceType: Request['sourceType']; count: number }>();
-  // Requests arrive newest first. Keep the latest type if a source ID was reused.
-  for (const { sourceId, sourceType } of requests) {
-    const existing = counts.get(sourceId);
-    if (existing) existing.count++;
-    else counts.set(sourceId, { sourceType, count: 1 });
+// Requests arrive newest first. The first entry keeps the latest type for a reused source ID.
+export function groupRequests<T extends Pick<Request, 'sourceId' | 'sourceType' | 'principal'>>(requests: T[]) {
+  const bySource = new Map<string, T[]>();
+  let showPrincipal = false;
+  for (const request of requests) {
+    const group = bySource.get(request.sourceId);
+    if (group) group.push(request);
+    else bySource.set(request.sourceId, [request]);
+    if (request.principal !== undefined) showPrincipal = true;
   }
-  return [...counts].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const sources = [...bySource]
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([sourceId, group]) => ({ sourceId, sourceType: group[0].sourceType, count: group.length }));
+  return { bySource, sources, showPrincipal };
 }
