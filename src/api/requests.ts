@@ -1,4 +1,5 @@
 import type { Request as ExpressRequest, Response } from "express";
+import { sendApiError } from "./error.js";
 import { requestStore } from "../requests/index.js";
 import type { components } from "./openapi.js";
 
@@ -14,9 +15,6 @@ export function listRequests(req: ExpressRequest, res: Response): void {
 
     res.json({ requests, total: requests.length } satisfies components["schemas"]["RequestsResponse"]);
   } catch (error) {
-    console.error("Error listing requests:", error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : "Internal server error",
-    } satisfies components["schemas"]["Error"]);
+    sendApiError(res, "listing requests", error);
   }
 }

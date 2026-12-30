@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { Config, Source } from "../config/live.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
+import { sendApiError } from "./error.js";
 import { getToolsForSource } from "./tools.js";
 import type { components } from "./openapi.js";
 
@@ -72,11 +73,7 @@ export function listSources(config: Config, res: Response): void {
   try {
     res.json(Array.from(config.sources.values(), (source) => transformSourceConfig(source, config)));
   } catch (error) {
-    console.error("Error listing sources:", error);
-    const errorResponse: ErrorResponse = {
-      error: error instanceof Error ? error.message : "Internal server error",
-    };
-    res.status(500).json(errorResponse);
+    sendApiError(res, "listing sources", error);
   }
 }
 
@@ -100,10 +97,6 @@ export function getSource(config: Config, sourceId: string, res: Response): void
     const dataSource = transformSourceConfig(source, config);
     res.json(dataSource);
   } catch (error) {
-    console.error(`Error getting source ${sourceId}:`, error);
-    const errorResponse: ErrorResponse = {
-      error: error instanceof Error ? error.message : "Internal server error",
-    };
-    res.status(500).json(errorResponse);
+    sendApiError(res, `getting source ${sourceId}`, error);
   }
 }
