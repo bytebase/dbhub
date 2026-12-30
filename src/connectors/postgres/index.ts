@@ -397,7 +397,7 @@ export class PostgresConnector implements Connector {
        ORDER BY t.relname, i.relname`,
       [schema || this.defaultSchema, tables]
     );
-    return groupMemberNames(rows);
+    return groupMemberNames(rows, tables);
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
@@ -445,7 +445,7 @@ export class PostgresConnector implements Connector {
        ORDER BY c.relname, a.attnum`,
       [schema || this.defaultSchema, tables]
     );
-    return groupMemberNames(rows);
+    return groupMemberNames(rows, tables);
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
