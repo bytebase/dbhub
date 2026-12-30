@@ -87,6 +87,18 @@ describe("SQL Server catalog", () => {
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: expected });
   });
 
+  it("counts tables in one request with each schema bound as Unicode", async () => {
+    const schemas = Array.from({ length: 100 }, (_, i) => `販売'${i}`);
+    const { connector, requests } = await catalog([{ TABLE_SCHEMA: schemas[0], table_count: 2 }]);
+    expect(await connector.getTableCounts([])).toEqual(new Map());
+    expect(await connector.getTableCounts(schemas)).toEqual(new Map([[schemas[0], 2]]));
+    expect(requests).toHaveLength(1);
+    schemas.forEach((value, i) => {
+      expect(requests[0].parameters[`schema${i}`]).toMatchObject({ type: sql.NVarChar, value });
+    });
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("@schema99"));
+  });
+
   it("gets tables and views in one request with a bound schema", async () => {
     const { connector, requests } = await catalog([
       { TABLE_NAME: "active", TABLE_TYPE: "VIEW" }, { TABLE_NAME: "users", TABLE_TYPE: "BASE TABLE" },
