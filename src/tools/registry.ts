@@ -11,6 +11,7 @@ import { validateCustomParameters } from "./custom-tool-parameters.js";
 import { isSqlConnectorType, type ConnectorType } from "../connectors/interface.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { validatePlaceholders } from "../utils/parameter-mapper.js";
+import { isGranted, type AccessState } from "../access/grants.js";
 import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
@@ -18,6 +19,7 @@ export class ToolRegistry {
   private readonly toolsBySource = new Map<string, Map<string, ToolConfig>>();
   private allDefinitions: readonly ToolDefinition[] = [];
   private operatorTools: readonly ToolDefinition[] = [];
+  private readonly principalTools = new Map<ReadonlyMap<string, ReadonlySet<string>>, ToolDefinition[]>();
   private readonly definitionsBySource = new Map<string, ToolDefinition[]>();
   /**
    * Whether the configuration has one source, which is what decides if
@@ -124,6 +126,7 @@ export class ToolRegistry {
   setDefinitions(definitions: readonly ToolDefinition[]): void {
     this.allDefinitions = definitions;
     this.operatorTools = definitions.filter(({ tool }) => !needsPrincipal(tool));
+    this.principalTools.clear();
     this.definitionsBySource.clear();
     for (const definition of definitions) {
       const { sourceId } = definition;
@@ -144,6 +147,18 @@ export class ToolRegistry {
   /** Operators and stdio have no principal to supply bound parameters. */
   get operatorDefinitions(): readonly ToolDefinition[] {
     return this.operatorTools;
+  }
+
+  /** Each principal has its own immutable grants map, replaced on reload. */
+  getPrincipalDefinitions(access: AccessState | undefined, principal: string): readonly ToolDefinition[] {
+    const grants = access?.grants.get(principal);
+    if (!grants) return [];
+    let visible = this.principalTools.get(grants);
+    if (!visible) {
+      visible = this.allDefinitions.filter(({ sourceId, tool }) => isGranted(access, principal, sourceId, tool.name));
+      this.principalTools.set(grants, visible);
+    }
+    return visible;
   }
 
   getDefinitionsForSource(sourceId: string): readonly ToolDefinition[] {

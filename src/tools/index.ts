@@ -11,7 +11,6 @@ import { createCustomTool } from "./custom-tool-handler.js";
 import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
 import { builtinTools, isCustomToolConfig } from "./builtin-tools.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
-import { isGranted } from "../access/grants.js";
 
 /**
  * Everything one tool is registered with, built from a configuration without
@@ -80,7 +79,7 @@ export function registerTools(
 ): RegisteredToolHandle[] {
   const definitions = principal === undefined
     ? config.tools.operatorDefinitions
-    : config.tools.definitions.filter(({ sourceId, tool }) => isGranted(config.access, principal, sourceId, tool.name));
+    : config.tools.getPrincipalDefinitions(config.access, principal);
   return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
