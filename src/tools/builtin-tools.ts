@@ -105,16 +105,16 @@ export function defaultBuiltinTools(db: ConnectorType): BuiltinToolName[] {
  * [[tools]] entries gets the default, writable execute_sql (or execute_command).
  */
 export function toolsAreReadOnly(
-  sourceId: string,
-  tools: readonly { name: string; source: string; readonly?: boolean }[] | undefined
+  tools: Iterable<{ name: string; readonly?: boolean }> | undefined
 ): boolean {
-  const sourceTools = (tools ?? []).filter((tool) => tool.source === sourceId);
-  return (
-    sourceTools.length > 0 &&
-    sourceTools.every(
-      (tool) => (isBuiltinToolName(tool.name) && builtinTools[tool.name].access === "readonly") || tool.readonly === true
-    )
-  );
+  let configured = false;
+  for (const tool of tools ?? []) {
+    configured = true;
+    if (tool.readonly !== true && !(isBuiltinToolName(tool.name) && builtinTools[tool.name].access === "readonly")) {
+      return false;
+    }
+  }
+  return configured;
 }
 
 /**
