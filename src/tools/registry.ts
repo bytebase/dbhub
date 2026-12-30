@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
   CustomToolConfig,
-  SourceConfig,
   TomlConfig,
   ToolConfig,
   UnvalidatedToolConfig,
@@ -11,7 +10,6 @@ import { validateCustomParameters } from "./custom-tool-parameters.js";
 import { isSqlConnectorType, type ConnectorType } from "../connectors/interface.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { validatePlaceholders } from "../utils/parameter-mapper.js";
-import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
@@ -70,32 +68,6 @@ export class ToolRegistry {
     for (const [source, type] of this.sourceTypes) {
       if (this.toolsBySource.has(source)) continue;
       for (const name of defaultBuiltinTools(type)) add({ name, source });
-    }
-
-    this.assertUniqueExposedNames(config.sources);
-  }
-
-  /**
-   * Built-in tools are exposed per source under the normalized source id, so
-   * two ids that differ only in punctuation ('sales-eu', 'sales_eu') would
-   * register two tools under one name.
-   */
-  private assertUniqueExposedNames(sources: SourceConfig[]): void {
-    const sourceByExposedName = new Map<string, string>();
-    for (const { id } of sources) {
-      for (const tool of this.getEnabledToolConfigs(id)) {
-        const name = isBuiltinToolName(tool.name)
-          ? exposedBuiltinToolName(tool.name, id, this.isSingleSource)
-          : tool.name;
-        const other = sourceByExposedName.get(name);
-        if (other !== undefined) {
-          throw new Error(
-            `Sources '${other}' and '${id}' both expose a tool named '${name}'. ` +
-              `Source ids must differ in more than punctuation.`
-          );
-        }
-        sourceByExposedName.set(name, id);
-      }
     }
   }
 

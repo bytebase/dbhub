@@ -105,6 +105,17 @@ describe("prepareConfig", () => {
     ]);
   });
 
+  it("allows matching source suffixes when the exposed tool names are distinct", () => {
+    const config = prepareConfig({
+      sources: [sqlite("sales-eu"), sqlite("sales_eu")],
+      tools: [
+        { name: "search_objects", source: "sales_eu" },
+        { name: "execute_sql", source: "sales-eu" },
+      ],
+    }, manager);
+    expect(config.tools.definitions.map(d => d.name)).toEqual(["execute_sql_sales_eu", "search_objects_sales_eu"]);
+  });
+
   // Each of these passed the loader and the registry before, and failed only
   // when the tools were registered for a client.
   describe("rejects a configuration that could not be registered", () => {

@@ -45,17 +45,26 @@ export function buildToolDefinitions(config: Config, manager: ConnectorManager):
     throw new Error("No database sources configured");
   }
 
-  const definitions: ToolDefinition[] = [];
+  const definitions = new Map<string, ToolDefinition>();
   for (const source of config.sources.values()) {
     for (const toolConfig of config.tools.getEnabledToolConfigs(source.config.id)) {
-      definitions.push(
-        isCustomToolConfig(toolConfig)
-          ? buildCustomToolDefinition(source, toolConfig, manager)
-          : buildBuiltinToolDefinition(source, toolConfig, config, manager)
-      );
+      const definition = isCustomToolConfig(toolConfig)
+        ? buildCustomToolDefinition(source, toolConfig, manager)
+        : buildBuiltinToolDefinition(source, toolConfig, config, manager);
+
+      // Distinct source IDs can normalize to the same built-in tool suffix.
+      const { name, sourceId } = definition;
+      const other = definitions.get(name);
+      if (other) {
+        throw new Error(
+          `Sources '${other.sourceId}' and '${sourceId}' both expose a tool named '${name}'. ` +
+            "Source ids must differ in more than punctuation."
+        );
+      }
+      definitions.set(name, definition);
     }
   }
-  return definitions;
+  return [...definitions.values()];
 }
 
 /**
