@@ -9,15 +9,12 @@ interface TabState {
 
 type TabAction =
   | { type: 'add'; tabs: ResultTab[] }
-  | { type: 'select' | 'close'; id: string }
-  | { type: 'reset' };
+  | { type: 'select' | 'close'; id: string };
 
 export const emptyTabs: TabState = { tabs: [], activeTabId: null };
 
 export function resultTabsReducer(state: TabState, action: TabAction): TabState {
   switch (action.type) {
-    case 'reset':
-      return emptyTabs;
     case 'add':
       return { tabs: [...action.tabs, ...state.tabs], activeTabId: action.tabs[0]?.id ?? null };
     case 'select':

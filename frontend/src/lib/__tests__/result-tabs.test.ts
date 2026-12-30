@@ -22,7 +22,6 @@ describe('result tabs', () => {
     expect(resultTabsReducer(state, { type: 'add', tabs: [failed] })).toEqual({
       tabs: [failed, ...tabs], activeTabId: 'error',
     });
-    expect(resultTabsReducer(state, { type: 'reset' })).toEqual(emptyTabs);
   });
 
   it.each([
