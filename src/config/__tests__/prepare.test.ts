@@ -78,6 +78,22 @@ describe("prepareConfig", () => {
     expect(getToolsForSource("missing", config)).toEqual([]);
   });
 
+  it("reuses built-in parameters by schema while keeping source-specific settings separate", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app"), sqlite("other")],
+      tools: [
+        { name: "execute_sql", source: "app", max_rows: 10 },
+        { name: "execute_sql", source: "other", max_rows: 20 },
+        { name: "search_objects", source: "other" },
+      ],
+    }, manager);
+    const [app] = getToolsForSource("app", config);
+    const [other, search] = getToolsForSource("other", config);
+    expect(other.parameters).toBe(app.parameters);
+    expect(search.parameters).not.toBe(app.parameters);
+    expect([app.max_rows, other.max_rows]).toEqual([10, 20]);
+  });
+
   it("leaves schema conversion and placeholder scans to Workbench requests", () => {
     const config = prepareConfig({
       sources: [sqlite("app")],
