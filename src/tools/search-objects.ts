@@ -252,9 +252,12 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
   const limit = search.limit + 1;
   if (type === "schema") {
     const names = schemas.filter((name) => pattern.test(name)).slice(0, limit);
-    if (level === "names") return names.map((name) => ({ name }));
+    if (level === "names" || !names.length) return names.map((name) => ({ name }));
+    // Only count the page, excluding the extra match used to detect truncation.
+    const counts = await connector.getTableCounts?.(names.slice(0, search.limit)).catch(() => null);
     return Promise.all(names.map(async (name, index) => {
       if (index === search.limit) return { name };
+      if (counts) return { name, table_count: counts.get(name) ?? 0 };
       try {
         return { name, table_count: (await connector.getTables(name)).length };
       } catch (error) {

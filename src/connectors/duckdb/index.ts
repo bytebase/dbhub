@@ -556,6 +556,20 @@ export class DuckDBConnector implements Connector {
     });
   }
 
+  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
+    if (!schemas.length) return new Map();
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT schema_name, count(*) AS table_count FROM duckdb_tables()
+         WHERE database_name = current_database() AND NOT internal
+           AND schema_name IN (${schemas.map((_, i) => `$${i + 1}`).join(", ")})
+         GROUP BY schema_name`,
+        [...schemas]
+      );
+      return new Map(rows.map((row) => [String(row.schema_name), Number(row.table_count)]));
+    });
+  }
+
   /** Keep multi-query lookups together so a queued USE or SET schema cannot split them. */
   private readCatalog<T>(
     { schema, name }: { schema?: string; name?: string },
