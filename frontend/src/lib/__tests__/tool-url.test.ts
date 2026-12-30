@@ -28,6 +28,19 @@ describe('Workbench tool URLs', () => {
     expect(Object.fromEntries(query)).toEqual({ sql: 'keep', count: '0', active: 'false', ids: 'a,b' });
   });
 
+  it('updates and clears a custom parameter named sql across reloads', () => {
+    const parameters = [{ name: 'sql', type: 'string', required: false, description: 'Text' }];
+    const query = new URLSearchParams('sql=old&sql=duplicate');
+    const inputs = readToolInputs(query, parameters);
+    inputs.params.sql = 'new';
+    toolQueryWriters.custom(query, inputs);
+    expect(query.getAll('sql')).toEqual(['new']);
+
+    inputs.params.sql = '';
+    toolQueryWriters.custom(query, inputs);
+    expect(readToolInputs(query, parameters).params).toEqual({});
+  });
+
   it('falls back to search defaults for unknown options and preserves an empty pattern', () => {
     const query = new URLSearchParams('object_type=invalid&detail_level=bad&pattern=');
     expect(readToolInputs(query, []).searchValues).toEqual({
