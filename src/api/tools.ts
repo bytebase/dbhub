@@ -47,28 +47,15 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
   );
 }
 
-type CustomInputs = Pick<Tool, "parameters" | "statement" | "placeholders">;
-
-const inputsByDefinition = new WeakMap<ToolDefinition, CustomInputs>();
-
-function customInputs(
-  definition: ToolDefinition,
-  toolConfig: CustomToolConfig,
-  config: Config
-): CustomInputs {
-  const cached = inputsByDefinition.get(definition);
-  if (cached) return cached;
-
+function customInputs(toolConfig: CustomToolConfig, config: Config) {
   const { parameters = [], statement } = toolConfig;
-  const inputs = {
+  return {
     parameters: customParamsToToolParams(parameters),
     statement,
     placeholders: config.tools.getPlaceholders(toolConfig.name).map(({ start, end, index }) => ({
       start, end, parameter: parameters[index].name,
     })),
   };
-  inputsByDefinition.set(definition, inputs);
-  return inputs;
 }
 
 // A custom tool's MCP hint describes its SQL. The UI shows its configured
@@ -84,18 +71,27 @@ export function getToolLabelsForSource(sourceId: string, config: Config): string
   );
 }
 
+// A reload builds new per-source definition lists, even when the source ID stays the same.
+const toolsByDefinitions = new WeakMap<readonly ToolDefinition[], Tool[]>();
+
 /** The Workbench lists the same definitions that MCP registers. */
 export function getToolsForSource(sourceId: string, config: Config): Tool[] {
-  return config.tools.getDefinitionsForSource(sourceId).map((definition) => {
+  const definitions = config.tools.getDefinitionsForSource(sourceId);
+  const cached = toolsByDefinitions.get(definitions);
+  if (cached) return cached;
+
+  const tools = definitions.map<Tool>((definition) => {
     const { name, tool, config: metadata } = definition;
     const custom = isCustomToolConfig(tool);
     return {
       kind: custom ? "custom" : tool.name,
       name,
       description: metadata.description,
-      ...(custom ? customInputs(definition, tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
+      ...(custom ? customInputs(tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
       readonly: displayReadonly(definition),
       max_rows: tool.max_rows,
     };
   });
+  toolsByDefinitions.set(definitions, tools);
+  return tools;
 }
