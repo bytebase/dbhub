@@ -1,3 +1,4 @@
+import { SEARCH_SAMPLING } from "../search-sampling.js";
 import { RedisConnector } from "../redis/index.js";
 import { describe, expect, it } from "vitest";
 import { freshKeys, groupKeyNamespaces, type SampledKey } from "../redis/namespace-sample.js";
@@ -85,7 +86,6 @@ describe("Redis key namespaces", () => {
     const keys = ["item:1", "item:2", "item:3", "other:1"];
     const send = async ([command, key]: [string, string]) => {
       commands.push(command);
-      if (command === "DBSIZE") return "4";
       if (command === "SCAN") return [Buffer.from("0"), keys.map(key => Buffer.from(key))];
       if (command === "TYPE") return Buffer.from(key === "item:1" ? "string" : "hash");
       if (command === "HSCAN") return [Buffer.from("0"), []];
@@ -94,13 +94,39 @@ describe("Redis key namespaces", () => {
     Object.assign(connector, { send });
     expect(await connector.getTables()).toEqual(["item:{id}", "other:{id}"]);
     expect(await connector.getTableRowCount("item:{id}")).toBe(3);
-    expect(commands).toEqual(["DBSIZE", "SCAN"]);
+    expect(commands).toEqual(["SCAN"]);
     const [comment] = await Promise.all([
       connector.getTableComment("item:{id}"), connector.getTableSchema("item:{id}"),
     ]);
     expect(comment).toMatch(/^hash, string; e.g. item:1/);
     expect(commands.filter(cmd => cmd === "TYPE")).toHaveLength(3);
     expect(commands.filter(cmd => cmd === "HSCAN")).toHaveLength(2);
+  });
+
+  it("shares DBSIZE only for estimates and retries a failed lookup", async () => {
+    const connector = new RedisConnector();
+    const size = SEARCH_SAMPLING.redis.keyTarget;
+    let lookups = 0;
+    Object.assign(connector, {
+      async send([command]: string[]) {
+        if (command === "SCAN") {
+          return [Buffer.from("1"), Array.from({ length: size }, (_, i) => Buffer.from(`item:${i}`))];
+        }
+        if (command === "TYPE") return Buffer.from("string");
+        if (command === "DBSIZE") {
+          if (++lookups === 1) throw new Error("unavailable");
+          return String(size * 2);
+        }
+        throw new Error(command);
+      },
+    });
+    expect(await connector.getTables()).toEqual(["item:{id}"]);
+    expect(lookups).toBe(0);
+    const count = () => connector.getTableRowCount("item:{id}");
+    await expect(count()).rejects.toThrow("unavailable");
+    expect(await Promise.all([count(), count()])).toEqual([size * 2, size * 2]);
+    expect(await connector.getTableComment("item:{id}")).toContain("estimated from");
+    expect(lookups).toBe(2);
   });
 
   it("returns nothing for an empty sample", () => {
