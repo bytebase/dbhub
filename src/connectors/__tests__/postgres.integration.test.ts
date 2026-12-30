@@ -558,6 +558,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
       expect(await connector.getViews()).toEqual(['active_users', 'user_ages']);
       expect(await connector.getTables()).not.toContain('user_ages');
+      expect(await connector.getTablesAndViews!()).toEqual({
+        tables: await connector.getTables(), views: ['active_users', 'user_ages'],
+      });
 
       const column = { is_nullable: 'YES', column_default: null, description: null };
       expect(await connector.getTableSchema('user_ages')).toEqual([
@@ -596,6 +599,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
       await withRole('no_reports', async (limited) => {
         expect(await limited.getViews('reports')).toEqual([]);
+        expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
       });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
@@ -618,6 +622,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
 
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        expect(await limited.getTablesAndViews!('staffing')).toEqual({ tables: ['teams'], views: ['headcount'] });
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
         ]);
