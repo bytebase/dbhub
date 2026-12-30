@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildResultTable, cellText, filterRows, formatValue } from '../result-table';
+import { buildResultTable, cellText, filterRows, formatValue, resultPattern } from '../result-table';
 
 describe('result table', () => {
   it.each([
@@ -33,17 +33,31 @@ describe('result table', () => {
     });
     expect(columns[0]).toEqual({ name: 'v', width: 12, numeric: false });
     expect(toJSON).not.toHaveBeenCalled();
-    expect(filterRows(rows, 'last')[0].index).toBe(101);
+    expect(filterRows(rows, resultPattern('last'))[0].index).toBe(101);
     expect(cellText(rows[101], 0)).toContain('message');
-    expect(filterRows(rows, 'contains')).toHaveLength(1);
+    expect(filterRows(rows, resultPattern('contains'))).toHaveLength(1);
     expect(toJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['İstanbul', ' tan ', ['İs', 'tan', 'bul']],
+    ['🙂TAN🙂tan', 'tan', ['🙂', 'TAN', '🙂', 'tan', '']],
+    ['a.b', '.', ['a', '.', 'b']],
+    ['[a+b](x)', '[a+b]', ['', '[a+b]', '(x)']],
+    ['a\\b', '\\', ['a', '\\', 'b']],
+    ['Σσς', 'σ', ['', 'Σ', '', 'σ', '', 'ς', '']],
+  ] as const)('filters and highlights the original matches in %s', (value, term, expected) => {
+    const pattern = resultPattern(term)!;
+    const { rows } = buildResultTable({ columns: ['v'], rows: [[value], ['xyz'], [value]] });
+    expect(filterRows(rows, pattern)).toEqual([rows[0], rows[2]]);
+    expect(value.split(pattern)).toEqual(expected);
   });
 
   it('keeps the original row number and raw value for the details dialog', () => {
     const { rows } = buildResultTable({ columns: ['v'], rows: [[null], [{ key: 'First' }], ['']] });
-    expect(filterRows(rows, '')).toBe(rows);
-    expect(filterRows(rows, 'null')).toEqual([rows[0]]);
-    const [match] = filterRows(rows, 'first');
+    expect(filterRows(rows, resultPattern(''))).toBe(rows);
+    expect(filterRows(rows, resultPattern('null'))).toEqual([rows[0]]);
+    const [match] = filterRows(rows, resultPattern('first'));
     expect(match.index).toBe(1);
     expect(formatValue(match.values[0], true)).toBe('{\n  "key": "First"\n}');
   });
