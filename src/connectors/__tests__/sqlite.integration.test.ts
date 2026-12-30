@@ -236,6 +236,44 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("uses catalog counts except for virtual tables and invalid views", async () => {
+      const manager = new ConnectorManager();
+      await manager.start({
+        sources: [{
+          id: "lite", type: "sqlite", dsn: "sqlite:///:memory:",
+          init_script: `
+            CREATE TABLE items (id INTEGER, doubled INTEGER GENERATED ALWAYS AS (id * 2));
+            INSERT INTO items VALUES (1);
+            CREATE VIRTUAL TABLE docs USING fts5(body);
+            CREATE VIEW valid AS SELECT * FROM items;
+            ATTACH DATABASE ':memory:' AS aux;
+            CREATE VIEW aux.broken AS SELECT * FROM absent;
+          `,
+        }],
+      });
+      const schema = vi.spyOn(SQLiteConnector.prototype, "getTableSchema");
+      try {
+        const run = liveToolHandler(manager, "lite", "search_objects");
+        const search = async (object_type: "table" | "view", pattern = "%") => {
+          const reply = await run({ object_type, detail_level: "summary", pattern }, null);
+          return JSON.parse(reply.content[0].text).data.results;
+        };
+        expect(await search("table", "items")).toMatchObject([{ name: "items", column_count: 2, row_count: 1 }]);
+        expect(await search("view", "valid")).toMatchObject([{ name: "valid", column_count: 2 }]);
+        expect(schema).not.toHaveBeenCalled();
+        expect(await search("table")).toMatchObject([
+          { name: "docs", column_count: 1, row_count: 0 }, { name: "items", column_count: 2, row_count: 1 },
+        ]);
+        expect(await search("view")).toMatchObject([
+          { name: "valid", column_count: 2 }, { name: "broken", column_count: null },
+        ]);
+        expect(schema.mock.calls).toEqual([["docs", "main"], ["broken", "aux"]]);
+      } finally {
+        schema.mockRestore();
+        await manager.disconnect();
+      }
+    });
+
     it("should include virtual and stored generated columns in table schemas", async () => {
       await sqliteTest.connector.executeSQL(
         `

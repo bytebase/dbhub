@@ -302,7 +302,8 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         const name = typeof entry === "string" ? entry : entry.name;
         if (!pattern.test(name)) continue;
         const match = typeof entry === "string" ? { name, schema } : { ...entry, schema };
-        if (typeof entry === "string" && level !== "names" && results.length < search.limit) {
+        const needsDetails = typeof entry === "string" || ("column_count" in entry && entry.column_count === null);
+        if (needsDetails && level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
             ? await tableOrViewDetails(connector, schema, name, search)
             : await routineDetails(connector, schema, name, type, level === "full");

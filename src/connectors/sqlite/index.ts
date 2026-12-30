@@ -13,6 +13,7 @@ import type { DatabaseSync as SqliteDatabase, StatementSync } from "node:sqlite"
 import { suppressSqliteExperimentalWarning } from "./suppress-experimental-warning.js";
 import type {
   Connector,
+  RelationSummary,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -102,6 +103,7 @@ interface SQLiteTableInfo {
 interface SQLiteTableListRow {
   name: string;
   type: "table" | "view" | "shadow" | "virtual";
+  ncol: number;
 }
 
 /** A batch's view of the connection's transaction (see transactionAfter). */
@@ -331,10 +333,24 @@ export class SQLiteConnector implements Connector {
     return this.relations(schema);
   }
 
-  private relations(schema?: string, kind?: "table" | "view") {
+  private tableList(schema?: string) {
+    return this.queryAll<SQLiteTableListRow>(`PRAGMA ${this.schemaPrefix(schema ?? "main")}table_list`);
+  }
+
+  async getRelationSummaries(schema: string, kind: "table" | "view"): Promise<RelationSummary[]> {
+    const list = this.tableList(schema);
+    const { tables, views } = this.relations(schema, kind, list);
+    // ncol counts generated columns, but also hidden virtual-table columns.
+    // Invalid views can report zero. Let table_xinfo handle those cases on demand.
+    const counts = new Map(list.filter(row => row.type !== "virtual" && row.ncol > 0)
+      .map(row => [row.name, row.ncol]));
+    return (kind === "table" ? tables : views).map(name => ({ name, column_count: counts.get(name) ?? null }));
+  }
+
+  private relations(schema?: string, kind?: "table" | "view", tableList?: SQLiteTableListRow[]) {
     const schemaPrefix = this.schemaPrefix(schema ?? "main");
     const filter = kind ? `type='${kind}'` : "type IN ('table', 'view')";
-    const rows = this.queryAll<SQLiteTableListRow>(`
+    const rows = this.queryAll<Pick<SQLiteTableListRow, "name" | "type">>(`
       SELECT name, type FROM ${schemaPrefix}sqlite_master
       WHERE ${filter} AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
@@ -350,7 +366,7 @@ export class SQLiteConnector implements Connector {
     // virtual table `docs` in another database, so that one must be in this schema.
     // Its name is all of the shadow table's name before the last underscore, in the
     // same case.
-    const tableList = this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`);
+    tableList ??= this.tableList(schema);
     const virtualTables = new Set(
       tableList.filter((row) => row.type === "virtual").map((row) => row.name)
     );
