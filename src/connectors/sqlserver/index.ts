@@ -45,7 +45,7 @@ interface CatalogNames {
 }
 
 // SQL Server stores names as NVARCHAR (sysname). VARCHAR loses characters
-// outside the database code page. Only the schema list has no schema binding.
+// outside the database code page.
 function catalogRequest(pool: sql.ConnectionPool, names: CatalogNames | null): sql.Request {
   const request = pool.request();
   if (!names) return request;
@@ -176,6 +176,23 @@ export class SQLServerConnector implements Connector {
     } catch (error) {
       throw new Error(`Failed to get ${target}: ${(error as Error).message}`);
     }
+  }
+
+  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
+    if (!schemas.length) return new Map();
+    return this.readCatalog("table counts", null, async (request) => {
+      const names = schemas.map((schema, i) => {
+        request.input(`schema${i}`, sql.NVarChar, schema);
+        return `@schema${i}`;
+      });
+      const { recordset } = await request.query<{ TABLE_SCHEMA: string; table_count: number }>(`
+        SELECT TABLE_SCHEMA, COUNT(*) AS table_count
+        FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA IN (${names.join(", ")})
+        GROUP BY TABLE_SCHEMA
+      `);
+      return new Map(recordset.map(row => [row.TABLE_SCHEMA, row.table_count]));
+    });
   }
 
   async getSchemas(): Promise<string[]> {
