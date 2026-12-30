@@ -73,7 +73,7 @@ type RedisClient = ReturnType<typeof newClient>;
 /** The latest namespace sample of a source. */
 interface KeySample {
   takenAt: number;
-  namespaces: KeyNamespace[];
+  namespaces: ReadonlyMap<string, KeyNamespace>;
   sampledKeys: number;
   /** Keys in the database when the sample was taken (DBSIZE). */
   totalKeys: number;
@@ -353,7 +353,7 @@ export class RedisConnector implements CommandConnector {
 
     return {
       takenAt: Date.now(),
-      namespaces: groupKeyNamespaces(sampled),
+      namespaces: new Map(groupKeyNamespaces(sampled).map((group) => [group.name, group])),
       sampledKeys: sampled.length,
       totalKeys,
       complete,
@@ -367,7 +367,7 @@ export class RedisConnector implements CommandConnector {
       return null;
     }
     const sample = await this.keySample();
-    const namespace = sample.namespaces.find((candidate) => candidate.name === name);
+    const namespace = sample.namespaces.get(name);
     return namespace ? { sample, namespace } : null;
   }
 
@@ -375,7 +375,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return [];
     }
-    return (await this.keySample()).namespaces.map((namespace) => namespace.name);
+    return [...(await this.keySample()).namespaces.keys()];
   }
 
   /**
