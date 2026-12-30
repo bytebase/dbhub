@@ -620,35 +620,25 @@ export class DuckDBConnector implements Connector {
    * indexes it does not list there.
    */
   private async tableIndexes(query: CatalogQuery): Promise<TableIndex[]> {
-    const constraints = await query(
-      `SELECT constraint_type, constraint_name, constraint_column_names
+    const rows = await query(
+      `SELECT constraint_name AS index_name, constraint_column_names AS columns, NULL AS expressions,
+              true AS is_unique, constraint_type = 'PRIMARY KEY' AS is_primary,
+              CASE WHEN constraint_type = 'PRIMARY KEY' THEN 0 ELSE 1 END AS source_order, constraint_index AS position
        FROM duckdb_constraints()
        WHERE ${CATALOG_SCOPE} AND table_name = $2
          AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
-       ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`
-    );
-    const indexes = await query(
-      `SELECT index_name, is_unique, is_primary, expressions
+       UNION ALL
+       SELECT index_name, NULL, expressions, is_unique, is_primary, 2, NULL
        FROM duckdb_indexes()
        WHERE ${CATALOG_SCOPE} AND table_name = $2
-       ORDER BY index_name`
+       ORDER BY source_order, position, index_name`
     );
-
-    const results: TableIndex[] = constraints.map((row) => ({
-      index_name: String(row.constraint_name),
-      column_names: (row.constraint_column_names as string[] | null) ?? [],
-      is_unique: true,
-      is_primary: row.constraint_type === "PRIMARY KEY",
+    return rows.map((row) => ({
+      index_name: String(row.index_name),
+      column_names: (row.columns as string[] | null) ?? parseIndexExpressions(row.expressions as string | null),
+      is_unique: Boolean(row.is_unique),
+      is_primary: Boolean(row.is_primary),
     }));
-    for (const row of indexes) {
-      results.push({
-        index_name: String(row.index_name),
-        column_names: parseIndexExpressions(row.expressions as string | null),
-        is_unique: Boolean(row.is_unique),
-        is_primary: Boolean(row.is_primary),
-      });
-    }
-    return results;
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
