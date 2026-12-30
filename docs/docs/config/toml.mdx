@@ -892,6 +892,10 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 
   Any other field is rejected.
 
+  When several SQL positions share a caller parameter name, DBHub accepts one input for all of them.
+  Use the same `type` and the same set of `allowed_values` at every position, or omit `allowed_values` everywhere.
+  Each position can have its own `default`. The caller must supply a value if any position requires it and has no default.
+
   **Parameter Placeholders by Database:**
 
   | Database | Syntax | Example |

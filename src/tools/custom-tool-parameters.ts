@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { nonEmpty } from "../config/validation.js";
 import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
@@ -25,7 +26,7 @@ export function customToolInputs(parameters: ParameterConfig[] = []) {
       inputs.set(index, { param, required: false });
       continue;
     }
-    // Keep the last declaration's schema as before, but every position needs a value.
+    // Positions share a type and choices, but each needs a value or its own default.
     const required = param.required !== false && param.default === undefined;
     inputs.set(param.name, { param, required: required || inputs.get(param.name)?.required === true });
   }
@@ -148,15 +149,29 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
 }
 
 export function validateCustomParameters(toolName: string, parameters: ParameterConfig[] = []): void {
-  // Repeated names are allowed, but caller input must never shadow a bound parameter.
-  const boundNames = new Set(parameters.filter(isBoundParameter).map((param) => param.name));
+  const seen = new Map<string, ParameterConfig>();
   for (const param of parameters) {
     validateParameter(toolName, param);
-    if (!isBoundParameter(param) && boundNames.has(param.name)) {
+    const previous = seen.get(param.name);
+    if (!previous) {
+      seen.set(param.name, param);
+      continue;
+    }
+
+    const label = `Tool '${toolName}', parameter '${param.name}'`;
+    if (isBoundParameter(previous) || isBoundParameter(param)) {
+      if (isBoundParameter(previous) && isBoundParameter(param)) continue;
       throw new Error(
-        `Tool '${toolName}', parameter '${param.name}': a parameter the caller supplies ` +
+        `${label}: a parameter the caller supplies ` +
           `cannot share its name with one that has 'from'. Rename one of them.`
       );
+    }
+    // One caller value is sent to every position. Choices are sets, regardless of order.
+    if (previous.type !== param.type) {
+      throw new Error(`${label}: repeated inputs must have the same type.`);
+    }
+    if (!isDeepStrictEqual(new Set(previous.allowed_values), new Set(param.allowed_values))) {
+      throw new Error(`${label}: repeated inputs must have the same allowed_values.`);
     }
   }
 }
