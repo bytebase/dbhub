@@ -164,6 +164,10 @@ export abstract class MySQLFamilyConnector<Pool extends { end(): Promise<void> }
     return introspection.getTableIndexes(this.requireQuery(), tableName, schema);
   }
 
+  async getColumns(schema: string, relations: readonly string[]) {
+    return introspection.getColumns(this.requireQuery(), schema, relations);
+  }
+
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
     return introspection.getTableSchema(this.requireQuery(), tableName, schema);
   }
