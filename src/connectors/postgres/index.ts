@@ -37,6 +37,26 @@ import {
 } from "../../utils/query-timeout.js";
 import { buildPostgresSessionOptions } from "../../utils/session-settings.js";
 
+// Autovacuum never analyzes a partitioned table itself, only its
+// partitions, so the parent's reltuples stays -1 unless someone runs
+// ANALYZE on it by hand. Add up the leaf partitions instead, walking
+// pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
+const ROW_ESTIMATE = `(CASE WHEN c.relkind = 'p' THEN (
+  WITH RECURSIVE tree AS (
+    SELECT c.oid
+    UNION ALL
+    SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid
+  )
+  SELECT sum(p.reltuples::float8) FILTER (WHERE p.reltuples >= 0)
+  FROM tree JOIN pg_catalog.pg_class p ON p.oid = tree.oid
+  WHERE p.relkind <> 'p'
+) ELSE c.reltuples END)::bigint`;
+
+function rowEstimate(value: string | null | undefined) {
+  const count = toNullableNumber(value);
+  return count !== null && count >= 0 ? count : null;
+}
+
 const VISIBLE_COLUMN_COUNT = `(
   SELECT count(*)::int FROM information_schema.columns col
   WHERE col.table_schema = n.nspname AND col.table_name = c.relname
@@ -318,22 +338,27 @@ export class PostgresConnector implements Connector {
     return (await this.listRelations("views", schema)).map((row) => row.TABLE_NAME);
   }
 
-  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
-    if (type === "table") return null;
-    const rows = await this.catalogRows<{ name: string; column_count: number; comment: string | null }>(
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    const table = type === "table";
+    const rows = await this.catalogRows<{ name: string; column_count: number; comment: string | null; count?: string | null }>(
       `SELECT c.relname AS name, pg_catalog.obj_description(c.oid) AS comment,
+              ${table ? `${ROW_ESTIMATE} AS count,` : ""}
               CASE WHEN c.relkind = 'm' THEN (
                 SELECT count(*)::int FROM pg_catalog.pg_attribute a
                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
                   AND has_column_privilege(c.oid, a.attnum, 'SELECT')
               ) ELSE ${VISIBLE_COLUMN_COUNT} END AS column_count
-       FROM (${this.relationSql("views")}) v
+       FROM (${this.relationSql(table ? "tables" : "views")}) v
        JOIN pg_catalog.pg_namespace n ON n.nspname = $1
        JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = v."TABLE_NAME"
        ORDER BY v."TABLE_NAME"`,
       [schema || this.defaultSchema]
     );
-    return rows.map(({ name, column_count, comment }) => ({ name, column_count, ...(comment ? { comment } : {}) }));
+    return rows.map(({ name, column_count, comment, count }) => ({
+      name, column_count,
+      ...(table ? { row_count: rowEstimate(count) } : {}),
+      ...(comment ? { comment } : {}),
+    }));
   }
 
   async getTablesAndViews(schema?: string) {
@@ -429,11 +454,6 @@ export class PostgresConnector implements Connector {
   }
 
   private async tableStats(tableName: string, schema: string | undefined, level: "count" | "summary" | "full") {
-    // Autovacuum never analyzes a partitioned table itself, only its
-    // partitions, so the parent's reltuples stays -1 unless someone runs
-    // ANALYZE on it by hand. Add up the leaf partitions instead, walking
-    // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
-
     // Match getTableSchema's column grants. Materialized views are absent
     // from information_schema.columns, so leave those to the detail reader.
     const columnCount = level === "summary" ? `
@@ -441,16 +461,7 @@ export class PostgresConnector implements Connector {
     const rows = await this.catalogRows<{ count: string | null; comment?: string | null; column_count?: number | null }>(
       `
         SELECT ${level !== "count" ? "pg_catalog.obj_description(c.oid) AS comment," : ""}${columnCount}
-          (CASE WHEN c.relkind = 'p' THEN (
-            WITH RECURSIVE tree AS (
-              SELECT c.oid
-              UNION ALL
-              SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid
-            )
-            SELECT sum(p.reltuples::float8) FILTER (WHERE p.reltuples >= 0)
-            FROM tree JOIN pg_catalog.pg_class p ON p.oid = tree.oid
-            WHERE p.relkind <> 'p'
-          ) ELSE c.reltuples END)::bigint as count
+          ${ROW_ESTIMATE} as count
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relname = $1
@@ -460,9 +471,8 @@ export class PostgresConnector implements Connector {
       [tableName, schema || this.defaultSchema]
     );
 
-    const count = toNullableNumber(rows[0]?.count);
     return {
-      rowCount: count !== null && count >= 0 ? count : null,
+      rowCount: rowEstimate(rows[0]?.count),
       comment: rows[0]?.comment || null,
       columnCount: rows[0]?.column_count ?? undefined,
     };

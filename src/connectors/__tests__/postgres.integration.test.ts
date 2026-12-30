@@ -324,7 +324,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
         );
         const results = JSON.parse(response.content[0].text).data.results;
 
-        expect(results[0].comment).toBe('Partitioned readings');
+        expect(results[0]).toMatchObject({ comment: 'Partitioned readings', column_count: 2 });
+        expect(await postgresTest.connector.getRelationSummaries!('public', 'table')).toContainEqual({
+          name: 'measurements', comment: 'Partitioned readings', column_count: 2, row_count: 30,
+        });
         expect(await postgresTest.connector.getTableMetadata!('measurements', 'public', false)).toEqual({
           rowCount: 30, columnCount: 2, comment: 'Partitioned readings', indexes: [],
         });
@@ -629,6 +632,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
         expect(await limited.getRelationSummaries('staffing', 'view')).toEqual([{ name: 'headcount', column_count: 1 }]);
         expect(await limited.getTablesAndViews!('staffing')).toEqual({ tables: ['teams'], views: ['headcount'] });
+        expect(await limited.getRelationSummaries('staffing', 'table')).toEqual([
+          { name: 'teams', column_count: 1, row_count: null },
+        ]);
         expect(await limited.getTableMetadata('teams', 'staffing', false)).toMatchObject({ columnCount: 1 });
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
@@ -645,6 +651,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
     it('should list foreign tables as tables, not views', async () => {
       const tables = await postgresTest.connector.getTables();
       expect(tables).toContain('remote_users');
+      const summaries = await postgresTest.connector.getRelationSummaries!('public', 'table');
+      expect(summaries?.map(row => row.name)).toEqual(tables);
+      expect(summaries).toContainEqual({ name: 'remote_users', column_count: 4, row_count: null, comment: 'Users on a remote server' });
       expect(await postgresTest.connector.getTableCounts!(['public', 'missing'])).toEqual(
         new Map([['public', tables.length]])
       );
