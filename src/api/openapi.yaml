@@ -124,7 +124,7 @@ components:
     Request:
       type: object
       description: A tracked MCP tool request
-      required: [id, timestamp, sourceId, toolName, sql, durationMs, client, success]
+      required: [id, timestamp, sourceId, sourceType, toolName, readonly, sql, durationMs, client, success]
       properties:
         id:
           type: string
@@ -133,8 +133,13 @@ components:
           format: date-time
         sourceId:
           type: string
+        sourceType:
+          $ref: '#/components/schemas/DatabaseType'
         toolName:
           type: string
+        readonly:
+          type: boolean
+          description: Whether the tool was in read-only mode when called.
         sql:
           type: string
         durationMs:
@@ -148,6 +153,12 @@ components:
           type: boolean
         error:
           type: string
+
+    DatabaseType:
+      type: string
+      enum: [postgres, mysql, mariadb, sqlserver, sqlite, oracle, clickhouse, duckdb, mongodb, redis]
+      description: Database type
+      example: postgres
 
     DataSource:
       type: object
@@ -165,10 +176,7 @@ components:
           description: Human-readable description of the data source
           example: Production read replica for analytics queries
         type:
-          type: string
-          enum: [postgres, mysql, mariadb, sqlserver, sqlite, oracle, clickhouse, duckdb, mongodb, redis]
-          description: Database type
-          example: postgres
+          $ref: '#/components/schemas/DatabaseType'
         host:
           type: string
           description: Database host (not present for SQLite)

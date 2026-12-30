@@ -27,10 +27,13 @@ export function parseUserAgent(ua: string): string {
   return /^(\w+)\/[\d.]+/.exec(ua)?.[1] ?? (ua.length > 20 ? ua.slice(0, 20) + '...' : ua);
 }
 
-export function sourceCounts(requests: Pick<Request, 'sourceId'>[]): [string, number][] {
-  const counts = new Map<string, number>();
-  for (const { sourceId } of requests) {
-    counts.set(sourceId, (counts.get(sourceId) ?? 0) + 1);
+export function sourceCounts(requests: Pick<Request, 'sourceId' | 'sourceType'>[]) {
+  const counts = new Map<string, { sourceType: Request['sourceType']; count: number }>();
+  // Requests arrive newest first. Keep the latest type if a source ID was reused.
+  for (const { sourceId, sourceType } of requests) {
+    const existing = counts.get(sourceId);
+    if (existing) existing.count++;
+    else counts.set(sourceId, { sourceType, count: 1 });
   }
-  return [...counts.keys()].sort().map(id => [id, counts.get(id)!]);
+  return [...counts].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }

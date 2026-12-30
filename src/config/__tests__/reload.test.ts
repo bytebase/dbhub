@@ -11,6 +11,7 @@ import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
 import { omni, OmniError } from "../../utils/omni-runtime.js";
 import { getToolsForSource } from "../../api/tools.js";
+import { requestStore } from "../../requests/index.js";
 import { NO_PRINCIPALS } from "../../access/grants.js";
 
 /**
@@ -147,6 +148,19 @@ describe("configuration reload", () => {
     await manager.disconnect();
     vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the source type and tool mode of each call across reloads", async () => {
+    const trace = vi.spyOn(requestStore, "add");
+    const db = source("app", "db");
+    await startWith(db + tool("execute_sql", "app", "readonly = true"));
+    await query("app");
+    reloadTo(db + tool("execute_sql", "app"));
+    await query("app");
+    expect(trace.mock.calls.map(([entry]) => entry)).toMatchObject([
+      { sourceType: "postgres", readonly: true, success: true },
+      { sourceType: "postgres", readonly: false, success: true },
+    ]);
   });
 
   it("keeps handlers and publication hooks with their own manager, even for the same source id", async () => {

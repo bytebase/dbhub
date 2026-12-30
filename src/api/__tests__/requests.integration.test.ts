@@ -16,6 +16,8 @@ function createRequest(overrides: Partial<Request> = {}, ageMs: number = 0): Req
     id: crypto.randomUUID(),
     timestamp: new Date(now - ageMs).toISOString(),
     sourceId: "test_db",
+    sourceType: "postgres",
+    readonly: false,
     toolName: "execute_sql_test_db",
     sql: "SELECT 1",
     durationMs: 10,

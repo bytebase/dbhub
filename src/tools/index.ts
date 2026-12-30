@@ -116,7 +116,7 @@ function buildBuiltinToolDefinition(
         openWorldHint: false,
       },
     },
-    handler: spec.createHandler({ name, manager, source, tool }),
+    handler: spec.createHandler({ name, manager, source, tool, readonly }),
   };
 }
 
@@ -142,7 +142,9 @@ function buildCustomToolDefinition(
     if (!(error instanceof OmniError)) throw error;
   }
 
-  const { inputSchema, handler } = createCustomTool({ name: toolConfig.name, manager, source, tool: toolConfig });
+  const { inputSchema, handler } = createCustomTool({
+    name: toolConfig.name, manager, source, tool: toolConfig, readonly: toolConfig.readonly === true,
+  });
   return {
     name: toolConfig.name,
     sourceId: id,
