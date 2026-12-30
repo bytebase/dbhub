@@ -15,6 +15,7 @@ import { isGranted, type AccessState } from "../access/grants.js";
 import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
+  private readonly placeholders = new Map<string, ReturnType<typeof validatePlaceholders>>();
   private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
   private readonly toolsBySource = new Map<string, Map<string, ToolConfig>>();
   private allDefinitions: readonly ToolDefinition[] = [];
@@ -41,20 +42,17 @@ export class ToolRegistry {
       if (!type) throw new Error(`Source '${source.id}' is missing its database type`);
       return [source.id, type];
     }));
-    const customToolNames = new Set<string>();
     const add = (tool: ToolConfig) => {
       const prior = previous?.getToolConfig(tool.source, tool.name);
       const held = prior && isDeepStrictEqual(prior, tool) ? prior : undefined;
       if (!isBuiltinToolName(tool.name)) {
-        // An unchanged tool was already validated for this dialect. An
-        // access-only reload must work even if the parser has retired.
-        if (!held || previous?.sourceTypes.get(tool.source) !== this.sourceTypes.get(tool.source)) {
-          this.validateCustomTool(tool);
-        }
-        if (customToolNames.has(tool.name)) {
+        if (this.placeholders.has(tool.name)) {
           throw new Error(`Duplicate tool name '${tool.name}'. Tool names must be unique.`);
         }
-        customToolNames.add(tool.name);
+        // Keep validated offsets on access-only reloads, even after parser failure.
+        const cached = held && previous?.sourceTypes.get(tool.source) === this.sourceTypes.get(tool.source)
+          ? previous?.placeholders.get(tool.name) : undefined;
+        this.placeholders.set(tool.name, cached ?? this.validateCustomTool(tool));
       }
 
       let tools = this.toolsBySource.get(tool.source);
@@ -75,7 +73,11 @@ export class ToolRegistry {
     }
   }
 
-  private validateCustomTool(toolConfig: UnvalidatedToolConfig): void {
+  getPlaceholders(name: string) {
+    return this.placeholders.get(name) ?? [];
+  }
+
+  private validateCustomTool(toolConfig: UnvalidatedToolConfig) {
     if (!nonEmpty(toolConfig.name)) {
       throw new Error("Tool definition missing required field: name");
     }
@@ -113,13 +115,15 @@ export class ToolRegistry {
       );
     }
 
+    let matches;
     try {
-      validatePlaceholders(toolConfig.statement, toolConfig.parameters, connectorType);
+      matches = validatePlaceholders(toolConfig.statement, toolConfig.parameters, connectorType);
     } catch (error) {
       throw new Error(`Tool '${toolConfig.name}' validation failed: ${(error as Error).message}`);
     }
 
     validateCustomParameters(toolConfig.name, toolConfig.parameters);
+    return matches;
   }
 
   /** Index the checked definitions once per configuration, preserving registration order. */

@@ -6,7 +6,6 @@
 import type { SqlConnectorType } from "../connectors/interface.js";
 import type { ParameterConfig } from "../types/config.js";
 import { countQuestionMarkOperators } from "./postgres-sql.js";
-import { OmniError } from "./omni-runtime.js";
 import { isOmniDialect, requireMySQLLex } from "./mysql-lex.js";
 import { blankCommentsAndStrings } from "./sql-parser.js";
 
@@ -80,32 +79,6 @@ function detectParameterStyle(
 
 /** Offsets in the original statement and zero-based parameter positions. */
 export function findPlaceholders(statement: string, dialect: SqlConnectorType) {
-  if (isOmniDialect(dialect)) {
-    // Only used to annotate SQL in the Workbench. Keep the source list
-    // available after parser failure without guessing any offsets.
-    try {
-      return requireMySQLLex(statement, dialect).parameters.map((start, index) => ({
-        start, end: start + 1, index,
-      }));
-    } catch (error) {
-      if (error instanceof OmniError) return [];
-      throw error;
-    }
-  }
-  return matchPlaceholders(blankCommentsAndStrings(statement, dialect), STYLE_BY_DIALECT[dialect]);
-}
-
-function matchPlaceholders(blanked: string, style: ParameterStyle) {
-  const { pattern, prefix } = STYLES[style];
-  return Array.from(blanked.matchAll(new RegExp(pattern, "gu")), (match, order) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-    index: prefix === null ? order : Number(match[1]) - 1,
-  }));
-}
-
-/** Repeated indices bind the same value. Gaps and index zero are invalid. */
-function countParameters(statement: string, dialect: SqlConnectorType): number {
   // Use the default quoting mode for both validation and binding. The
   // read-only gate independently checks all possible session modes.
   const reading = isOmniDialect(dialect) ? requireMySQLLex(statement, dialect) : undefined;
@@ -114,7 +87,7 @@ function countParameters(statement: string, dialect: SqlConnectorType): number {
   }
   const blanked = reading?.masked ?? blankCommentsAndStrings(statement, dialect);
   const style = detectParameterStyle(statement, blanked, dialect);
-  if (style === "none") return 0;
+  if (style === "none") return [];
   const expected = STYLE_BY_DIALECT[dialect];
   if (style !== expected) {
     throw new Error(
@@ -124,8 +97,17 @@ function countParameters(statement: string, dialect: SqlConnectorType): number {
     );
   }
 
-  if (reading) return reading.parameters.length;
-  const matches = matchPlaceholders(blanked, style);
+  if (reading) return reading.parameters.map((start, index) => ({ start, end: start + 1, index }));
+  const { pattern, prefix } = STYLES[style];
+  return Array.from(blanked.matchAll(new RegExp(pattern, "gu")), (match, order) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+    index: prefix === null ? order : Number(match[1]) - 1,
+  }));
+}
+
+/** Repeated indices bind the same value. Gaps and index zero are invalid. */
+function countParameters(matches: ReturnType<typeof findPlaceholders>, style: ParameterStyle): number {
   const { prefix } = STYLES[style];
   if (prefix === null) return matches.length;
   const indices = new Set(matches.map(({ index }) => index + 1));
@@ -152,12 +134,13 @@ export function validatePlaceholders(
   statement: string,
   parameters: ParameterConfig[] | undefined,
   connectorType: SqlConnectorType
-): void {
-  const paramCount = countParameters(statement, connectorType);
+) {
+  const matches = findPlaceholders(statement, connectorType);
+  const style = STYLE_BY_DIALECT[connectorType];
+  const paramCount = countParameters(matches, style);
   const definedCount = parameters?.length || 0;
 
   if (paramCount !== definedCount) {
-    const style = STYLE_BY_DIALECT[connectorType];
     throw new Error(
       `Parameter count mismatch: SQL statement has ${paramCount} parameter(s), ` +
         `but ${definedCount} parameter(s) defined in tool configuration.` +
@@ -166,6 +149,7 @@ export function validatePlaceholders(
           : "")
     );
   }
+  return matches;
 }
 
 /**

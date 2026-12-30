@@ -94,7 +94,7 @@ describe("prepareConfig", () => {
     expect([app.max_rows, other.max_rows]).toEqual([10, 20]);
   });
 
-  it("leaves schema conversion and placeholder scans to Workbench requests", () => {
+  it("leaves schema conversion and placeholder formatting to Workbench requests", () => {
     const config = prepareConfig({
       sources: [sqlite("app")],
       tools: [{ name: "execute_sql", source: "app" }, customTool("find_row", "app")],

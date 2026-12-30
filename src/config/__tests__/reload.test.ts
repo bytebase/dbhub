@@ -211,12 +211,16 @@ describe("configuration reload", () => {
         '[[tools.parameters]]\nname = "id"\ntype = "integer"\ndescription = "ID"');
     await startWith(app + principal("alice") + grant("app", ["report"], ["alice"]));
     const tools = () => getToolsForSource("app", manager.config);
-    expect(tools()[0].placeholders).toHaveLength(1);
-
-    vi.spyOn(omni, "lex").mockImplementation(() => { throw new OmniError("unavailable"); });
+    const scan = vi.spyOn(omni, "lex").mockImplementation(() => { throw new OmniError("unavailable"); });
+    const expected = [{ start: 7, end: 8, parameter: "id" }];
+    expect(tools()[0].placeholders).toEqual(expected);
+    expect(scan).not.toHaveBeenCalled();
     reloadTo(app);
     expect(manager.config.access).toBe(NO_PRINCIPALS);
-    expect(tools()[0].placeholders).toEqual([]);
+    // Reload independently classifies the SQL for its MCP read-only hint.
+    scan.mockClear();
+    expect(tools()[0].placeholders).toEqual(expected);
+    expect(scan).not.toHaveBeenCalled();
     expect(() => reloadTo(app.replace("SELECT ?", "SELECT ?, ?"))).toThrow("unavailable");
     expect(() => reloadTo(app.replace(dialect + "://", "postgres://"))).toThrow(/parameter syntax/);
   });
