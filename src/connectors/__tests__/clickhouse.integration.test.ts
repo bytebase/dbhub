@@ -804,6 +804,10 @@ describe('ClickHouse Connector Integration Tests', () => {
     });
 
     it('should report the primary key, the longer sorting key and skipping indexes, none unique', async () => {
+      const names = await clickhouseTest.connector.getIndexNames!(APP_DATABASE, ['events', 'users', 'missing']);
+      expect(names.get('events')).toEqual(['PRIMARY KEY', 'ORDER BY', 'idx_url']);
+      expect(names.get('users')).toEqual(['PRIMARY KEY']);
+      expect(names.has('missing')).toBe(false);
       expect(await clickhouseTest.connector.getTableIndexes('events')).toEqual([
         { index_name: 'PRIMARY KEY', column_names: ['tenant_id', 'toDate(ts)'], is_unique: false, is_primary: true },
         { index_name: 'ORDER BY', column_names: ['tenant_id', 'toDate(ts)', 'id'], is_unique: false, is_primary: false },

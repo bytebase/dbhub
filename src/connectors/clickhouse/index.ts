@@ -15,7 +15,7 @@ import type {
   HealthCheckResult,
 } from "../interface.js";
 import { getDefaultPortForType } from "../databases.js";
-import { groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -353,6 +353,29 @@ export class ClickHouseConnector implements Connector {
       rowCount: table.rowCount,
       indexes: includeIndexes ? this.tableIndexes(table.primary_key, table.sorting_key, skipping) : [],
     };
+  }
+
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    const params = { database: this.databaseOrDefault(schema), tables };
+    const [keys, skipping] = await Promise.all([
+      this.catalog<{ name: string; primary_key: string; sorting_key: string }>(
+        `SELECT name, primary_key, sorting_key FROM system.tables
+         WHERE database = {database:String} AND name IN {tables:Array(String)}`,
+        params
+      ),
+      this.catalog<{ table_name: string; name: string }>(
+        `SELECT table AS table_name, name FROM system.data_skipping_indices
+         WHERE database = {database:String} AND table IN {tables:Array(String)}
+         ORDER BY table, name`,
+        params
+      ),
+    ]);
+    const names = groupMemberNames(skipping);
+    for (const { name, primary_key, sorting_key } of keys) {
+      const keyNames = this.tableIndexes(primary_key, sorting_key, []).map(index => index.index_name);
+      if (keyNames.length) names.set(name, keyNames.concat(names.get(name) ?? []));
+    }
+    return names;
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
