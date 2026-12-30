@@ -12,8 +12,8 @@ export function supportedSslModes(type: ConnectorType | undefined): readonly str
 }
 
 /** Validate every occurrence, even a bare or empty sslmode. The last valid mode wins except on SQL Server. */
-export function readSslMode(dsn: string, type: SqlConnectorType): SslMode | undefined {
-  const values = decodedQuery(dsn).getAll("sslmode");
+export function readSslMode(source: string | ReadonlyMap<string, string[]>, type: SqlConnectorType): SslMode | undefined {
+  const values = typeof source === "string" ? decodedQuery(source).getAll("sslmode") : source.get("sslmode") ?? [];
   const modes = supportedSslModes(type);
   const invalid = values.find(value => !modes.includes(value));
   if (type === "sqlserver" && (values.length > 1 || invalid !== undefined)) {

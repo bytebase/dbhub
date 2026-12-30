@@ -87,9 +87,9 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
   assertDSNScheme(dsn, "sqlserver");
 
   try {
-    const sslmode = readSslMode(dsn, "sqlserver");
-    const url = new SafeURL(dsn);
     const query = readDsnQuery(dsn);
+    const sslmode = readSslMode(query, "sqlserver");
+    const url = new SafeURL(dsn);
     const { auth, instanceName, readOnlyIntent } = sqlServerOptions(query);
 
     return {

@@ -675,7 +675,7 @@ describe('DSN Parser - Oracle', () => {
   });
 
   it('applies the last sslmode when it is given more than once', () => {
-    const config = parseOracleDsn('oracle://app:secret@db:2484/PROD?sslmode=disable&sslmode=require');
+    const config = parseOracleDsn('oracle://app:secret@db:2484/PROD?sslmode=disable&%73slmode=req%75ire');
     expect(config.pool.connectString).toContain('tcps://');
   });
 });
