@@ -49,23 +49,36 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
   );
 }
 
+type CustomInputs = Pick<Tool, "parameters" | "statement" | "placeholders">;
+
+// A reload can reuse a tool's settings with a different SQL dialect. Definitions
+// belong to one configuration, so the first Workbench request after reload rescans.
+const inputsByDefinition = new WeakMap<ToolDefinition, CustomInputs>();
+
 function customInputs(
+  definition: ToolDefinition,
   toolConfig: CustomToolConfig,
   config: Config
-): Pick<Tool, "parameters" | "statement" | "placeholders"> {
+): CustomInputs {
+  const cached = inputsByDefinition.get(definition);
+  if (cached) return cached;
+
   const sourceType = config.sources.get(toolConfig.source)!.type;
-  const { parameters = [] } = toolConfig;
-  return {
+  const { parameters = [], statement } = toolConfig;
+  const inputs = {
     parameters: customParamsToToolParams(parameters),
-    statement: toolConfig.statement,
+    statement,
     placeholders: parameters.length && isSqlConnectorType(sourceType)
-      ? findPlaceholders(toolConfig.statement, sourceType).map(({ start, end, index }) => ({
+      ? findPlaceholders(statement, sourceType).map(({ start, end, index }) => ({
           start,
           end,
           parameter: parameters[index].name,
         }))
       : [],
   };
+  // A temporarily unavailable MySQL parser yields no offsets. Retry on the next request.
+  if (!parameters.length || inputs.placeholders.length) inputsByDefinition.set(definition, inputs);
+  return inputs;
 }
 
 // A custom tool's MCP hint describes its SQL. The UI shows its configured
@@ -90,7 +103,7 @@ export function getToolsForSource(sourceId: string, config: Config): Tool[] {
       kind: custom ? "custom" : tool.name,
       name,
       description: metadata.description,
-      ...(custom ? customInputs(tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
+      ...(custom ? customInputs(definition, tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
       readonly: displayReadonly(definition),
       max_rows: tool.max_rows,
     };
