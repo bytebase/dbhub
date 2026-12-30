@@ -1,6 +1,6 @@
 import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
-import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
+import { isSqlConnectorType, type Connector, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 import { formatSearchObjectsCall, SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
@@ -273,15 +273,19 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         continue;
       }
 
-      let names: string[];
-      if (type === "table") names = await connector.getTables(schema);
-      else if (type === "view") names = await connector.getViews(schema);
-      else names = await connector.getStoredProcedures(schema, type);
+      let entries: string[] | RoutineSummary[];
+      if (type === "table") entries = await connector.getTables(schema);
+      else if (type === "view") entries = await connector.getViews(schema);
+      else {
+        const summaries = level === "summary" ? await connector.getRoutineSummaries?.(schema, type).catch(() => null) : null;
+        entries = summaries ?? await connector.getStoredProcedures(schema, type);
+      }
 
-      for (const name of names) {
+      for (const entry of entries) {
+        const name = typeof entry === "string" ? entry : entry.name;
         if (!pattern.test(name)) continue;
-        const match = { name, schema };
-        if (level !== "names" && results.length < search.limit) {
+        const match = typeof entry === "string" ? { name, schema } : { ...entry, schema };
+        if (typeof entry === "string" && level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
             ? await tableOrViewDetails(connector, schema, name, search)
             : await routineDetails(connector, schema, name, type, level === "full");

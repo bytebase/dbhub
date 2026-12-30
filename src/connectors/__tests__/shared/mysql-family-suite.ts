@@ -276,6 +276,14 @@ export abstract class MySQLFamilyIntegrationTest<
           {}
         );
         try {
+          for (const type of ['function', 'procedure'] as const) {
+            const summaries = await this.connector.getRoutineSummaries!('testdb', type);
+            const routine = await this.connector.getStoredProcedureDetail('net_price', 'testdb', type);
+            expect(routine.procedure_type).toBe(type);
+            expect(summaries.find(row => row.name === 'net_price')).toEqual({
+              name: 'net_price', language: 'sql', type, return_type: routine.return_type,
+            });
+          }
           const detail = await this.connector.getStoredProcedureDetail('net_price', 'testdb');
           expect(detail.parameter_list).toBe(
             detail.procedure_type === 'procedure' ? 'order_id IN int, total OUT int' : 'gross IN int'
