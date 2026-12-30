@@ -63,7 +63,8 @@ function likePatternToRegex(pattern: string): RegExp {
     }
   }
 
-  return new RegExp(`^${source}$`, "i");
+  // Wildcards include line breaks and _ consumes one Unicode code point.
+  return new RegExp(`^${source}$`, "isu");
 }
 
 async function resolveSchemas(connector: Connector, schema?: string): Promise<string[]> {

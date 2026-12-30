@@ -323,6 +323,16 @@ describe('search_objects', () => {
   });
 
   it.each([
+    ['%', ['x\ny', 'x🚀y', 'x🚀🚀y']],
+    ['x_y', ['x\ny', 'x🚀y']],
+    ['x__y', ['x🚀🚀y']],
+  ] as const)('matches line breaks and Unicode characters with %j', async (pattern, expected) => {
+    db.getTables.mockResolvedValue(['x\ny', 'x🚀y', 'x🚀🚀y']);
+    const data = await search({ object_type: 'table', pattern });
+    expect(data.results.map((row: { name: string }) => row.name)).toEqual(expected);
+  });
+
+  it.each([
     ['t__t', ['test']], ['public', ['Public']], ['table[1]', ['table[1]']], ['table(prod)', ['table(prod)']],
     ['data.backup', ['data.backup']], ['test+logs', ['test+logs']], ['user*data', ['user*data']],
     ['order\\_%', ['order_items']], ['discount\\%%', ['discount%rates']], ['path\\\\dir', ['path\\dir']],
