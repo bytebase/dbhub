@@ -13,7 +13,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -41,6 +41,20 @@ const VISIBLE_COLUMN_COUNT = `(
   SELECT count(*)::int FROM information_schema.columns col
   WHERE col.table_schema = n.nspname AND col.table_name = c.relname
 )`;
+
+// information_schema supplies column visibility except on materialized views,
+// where only columns with a SELECT grant are visible.
+const VISIBLE_COLUMNS = `FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+LEFT JOIN information_schema.columns col
+  ON col.table_schema = n.nspname
+  AND col.table_name = c.relname
+  AND col.ordinal_position = a.attnum
+WHERE n.nspname = $1
+  AND a.attnum > 0 AND NOT a.attisdropped
+  AND (col.column_name IS NOT NULL
+    OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))`;
 
 // Match the visible overload using PostgreSQL's own specific_name builder.
 const ROUTINE_FIELDS = `r.external_language AS language,
@@ -386,9 +400,17 @@ export class PostgresConnector implements Connector {
     }));
   }
 
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    const rows = await this.catalogRows<{ table_name: string; name: string }>(
+      `SELECT c.relname AS table_name, a.attname AS name
+       ${VISIBLE_COLUMNS} AND c.relname = ANY($2::name[])
+       ORDER BY c.relname, a.attnum`,
+      [schema || this.defaultSchema, tables]
+    );
+    return groupMemberNames(rows);
+  }
+
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    // information_schema supplies defaults, nullability and column visibility,
-    // but omits materialized views. Only those get an explicit SELECT check.
     return this.catalogRows<TableColumn>(
       `
         SELECT
@@ -400,17 +422,7 @@ export class PostgresConnector implements Connector {
           COALESCE(col.is_nullable, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END) AS is_nullable,
           col.column_default,
           col_description(c.oid, a.attnum) AS description
-        FROM pg_catalog.pg_class c
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-        LEFT JOIN information_schema.columns col
-          ON col.table_schema = n.nspname
-          AND col.table_name = c.relname
-          AND col.ordinal_position = a.attnum
-        WHERE n.nspname = $1 AND c.relname = $2
-          AND a.attnum > 0 AND NOT a.attisdropped
-          AND (col.column_name IS NOT NULL
-            OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))
+        ${VISIBLE_COLUMNS} AND c.relname = $2
         ORDER BY a.attnum
       `,
       [schema || this.defaultSchema, tableName]

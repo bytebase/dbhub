@@ -347,6 +347,18 @@ describe('search_objects', () => {
       expect(data.results).toEqual([{ name: 'user_id', table: 'orders', schema: 'public' }]);
     });
 
+    it('reads column names in table then view order and leaves detailed reads alone', async () => {
+      db.getColumnNames = vi.fn().mockResolvedValue(new Map([
+        ['active_users', ['id']], ['users', ['z', 'id']],
+      ]));
+      const data = await search({ object_type: 'column' });
+      expect(data.results.map((row: { name: string }) => row.name)).toEqual(['z', 'id', 'id']);
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+      await search({ object_type: 'column', detail_level: 'full' });
+      expect(db.getColumnNames).toHaveBeenCalledExactlyOnceWith('public', ['users', 'orders', 'active_users']);
+      expect(db.getTableSchema).toHaveBeenCalledTimes(3);
+    });
+
     it('batches names in discovery order and stops after the truncation probe', async () => {
       const tables = Array.from({ length: 201 }, (_, i) => 't' + i);
       db.getTables.mockResolvedValue(tables);

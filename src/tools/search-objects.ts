@@ -203,7 +203,8 @@ async function searchColumnsAndIndexes(
 ) {
   const tables = await tablesForSearch(connector, schema, search);
   const results: Match[] = [];
-  const batch = search.detail_level === "names" && search.object_type === "index" ? connector.getIndexNames : undefined;
+  const batch = search.detail_level !== "names" ? undefined
+    : search.object_type === "column" ? connector.getColumnNames : connector.getIndexNames;
   let names: Map<string, string[]> | undefined;
   for (const [i, table] of tables.entries()) {
     if (batch && i % TABLE_BATCH_SIZE === 0) {

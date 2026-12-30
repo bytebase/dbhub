@@ -316,6 +316,9 @@ export interface Connector {
    */
   getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]>;
 
+  /** Visible column names in ordinal order, keyed by table or view. */
+  getColumnNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
+
   /** Names in catalog order for a batch of tables. Missing keys have no indexes. */
   getIndexNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
 
