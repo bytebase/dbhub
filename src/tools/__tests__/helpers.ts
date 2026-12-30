@@ -70,7 +70,8 @@ export function bindTool<T extends ToolConfig>(
     connection: { connector },
   };
   const tools = {
-    getEnabledToolConfigs: (sourceId: string) => (sourceId === bound.config.id ? [tool] : []),
+    getToolConfig: (sourceId: string, name: string) =>
+      sourceId === bound.config.id && name === tool.name ? tool : undefined,
     getToolsNeedingPrincipal: () => [tool].filter(needsPrincipal),
   } as unknown as ToolRegistry;
   const access =

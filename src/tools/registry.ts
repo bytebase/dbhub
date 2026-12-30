@@ -16,7 +16,7 @@ import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
   private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
-  private readonly toolsBySource = new Map<string, ToolConfig[]>();
+  private readonly toolsBySource = new Map<string, Map<string, ToolConfig>>();
   private allDefinitions: readonly ToolDefinition[] = [];
   private readonly definitionsBySource = new Map<string, ToolDefinition[]>();
   /**
@@ -39,11 +39,10 @@ export class ToolRegistry {
       if (!type) throw new Error(`Source '${source.id}' is missing its database type`);
       return [source.id, type];
     }));
-    const prior = (tool: ToolConfig) =>
-      previous?.getEnabledToolConfigs(tool.source).find((held) => isDeepStrictEqual(held, tool));
     const customToolNames = new Set<string>();
-    for (const tool of config.tools ?? []) {
-      const held = prior(tool);
+    const add = (tool: ToolConfig) => {
+      const prior = previous?.getToolConfig(tool.source, tool.name);
+      const held = prior && isDeepStrictEqual(prior, tool) ? prior : undefined;
       if (!isBuiltinToolName(tool.name)) {
         // An unchanged tool was already validated for this dialect. An
         // access-only reload must work even if the parser has retired.
@@ -56,16 +55,21 @@ export class ToolRegistry {
         customToolNames.add(tool.name);
       }
 
-      const tools = this.toolsBySource.get(tool.source) ?? [];
-      tools.push(held ?? tool);
-      this.toolsBySource.set(tool.source, tools);
-    }
-
-    for (const [source, type] of this.sourceTypes) {
-      if (!this.toolsBySource.has(source)) {
-        const defaults = defaultBuiltinTools(type).map((name) => prior({ name, source }) ?? { name, source });
-        this.toolsBySource.set(source, defaults);
+      let tools = this.toolsBySource.get(tool.source);
+      if (!tools) {
+        tools = new Map();
+        this.toolsBySource.set(tool.source, tools);
       }
+      if (tools.has(tool.name)) {
+        throw new Error(`Duplicate tool '${tool.name}' on source '${tool.source}'.`);
+      }
+      tools.set(tool.name, held ?? tool);
+    };
+
+    for (const tool of config.tools ?? []) add(tool);
+    for (const [source, type] of this.sourceTypes) {
+      if (this.toolsBySource.has(source)) continue;
+      for (const name of defaultBuiltinTools(type)) add({ name, source });
     }
 
     this.assertUniqueExposedNames(config.sources);
@@ -168,10 +172,16 @@ export class ToolRegistry {
 
   /** The tools that take a parameter from the principal making the call, source by source. */
   getToolsNeedingPrincipal(): CustomToolConfig[] {
-    return [...this.toolsBySource.values()].flat().filter(needsPrincipal);
+    return [...this.toolsBySource.values()].flatMap((tools) => [...tools.values()].filter(needsPrincipal));
+  }
+
+  /** Look up the configured name, before a built-in gets its source suffix. */
+  getToolConfig(sourceId: string, name: string): ToolConfig | undefined {
+    return this.toolsBySource.get(sourceId)?.get(name);
   }
 
   getEnabledToolConfigs(sourceId: string): readonly ToolConfig[] {
-    return this.toolsBySource.get(sourceId) || [];
+    const tools = this.toolsBySource.get(sourceId);
+    return tools ? [...tools.values()] : [];
   }
 }

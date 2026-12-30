@@ -24,6 +24,28 @@ describe("ToolRegistry", () => {
     expect(registry.getEnabledToolConfigs("db1").map((t) => t.name)).toEqual(["execute_sql", tool.name]);
   });
 
+  it("preserves unchanged bindings by source and name when tools move on reload", () => {
+    const databases = [...sources, { id: "db2", type: "sqlite" as const }];
+    const first = { name: "execute_sql", source: "db1", readonly: true } as const;
+    const second = { name: "execute_sql", source: "db2" } as const;
+    const previous = new ToolRegistry({ sources: databases, tools: [first, second] });
+    const changed = { ...second, readonly: true };
+    const next = new ToolRegistry({
+      sources: databases,
+      tools: [changed, { name: "search_objects", source: "db1" }, { ...first }],
+    }, previous);
+
+    expect(next.getEnabledToolConfigs("db1").map((tool) => tool.name)).toEqual(["search_objects", "execute_sql"]);
+    expect(next.getToolConfig("db1", "execute_sql")).toBe(first);
+    expect(next.getToolConfig("db2", "execute_sql")).toBe(changed);
+    expect(next.getToolConfig("db2", "search_objects")).toBeUndefined();
+  });
+
+  it("rejects duplicate built-ins instead of overwriting the first configuration", () => {
+    const tool = { name: "execute_sql", source: "db1" } as const;
+    expect(() => new ToolRegistry({ sources, tools: [tool, { ...tool, readonly: true }] })).toThrow(/Duplicate tool/);
+  });
+
   describe("custom tool statements on a postgres source", () => {
     const customTool = (statement: string, parameters?: ParameterConfig[]) =>
       ({ name: "first_tags", source: "db1", description: "First tags of an item", statement, parameters });
