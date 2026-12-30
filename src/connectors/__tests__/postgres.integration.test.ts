@@ -609,6 +609,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(await limited.getRelationSummaries('reports', 'view')).toEqual([]);
         expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
+        expect(await limited.getColumnNames('reports', ['payroll'])).toEqual(new Map());
       });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
     });
@@ -640,6 +641,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
         ]);
         expect(await limited.getTableCounts(['staffing'])).toEqual(new Map([['staffing', 1]]));
+        expect(await limited.getColumnNames('staffing', ['teams', 'headcount'])).toEqual(
+          new Map([['teams', ['team_id']], ['headcount', ['team_id']]])
+        );
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
       });
