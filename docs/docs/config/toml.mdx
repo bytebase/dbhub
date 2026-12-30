@@ -821,8 +821,8 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 
 ### max_rows
 
-<ParamField path="max_rows" type="number">
-  Maximum number of rows to return from SELECT queries. Queries returning more rows will be truncated. On `execute_command` it caps the documents a command returns.
+<ParamField path="max_rows" type="integer">
+  Set a positive integer up to `9007199254740991` to limit the rows returned by a SELECT query. Omit `max_rows` for no limit. On `execute_command`, the limit applies to [MongoDB documents](/docs/tools/execute-command#row-limiting) or [supported Redis replies](/docs/tools/execute-command#redis).
 
   ```toml
   [[tools]]
@@ -1101,7 +1101,7 @@ default = 10
 | `statement` | string | ❌ | Predefined SQL for custom tools |
 | `parameters` | array | ❌ | Parameter definitions for custom tools |
 | `readonly` | boolean | ❌ | Read-only mode (default: `false`) |
-| `max_rows` | number | ❌ | Max rows limit (default: unlimited) |
+| `max_rows` | integer | ❌ | Positive row limit (default: unlimited) |
 
 ### Access Control Options
 

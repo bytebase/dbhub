@@ -1142,11 +1142,20 @@ required = true
       }]);
     });
 
+    it.each([1, Number.MAX_SAFE_INTEGER])('accepts max_rows = %s', (limit) => {
+      expect(loadTool('execute_sql', `max_rows = ${limit}`)).toMatchObject([{ max_rows: limit }]);
+    });
+
     it.each([
       ['test_tool', 'readonly = "yes"', 'invalid readonly'],
       ['test_tool', 'max_rows = -50', 'invalid max_rows'],
       ['test_tool', 'max_rows = 0', 'invalid max_rows'],
+      ['test_tool', 'max_rows = 1.5', 'invalid max_rows'],
       ['execute_sql', 'max_rows = -100', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = nan', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = inf', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = 9007199254740992.0', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = "10"', 'invalid max_rows'],
     ])('rejects %s with %s', (name, field, message) => {
       const fields = name === 'test_tool' ? `${customFields}\n${field}` : field;
       expect(() => loadTool(name, fields)).toThrow(message);
