@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
 import { requestStore, Request } from "../../requests/index.js";
 import type { components } from "../openapi.js";
 import { listRequests } from "../requests.js";
@@ -46,6 +46,23 @@ describe("GET /api/requests - Integration Tests", () => {
   beforeEach(() => {
     // Clear the request store before each test to ensure isolation
     requestStore.clear();
+  });
+
+  it.each([
+    [new Error("Store unavailable"), "Store unavailable"],
+    ["unexpected failure", "Internal server error"],
+  ] as const)("returns a JSON error when the store throws %s", async (failure, message) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const getAll = vi.spyOn(requestStore, "getAll").mockImplementationOnce(() => { throw failure; });
+    try {
+      const { response, data } = await getRequests();
+      expect(response.status).toBe(500);
+      expect(data).toEqual({ error: message });
+      expect(log).toHaveBeenCalledWith("Error listing requests:", failure);
+    } finally {
+      getAll.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it("should return empty array when no requests tracked", async () => {
