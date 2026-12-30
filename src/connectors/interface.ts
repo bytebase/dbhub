@@ -84,7 +84,8 @@ export interface TableIndex {
 
 export interface RelationSummary {
   name: string;
-  column_count: number;
+  /** Null defers the lookup to the individual relation if it matches the page. */
+  column_count: number | null;
   /** For tables, omit to count only page matches individually. Null means the estimate is unknown. */
   row_count?: number | null;
   comment?: string;
