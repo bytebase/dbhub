@@ -11,15 +11,23 @@ import type { components } from "./openapi.js";
 type ToolParameter = components["schemas"]["ToolParameter"];
 type Tool = components["schemas"]["Tool"];
 
+// Built-ins share schemas across sources. Convert each on the first Workbench request.
+const parametersBySchema = new WeakMap<z.ZodObject<any>, ToolParameter[]>();
+
 // The input view keeps defaulted fields optional for callers.
 function builtinParameters(schema: z.ZodObject<any>): ToolParameter[] {
+  const cached = parametersBySchema.get(schema);
+  if (cached) return cached;
+
   const { properties, required } = z.toJSONSchema(schema, { io: "input" });
-  return Object.entries(properties ?? {}).map(([name, field]) => ({
+  const parameters = Object.entries(properties ?? {}).map(([name, field]) => ({
     name,
     type: typeof field === "object" && typeof field.type === "string" ? field.type : "string",
     required: required?.includes(name) ?? false,
     description: typeof field === "object" ? field.description ?? "" : "",
   }));
+  parametersBySchema.set(schema, parameters);
+  return parameters;
 }
 
 function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolParameter[] {
