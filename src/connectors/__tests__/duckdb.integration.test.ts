@@ -381,6 +381,30 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it("reads an estimate and comment together and adds indexes only for full details", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE items(id INTEGER PRIMARY KEY);
+        COMMENT ON TABLE items IS 'Stock';
+        CREATE VIEW inventory AS SELECT * FROM items;
+        COMMENT ON VIEW inventory IS 'Inventory'
+      `);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        const summary = await c.getTableMetadata("items", "main", false);
+        expect(summary).toEqual({ rowCount: 0, comment: "Stock", indexes: [] });
+        expect(query).toHaveBeenCalledTimes(1);
+        expect(query.mock.calls[0][0]).not.toContain("duckdb_views");
+        expect(await c.getTableMetadata("items", "main", true)).toEqual({
+          ...summary, indexes: await c.getTableIndexes("items"),
+        });
+        expect(await c.getTableMetadata("missing", "main", false)).toEqual({ rowCount: null, comment: null, indexes: [] });
+        expect(await c.getTableComment("inventory")).toBe("Inventory");
+      } finally {
+        query.mockRestore();
+      }
+    });
+
     it("queues schema resolution and both index reads together with SQL calls", async () => {
       const c = await open(
         "duckdb:///:memory:",
