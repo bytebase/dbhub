@@ -1,5 +1,5 @@
 import type { Source } from "../config/live.js";
-import type { SourceConfig } from "../types/config.js";
+import { bracketIPv6, decodedQuery } from "./safe-url.js";
 import { getDefaultPortForType } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN } from "./dsn-obfuscate.js";
 import { redactDuckdbTarget } from "./duckdb-dsn.js";
@@ -31,40 +31,22 @@ const BOX = {
   bullet: "•",
 };
 
-/**
- * Parse host and database from source config
- */
-function parseHostAndDatabase(source: SourceConfig): { host: string; database: string } {
-  // If DSN is provided, use the proper DSN parser
-  if (source.dsn) {
-    const parsed = parseConnectionInfoFromDSN(source.dsn);
-    if (parsed) {
-      // For SQLite, there's no host - just show the database path
-      if (parsed.type === "sqlite") {
-        return { host: "", database: parsed.database || ":memory:" };
-      }
-      // For other databases, construct host:port string
-      if (!parsed.host) {
-        return { host: "", database: parsed.database || "" };
-      }
-      const port = parsed.port ?? getDefaultPortForType(parsed.type!);
-      const host = port ? `${parsed.host}:${port}` : parsed.host;
-      return { host, database: parsed.database || "" };
-    }
-    return { host: "unknown", database: "" };
+function parseHostAndDatabase({ config, type }: Source): { host: string; database: string } {
+  const { dsn } = config;
+  const info = dsn ? parseConnectionInfoFromDSN(dsn) : config;
+  if (!info) return { host: "unknown", database: "" };
+
+  const { host = "", database = "" } = info;
+  if (type === "sqlite") return { host: "", database: database || ":memory:" };
+  if (type === "duckdb") return { host: "", database: dsn ? database : redactDuckdbTarget(database) };
+
+  // A seed list already labels each port. SRV records supply their own ports.
+  if (!host || (type === "mongodb" && (host.includes(",") || dsn?.startsWith("mongodb+srv://")))) {
+    return { host, database };
   }
-
-  // Otherwise use individual connection params
-  const host = source.host
-    ? source.port
-      ? `${source.host}:${source.port}`
-      : source.host
-    : "";
-  // A DuckDB remote target can carry credentials of its own.
-  const database =
-    source.type === "duckdb" && source.database ? redactDuckdbTarget(source.database) : source.database || "";
-
-  return { host, database };
+  const sslmode = type === "clickhouse" && dsn ? decodedQuery(dsn).getAll("sslmode").at(-1) : config.sslmode;
+  const port = info.port ?? getDefaultPortForType(type, sslmode);
+  return { host: port ? `${bracketIPv6(host)}:${port}` : host, database };
 }
 
 /**
@@ -141,16 +123,17 @@ export function buildSourceDisplayInfo(
   getToolsForSource: (sourceId: string) => string[],
   isDemo: boolean
 ): SourceDisplayInfo[] {
-  return Array.from(sources, ({ config: source, type }) => {
+  return Array.from(sources, (source) => {
+    const { config: { id }, type } = source;
     const { host, database } = parseHostAndDatabase(source);
 
     return {
-      id: source.id,
+      id,
       type,
       host,
       database,
       isDemo,
-      tools: getToolsForSource(source.id),
+      tools: getToolsForSource(id),
     };
   });
 }
