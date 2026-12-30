@@ -492,7 +492,7 @@ export class PostgresConnector implements Connector {
     return rows.map((row) => row.routine_name);
   }
 
-  async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
+  async getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure> {
     return this.withCatalogClient(async (client) => {
       const schemaToUse = schema || this.defaultSchema;
 
@@ -524,10 +524,11 @@ export class PostgresConnector implements Connector {
         JOIN pg_catalog.pg_proc f ON f.proname = r.routine_name
           AND pg_catalog.nameconcatoid(f.proname, f.oid) = r.specific_name
         WHERE r.routine_schema = $1 AND r.routine_name = $2
+          ${routineType ? "AND r.routine_type = $3" : ""}
         ORDER BY f.oid
         LIMIT 1
       `,
-        [schemaToUse, procedureName]
+        routineType ? [schemaToUse, procedureName, routineType.toUpperCase()] : [schemaToUse, procedureName]
       );
 
       if (result.rows.length === 0) {

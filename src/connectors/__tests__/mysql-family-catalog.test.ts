@@ -82,6 +82,12 @@ describe("MySQL and MariaDB routine details", () => {
     expect(detail).toMatchObject({ parameter_list: "id IN int", definition: "full definition" });
   });
 
+  it("selects the requested kind when a procedure and function share a name", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([]);
+    await expect(catalog.getStoredProcedureDetail(query, "price", "shop", "procedure")).rejects.toThrow("not found");
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("AND ROUTINE_TYPE = ?"), ["shop", "price", "PROCEDURE"]);
+  });
+
   it("keeps the selected routine's definition when SHOW CREATE returns no text", async () => {
     const query = vi.fn<MySQLFamilyQuery>()
       .mockResolvedValueOnce([{

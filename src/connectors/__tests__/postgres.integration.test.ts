@@ -693,6 +693,21 @@ describe('PostgreSQL Connector Integration Tests', () => {
       });
     });
 
+    it('distinguishes a procedure from a function with the same name', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE FUNCTION same_name() RETURNS integer LANGUAGE SQL AS 'SELECT 42';
+        CREATE PROCEDURE same_name(i integer) LANGUAGE SQL AS 'SELECT i';
+      `, {});
+      try {
+        for (const type of ['function', 'procedure'] as const) {
+          expect(await connector.getStoredProcedureDetail('same_name', 'public', type)).toMatchObject({ procedure_type: type });
+        }
+      } finally {
+        await connector.executeSQL('DROP FUNCTION same_name(); DROP PROCEDURE same_name(integer)', {});
+      }
+    });
+
     it('should list an overloaded function once in search_objects', async () => {
       await postgresTest.connector.executeSQL(`
         CREATE FUNCTION area(r numeric) RETURNS numeric LANGUAGE SQL AS 'SELECT r * r';

@@ -150,15 +150,16 @@ export function getStoredProcedures(
 export function getStoredProcedureDetail(
   query: MySQLFamilyQuery,
   procedureName: string,
-  schema?: string
+  schema?: string,
+  routineType?: StoredProcedure["procedure_type"]
 ): Promise<StoredProcedure> {
   return readCatalog("stored procedure detail", async () => {
     const { schemaSql, params } = catalogScope(schema, procedureName);
     const [routine] = await query(
       `SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, ROUTINE_BODY, DTD_IDENTIFIER
        FROM INFORMATION_SCHEMA.ROUTINES
-       WHERE ROUTINE_SCHEMA = ${schemaSql} AND ROUTINE_NAME = ?`,
-      params
+       WHERE ROUTINE_SCHEMA = ${schemaSql} AND ROUTINE_NAME = ?${routineType ? " AND ROUTINE_TYPE = ?" : ""}`,
+      routineType ? [...params, routineType.toUpperCase()] : params
     );
     if (!routine) {
       throw new Error(`Stored procedure '${procedureName}' not found in ${schema || "current schema"}`);
