@@ -306,6 +306,9 @@ database = "${database}"
     });
 
     it.each([
+      ['a non-table source', 'sources = [false]', '[[sources]] entry 1 must be a table'],
+      ['a single tools table', '[[sources]]\nid = "db"\ndsn = "sqlite:///:memory:"\n[tools]', "'tools' must be an array of tables"],
+      ['a non-table tool', 'tools = [1]\n[[sources]]\nid = "db"\ndsn = "sqlite:///:memory:"', '[[tools]] entry 1 must be a table'],
       ['a missing sources array', '[server]\nport = 8080', 'must contain a [[sources]] array'],
       ['an empty sources array', 'sources = []', 'sources array cannot be empty'],
       [
@@ -324,6 +327,20 @@ database = "${database}"
 
     it.each(['1', 'false', '"   "'])('rejects invalid source ID %s', id => {
       expect(() => loadToml(`[[sources]]\nid = ${id}\ndsn = "sqlite:///:memory:"`)).toThrow(/'id' field.*non-empty string/);
+    });
+
+    it.each(['""', '1', '{ name = "p" }', '[false]', '[2024-01-01T00:00:00Z]'])('rejects malformed parameters = %s', value => {
+      expect(() => loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///:memory:"
+[[tools]]
+source = "db"
+name = "lookup"
+description = "Look up a row"
+statement = "SELECT 1"
+parameters = ${value}
+`)).toThrow(/Tool 'lookup': .*tools\.parameters.*must be/);
     });
 
     it.each(['"false"', '0', '1', '[]'])('rejects non-boolean lazy = %s', value => {

@@ -16,6 +16,8 @@
  * a dedicated option are rejected so the two cannot disagree.
  */
 
+import { isTable } from "../config/validation.js";
+
 // TOML integers beyond Number.MAX_SAFE_INTEGER are parsed as bigint.
 export type SessionSettingValue = string | number | bigint | boolean;
 export type SessionSettings = Record<string, SessionSettingValue>;
@@ -103,12 +105,7 @@ export function validateSessionSettings(
   // Only a plain table will do. The TOML parser returns a Date for a datetime
   // value, which is an object with no enumerable entries and would otherwise
   // pass as an empty table.
-  if (
-    typeof settings !== "object" ||
-    settings === null ||
-    Array.isArray(settings) ||
-    settings instanceof Date
-  ) {
+  if (!isTable(settings)) {
     return "must be a table of setting names and values (e.g. [sources.session] followed by lock_timeout = \"5s\")";
   }
 

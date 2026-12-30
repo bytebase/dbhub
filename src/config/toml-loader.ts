@@ -8,7 +8,7 @@ import { SQLITE_MEMORY_PATH, parseSqliteDsnPath } from "../utils/sqlite-dsn.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
 import { DATABASES, isSqlConnectorType } from "../connectors/databases.js";
 import { buildDSNFromSource } from "./source-dsn.js";
-import { nonEmpty } from "./validation.js";
+import { nonEmpty, readSection } from "./validation.js";
 import { resolveAndValidateSource } from "./source-validation.js";
 
 interface LoadedConfig {
@@ -50,6 +50,8 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
     }
 
     const { sources: rawSources, principals, ...rest } = config;
+    readSection(rawSources, "sources");
+    readSection(config.tools, "tools");
     const sources = rawSources.map((source, index) => {
       const name = typeof source?.id === "string" ? `'${source.id}'` : `#${index + 1}`;
       return interpolateEntry(source, `source ${name}`);
@@ -193,6 +195,8 @@ function validateToolsConfig(
     } else if (!nonEmpty(tool.description) || !nonEmpty(tool.statement)) {
       throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields with non-empty strings`);
     }
+
+    readSection(tool.parameters, "tools.parameters", `Tool '${tool.name}': `);
 
     if (tool.max_rows !== undefined && (!Number.isSafeInteger(tool.max_rows) || tool.max_rows <= 0)) {
       throw new Error(`${prefix} tool '${tool.name}' has invalid max_rows. Must be a positive integer up to ${Number.MAX_SAFE_INTEGER}.`);
