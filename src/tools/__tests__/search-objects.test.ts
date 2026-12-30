@@ -459,8 +459,8 @@ describe('search_objects', () => {
       expect(db.getTableSchema).not.toHaveBeenCalled();
     });
 
-    it('reads the first relation alone, then groups of 100', async () => {
-      const tables = Array.from({ length: 202 }, (_, i) => 't' + i);
+    it('reads the first relation alone, then 10, then groups of 100', async () => {
+      const tables = Array.from({ length: 212 }, (_, i) => 't' + i);
       db.getTables.mockResolvedValue(tables);
       db.getViews.mockResolvedValue([]);
       const getColumns = readColumns();
@@ -472,7 +472,7 @@ describe('search_objects', () => {
         delete known.t150;
       }
       expect(getColumns.mock.calls.map(([, relations]) => relations)).toEqual([
-        ['t0'], tables.slice(1, 101), tables.slice(101, 201), ['t201'],
+        ['t0'], tables.slice(1, 11), tables.slice(11, 111), tables.slice(111, 211), ['t211'],
       ]);
     });
 
