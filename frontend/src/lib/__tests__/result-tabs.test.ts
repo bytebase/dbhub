@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { emptyTabs, resultTabsReducer, statementTabs } from '../result-tabs';
+import { emptyTabs, resultTabLabels, resultTabsReducer, statementTabs } from '../result-tabs';
 
 const result = { columns: [], rows: [], rowCount: 0 };
 
 describe('result tabs', () => {
+  it('keeps visible and accessible labels in sync for batches and failures', () => {
+    const timestamp = new Date(2026, 0, 1, 11, 12, 13);
+    const tab = { ...statementTabs([result], 'query', 1)[0], timestamp };
+    expect(resultTabLabels({ ...tab, statementIndex: 2, statementTotal: 3 })).toEqual({
+      title: '11:12:13 · 2 of 3', label: 'Result at 11:12:13, statement 2 of 3',
+    });
+    expect(resultTabLabels({ ...tab, error: 'Failed' })).toEqual({
+      title: '11:12:13', label: 'Result at 11:12:13, failed',
+    });
+  });
+
   it('keeps statement order and records the batch duration only once', () => {
     const tabs = statementTabs([{ ...result, sql: 'one' }, { ...result, sql: 'two' }], 'batch', 7);
     expect(tabs).toMatchObject([
