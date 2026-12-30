@@ -35,11 +35,23 @@ describe("SQL Server catalog", () => {
   it("summarizes views in one request with the Unicode schema bound once", async () => {
     const rows = Array.from({ length: 100 }, (_, i) => ({ name: `view_${i}`, column_count: 2 }));
     const { connector, requests } = await catalog(rows);
-    expect(await connector.getRelationSummaries("販売", "table")).toBeNull();
     expect(await connector.getRelationSummaries("販売", "view")).toEqual(rows);
     expect(requests).toHaveLength(1);
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("v.TABLE_TYPE = 'VIEW'"));
+  });
+
+  it("gets table counts and optional comments in one request without estimating row counts", async () => {
+    const { connector, requests } = await catalog([
+      { name: "a", column_count: 2, comment: "Items" },
+      { name: "b", column_count: 1, comment: null },
+    ]);
+    expect(await connector.getRelationSummaries("販売", "table")).toEqual([
+      { name: "a", column_count: 2, comment: "Items" },
+      { name: "b", column_count: 1 },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("v.TABLE_TYPE = 'BASE TABLE'"));
   });
 
   it("omits catalog and fixed role schemas from search_objects", async () => {
