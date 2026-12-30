@@ -1,4 +1,4 @@
-import type { TableColumn, TableIndex, StoredProcedure } from "./interface.js";
+import type { RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
 import { groupIndexColumns, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
@@ -126,25 +126,31 @@ export async function getTableComment(query: MySQLFamilyQuery, tableName: string
   }
 }
 
-export function getStoredProcedures(
+function listRoutines(
   query: MySQLFamilyQuery,
-  schema?: string,
-  routineType?: "procedure" | "function"
-): Promise<string[]> {
+  schema: string | undefined,
+  type: RoutineSummary["type"] | undefined,
+  summary: boolean
+) {
   return readCatalog("stored procedures", async () => {
     const { schemaSql, params } = catalogScope(schema);
-    let typeFilter = "";
-    if (routineType === "function") typeFilter = " AND ROUTINE_TYPE = 'FUNCTION'";
-    if (routineType === "procedure") typeFilter = " AND ROUTINE_TYPE = 'PROCEDURE'";
-
-    const rows = await query(
-      `SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES
-       WHERE ROUTINE_SCHEMA = ${schemaSql}${typeFilter}
+    return query(
+      `SELECT ROUTINE_NAME${summary && type === "function" ? ", DTD_IDENTIFIER" : ""}
+       FROM INFORMATION_SCHEMA.ROUTINES
+       WHERE ROUTINE_SCHEMA = ${schemaSql}${type ? " AND ROUTINE_TYPE = ?" : ""}
        ORDER BY ROUTINE_NAME`,
-      params
+      type ? [...params, type.toUpperCase()] : params
     );
-    return rows.map((row) => row.ROUTINE_NAME);
   });
+}
+
+export async function getStoredProcedures(query: MySQLFamilyQuery, schema?: string, type?: RoutineSummary["type"]) {
+  return (await listRoutines(query, schema, type, false)).map(row => row.ROUTINE_NAME);
+}
+
+export async function getRoutineSummaries(query: MySQLFamilyQuery, schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+  const rows = await listRoutines(query, schema, type, true);
+  return rows.map(row => ({ name: row.ROUTINE_NAME, type, language: "sql", return_type: row.DTD_IDENTIFIER }));
 }
 
 export function getStoredProcedureDetail(

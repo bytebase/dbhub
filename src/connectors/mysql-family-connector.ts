@@ -168,6 +168,10 @@ export abstract class MySQLFamilyConnector<Pool extends { end(): Promise<void> }
     return introspection.getStoredProcedures(this.requireQuery(), schema, routineType);
   }
 
+  async getRoutineSummaries(schema: string, type: StoredProcedure["procedure_type"]) {
+    return introspection.getRoutineSummaries(this.requireQuery(), schema, type);
+  }
+
   async getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure> {
     return introspection.getStoredProcedureDetail(this.requireQuery(), procedureName, schema, routineType);
   }

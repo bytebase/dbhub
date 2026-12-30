@@ -82,6 +82,13 @@ export interface TableIndex {
   is_primary: boolean;
 }
 
+export interface RoutineSummary {
+  name: string;
+  type: "procedure" | "function";
+  language: string;
+  return_type?: string;
+}
+
 export interface StoredProcedure {
   procedure_name: string;
   procedure_type: "procedure" | "function";
@@ -304,6 +311,9 @@ export interface Connector {
    * @returns Promise with array of stored procedure/function names
    */
   getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]>;
+
+  /** List summary metadata without fetching each routine's parameters and definition. */
+  getRoutineSummaries?(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]>;
 
   /**
    * Get details for a specific stored procedure/function

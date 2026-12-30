@@ -314,6 +314,18 @@ describe('search_objects', () => {
   });
 
   describe('routines', () => {
+    it('filters and paginates catalog summaries without fetching details', async () => {
+      db.getRoutineSummaries = vi.fn().mockResolvedValue(['a', 'get_one', 'get_two'].map(name => ({
+        name, type: 'function', language: 'sql', return_type: 'int',
+      })));
+      const data = await search({ object_type: 'function', detail_level: 'summary', pattern: 'get%', limit: 1 });
+      expect(data.truncated).toBe(true);
+      expect(data.results).toEqual([{ schema: 'public', name: 'get_one', type: 'function', language: 'sql', return_type: 'int' }]);
+      expect(db.getRoutineSummaries).toHaveBeenCalledExactlyOnceWith('public', 'function');
+      expect(db.getStoredProcedures).not.toHaveBeenCalled();
+      expect(db.getStoredProcedureDetail).not.toHaveBeenCalled();
+    });
+
     it.each(['procedure', 'function'] as const)('filters by %s and pattern without fetching details', async (object_type) => {
       const data = await search({ object_type, pattern: 'get%' });
       expect(data.results).toEqual([{ name: 'get_user', schema: 'public' }, { name: 'get_users_by_email', schema: 'public' }]);
@@ -322,12 +334,14 @@ describe('search_objects', () => {
     });
 
     it.each(['summary', 'full'] as const)('returns %s function details', async (detail_level) => {
+      db.getRoutineSummaries = vi.fn().mockRejectedValue(new Error('denied'));
       db.getStoredProcedures.mockResolvedValue(['calc_total']);
       db.getStoredProcedureDetail.mockResolvedValue({
         procedure_name: 'calc_total', procedure_type: 'function', language: 'plpgsql',
         parameter_list: 'order_id INTEGER', return_type: 'NUMERIC', definition: 'BEGIN RETURN 42; END;',
       });
       const data = await search({ object_type: 'function', detail_level });
+      expect(db.getRoutineSummaries).toHaveBeenCalledTimes(detail_level === 'summary' ? 1 : 0);
       expect(data.results).toEqual([{
         name: 'calc_total', schema: 'public', type: 'function', language: 'plpgsql', return_type: 'NUMERIC',
         ...(detail_level === 'full' ? { parameters: 'order_id INTEGER', definition: 'BEGIN RETURN 42; END;' } : {}),
