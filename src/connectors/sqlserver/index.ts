@@ -12,7 +12,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns } from "../introspection-utils.js";
+import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -189,23 +189,31 @@ export class SQLServerConnector implements Connector {
   }
 
   async getTables(schema?: string): Promise<string[]> {
-    return this.listRelations("tables", schema);
+    return (await this.listRelations("tables", schema)).map(row => row.TABLE_NAME);
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    return this.listRelations("views", schema);
+    return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
   }
 
-  private listRelations(kind: "tables" | "views", schema?: string): Promise<string[]> {
+  async getTablesAndViews(schema?: string) {
+    return groupRelations(await this.listRelations("both", schema));
+  }
+
+  private listRelations(kind: "tables" | "views" | "both", schema?: string): Promise<RelationRow[]> {
     return this.readCatalog(kind, { schema }, async (request) => {
-      const type = kind === "tables" ? "BASE TABLE" : "VIEW";
-      const { recordset } = await request.query<{ TABLE_NAME: string }>(`
-        SELECT TABLE_NAME
+      const filter = {
+        tables: "TABLE_TYPE = 'BASE TABLE'",
+        views: "TABLE_TYPE = 'VIEW'",
+        both: "TABLE_TYPE IN ('BASE TABLE', 'VIEW')",
+      }[kind];
+      const { recordset } = await request.query<RelationRow>(`
+        SELECT TABLE_NAME, TABLE_TYPE
         FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_SCHEMA = @schema AND TABLE_TYPE = '${type}'
+        WHERE TABLE_SCHEMA = @schema AND ${filter}
         ORDER BY TABLE_NAME
       `);
-      return recordset.map((row) => row.TABLE_NAME);
+      return recordset;
     });
   }
 
