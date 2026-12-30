@@ -39,7 +39,7 @@ export function prepareConfig(file: ConfigInput, manager: ConnectorManager): Con
   const sources = new Map<string, Source>();
   for (const config of file.sources) {
     const current = live?.sources.get(config.id);
-    const type = tools.sourceTypes.get(config.id)!;
+    const type = tools.getSourceType(config.id)!;
     sources.set(config.id, current && keepsSource(current, config) ? current : { config, type });
   }
 
