@@ -10,6 +10,7 @@
  * dependency that loads with the connector, and these helpers run without it.
  */
 
+import { parsePort } from "../config/port.js";
 import { bracketIPv6, splitDSN } from "./safe-url.js";
 import { DATABASES, connectorTypeForDSN } from "../connectors/databases.js";
 
@@ -43,20 +44,12 @@ function decodeLoosely(value: string): string {
 }
 
 function parseHost(entry: string): MongodbHost {
-  // [::1]:27017
-  const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(entry);
-  if (bracketed) {
-    return bracketed[2] ? { host: bracketed[1], port: Number(bracketed[2]) } : { host: bracketed[1] };
-  }
-  const colon = entry.lastIndexOf(":");
-  if (colon === -1) {
-    return { host: decodeLoosely(entry) };
-  }
-  const port = entry.substring(colon + 1);
-  if (!/^\d+$/.test(port)) {
-    throw new Error("a host has a port that is not a number");
-  }
-  return { host: decodeLoosely(entry.substring(0, colon)), port: Number(port) };
+  // Keep IPv6 brackets in seed labels. An encoded colon belongs to the host.
+  const match = /^(\[[^\]]+\]|[^:]*)(?::(.*))?$/.exec(entry);
+  if (!match) throw new Error("invalid MongoDB host");
+  const [, name, port] = match;
+  const host = name.startsWith("[") ? name : decodeLoosely(name);
+  return port === undefined ? { host } : { host, port: parsePort(port, "MongoDB port") };
 }
 
 /** Read a MongoDB connection string. Throws when it is not one. */

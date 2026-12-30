@@ -41,10 +41,7 @@ export function parseRedisDsn(dsn: string): ParsedRedisDsn {
   if (path !== "" && !/^\d+$/.test(path)) {
     throw new Error(`the path must be a logical database number (e.g. /0), not "${path}"`);
   }
-  const port = url.port ? Number(url.port) : DATABASES.redis.port;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("the port is not a number between 1 and 65535");
-  }
+  const port = url.portNumber ?? DATABASES.redis.port;
   // The client sends AUTH only with a password. Without one the connection
   // would run as the default user, under that user's permissions.
   if (url.username && !url.password) {

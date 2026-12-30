@@ -116,6 +116,11 @@ describe("Redis", () => {
     expect(() => load(fields)).toThrow(message);
   });
 
+  it.each(["0", "65536", "1e3", "0x18eb", "1.5", "22oops"])("rejects Redis port %j", port => {
+    expect(() => parseRedisDsn(`redis://cache:${port}/0`)).toThrow(/port/);
+    expect(() => parseRedisDsn(`rediss://[::1]:${port}/0`)).toThrow(/port/);
+  });
+
   it("round-trips a logical database and encoded credentials", () => {
     const [source] = load('type = "redis"\nhost = "localhost"\nport = 6380\ndatabase = "3"\nuser = "inspector"\npassword = "p@ss:word"').sources;
     const dsn = buildDSNFromSource(source);

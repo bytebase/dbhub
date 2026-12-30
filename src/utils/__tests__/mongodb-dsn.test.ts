@@ -56,6 +56,16 @@ describe("MongoDB connection strings", () => {
     expect(() => parseMongodbDsn("mongodb://u:pa/ss@host/db")).toThrow(/percent-encode/);
   });
 
+  it.each(["0", "65536", "1e3", "0x20", "1.5", "22oops", ""])("rejects port %j on any seed", port => {
+    for (const host of ["db", "[::1]"]) {
+      expect(() => parseMongodbDsn(`mongodb://a:27017,${host}:${port}/shop`)).toThrow(/port/);
+    }
+  });
+
+  it("accepts both port boundaries in a seed list", () => {
+    expect(parseMongodbDsn("mongodb://a:1,[::1]:65535/shop").hosts.map(h => h.port)).toEqual([1, 65535]);
+  });
+
   it("gives the startup table and API a host, port, database and user", () => {
     expect(parseConnectionInfoFromDSN("mongodb://reader:pw@db.example.com:27018/shop")).toEqual({
       type: "mongodb",
