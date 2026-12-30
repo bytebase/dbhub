@@ -341,6 +341,21 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
 
     const ssh = 'ssh_host = "bastion.example.com"\nssh_user = "ubuntu"\n';
 
+    describe.each(['ssh_keepalive_interval', 'ssh_keepalive_count_max'] as const)('%s', field => {
+      it.each([0, 5])('accepts %s', value => {
+        expect(loadSource(`${field} = ${value}`).sources[0][field]).toBe(value);
+      });
+
+      it.each([-1, 1.5, 'inf', 'nan', '"2"'])('rejects %s', value => {
+        expect(() => loadSource(`${field} = ${value}`)).toThrow(`invalid ${field}`);
+      });
+    });
+
+    it('bounds SSH keepalive intervals by the Node timer limit', () => {
+      expect(loadSource('ssh_keepalive_interval = 2147483').sources[0].ssh_keepalive_interval).toBe(2147483);
+      expect(() => loadSource('ssh_keepalive_interval = 2147484')).toThrow('invalid ssh_keepalive_interval');
+    });
+
     it('preserves the original SSH fingerprint list after validation', () => {
       const fingerprints = SSH_FINGERPRINTS.join('=, ');
       const result = loadSource(`${ssh}ssh_password = "secret"\nssh_host_key_fingerprint = "${fingerprints}"`);

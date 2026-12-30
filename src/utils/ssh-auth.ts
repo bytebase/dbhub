@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 // ssh2 is CommonJS and does not expose utils as a named export under ESM.
 import ssh2, { type ConnectConfig } from 'ssh2';
 import type { JumpHost, SSHTunnelConfig } from '../types/ssh.js';
+import { MAX_KEEPALIVE_SECONDS, validKeepalive } from './ssh-keepalive.js';
+import { toTimeoutMs } from './timeout.js';
 import { expandHomeDir } from './home-dir.js';
 
 function resolveAgent(configured?: string): string | undefined {
@@ -46,7 +48,7 @@ export function prepareSSHLogin(config: SSHTunnelConfig): Login {
 }
 
 export function connectionOptions(login: Login, jump: JumpHost | undefined, label: string): ConnectConfig {
-  const { agent, password, keepaliveInterval, keepaliveCountMax } = login;
+  const { agent, password, keepaliveInterval, keepaliveCountMax = 3 } = login;
   const options: ConnectConfig = {
     host: jump?.host ?? login.host,
     port: jump?.port ?? login.port,
@@ -56,11 +58,11 @@ export function connectionOptions(login: Login, jump: JumpHost | undefined, labe
   };
 
   if (keepaliveInterval !== undefined) {
-    if (Number.isNaN(keepaliveInterval) || keepaliveInterval < 0) {
-      console.warn(`Invalid SSH keepaliveInterval (${keepaliveInterval}) for ${label}; keepalive configuration will be ignored.`);
+    if (!validKeepalive(keepaliveInterval, MAX_KEEPALIVE_SECONDS) || !validKeepalive(keepaliveCountMax)) {
+      console.warn(`Invalid SSH keepalive settings for ${label}; keepalive configuration will be ignored.`);
     } else if (keepaliveInterval > 0) {
-      options.keepaliveInterval = keepaliveInterval * 1000;
-      options.keepaliveCountMax = keepaliveCountMax ?? 3;
+      options.keepaliveInterval = toTimeoutMs(keepaliveInterval);
+      options.keepaliveCountMax = keepaliveCountMax;
     }
   }
 

@@ -79,6 +79,7 @@ describe('SSH config and command-line overrides', () => {
   it.each([
     [['--ssh-host=unknown-host'], 'requires at least --ssh-host and --ssh-user'],
     [direct, 'requires either --ssh-password or --ssh-key'],
+    [['--ssh-host=bastion', '--ssh-keepalive-interval=2147484'], 'Invalid value for ssh-keepalive-interval'],
     [['--ssh-host=bastion', '--ssh-keepalive-interval=-1'], 'Invalid value for ssh-keepalive-interval'],
   ] as const)('rejects incomplete or invalid options %j', (args, message) => {
     expect(() => resolve(...args)).toThrow(message);

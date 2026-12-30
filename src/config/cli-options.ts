@@ -1,5 +1,6 @@
 import { parsePort } from "./port.js";
 import { expandHomeDir } from "../utils/home-dir.js";
+import { MAX_KEEPALIVE_SECONDS, validKeepalive } from "../utils/ssh-keepalive.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 
 const REMOVED = [
@@ -56,12 +57,14 @@ function oracleThick(value: string, label: string): boolean {
   }
 }
 
-function keepalive(value: string, label: string): number {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`Invalid value for ${label.replace(/^--/, "")}: "${value}". Expected a non-negative integer.`);
-  }
-  return parsed;
+function keepalive(max = Number.MAX_SAFE_INTEGER) {
+  return (value: string, label: string): number => {
+    const parsed = Number(value);
+    if (!value.trim() || !validKeepalive(parsed, max)) {
+      throw new Error(`Invalid value for ${label.replace(/^--/, "")}. Expected an integer between 0 and ${max}.`);
+    }
+    return parsed;
+  };
 }
 
 const text = (value: string) => value;
@@ -112,8 +115,8 @@ const OPTIONS = {
   "ssh-passphrase": { env: "SSH_PASSPHRASE", parse: text },
   "ssh-agent": { requiredValue: "~/.ssh/agent.sock", parse: expandHomeDir },
   "ssh-proxy-jump": { env: "SSH_PROXY_JUMP", parse: text },
-  "ssh-keepalive-interval": { env: "SSH_KEEPALIVE_INTERVAL", parse: keepalive },
-  "ssh-keepalive-count-max": { env: "SSH_KEEPALIVE_COUNT_MAX", parse: keepalive },
+  "ssh-keepalive-interval": { env: "SSH_KEEPALIVE_INTERVAL", parse: keepalive(MAX_KEEPALIVE_SECONDS) },
+  "ssh-keepalive-count-max": { env: "SSH_KEEPALIVE_COUNT_MAX", parse: keepalive() },
   "ssh-host-key-fingerprint": {
     env: "SSH_HOST_KEY_FINGERPRINT", envValue: "allow-empty", requiredValue: "SHA256:...",
     parse: (value: string) => parseHostKeyFingerprints(value)?.join(","),
