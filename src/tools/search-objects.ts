@@ -159,9 +159,9 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   }
 }
 
-async function routineDetails(connector: Connector, schema: string, name: string, full: boolean) {
+async function routineDetails(connector: Connector, schema: string, name: string, type: "function" | "procedure", full: boolean) {
   try {
-    const details = await connector.getStoredProcedureDetail(name, schema);
+    const details = await connector.getStoredProcedureDetail(name, schema, type);
     return {
       type: details.procedure_type,
       language: details.language,
@@ -283,7 +283,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         if (level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
             ? await tableOrViewDetails(connector, schema, name, search)
-            : await routineDetails(connector, schema, name, level === "full");
+            : await routineDetails(connector, schema, name, type, level === "full");
           Object.assign(match, details);
         }
         results.push(match);

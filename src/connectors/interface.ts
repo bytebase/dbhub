@@ -309,9 +309,10 @@ export interface Connector {
    * Get details for a specific stored procedure/function
    * @param procedureName The name of the procedure/function to get details for
    * @param schema Optional schema name. If not provided, implementation should use the default schema
+   * @param routineType Distinguishes a function and a procedure sharing a name.
    * @returns Promise with stored procedure details
    */
-  getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure>;
+  getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure>;
 
   /** Read table metadata together when a single catalog row supplies several fields. */
   getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{

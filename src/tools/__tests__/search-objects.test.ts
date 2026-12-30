@@ -173,7 +173,7 @@ describe('search_objects', () => {
       });
       const data = await search({ object_type: 'function', detail_level: 'summary', limit: 1 });
       expect(data).toMatchObject({ truncated: true, results: [{ schema: 'a', name: 'get_user' }] });
-      expect(db.getStoredProcedureDetail.mock.calls).toEqual([['get_user', 'a']]);
+      expect(db.getStoredProcedureDetail.mock.calls).toEqual([['get_user', 'a', 'function']]);
     });
 
     it('stops before reading later tables once the page and probe are filled', async () => {
