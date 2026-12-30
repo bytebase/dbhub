@@ -13,16 +13,12 @@
 
 export interface SampledKey {
   key: string;
-  /** What TYPE reports: string, hash, list, set, zset, stream, ReJSON-RL, ... */
-  type: string;
   /** Present only for non-UTF-8 keys. HSCAN needs the original bytes. */
   raw?: Buffer;
 }
 
 export interface KeyNamespace {
   name: string;
-  /** Types seen among the namespace's sampled keys, most common first. */
-  types: string[];
   /** One sampled key: one that can be read by this name, when the namespace has any. */
   example: string;
   /** False when every sampled key is bytes shown as hex, so `example` is not a name to read. */
@@ -100,14 +96,9 @@ export function groupKeyNamespaces(sample: readonly SampledKey[]): KeyNamespace[
 
   return [...groups.entries()]
     .map(([name, keys]) => {
-      const typeCounts = new Map<string, number>();
-      for (const { type } of keys) {
-        typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
-      }
       const readable = keys.find((entry) => entry.raw === undefined);
       return {
         name,
-        types: [...typeCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type),
         example: (readable ?? keys[0]).key,
         exampleReadable: readable !== undefined,
         keys,

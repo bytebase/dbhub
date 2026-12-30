@@ -39,6 +39,7 @@ describe("Redis connector", () => {
     { id: "capped", type: "redis", dsn: dsnFor(0) },
     { id: "acl", type: "redis", dsn: dsnFor(0, "inspector:s3cret") },
     { id: "noscan", type: "redis", dsn: dsnFor(0, "noscan:s3cret") },
+    { id: "notype", type: "redis", dsn: dsnFor(0, "notype:s3cret") },
     { id: "nohscan", type: "redis", dsn: dsnFor(0, "nohscan:s3cret") },
     { id: "empty", type: "redis", dsn: dsnFor(1) },
     { id: "churn", type: "redis", dsn: dsnFor(3) },
@@ -55,6 +56,7 @@ describe("Redis connector", () => {
     { name: "search_objects", source: "acl" },
     { name: "execute_command", source: "noscan" },
     { name: "search_objects", source: "noscan" },
+    { name: "search_objects", source: "notype" },
     { name: "search_objects", source: "nohscan" },
     { name: "search_objects", source: "empty" },
     { name: "search_objects", source: "churn" },
@@ -92,6 +94,7 @@ describe("Redis connector", () => {
       "+select", "+slowlog|get", "+slowlog|len");
     await send("ACL", "SETUSER", "noselect", "on", ">s3cret", "~*", "+@read", "-@dangerous", "+info", "+hello");
     await send("ACL", "SETUSER", "noscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-scan");
+    await send("ACL", "SETUSER", "notype", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-type");
     await send("ACL", "SETUSER", "nohscan", "on", ">s3cret", "~*", "+@read", "-@dangerous", "-hscan");
     await send("ACL", "SETUSER", "nopass", "on", "nopass", "~*", "+@read", "-@dangerous");
 
@@ -587,6 +590,19 @@ describe("Redis connector", () => {
       expect(result).toMatchObject({ success: false, code: "AUTH_FAILED" });
     });
 
+    it("can list namespaces without TYPE permission and retries failed type lookups", async () => {
+      const args = { object_type: "table", pattern: "user:{id}" };
+      expect((await search("notype", args)).data.count).toBe(1);
+      const details = { ...args, detail_level: "summary" };
+      expect(await search("notype", details)).toMatchObject({ success: false, code: "AUTH_FAILED" });
+      await send("ACL", "SETUSER", "notype", "+type");
+      try {
+        expect((await search("notype", details)).data.results[0].comment).toMatch(/^hash;/);
+      } finally {
+        await send("ACL", "SETUSER", "notype", "-type");
+      }
+    });
+
     it("reserves text names before labeling binary hash fields", async () => {
       const { data } = await search("cache", { object_type: "table", pattern: "bytes", detail_level: "full" });
       const { column_count, columns } = data.results[0];
@@ -600,18 +616,18 @@ describe("Redis connector", () => {
       await send("SELECT", "3");
       await send("HSET", "job:1", "state", "queued");
       await send("HSET", "job:2", "state", "done", "owner", "ada");
-      // The sample records both as hashes
+      // Listing names does not read types. Detail lookup will see the new type.
       expect((await search("churn", { object_type: "table" })).data.results).toEqual([{ name: "job:{id}", schema: "3" }]);
       await send("DEL", "job:1");
       await send("SET", "job:1", "now a string");
       await send("SELECT", "0");
 
-      // The stale hash is left out; the fields of the one that still is a hash are listed
+      // Only the remaining hash contributes fields.
       const columns = await search("churn", { object_type: "column", schema: "3", table: "job:{id}" });
       expect(columns.success).toBe(true);
       expect(columns.data.results.map((column: any) => column.name).sort()).toEqual(["owner", "state"]);
 
-      // And the next search reads types afresh
+      // The same types also supply the summary.
       const { data } = await search("churn", { object_type: "table", detail_level: "summary" });
       expect(data.results[0].comment).toMatch(/^(hash, string|string, hash);/);
     });
@@ -643,6 +659,7 @@ describe("Redis connector", () => {
         try {
           const first = connector.beginSearch();
           expect((await first.getTables()).sort()).toEqual(["job:{id}", "temp:{id}"]);
+          expect(await first.getTableComment!("job:{id}", "4")).toMatch(/^hash;/);
           await churn();
           // Reading fields finds the stale type
           await first.getTableSchema("job:{id}", "4");
@@ -667,8 +684,9 @@ describe("Redis connector", () => {
           (await search("churn2", { object_type: "column", schema: "4", table: "job:{id}" })).data.results
             .map((column: any) => column.name)
             .sort();
-        // The sample is taken here, before the keys change, and no field is read yet
+        // Pin types through the comment without reading the hash fields.
         expect((await search("churn2", { object_type: "table" })).data.count).toBe(2);
+        expect(await manager.getConnector("churn2").getTableComment!("job:{id}", "4")).toMatch(/^hash;/);
         await churn();
 
         // This search finds the stale type; the next one has job:3's field

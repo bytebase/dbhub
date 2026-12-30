@@ -73,7 +73,7 @@ type RedisClient = ReturnType<typeof newClient>;
 /** The latest namespace sample of a source. */
 interface KeySample {
   takenAt: number;
-  namespaces: ReadonlyMap<string, KeyNamespace>;
+  namespaces: ReadonlyMap<string, SampledNamespace>;
   sampledKeys: number;
   /** Keys in the database when the sample was taken (DBSIZE). */
   totalKeys: number;
@@ -81,7 +81,11 @@ interface KeySample {
   complete: boolean;
   /** A sampled key was found to have changed type; searches that begin from now on take a new sample. */
   stale: boolean;
-  fields: Map<string, Promise<SampledField[]>>;
+}
+
+interface SampledNamespace extends KeyNamespace {
+  details?: Promise<{ types: string[]; hashes: SampledKey[] }>;
+  fields?: Promise<SampledField[]>;
 }
 
 /** A hash field as search_objects lists it. */
@@ -341,13 +345,10 @@ export class RedisConnector implements CommandConnector {
     do {
       const [next, batch] = (await this.send(["SCAN", cursor, "COUNT", SAMPLE_SCAN_COUNT])) as [Buffer, Buffer[]];
       cursor = next.toString();
-      const fresh = freshKeys(batch, seen);
-      const types = await Promise.all(fresh.map((key) => this.send(["TYPE", key])));
-      fresh.forEach((raw, index) => {
+      for (const raw of freshKeys(batch, seen)) {
         const key = utf8(raw);
-        const type = String(convertReply(types[index]));
-        sampled.push(key === undefined ? { key: hexBytes(raw), raw, type } : { key, type });
-      });
+        sampled.push(key === undefined ? { key: hexBytes(raw), raw } : { key });
+      }
       complete = cursor === "0";
     } while (!complete && sampled.length < SAMPLE_MAX_KEYS && Date.now() - startedAt < SAMPLE_MAX_MS);
 
@@ -358,11 +359,10 @@ export class RedisConnector implements CommandConnector {
       totalKeys,
       complete,
       stale: false,
-      fields: new Map(),
     };
   }
 
-  private async namespace(name: string, schema?: string): Promise<{ sample: KeySample; namespace: KeyNamespace } | null> {
+  private async namespace(name: string, schema?: string): Promise<{ sample: KeySample; namespace: SampledNamespace } | null> {
     if (schema !== undefined && schema !== this.databaseName()) {
       return null;
     }
@@ -394,6 +394,32 @@ export class RedisConnector implements CommandConnector {
     return Math.round((namespace.keys.length / sample.sampledKeys) * sample.totalKeys);
   }
 
+  // Names and row counts only need the sampled keys. Share TYPE replies
+  // between comments and field lookups for this namespace in this sample.
+  private namespaceDetails(namespace: SampledNamespace) {
+    if (!namespace.details) {
+      namespace.details = this.readTypes(namespace.keys);
+      namespace.details.catch(() => { delete namespace.details; });
+    }
+    return namespace.details;
+  }
+
+  private async readTypes(keys: SampledKey[]) {
+    const counts = new Map<string, number>();
+    const hashes: SampledKey[] = [];
+    for (let start = 0; start < keys.length; start += SAMPLE_SCAN_COUNT) {
+      const batch = keys.slice(start, start + SAMPLE_SCAN_COUNT);
+      const replies = await Promise.all(batch.map(({ raw, key }) => this.send(["TYPE", raw ?? key])));
+      replies.forEach((reply, i) => {
+        const type = String(convertReply(reply));
+        counts.set(type, (counts.get(type) ?? 0) + 1);
+        if (type === "hash" && hashes.length < FIELD_SAMPLE_KEYS) hashes.push(batch[i]);
+      });
+    }
+    const types = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type);
+    return { types, hashes };
+  }
+
   /** The types seen, a key to read, and whether the count is counted or estimated. */
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
     const found = await this.namespace(tableName, schema);
@@ -401,6 +427,7 @@ export class RedisConnector implements CommandConnector {
       return null;
     }
     const { sample, namespace } = found;
+    const { types } = await this.namespaceDetails(namespace);
     const count = sample.complete
       ? `counted from all ${sample.sampledKeys.toLocaleString("en-US")} keys`
       : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${sample.totalKeys.toLocaleString("en-US")} keys`;
@@ -408,7 +435,7 @@ export class RedisConnector implements CommandConnector {
     const example = namespace.exampleReadable
       ? `e.g. ${namespace.example}`
       : `e.g. ${namespace.example} (bytes shown as hex; not a name to read it by)`;
-    return `${namespace.types.join(", ")}; ${example}; ${count}`;
+    return `${types.join(", ")}; ${example}; ${count}`;
   }
 
   /**
@@ -422,13 +449,11 @@ export class RedisConnector implements CommandConnector {
       return [];
     }
     const { sample, namespace } = found;
-    let fields = sample.fields.get(namespace.name);
-    if (!fields) {
-      fields = this.sampleFields(sample, namespace);
-      sample.fields.set(namespace.name, fields);
-      fields.catch(() => sample.fields.delete(namespace.name));
+    if (!namespace.fields) {
+      namespace.fields = this.sampleFields(sample, namespace);
+      namespace.fields.catch(() => { delete namespace.fields; });
     }
-    return (await fields).map((field) => ({
+    return (await namespace.fields).map((field) => ({
       column_name: field.name,
       data_type: "string",
       is_nullable: "YES",
@@ -437,8 +462,8 @@ export class RedisConnector implements CommandConnector {
     }));
   }
 
-  private async sampleFields(sample: KeySample, namespace: KeyNamespace): Promise<SampledField[]> {
-    const hashes = namespace.keys.filter((entry) => entry.type === "hash").slice(0, FIELD_SAMPLE_KEYS);
+  private async sampleFields(sample: KeySample, namespace: SampledNamespace): Promise<SampledField[]> {
+    const { hashes } = await this.namespaceDetails(namespace);
     const replies = await Promise.all(
       hashes.map(async (entry) => {
         try {
