@@ -34,6 +34,15 @@ class SQLiteTestContainer implements TestContainer {
   }
 }
 
+it("reports a disconnected SQLite database consistently", async () => {
+  const connector = new SQLiteConnector();
+  const message = "Not connected to SQLite database";
+  await expect(connector.getSchemas()).rejects.toThrow(message);
+  await expect(connector.getTableSchema("t")).rejects.toThrow(message);
+  await expect(connector.getStoredProcedures()).rejects.toThrow(message);
+  await expect(connector.executeSQL("SELECT 1", {})).rejects.toThrow(message);
+});
+
 class SQLiteIntegrationTest extends IntegrationTestBase<SQLiteTestContainer> {
   constructor() {
     const config: DatabaseTestConfig = {
