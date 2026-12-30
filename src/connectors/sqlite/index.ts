@@ -106,10 +106,6 @@ interface SQLiteTableListRow {
   type: "table" | "view" | "shadow" | "virtual";
 }
 
-interface SQLiteTableNameRow {
-  name: string;
-}
-
 /** A batch's view of the connection's transaction (see transactionAfter). */
 type BatchTransaction = { own: boolean; closed: boolean };
 
@@ -326,13 +322,27 @@ export class SQLiteConnector implements Connector {
   }
 
   async getTables(schema?: string): Promise<string[]> {
-    // The schema is the name of a database on the connection (main or attached).
+    return this.relations(schema, "table").tables;
+  }
+
+  async getViews(schema?: string): Promise<string[]> {
+    return this.relations(schema, "view").views;
+  }
+
+  async getTablesAndViews(schema?: string) {
+    return this.relations(schema);
+  }
+
+  private relations(schema?: string, kind?: "table" | "view") {
     const schemaPrefix = this.schemaPrefix(schema ?? "main");
-    const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM ${schemaPrefix}sqlite_master
-      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+    const filter = kind ? `type='${kind}'` : "type IN ('table', 'view')";
+    const rows = this.queryAll<SQLiteTableListRow>(`
+      SELECT name, type FROM ${schemaPrefix}sqlite_master
+      WHERE ${filter} AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
+    const views = rows.filter((row) => row.type === "view").map((row) => row.name);
+    if (kind === "view") return { tables: [], views };
 
     // Shadow tables are left out: a virtual table keeps its data in them (an
     // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
@@ -353,18 +363,10 @@ export class SQLiteConnector implements Connector {
         .filter((name) => virtualTables.has(name.slice(0, name.lastIndexOf("_"))))
     );
 
-    return rows.map((row) => row.name).filter((name) => !shadowTables.has(name));
-  }
-
-  async getViews(schema?: string): Promise<string[]> {
-    // The schema is the name of a database on the connection (main or attached)
-    const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='view' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
-      ORDER BY name
-    `);
-
-    return rows.map((row) => row.name);
+    const tables = rows
+      .filter((row) => row.type === "table" && !shadowTables.has(row.name))
+      .map((row) => row.name);
+    return { tables, views };
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
