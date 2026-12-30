@@ -1,4 +1,5 @@
 import { isIPv6 } from "node:net";
+import { parsePort } from "../config/port.js";
 
 export function bracketIPv6(host: string): string {
   return isIPv6(host) ? `[${host}]` : host;
@@ -114,6 +115,12 @@ export class SafeURL {
     for (const [key, value] of dsnQueryEntries(dsn)) {
       if (value) this.searchParams.set(key, value);
     }
+  }
+
+  // Only network endpoints consume a port. File and remote DuckDB targets
+  // can also have a colon in the part SafeURL reads as the authority.
+  get portNumber(): number | undefined {
+    return this.port ? parsePort(this.port, "DSN port") : undefined;
   }
 
   get database(): string {

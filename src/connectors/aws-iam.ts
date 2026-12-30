@@ -41,7 +41,7 @@ export async function connectionAuth(source: Source, dsn: string): Promise<Conne
   const { type, region, profile } = iam;
   const { hostname } = url;
   const username = config.user || url.username;
-  const port = url.port ? parseInt(url.port, 10) : getDefaultPortForType(type);
+  const port = url.portNumber ?? getDefaultPortForType(type);
   if (!hostname || !username || !port) {
     throw new Error(`Source '${config.id}': unable to resolve host, username, or port for AWS IAM authentication`);
   }

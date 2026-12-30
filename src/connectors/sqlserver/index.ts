@@ -95,7 +95,7 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
     return {
       ...(await sqlServerCredentials(auth, url)),
       server: url.hostname,
-      port: url.port ? parseInt(url.port) : DATABASES.sqlserver.port,
+      port: url.portNumber ?? DATABASES.sqlserver.port,
       database: url.database,
       options: {
         // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls

@@ -21,7 +21,7 @@ function tunnelTarget(id: string, dsn: string) {
   // SafeURL accepts the same raw password characters as the direct connection.
   const url = new SafeURL(dsn);
   const sslmode = type === "clickhouse" ? decodedQuery(dsn).getAll("sslmode").at(-1) : undefined;
-  const targetPort = parseInt(url.port, 10) || (type && getDefaultPortForType(type, sslmode)) || 0;
+  const targetPort = url.portNumber ?? (type && getDefaultPortForType(type, sslmode)) ?? 0;
   return { targetHost: url.hostname, targetPort };
 }
 

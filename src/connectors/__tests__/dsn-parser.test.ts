@@ -38,6 +38,20 @@ describe('DSN routing and defaults', () => {
   });
 });
 
+describe.each([
+  ['postgres', parsePostgresDsn],
+  ['mysql', parseMySQLDsn],
+  ['mariadb', parseMariaDBDsn],
+  ['sqlserver', parseSqlServerDsn],
+  ['oracle', parseOracleDsn],
+  ['clickhouse', parseClickHouseDsn],
+] as const)('%s DSN ports', (scheme, parse) => {
+  it.each(['22oops', '123.4', '0', '65536', '0x20', '-1'])('rejects %s before connecting', async port => {
+    const read = async () => parse(`${scheme}://user:pass@[::1]:${port}/db`);
+    await expect(read()).rejects.toThrow(/DSN port/);
+  });
+});
+
 describe('DSN Parser - IPv6 hosts', () => {
   it.each([
     ['postgres', parsePostgresDsn, 5432],

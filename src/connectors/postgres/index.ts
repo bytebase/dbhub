@@ -78,7 +78,7 @@ export async function parsePostgresDsn(dsn: string, config?: ConnectorConfig): P
 
     const poolConfig: pg.PoolConfig = {
       host: url.hostname,
-      port: url.port ? parseInt(url.port) : DATABASES.postgres.port,
+      port: url.portNumber ?? DATABASES.postgres.port,
       database: url.database,
       user: url.username,
       password: config?.password ?? url.password,
