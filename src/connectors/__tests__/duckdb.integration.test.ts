@@ -349,6 +349,16 @@ describe("DuckDB Connector Integration Tests", () => {
       expect((await c.getStoredProcedureDetail("two_rows")).return_type).toBe("TABLE");
     });
 
+    it("counts only tables in the selected schemas of the current database", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE SCHEMA "a'b"; CREATE TABLE "a'b".one(i INT); CREATE TABLE "a'b".two(i INT);
+        CREATE VIEW "a'b".v AS SELECT 1; CREATE TABLE other(i INT);
+        ATTACH ':memory:' AS aux; CREATE TABLE aux.extra(i INT)
+      `);
+      expect(await c.getTableCounts(["a'b"])).toEqual(new Map([["a'b", 2]]));
+      expect(await c.getTableCounts(["main", "a'b"])).toEqual(new Map([["main", 1], ["a'b", 2]]));
+    });
+
     it("lists schemas of the current database and scopes tables to them", async () => {
       const c = await open("duckdb:///:memory:", "CREATE SCHEMA s2; CREATE TABLE s2.inner_t(x INT); CREATE TABLE top_t(x INT)");
       expect(await c.getSchemas()).toEqual(["main", "s2"]);

@@ -254,6 +254,9 @@ export interface Connector {
    */
   getSchemas(): Promise<string[]>;
 
+  /** Count visible tables for the requested schemas. An omitted schema has no tables. */
+  getTableCounts?(schemas: readonly string[]): Promise<ReadonlyMap<string, number>>;
+
   /**
    * Get the schema that searches should default to when no schema is specified.
    *

@@ -147,6 +147,26 @@ describe('search_objects', () => {
       expect(db.getTables.mock.calls).toEqual([['a'], ['b'], ['c']]);
     });
 
+    it.each(['summary', 'full'] as const)('batches schema counts for the filtered %s page', async detail_level => {
+      db.getSchemas.mockResolvedValue(['other', 'public', 'private', 'prod']);
+      db.getTableCounts = vi.fn().mockResolvedValue(new Map([['public', 3]]));
+      const data = await search({ object_type: 'schema', pattern: 'p%', detail_level, limit: 2 });
+      expect(data.truncated).toBe(true);
+      expect(data.results).toEqual([{ name: 'public', table_count: 3 }, { name: 'private', table_count: 0 }]);
+      expect(db.getTableCounts).toHaveBeenCalledExactlyOnceWith(['public', 'private']);
+      expect(db.getTables).not.toHaveBeenCalled();
+    });
+
+    it('skips schema counts for names and retries individually on catalog errors', async () => {
+      db.getTableCounts = vi.fn().mockRejectedValue(new Error('denied'));
+      await search({ object_type: 'schema' });
+      await search({ object_type: 'schema', pattern: 'missing', detail_level: 'summary' });
+      expect(db.getTableCounts).not.toHaveBeenCalled();
+      const data = await search({ object_type: 'schema', detail_level: 'summary' });
+      expect(data.results).toEqual([{ name: 'public', table_count: 2 }]);
+      expect(db.getTables).toHaveBeenCalledExactlyOnceWith('public');
+    });
+
     it('counts tables only for schemas on the page', async () => {
       db.getSchemas.mockResolvedValue(['public', 'private']);
       const data = await search({ object_type: 'schema', detail_level: 'summary', limit: 1 });
