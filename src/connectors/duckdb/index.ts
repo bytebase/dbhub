@@ -598,43 +598,45 @@ export class DuckDBConnector implements Connector {
     });
   }
 
+  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
+    return this.readCatalog({ schema, name: tableName }, this.tableIndexes);
+  }
+
   /**
    * Indexes of a table: those made with CREATE INDEX (duckdb_indexes), plus
    * the PRIMARY KEY and UNIQUE constraints, which DuckDB backs with ART
    * indexes it does not list there.
    */
-  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    return this.readCatalog({ schema, name: tableName }, async (query) => {
-      const constraints = await query(
-        `SELECT constraint_type, constraint_name, constraint_column_names
-         FROM duckdb_constraints()
-         WHERE ${CATALOG_SCOPE} AND table_name = $2
-           AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
-         ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`
-      );
-      const indexes = await query(
-        `SELECT index_name, is_unique, is_primary, expressions
-         FROM duckdb_indexes()
-         WHERE ${CATALOG_SCOPE} AND table_name = $2
-         ORDER BY index_name`
-      );
+  private async tableIndexes(query: CatalogQuery): Promise<TableIndex[]> {
+    const constraints = await query(
+      `SELECT constraint_type, constraint_name, constraint_column_names
+       FROM duckdb_constraints()
+       WHERE ${CATALOG_SCOPE} AND table_name = $2
+         AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+       ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`
+    );
+    const indexes = await query(
+      `SELECT index_name, is_unique, is_primary, expressions
+       FROM duckdb_indexes()
+       WHERE ${CATALOG_SCOPE} AND table_name = $2
+       ORDER BY index_name`
+    );
 
-      const results: TableIndex[] = constraints.map((row) => ({
-        index_name: String(row.constraint_name),
-        column_names: (row.constraint_column_names as string[] | null) ?? [],
-        is_unique: true,
-        is_primary: row.constraint_type === "PRIMARY KEY",
-      }));
-      for (const row of indexes) {
-        results.push({
-          index_name: String(row.index_name),
-          column_names: parseIndexExpressions(row.expressions as string | null),
-          is_unique: Boolean(row.is_unique),
-          is_primary: Boolean(row.is_primary),
-        });
-      }
-      return results;
-    });
+    const results: TableIndex[] = constraints.map((row) => ({
+      index_name: String(row.constraint_name),
+      column_names: (row.constraint_column_names as string[] | null) ?? [],
+      is_unique: true,
+      is_primary: row.constraint_type === "PRIMARY KEY",
+    }));
+    for (const row of indexes) {
+      results.push({
+        index_name: String(row.index_name),
+        column_names: parseIndexExpressions(row.expressions as string | null),
+        is_unique: Boolean(row.is_unique),
+        is_primary: Boolean(row.is_primary),
+      });
+    }
+    return results;
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
@@ -650,16 +652,23 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  /** Estimated row count from DuckDB's table statistics (no scan). */
-  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+  async getTableMetadata(tableName: string, schema: string | undefined, includeIndexes: boolean) {
     return this.readCatalog({ schema, name: tableName }, async (query) => {
-      const rows = await query(
-        `SELECT estimated_size FROM duckdb_tables()
+      const [table] = await query(
+        `SELECT estimated_size, comment FROM duckdb_tables()
          WHERE ${CATALOG_SCOPE} AND table_name = $2`
       );
-      const size = rows[0]?.estimated_size;
-      return size === undefined || size === null ? null : Number(size);
+      return {
+        rowCount: table?.estimated_size == null ? null : Number(table.estimated_size),
+        comment: (table?.comment as string | null) || null,
+        indexes: includeIndexes ? await this.tableIndexes(query) : [],
+      };
     });
+  }
+
+  /** Estimated row count from DuckDB's table statistics (no scan). */
+  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+    return (await this.getTableMetadata(tableName, schema, false)).rowCount;
   }
 
   /**
