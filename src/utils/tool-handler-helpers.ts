@@ -92,6 +92,8 @@ export interface ToolBinding<T extends ToolConfig = ToolConfig> {
   manager: Pick<ConnectorManager, "configIfLive" | "connect">;
   source: Source;
   tool: T;
+  /** The tool mode shown in the Workbench, independent of the statement it ran. */
+  readonly: boolean;
 }
 
 interface ToolAttribution {
@@ -202,7 +204,9 @@ export async function runToolRequest(
       id: crypto.randomUUID(),
       timestamp: new Date().toISOString(),
       sourceId,
+      sourceType: source.type,
       toolName: name,
+      readonly: binding.readonly,
       sql,
       durationMs,
       client: getClientIdentifier(extra),

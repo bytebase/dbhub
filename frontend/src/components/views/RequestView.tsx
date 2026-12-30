@@ -5,7 +5,6 @@ import { Check, Copy, History } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { fetchRequests } from '../../api/requests';
-import { fetchSources } from '../../api/sources';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { parseUserAgent, sourceCounts } from '../../lib/request-history';
@@ -14,7 +13,6 @@ import { useClipboard } from '../../hooks/use-clipboard';
 import LockIcon from '../icons/LockIcon';
 import { usePageData } from '../../hooks/use-page-data';
 import type { Request } from '../../types/request';
-import type { DatabaseType } from '../../types/datasource';
 import { card, focus, layout, text, transition } from '../../styles';
 import { colors, media, radius, size } from '../../tokens.stylex';
 
@@ -154,7 +152,7 @@ interface RequestColumn {
   render: (request: Request) => React.ReactNode;
 }
 
-function requestColumns(toolReadonly: Record<string, boolean>, showPrincipal: boolean) {
+function requestColumns(showPrincipal: boolean) {
   const columns: RequestColumn[] = [
     {
       label: 'Time',
@@ -164,10 +162,10 @@ function requestColumns(toolReadonly: Record<string, boolean>, showPrincipal: bo
     {
       label: 'Tool',
       cell: [styles.cell, styles.nowrap, text.sm],
-      render: ({ sourceId, toolName }) => (
+      render: ({ sourceId, toolName, readonly }) => (
         <Link to={`/source/${sourceId}`} {...stylex.props(styles.toolLink, text.caption, text.mono)}>
           {toolName}
-          {toolReadonly[toolName] && <LockIcon sx={styles.toolLock} />}
+          {readonly && <LockIcon sx={styles.toolLock} />}
         </Link>
       ),
     },
@@ -259,40 +257,20 @@ function StatusBadge({ success, error }: { success: boolean; error?: string }) {
   return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} {...stylex.props(success ? styles.succeeded : styles.failed)}>{icon}</span>;
 }
 
-async function loadHistory(): Promise<{
-  requests: Request[];
-  sourceTypes: Record<string, DatabaseType>;
-  toolReadonly: Record<string, boolean>;
-}> {
-  const [{ requests }, sources] = await Promise.all([fetchRequests(), fetchSources()]).catch(error => {
-    console.error('Failed to fetch data:', error);
-    throw error;
-  });
-  const sourceTypes: Record<string, DatabaseType> = {};
-  const toolReadonly: Record<string, boolean> = {};
-  for (const source of sources) {
-    sourceTypes[source.id] = source.type;
-    for (const tool of source.tools) {
-      if (tool.readonly) toolReadonly[tool.name] = true;
-    }
-  }
-  return { requests, sourceTypes, toolReadonly };
-}
-
 export default function RequestView() {
-  const { data, error, retry } = usePageData(loadHistory);
+  const { data, error, retry } = usePageData(fetchRequests);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
 
   if (error) return <PageLoadError title="Could not load recent requests" message={error.message} onRetry={retry} />;
   if (!data) return <PageLoading label="Loading recent requests…" layout="table" />;
 
-  const { requests, sourceTypes, toolReadonly } = data;
+  const { requests } = data;
 
   const counts = sourceCounts(requests);
 
   // Shown only when access control is in use. Decided over every request, so
   // the table keeps its columns when the source filter changes.
-  const columns = requestColumns(toolReadonly, requests.some(r => r.principal !== undefined));
+  const columns = requestColumns(requests.some(r => r.principal !== undefined));
 
   // Filter requests based on selected source
   const filteredRequests = selectedSource
@@ -322,26 +300,21 @@ export default function RequestView() {
               >
                 All ({requests.length})
               </button>
-              {counts.map(([sourceId, count]) => {
-                const dbType = sourceTypes[sourceId];
-                return (
-                  <button
-                    key={sourceId}
-                    aria-pressed={selectedSource === sourceId}
-                    onClick={() => setSelectedSource(sourceId)}
-                    {...stylex.props(filter, styles.filterWithLogo, selectedSource === sourceId ? styles.filterOn : styles.filterOff)}
-                  >
-                    {dbType && (
-                      <img
-                        src={DB_LOGOS[dbType]}
-                        alt={`${dbType} logo`}
-                        {...stylex.props(styles.filterLogo)}
-                      />
-                    )}
-                    {sourceId} ({count})
-                  </button>
-                );
-              })}
+              {counts.map(([sourceId, { count, sourceType }]) => (
+                <button
+                  key={sourceId}
+                  aria-pressed={selectedSource === sourceId}
+                  onClick={() => setSelectedSource(sourceId)}
+                  {...stylex.props(filter, styles.filterWithLogo, selectedSource === sourceId ? styles.filterOn : styles.filterOff)}
+                >
+                  <img
+                    src={DB_LOGOS[sourceType]}
+                    alt={`${sourceType} logo`}
+                    {...stylex.props(styles.filterLogo)}
+                  />
+                  {sourceId} ({count})
+                </button>
+              ))}
             </div>
             <div {...stylex.props(card.base, styles.tableScroll)}>
               <table {...stylex.props(styles.table)}>

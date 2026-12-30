@@ -87,7 +87,7 @@ export function bindTool<T extends ToolConfig>(
         );
   const current = { sources: new Map([[bound.config.id, bound]]), tools, access };
   const manager = { configIfLive: current, connect: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) };
-  return { name, manager, source: bound, tool } satisfies ToolBinding<T>;
+  return { name, manager, source: bound, tool, readonly: tool.readonly === true } satisfies ToolBinding<T>;
 }
 
 /** What a handler is given for a call the HTTP middleware found to be a named principal's. */

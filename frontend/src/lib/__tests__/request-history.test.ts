@@ -21,8 +21,10 @@ describe('request history', () => {
   });
 
   it('counts sources in the original case-sensitive sort order', () => {
-    const requests = ['z', 'a', 'Z', 'z', 'constructor'].map(sourceId => ({ sourceId }));
-    expect(sourceCounts(requests)).toEqual([['Z', 1], ['a', 1], ['constructor', 1], ['z', 2]]);
+    const requests = ['z', 'a', 'Z', 'constructor'].map(sourceId => ({ sourceId, sourceType: 'sqlite' as const }));
+    const counts = sourceCounts([...requests, { sourceId: 'z', sourceType: 'postgres' }]);
+    expect(counts.map(([id, { count }]) => [id, count])).toEqual([['Z', 1], ['a', 1], ['constructor', 1], ['z', 2]]);
+    expect(counts.at(-1)?.[1].sourceType).toBe('sqlite');
     expect(sourceCounts([])).toEqual([]);
   });
 });

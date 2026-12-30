@@ -76,7 +76,10 @@ export interface components {
             /** Format: date-time */
             timestamp: string;
             sourceId: string;
+            sourceType: components["schemas"]["DatabaseType"];
             toolName: string;
+            /** @description Whether the tool was in read-only mode when called. */
+            readonly: boolean;
             sql: string;
             durationMs: number;
             client: string;
@@ -85,6 +88,12 @@ export interface components {
             success: boolean;
             error?: string;
         };
+        /**
+         * @description Database type
+         * @example postgres
+         * @enum {string}
+         */
+        DatabaseType: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb" | "redis";
         DataSource: {
             /**
              * @description Unique identifier for the data source
@@ -96,12 +105,7 @@ export interface components {
              * @example Production read replica for analytics queries
              */
             description?: string;
-            /**
-             * @description Database type
-             * @example postgres
-             * @enum {string}
-             */
-            type: "postgres" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "oracle" | "clickhouse" | "duckdb" | "mongodb" | "redis";
+            type: components["schemas"]["DatabaseType"];
             /**
              * @description Database host (not present for SQLite)
              * @example localhost
