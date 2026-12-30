@@ -15,23 +15,24 @@ export interface ToolInputs {
 }
 
 export function readToolInputs(query: URLSearchParams, parameters: Tool['parameters']): ToolInputs {
+  // A single-line input silently drops CR/LF. Keep tokens separate so
+  // validation and submission see exactly what the field displays.
+  const singleLine = (name: string) => query.get(name)?.replace(/\r\n?|\n/g, ' ');
   const objectType = query.get('object_type');
   const detailLevel = query.get('detail_level');
   return {
     sql: query.get('sql') ?? '',
     params: Object.fromEntries(parameters.flatMap(({ name }) => {
-      const value = query.get(name);
-      // A single-line input silently drops CR/LF. Keep tokens separate so the
-      // displayed value, validation, SQL preview and submitted argument agree.
-      return value === null ? [] : [[name, value.replace(/\r\n?|\n/g, ' ')]];
+      const value = singleLine(name);
+      return value === undefined ? [] : [[name, value]];
     })),
     searchValues: {
       object_type: isSearchObjectType(objectType) ? objectType : defaults.object_type,
       detail_level: isSearchDetailLevel(detailLevel) ? detailLevel : defaults.detail_level,
-      pattern: query.get('pattern') ?? defaults.pattern,
-      schema: query.get('schema') ?? defaults.schema,
-      table: query.get('table') ?? defaults.table,
-      limit: query.get('limit') ?? defaults.limit,
+      pattern: singleLine('pattern') ?? defaults.pattern,
+      schema: singleLine('schema') ?? defaults.schema,
+      table: singleLine('table') ?? defaults.table,
+      limit: singleLine('limit') ?? defaults.limit,
     },
   };
 }
