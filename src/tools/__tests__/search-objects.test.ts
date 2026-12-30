@@ -234,8 +234,16 @@ describe('search_objects', () => {
       expect(db.getTableSchema).toHaveBeenCalledTimes(1);
     });
 
+    it('reports a failed index lookup without retrying the same read', async () => {
+      db.getTableMetadata = vi.fn().mockRejectedValue(new Error('indexes denied'));
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data.results).toEqual([{ name: 'users', schema: 'public', error: 'Unable to fetch full details: indexes denied' }]);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
     it('keeps readable fields when the combined metadata lookup fails', async () => {
-      db.getTableMetadata = vi.fn().mockRejectedValue(new Error('access denied'));
+      db.getTableMetadata = vi.fn().mockResolvedValue(null);
       db.getTableComment = vi.fn().mockRejectedValue(new Error('access denied'));
       db.getTableRowCount = vi.fn().mockResolvedValue(12);
       const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });

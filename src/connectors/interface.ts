@@ -324,13 +324,16 @@ export interface Connector {
    */
   getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure>;
 
-  /** Read table metadata together when a single catalog row supplies several fields. */
+  /**
+   * Return null to retry optional catalog fields individually. A failed
+   * index lookup rejects because full details require those same indexes.
+   */
   getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{
     columnCount?: number;
     rowCount: number | null;
     comment: string | null;
     indexes: TableIndex[];
-  }>;
+  } | null>;
 
   /**
    * Get estimated row count for a table using database statistics.

@@ -1009,7 +1009,7 @@ describe('ClickHouseConnector', () => {
       });
       const metadata = await connector.getTableMetadata('events', 'logs', full);
       expect(metadata).toMatchObject({ comment: 'Raw events', rowCount: 0 });
-      expect(metadata.indexes.map(index => index.index_name)).toEqual(full ? ['PRIMARY KEY', 'idx_url'] : []);
+      expect(metadata?.indexes.map(index => index.index_name)).toEqual(full ? ['PRIMARY KEY', 'idx_url'] : []);
       const queries = fake.statements.filter(({ body }) => body.includes('system.tables'));
       expect(queries).toHaveLength(1);
       expect(queries[0].body).toContain(full
@@ -1020,6 +1020,15 @@ describe('ClickHouseConnector', () => {
         expect(params.get('param_database')).toBe('logs');
         expect(params.get('param_table')).toBe('events');
       }
+    });
+
+    it('only falls back for a failed combined table read', async () => {
+      await connect();
+      const denied = { status: 500, body: 'Code: 497. DB::Exception: access denied' };
+      fake.respond = ({ body }) => body.includes('system.tables') ? denied : { body: '' };
+      expect(await connector.getTableMetadata('events', 'logs', true)).toBeNull();
+      fake.respond = () => denied;
+      await expect(connector.getTableMetadata('events', 'logs', true)).rejects.toThrow(/access denied/);
     });
 
     it('reads row counts and comments, with null where the engine tracks none', async () => {

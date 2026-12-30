@@ -664,10 +664,12 @@ export class DuckDBConnector implements Connector {
 
   async getTableMetadata(tableName: string, schema: string | undefined, includeIndexes: boolean) {
     return this.readCatalog({ schema, name: tableName }, async (query) => {
-      const [table] = await query(
+      const rows = await query(
         `SELECT estimated_size, column_count, comment FROM duckdb_tables()
          WHERE ${CATALOG_SCOPE} AND table_name = $2`
-      );
+      ).catch(() => null);
+      if (!rows) return null;
+      const [table] = rows;
       return {
         columnCount: table?.column_count == null ? undefined : Number(table.column_count),
         rowCount: table?.estimated_size == null ? null : Number(table.estimated_size),
@@ -679,7 +681,12 @@ export class DuckDBConnector implements Connector {
 
   /** Estimated row count from DuckDB's table statistics (no scan). */
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    return (await this.getTableMetadata(tableName, schema, false)).rowCount;
+    return this.readCatalog({ schema, name: tableName }, async (query) => {
+      const [table] = await query(
+        `SELECT estimated_size FROM duckdb_tables() WHERE ${CATALOG_SCOPE} AND table_name = $2`
+      );
+      return table?.estimated_size == null ? null : Number(table.estimated_size);
+    });
   }
 
   /**

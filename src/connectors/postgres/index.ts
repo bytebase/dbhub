@@ -369,7 +369,8 @@ export class PostgresConnector implements Connector {
   }
 
   async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    const stats = await this.tableStats(tableName, schema, true);
+    const stats = await this.tableStats(tableName, schema, true).catch(() => null);
+    if (!stats) return null;
     const indexes = includeIndexes ? await this.getTableIndexes(tableName, schema) : [];
     return { ...stats, indexes };
   }
