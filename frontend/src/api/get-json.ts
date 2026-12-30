@@ -7,9 +7,16 @@ export async function getJson<T>(
 ): Promise<T> {
   try {
     const response = await fetch(`/api/${path()}`);
-    if (response.ok) return response.json();
-
     const { status, statusText } = response;
+    if (response.ok) {
+      try {
+        return await response.json();
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        throw new ApiError(`Invalid JSON response for ${resource}`, status, statusText);
+      }
+    }
+
     if (status === 404 && notFound) throw new ApiError(notFound, status, statusText);
 
     // Request history also accepts JSON errors without a JSON content type.

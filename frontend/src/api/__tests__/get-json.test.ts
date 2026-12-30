@@ -43,6 +43,13 @@ it.each([
   await expect(load()).rejects.toMatchObject({ name: 'ApiError', status, statusText, message });
 });
 
+it.each(['not JSON', ''])('reports malformed success body "%s" as an API error', async body => {
+  vi.stubGlobal('fetch', async () => new Response(body, { status: 200, statusText: 'OK' }));
+  await expect(fetchSources()).rejects.toMatchObject({
+    name: 'ApiError', status: 200, statusText: 'OK', message: 'Invalid JSON response for sources',
+  });
+});
+
 it('falls back to the HTTP status text for a malformed error response', async () => {
   vi.stubGlobal('fetch', async () => new Response('not JSON', {
     status: 502, statusText: 'Bad Gateway', headers: { 'content-type': 'application/json' },
