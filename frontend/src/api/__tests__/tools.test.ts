@@ -60,6 +60,11 @@ it.each([null, {}, { statements: [] }])('returns one empty result for %j', async
 });
 
 it.each([
+  [() => new Response('private body'), 500, 'Invalid JSON in MCP response'],
+  [() => eventStream('data: private body\n\n'), 500, 'Invalid JSON in MCP response'],
+  [() => Response.json({ result: { content: [{ text: 'private result' }] } }), 500, 'Invalid JSON in MCP response'],
+  [() => Response.json(null), 500, 'Invalid response format'],
+  [() => Response.json({ result: { content: [{ text: 'null' }] } }), 500, 'Invalid response format'],
   [() => new Response('offline', { status: 503 }), 503, 'HTTP error: 503'],
   [() => eventStream(': heartbeat\n'), 500, 'No data event in SSE response'],
   [() => Response.json({ error: { code: -32601, message: 'Unknown tool' } }), -32601, 'Unknown tool'],
