@@ -35,10 +35,12 @@ function measureColumn(rows: ResultRow[], name: string, index: number) {
   return { name, numeric: numeric && count > 0, width: Math.min(32, Math.max(12, longest + 4)) };
 }
 
-export function buildResultTable(result: Pick<QueryResult, 'columns' | 'rows'> | null) {
-  const rows = result?.rows.map((values, index) => ({ values, index })) ?? [];
-  const columns = result?.columns.map((name, index) => measureColumn(rows, name, index)) ?? [];
-  return { rows, columns };
+export function buildResultTable(result: Pick<QueryResult, 'columns' | 'rows'>) {
+  const rows = result.rows.map((values, index) => ({ values, index }));
+  const columns = result.columns.map((name, index) => measureColumn(rows, name, index));
+  const gridTemplateColumns = `3.5rem ${columns.map((column) => `minmax(${column.width}ch, 1fr)`).join(' ')}`;
+  const minWidth = `calc(3.5rem + ${columns.reduce((sum, column) => sum + column.width, 0)}ch)`;
+  return { rows, columns, gridTemplateColumns, minWidth };
 }
 
 // Lowercasing can change string length (İ becomes i plus a combining dot).

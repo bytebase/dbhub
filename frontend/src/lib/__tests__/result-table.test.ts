@@ -13,10 +13,12 @@ describe('result table', () => {
   });
 
   it('sizes by name and non-null contents, and only aligns numeric columns', () => {
-    const { columns } = buildResultTable({
+    const { columns, gridTemplateColumns, minWidth } = buildResultTable({
       columns: ['n', 'empty', 'long column', 'mixed'],
       rows: [[2, null, 'a', 1], [null, null, 'b', '2'], [3, undefined, 'c', 'x'.repeat(40)]],
     });
+    expect(gridTemplateColumns).toBe('3.5rem minmax(12ch, 1fr) minmax(12ch, 1fr) minmax(15ch, 1fr) minmax(32ch, 1fr)');
+    expect(minWidth).toBe('calc(3.5rem + 71ch)');
     expect(columns).toEqual([
       { name: 'n', numeric: true, width: 12 },
       { name: 'empty', numeric: false, width: 12 },
