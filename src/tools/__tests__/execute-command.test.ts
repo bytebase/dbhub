@@ -67,9 +67,10 @@ describe('execute_command', () => {
     ['mongodb', true, { delete: 'orders' }, 'Only these commands are allowed'],
     ['mongodb', true, { aggregate: 'orders', pipeline: [{ $out: 'copy' }] }, 'may not write'],
     ['redis', false, ['SET', 'key', 'secret'], 'no write mode'],
-  ] as const)('blocks %s command %j before dispatch', async (type, readonly, command, reason) => {
-    const { run, executeCommand } = setup(type, { readonly });
+  ] as const)('blocks %s command (readonly=%s) %j before connecting', async (type, readonly, command, reason) => {
+    const { run, connect, executeCommand } = setup(type, { readonly });
     expect(await run(command)).toMatchObject({ code: 'READONLY_VIOLATION', error: expect.stringContaining(reason) });
+    expect(connect).not.toHaveBeenCalled();
     expect(executeCommand).not.toHaveBeenCalled();
   });
 
