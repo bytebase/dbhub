@@ -37,7 +37,8 @@ export function createCustomTool(binding: ToolBinding<CustomToolConfig>) {
       values = parameters.map((param) => {
         if (!isBoundParameter(param)) {
           // The schema checks required inputs. Defaults belong to individual SQL positions.
-          return input[param.name] ?? param.default ?? null;
+          const value = Object.prototype.hasOwnProperty.call(input, param.name) ? input[param.name] : undefined;
+          return value ?? param.default ?? null;
         }
         const value = resolveBoundParameter(access, principal, param);
         if (value === undefined) {
