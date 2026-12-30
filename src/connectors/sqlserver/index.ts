@@ -6,6 +6,7 @@ import type {
   TableColumn,
   TableIndex,
   StoredProcedure,
+  RelationSummary,
   RoutineSummary,
   ExecuteOptions,
   ConnectorConfig,
@@ -195,6 +196,22 @@ export class SQLServerConnector implements Connector {
 
   async getViews(schema?: string): Promise<string[]> {
     return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
+    if (type === "table") return null;
+    return this.readCatalog("view summaries", { schema }, async (request) => {
+      const { recordset } = await request.query<RelationSummary>(`
+        SELECT v.TABLE_NAME AS name, COUNT(c.COLUMN_NAME) AS column_count
+        FROM INFORMATION_SCHEMA.TABLES v
+        LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
+          ON c.TABLE_SCHEMA = v.TABLE_SCHEMA AND c.TABLE_NAME = v.TABLE_NAME
+        WHERE v.TABLE_SCHEMA = @schema AND v.TABLE_TYPE = 'VIEW'
+        GROUP BY v.TABLE_NAME
+        ORDER BY v.TABLE_NAME
+      `);
+      return recordset;
+    });
   }
 
   async getTablesAndViews(schema?: string) {
