@@ -127,6 +127,7 @@ describe("Redis", () => {
     ['type = "redis"\nhost = "localhost"\nuser = "inspector"', /user 'inspector' but no password/],
     ['dsn = "redis://localhost/shop"', /database/],
     ['type = "redis"\nhost = "localhost"\ndatabase = "shop"', /a Redis database is a number/],
+    ['dsn = "redis://cache"\ndatabase = ""', /a Redis database is a number/],
   ] as const)("rejects %s", (fields, message) => {
     expect(() => load(fields)).toThrow(message);
   });
@@ -134,6 +135,22 @@ describe("Redis", () => {
   it.each(["0", "65536", "1e3", "0x18eb", "1.5", "22oops"])("rejects Redis port %j", port => {
     expect(() => parseRedisDsn(`redis://cache:${port}/0`)).toThrow(/port/);
     expect(() => parseRedisDsn(`rediss://[::1]:${port}/0`)).toThrow(/port/);
+  });
+
+  it.each(["9007199254740992", "9007199254740993", "9".repeat(310), "-1", "1e2", "1.5"])(
+    "rejects invalid database %s in DSNs and fields",
+    database => {
+      const dsn = `redis://cache/${database}`;
+      expect(() => parseRedisDsn(dsn)).toThrow(/Redis database/);
+      expect(() => load(`dsn = "${dsn}"`)).toThrow(/Redis database/);
+      expect(() => load(`type = "redis"\nhost = "cache"\ndatabase = "${database}"`)).toThrow(/Redis database/);
+      expect(() => buildRedisDSN({ host: "cache", database })).toThrow(/Redis database/);
+    }
+  );
+
+  it.each(["0", "003", String(Number.MAX_SAFE_INTEGER)])("preserves database %s", database => {
+    const dsn = buildRedisDSN({ host: "cache", database });
+    expect(parseRedisDsn(dsn).database).toBe(Number(database));
   });
 
   it("round-trips a logical database and encoded credentials", () => {

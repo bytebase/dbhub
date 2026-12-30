@@ -11,7 +11,7 @@ import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
 import { SESSION_SETTINGS_ENGINES, validateSessionSettings } from "../utils/session-settings.js";
-import { parseRedisDsn } from "../utils/redis-dsn.js";
+import { parseRedisDatabase, parseRedisDsn } from "../utils/redis-dsn.js";
 import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS, resolveOracleWallet } from "../connectors/oracle/wallet.js";
 import { checkDsnConflicts, resolveSourceFields, type SourceDsn } from "./source-dsn.js";
@@ -182,8 +182,8 @@ function validateRedisSource(source: SourceConfig, prefix: string, parsed?: Sour
         `Add the password (any text for a user created with nopass).`
     );
   }
-  if (source.database !== undefined && !/^\d+$/.test(String(source.database))) {
-    throw new Error(`${prefix} has database '${source.database}' but a Redis database is a number (e.g. "0").`);
+  if (source.database !== undefined && source.database !== parsed?.info?.database) {
+    parseRedisDatabase(source.database, `${prefix} has invalid database`);
   }
   if (source.query_timeout !== undefined) {
     // Redis has no per-command time limit and runs one command at a time, so
