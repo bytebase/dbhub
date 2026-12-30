@@ -36,6 +36,25 @@ export interface DatabaseTestConfig {
    * lists what it has, so that none is left unexamined.
    */
   sessionState: SessionStateCase[];
+  /**
+   * What createCatalogContractTests reads on this engine. Set once the
+   * engine's batched catalog reads are declared (see catalog-reads.ts).
+   */
+  catalog?: CatalogContractConfig;
+}
+
+/** The relations the catalog contract is checked on, as search_objects would name them. */
+export interface CatalogContractConfig {
+  schema: string;
+  /** A table with at least one index. */
+  table: string;
+  /** A view with visible columns. */
+  view: string;
+  /**
+   * One relation the engine also finds under another spelling: a name longer
+   * than it keeps, or another casing where names are case-insensitive.
+   */
+  respelled?: { create: string; drop: string; stored: string; requested: string };
 }
 
 /**
@@ -253,6 +272,86 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.createMaxRowsTests();
     this.createReadonlyBackstopTests();
     this.createSessionStateTests();
+    if (this.config.catalog) {
+      this.createCatalogContractTests(this.config.catalog);
+    }
+  }
+
+  /**
+   * What every batched catalog read answers, whichever engine runs it: a group
+   * reads what each relation reads alone, keyed by the names as requested,
+   * and a relation that is not there is left out.
+   */
+  createCatalogContractTests({ schema, table, view, respelled }: CatalogContractConfig): void {
+    const missing = 'dbhub_no_such_relation';
+    const columnNames = async (relation: string) =>
+      (await this.connector.getTableSchema(relation, schema)).map((column) => column.column_name);
+    // Index order is the catalog's, which engines sort differently from getTableIndexes.
+    const indexNames = async (relation: string) =>
+      (await this.connector.getTableIndexes(relation, schema)).map((index) => index.index_name).sort();
+    const sorted = (names: Map<string, string[]>) =>
+      new Map([...names].map(([relation, values]) => [relation, [...values].sort()]));
+
+    describe('Catalog reads for a group of relations', () => {
+      it('reads column details as each relation reads alone', async () => {
+        const columns = await this.connector.getColumns!(schema, [table, missing, view]);
+        expect(columns).toEqual(new Map([
+          [table, await this.connector.getTableSchema(table, schema)],
+          [view, await this.connector.getTableSchema(view, schema)],
+        ]));
+        expect(columns.get(table)!.length).toBeGreaterThan(0);
+        expect(columns.get(view)!.length).toBeGreaterThan(0);
+      });
+
+      it('reads column names in the order of the details', async () => {
+        expect(await this.connector.getColumnNames!(schema, [view, missing, table])).toEqual(new Map([
+          [table, await columnNames(table)],
+          [view, await columnNames(view)],
+        ]));
+      });
+
+      it('reads index names, leaving out a relation that has none', async () => {
+        const names = sorted(await this.connector.getIndexNames!(schema, [table, missing]));
+        expect(names).toEqual(new Map([[table, await indexNames(table)]]));
+        expect(names.get(table)!.length).toBeGreaterThan(0);
+      });
+
+      it('answers no names with an empty map', async () => {
+        expect(await this.connector.getColumns!(schema, [])).toEqual(new Map());
+        expect(await this.connector.getColumnNames!(schema, [])).toEqual(new Map());
+        expect(await this.connector.getIndexNames!(schema, [])).toEqual(new Map());
+      });
+
+      it('leaves out a relation that is not there, alone or in a group', async () => {
+        for (const names of [[missing], [missing, `${missing}_2`]]) {
+          expect(await this.connector.getColumns!(schema, names)).toEqual(new Map());
+          expect(await this.connector.getColumnNames!(schema, names)).toEqual(new Map());
+          expect(await this.connector.getIndexNames!(schema, names)).toEqual(new Map());
+        }
+      });
+
+      if (respelled) {
+        const { create, drop, stored, requested } = respelled;
+        it('keys a single relation by the name as requested, however the catalog spells it', async () => {
+          await this.connector.executeSQL(create, {});
+          try {
+            expect(await this.connector.getColumns!(schema, [requested])).toEqual(
+              new Map([[requested, await this.connector.getTableSchema(stored, schema)]])
+            );
+            expect(await this.connector.getColumnNames!(schema, [requested])).toEqual(
+              new Map([[requested, await columnNames(stored)]])
+            );
+            expect(sorted(await this.connector.getIndexNames!(schema, [requested]))).toEqual(
+              new Map([[requested, await indexNames(stored)]])
+            );
+            expect((await columnNames(stored)).length).toBeGreaterThan(0);
+            expect((await indexNames(stored)).length).toBeGreaterThan(0);
+          } finally {
+            await this.connector.executeSQL(drop, {});
+          }
+        });
+      }
+    });
   }
 
   /** The connect-stall contract (see connect-stall.ts), against this suite's server. */
