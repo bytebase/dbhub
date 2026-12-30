@@ -307,6 +307,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
       // Autovacuum analyzes the partitions but never the partitioned table itself
       await postgresTest.connector.executeSQL(`
         CREATE TABLE measurements (id integer, taken_on date) PARTITION BY RANGE (taken_on);
+        COMMENT ON TABLE measurements IS 'Partitioned readings';
         CREATE TABLE measurements_2024 PARTITION OF measurements FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
         CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
         INSERT INTO measurements SELECT g, DATE '2024-06-01' FROM generate_series(1, 20) g;
@@ -323,6 +324,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
         );
         const results = JSON.parse(response.content[0].text).data.results;
 
+        expect(results[0].comment).toBe('Partitioned readings');
+        expect(await postgresTest.connector.getTableMetadata!('measurements', 'public', false)).toEqual({
+          rowCount: 30, comment: 'Partitioned readings', indexes: [],
+        });
         expect(results.map((r: { name: string; row_count: number | null }) => [r.name, r.row_count])).toEqual([
           ['measurements', 30],
           ['measurements_2024', 20],
@@ -524,6 +529,18 @@ describe('PostgreSQL Connector Integration Tests', () => {
       );
 
       expect(result.resultSets.at(-1)!.rows).toEqual([{ d: '01/03/2024', span: 'P1DT2H' }]);
+    });
+
+    it('includes indexes only for full table metadata and preserves unknown counts', async () => {
+      const { connector } = postgresTest;
+      const summary = await connector.getTableMetadata!('users', 'public', false);
+      expect(summary).toMatchObject({ comment: 'Application users', indexes: [] });
+      expect(await connector.getTableMetadata!('users', 'public', true)).toEqual({
+        ...summary, indexes: await connector.getTableIndexes('users'),
+      });
+      expect(await connector.getTableMetadata!('missing', 'public', false)).toEqual({
+        rowCount: null, comment: null, indexes: [],
+      });
     });
 
     it('should return comment for views via getTableComment', async () => {
