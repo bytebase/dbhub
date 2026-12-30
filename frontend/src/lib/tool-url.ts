@@ -8,7 +8,7 @@ import {
   type SearchObjectsValues,
 } from './search-objects';
 
-interface ToolInputs {
+export interface ToolInputs {
   sql: string;
   params: ParameterValues;
   searchValues: SearchObjectsValues;

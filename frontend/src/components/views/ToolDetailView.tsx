@@ -150,10 +150,7 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
     setSqlError('');
     resetCopy();
   }, [resetCopy]);
-  const { sql, setSql, params, setParams, searchValues, setSearchValues } = useToolUrlState(
-    tool,
-    resetFeedback
-  );
+  const { sql, params, searchValues, updateInputs } = useToolUrlState(tool, resetFeedback);
 
   const customCall = useMemo(() => {
     if (tool.kind !== 'custom' || needsPrincipal) return;
@@ -164,9 +161,9 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
   const editorSql = takesSql ? sql : customCall?.executedSql ?? tool.statement ?? '';
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
-    setSearchValues(nextValues);
+    updateInputs({ searchValues: nextValues });
     setSearchErrors((prev) => (Object.keys(prev).length > 0 ? validateSearchObjects(nextValues) : prev));
-  }, [setSearchValues]);
+  }, [updateInputs]);
 
   const prepareRun = useCallback(() => {
     if (needsPrincipal) return;
@@ -238,9 +235,9 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
   }, [tool, prepareRun]);
 
   const handleSqlChange = useCallback((value: string) => {
-    setSql(value);
+    updateInputs({ sql: value });
     if (value.trim()) setSqlError('');
-  }, [setSql]);
+  }, [updateInputs]);
 
   return (
     <>
@@ -277,7 +274,7 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
               <ParameterForm
                 parameters={tool.parameters}
                 values={params}
-                onChange={setParams}
+                onChange={params => updateInputs({ params })}
               />
             </div>
           </div>

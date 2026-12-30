@@ -1,25 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { ParameterValues } from '../lib/tool-parameters';
-import { readToolInputs, toolQueryWriters } from '../lib/tool-url';
+import { readToolInputs, toolQueryWriters, type ToolInputs } from '../lib/tool-url';
 import type { Tool } from '../types/datasource';
 
 export function useToolUrlState(tool: Tool, onNavigate: () => void) {
   const [query, setQuery] = useSearchParams();
   const search = useMemo(() => query.toString(), [query]);
-  const inputs = useMemo(() => readToolInputs(query, tool.parameters), [query, tool.parameters]);
-  const [sql, setSql] = useState(inputs.sql);
-  const [params, setParams] = useState<ParameterValues>(inputs.params);
-  const [searchValues, setSearchValues] = useState(inputs.searchValues);
+  const [inputs, updateInputs] = useReducer(
+    (current: ToolInputs, changes: Partial<ToolInputs>) => ({ ...current, ...changes }),
+    query,
+    query => readToolInputs(query, tool.parameters)
+  );
   const synced = useRef(search);
 
   useEffect(() => {
     // Restore inputs on navigation. Re-reading our own writes would erase raw edits.
     if (synced.current !== search) {
       synced.current = search;
-      setSql(inputs.sql);
-      setParams(inputs.params);
-      setSearchValues(inputs.searchValues);
+      updateInputs(readToolInputs(query, tool.parameters));
       onNavigate();
       return;
     }
@@ -29,14 +27,14 @@ export function useToolUrlState(tool: Tool, onNavigate: () => void) {
 
     const timer = setTimeout(() => {
       const next = new URLSearchParams(query);
-      write(next, { sql, params, searchValues });
+      write(next, inputs);
       const nextSearch = next.toString();
       if (nextSearch === search) return;
       synced.current = nextSearch;
       setQuery(next, { replace: true });
     }, 300);
     return () => clearTimeout(timer);
-  }, [tool.kind, inputs, query, search, setQuery, onNavigate, sql, params, searchValues]);
+  }, [tool.kind, inputs, query, search, setQuery, onNavigate, tool.parameters]);
 
-  return { sql, setSql, params, setParams, searchValues, setSearchValues };
+  return { ...inputs, updateInputs };
 }
