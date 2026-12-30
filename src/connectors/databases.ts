@@ -72,7 +72,10 @@ for (const type of CONNECTOR_TYPES) {
 }
 
 export function connectorTypeForScheme(scheme: string): ConnectorType | undefined {
-  return schemes.get(scheme);
+  // Redis also accepts mixed-case schemes. Keep every other driver's spelling strict.
+  const lower = scheme.toLowerCase();
+  const type = schemes.get(lower);
+  return scheme === lower || type === "redis" ? type : undefined;
 }
 
 // Lazy sources can have a malformed host. Only the scheme is needed here.
@@ -80,15 +83,11 @@ export function inferDatabaseType(dsn: string): ConnectorType | undefined {
   return connectorTypeForScheme(dsn.split(":", 1)[0]);
 }
 
-// Routing requires the full "://" prefix. Redis also accepts mixed-case schemes.
+// Routing requires the full "://" prefix.
 export function connectorTypeForDSN(dsn: string): ConnectorType | undefined {
   if (typeof dsn !== "string") return undefined;
   const end = dsn.indexOf("://");
-  if (end === -1) return undefined;
-  const scheme = dsn.slice(0, end);
-  const lower = scheme.toLowerCase();
-  const type = schemes.get(lower);
-  return scheme === lower || type === "redis" ? type : undefined;
+  return end === -1 ? undefined : connectorTypeForScheme(dsn.slice(0, end));
 }
 
 export function getDefaultPortForType(type: ConnectorType, sslmode?: string): number | undefined {

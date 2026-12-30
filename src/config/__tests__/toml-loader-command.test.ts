@@ -114,6 +114,12 @@ describe("MongoDB", () => {
 });
 
 describe("Redis", () => {
+  it("infers mixed-case Redis schemes and preserves TLS", () => {
+    const [source] = load('dsn = "ReDiSs://cache/3"').sources;
+    expect(source).toMatchObject({ type: "redis", host: "cache", database: "3" });
+    expect(parseRedisDsn(buildDSNFromSource(source)).tls).toBe(true);
+  });
+
   it.each([
     [`dsn = "${redis}"\nquery_timeout = 30`, /cannot stop a command once it is sent/],
     [`dsn = "${redis}"${tool("health_check")}`, /has no health_check tool\. Run \["INFO"\]/],

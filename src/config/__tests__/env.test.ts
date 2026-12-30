@@ -192,10 +192,18 @@ describe('Environment Configuration Tests', () => {
       ['mongodb+srv://cluster.example.com/shop', 'mongodb'],
       ['redis://localhost:6379/1', 'redis'],
       ['rediss://cache.example.com/0', 'redis'],
+      ['ReDiS://localhost/1', 'redis'],
     ])('preserves %s and resolves its canonical type', async (dsn, type) => {
       process.env.DSN = dsn;
       const result = await load();
       expect(result!.sources).toMatchObject([{ dsn, type }]);
+    });
+
+    it('keeps the endpoint and TLS scheme for uppercase Redis command-line DSNs', async () => {
+      const dsn = 'REDISS://cache:6380/3';
+      const result = await load('--dsn', dsn);
+      expect(result!.sources[0]).toMatchObject({ type: 'redis', host: 'cache', port: 6380, database: '3', dsn });
+      await expect(load('--dsn', 'POSTGRES://db/shop')).rejects.toThrow(/Unsupported database type/);
     });
 
     it('accepts a MongoDB seed list on the command line', async () => {
