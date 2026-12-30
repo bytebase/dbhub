@@ -677,6 +677,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(await parameters('by_mood')).toBe('ids IN integer[], m IN mood, tags IN text[], total OUT bigint');
       expect(await parameters('get_user_count')).toBe('');
       expect((await connector.getStoredProcedureDetail('moods')).return_type).toBe('mood[]');
+      expect(await connector.getRoutineSummaries!('public', 'function')).toContainEqual({
+        name: 'moods', type: 'function', language: 'SQL', return_type: 'mood[]',
+      });
     });
 
     it('should describe one overload when the role cannot use the others', async () => {
@@ -690,6 +693,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
         const detail = await connector.getStoredProcedureDetail('overloaded');
         expect(detail).toMatchObject({ parameter_list: 'a IN text', return_type: 'text' });
         expect(detail.definition).toContain('overloaded(a text)');
+        const summaries = await connector.getRoutineSummaries!('public', 'function');
+        expect(summaries.filter((row) => row.name === 'overloaded')).toEqual([
+          { name: 'overloaded', type: 'function', language: detail.language, return_type: 'text' },
+        ]);
       });
     });
 
@@ -701,7 +708,11 @@ describe('PostgreSQL Connector Integration Tests', () => {
       `, {});
       try {
         for (const type of ['function', 'procedure'] as const) {
-          expect(await connector.getStoredProcedureDetail('same_name', 'public', type)).toMatchObject({ procedure_type: type });
+          const detail = await connector.getStoredProcedureDetail('same_name', 'public', type);
+          expect(detail.procedure_type).toBe(type);
+          expect(await connector.getRoutineSummaries!('public', type)).toContainEqual({
+            name: 'same_name', type, language: detail.language, return_type: detail.return_type,
+          });
         }
       } finally {
         await connector.executeSQL('DROP FUNCTION same_name(); DROP PROCEDURE same_name(integer)', {});
