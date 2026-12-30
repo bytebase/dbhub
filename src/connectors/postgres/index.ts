@@ -366,25 +366,36 @@ export class PostgresConnector implements Connector {
     );
   }
 
+  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
+    const stats = await this.tableStats(tableName, schema, true);
+    const indexes = includeIndexes ? await this.getTableIndexes(tableName, schema) : [];
+    return { ...stats, indexes };
+  }
+
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+    return (await this.tableStats(tableName, schema, false)).rowCount;
+  }
+
+  private async tableStats(tableName: string, schema: string | undefined, includeComment: boolean) {
     // Autovacuum never analyzes a partitioned table itself, only its
     // partitions, so the parent's reltuples stays -1 unless someone runs
     // ANALYZE on it by hand. Add up the leaf partitions instead, walking
     // pg_inherits rather than pg_partition_tree(), which needs PostgreSQL 12.
-    const rows = await this.catalogRows<{ count: string | null }>(
+    const rows = await this.catalogRows<{ count: string | null; comment?: string | null }>(
       `
-        SELECT (CASE WHEN c.relkind = 'p' THEN (
+        SELECT ${includeComment ? "pg_catalog.obj_description(c.oid) AS comment," : ""}
+          (CASE WHEN c.relkind = 'p' THEN (
             WITH RECURSIVE tree AS (
               SELECT c.oid
               UNION ALL
-              SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.oid
+              SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid
             )
             SELECT sum(p.reltuples::float8) FILTER (WHERE p.reltuples >= 0)
-            FROM tree JOIN pg_class p ON p.oid = tree.oid
+            FROM tree JOIN pg_catalog.pg_class p ON p.oid = tree.oid
             WHERE p.relkind <> 'p'
           ) ELSE c.reltuples END)::bigint as count
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relname = $1
         AND n.nspname = $2
         AND c.relkind IN ('r','p','m','f')
@@ -393,7 +404,7 @@ export class PostgresConnector implements Connector {
     );
 
     const count = toNullableNumber(rows[0]?.count);
-    return count !== null && count >= 0 ? count : null;
+    return { rowCount: count !== null && count >= 0 ? count : null, comment: rows[0]?.comment || null };
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
