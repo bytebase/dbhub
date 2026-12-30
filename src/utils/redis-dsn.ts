@@ -7,7 +7,7 @@
  * uses it, and the driver is an optional dependency.
  */
 
-import { SafeURL, bracketIPv6 } from "./safe-url.js";
+import { SafeURL, bracketIPv6, decodedQuery } from "./safe-url.js";
 import { DATABASES, connectorTypeForDSN } from "../connectors/databases.js";
 
 export interface ParsedRedisDsn {
@@ -43,7 +43,7 @@ export function parseRedisDsn(dsn: string, parsed?: SafeURL): ParsedRedisDsn {
     throw new Error("the host is missing");
   }
   // DBHub's sslmode is not a Redis option; the scheme carries TLS.
-  if ([...url.searchParams.keys()].some((key) => key.toLowerCase() === "sslmode")) {
+  if ([...decodedQuery(dsn).keys()].some((key) => key.toLowerCase() === "sslmode")) {
     throw new Error("sslmode is not a Redis option. Use the rediss:// scheme for TLS.");
   }
   const path = url.pathname.replace(/^\//, "");
