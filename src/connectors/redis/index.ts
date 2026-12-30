@@ -75,8 +75,8 @@ interface KeySample {
   takenAt: number;
   namespaces: ReadonlyMap<string, SampledNamespace>;
   sampledKeys: number;
-  /** Keys in the database when the sample was taken (DBSIZE). */
-  totalKeys: number;
+  /** Shared by estimates for an incomplete scan. */
+  totalKeys?: Promise<number>;
   /** The scan reached its end, so every key present throughout it was seen. */
   complete: boolean;
   /** A sampled key was found to have changed type; searches that begin from now on take a new sample. */
@@ -336,7 +336,6 @@ export class RedisConnector implements CommandConnector {
   /** SCAN from cursor 0 until enough distinct keys, the end of the keyspace, or the time limit. Never KEYS. */
   private async takeKeySample(): Promise<KeySample> {
     const startedAt = Date.now();
-    const totalKeys = Number(convertReply(await this.send(["DBSIZE"])));
     const seen = new Set<string>();
     const sampled: SampledKey[] = [];
     let cursor = "0";
@@ -356,10 +355,17 @@ export class RedisConnector implements CommandConnector {
       takenAt: Date.now(),
       namespaces: new Map(groupKeyNamespaces(sampled).map((group) => [group.name, group])),
       sampledKeys: sampled.length,
-      totalKeys,
       complete,
       stale: false,
     };
+  }
+
+  private totalKeys(sample: KeySample): Promise<number> {
+    if (!sample.totalKeys) {
+      sample.totalKeys = this.send(["DBSIZE"]).then((reply) => Number(convertReply(reply)));
+      sample.totalKeys.catch(() => { delete sample.totalKeys; });
+    }
+    return sample.totalKeys;
   }
 
   private async namespace(name: string, schema?: string): Promise<{ sample: KeySample; namespace: SampledNamespace } | null> {
@@ -391,7 +397,7 @@ export class RedisConnector implements CommandConnector {
     if (sample.complete || sample.sampledKeys === 0) {
       return namespace.keys.length;
     }
-    return Math.round((namespace.keys.length / sample.sampledKeys) * sample.totalKeys);
+    return Math.round((namespace.keys.length / sample.sampledKeys) * await this.totalKeys(sample));
   }
 
   // Names and row counts only need the sampled keys. Share TYPE replies
@@ -430,7 +436,7 @@ export class RedisConnector implements CommandConnector {
     const { types } = await this.namespaceDetails(namespace);
     const count = sample.complete
       ? `counted from all ${sample.sampledKeys.toLocaleString("en-US")} keys`
-      : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${sample.totalKeys.toLocaleString("en-US")} keys`;
+      : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${(await this.totalKeys(sample)).toLocaleString("en-US")} keys`;
     // A key shown as hex cannot be read by that text, which names another key
     const example = namespace.exampleReadable
       ? `e.g. ${namespace.example}`
