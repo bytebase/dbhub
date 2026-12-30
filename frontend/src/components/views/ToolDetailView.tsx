@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState, useCallback, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useReducer, useState, useCallback, useMemo, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { Navigate } from 'react-router-dom';
 import { useSourceParams } from '../../lib/routes';
@@ -112,7 +112,9 @@ export default function ToolDetailView() {
             <p {...stylex.props(text.muted)}>Interactive UI for this tool is coming soon.</p>
           </div>
         ) : (
-          <ToolRunner key={JSON.stringify([sourceId, toolName])} tool={tool} database={source.type} />
+          <Suspense fallback={<div role="status" {...stylex.props(text.muted)}>Loading SQL editor…</div>}>
+            <ToolRunner key={JSON.stringify([sourceId, toolName])} tool={tool} database={source.type} />
+          </Suspense>
         )}
       </div>
     </div>

@@ -1,4 +1,6 @@
-export { SqlEditor } from './SqlEditor';
+import { lazy } from 'react';
+
+export const SqlEditor = lazy(() => import('./SqlEditor').then(({ SqlEditor }) => ({ default: SqlEditor })));
 export type { SqlEditorHandle } from './SqlEditor';
 export { ParameterForm } from './ParameterForm';
 export { SearchObjectsForm } from './SearchObjectsForm';
