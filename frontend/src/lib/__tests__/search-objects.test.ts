@@ -4,6 +4,7 @@ import {
   DETAIL_LEVEL_OPTIONS,
   OBJECT_TYPE_OPTIONS,
   buildSearchObjectsArgs,
+  formatSearchObjectsCall,
   isSearchDetailLevel,
   isSearchObjectType,
   validateSearchObjects,
@@ -17,6 +18,13 @@ describe('Workbench object search', () => {
     expect(DETAIL_LEVEL_OPTIONS.map(option => option.label)).toEqual([
       'Names (minimal)', 'Summary (metadata)', 'Full (all details)',
     ]);
+  });
+
+  it('shows the effective limit and omits hidden filters in the result label', () => {
+    const args = buildSearchObjectsArgs({ ...DEFAULT_SEARCH_OBJECTS_VALUES, table: 'hidden', limit: '' });
+    expect(formatSearchObjectsCall('search_objects_app', args)).toBe(
+      'search_objects_app(object_type=table, pattern=%, detail_level=names, limit=100)'
+    );
   });
 
   it('uses the default pattern and lets the server supply an omitted limit', () => {

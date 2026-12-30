@@ -6,6 +6,7 @@ import {
 } from '../../../src/tools/search-options';
 
 export { SEARCH_LIMIT };
+export { formatSearchObjectsCall } from '../../../src/tools/search-options';
 
 type SearchObjectType = typeof SEARCH_OBJECT_TYPES[number];
 type SearchDetailLevel = typeof SEARCH_DETAIL_LEVELS[number];
@@ -87,27 +88,15 @@ export function validateSearchObjects(values: SearchObjectsValues): SearchObject
   return errors;
 }
 
-export function buildSearchObjectsArgs(values: SearchObjectsValues): Record<string, unknown> {
-  const args: Record<string, unknown> = {
+export function buildSearchObjectsArgs(values: SearchObjectsValues) {
+  const { schema, table } = getSearchFilters(values);
+  const limit = values.limit.trim();
+  return {
     object_type: values.object_type,
     pattern: values.pattern.trim() || SEARCH_DEFAULTS.pattern,
     detail_level: values.detail_level,
+    ...(schema && { schema }),
+    ...(table && { table }),
+    ...(limit && { limit: Number(limit) }),
   };
-
-  const { schema, table } = getSearchFilters(values);
-  if (schema) args.schema = schema;
-  if (table) args.table = table;
-  const trimmedLimit = values.limit.trim();
-  if (trimmedLimit !== '') {
-    args.limit = Number(trimmedLimit);
-  }
-
-  return args;
-}
-
-export function formatSearchObjectsCall(toolName: string, args: Record<string, unknown>): string {
-  const parts = Object.entries(args)
-    .filter(([, value]) => value !== undefined && value !== '')
-    .map(([key, value]) => `${key}=${value}`);
-  return `${toolName}(${parts.join(', ')})`;
 }

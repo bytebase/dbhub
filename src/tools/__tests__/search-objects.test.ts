@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
+import { requestStore } from '../../requests/index.js';
 import type { Connector, TableColumn, TableIndex } from '../../connectors/interface.js';
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema, type SearchInput } from '../search-objects.js';
 import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
@@ -49,6 +50,22 @@ describe('search_objects', () => {
     expect(payload.success, payload.error).toBe(true);
     return payload.data;
   }
+
+  it('records the exposed name, filters and effective limit for each search', async () => {
+    const binding = bindTool(db, { name: 'search_objects', source: 'default' }, { name: 'search_objects_app' });
+    const run = createSearchDatabaseObjectsToolHandler(binding);
+    const trace = vi.spyOn(requestStore, 'add');
+    try {
+      for (const limit of [1, 50, undefined]) {
+        await run({ object_type: 'column', schema: 'public', table: 'users', limit }, null);
+      }
+      expect(trace.mock.calls.map(([entry]) => entry.sql)).toEqual([1, 50, 100].map(limit =>
+        `search_objects_app(object_type=column, pattern=%, detail_level=names, schema=public, table=users, limit=${limit})`
+      ));
+    } finally {
+      trace.mockRestore();
+    }
+  });
 
   describe('schema selection', () => {
     it.each(searchDatabaseObjectsInputSchema.shape.object_type.options)(
