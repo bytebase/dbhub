@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildDSNFromSource } from "../../config/source-dsn.js";
 import type { Source } from "../../config/live.js";
 import { buildSourceDisplayInfo, generateStartupTable, type SourceDisplayInfo } from "../startup-table.js";
 
@@ -13,7 +14,8 @@ const source: SourceDisplayInfo = {
 
 describe("buildSourceDisplayInfo", () => {
   function display(type: Source["type"], fields: Partial<Source["config"]>) {
-    return buildSourceDisplayInfo([{ type, dsn: fields.dsn ?? "", config: { id: "db", type, ...fields } }], () => [], false)[0];
+    const config = { id: "db", type, ...fields };
+    return buildSourceDisplayInfo([{ type, dsn: buildDSNFromSource(config), config }], () => [], false)[0];
   }
 
   it.each([
@@ -24,9 +26,14 @@ describe("buildSourceDisplayInfo", () => {
     expect(display("clickhouse", { dsn })).toMatchObject({ host, database: "shop" });
   });
 
+  it.each(["require", "verify-full"] as const)("uses a separate ClickHouse sslmode=%s with a DSN", sslmode => {
+    expect(display("clickhouse", { dsn: "clickhouse://db/shop", sslmode }).host).toBe("db:8443");
+    expect(display("clickhouse", { dsn: "clickhouse://db:9000/shop", sslmode }).host).toBe("db:9000");
+  });
+
   it("applies the same defaults to separate fields", () => {
-    expect(display("clickhouse", { host: "db", sslmode: "require" }).host).toBe("db:8443");
-    expect(display("postgres", { host: "::1" }).host).toBe("[::1]:5432");
+    expect(display("clickhouse", { host: "db", database: "shop", user: "default", sslmode: "require" }).host).toBe("db:8443");
+    expect(display("postgres", { host: "::1", database: "shop", user: "app", password: "test" }).host).toBe("[::1]:5432");
   });
 
   it.each([

@@ -2,7 +2,6 @@ import type { Source } from "../config/live.js";
 import { bracketIPv6, decodedQuery } from "./safe-url.js";
 import { getDefaultPortForType } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN } from "./dsn-obfuscate.js";
-import { redactDuckdbTarget } from "./duckdb-dsn.js";
 
 /**
  * Information about a source and its tools for display
@@ -31,20 +30,20 @@ const BOX = {
   bullet: "•",
 };
 
-function parseHostAndDatabase({ config, type }: Source): { host: string; database: string } {
-  const { dsn } = config;
-  const info = dsn ? parseConnectionInfoFromDSN(dsn) : config;
+function parseHostAndDatabase({ dsn, type }: Source): { host: string; database: string } {
+  // The prepared DSN includes options supplied separately in TOML.
+  const info = parseConnectionInfoFromDSN(dsn);
   if (!info) return { host: "unknown", database: "" };
 
   const { host = "", database = "" } = info;
   if (type === "sqlite") return { host: "", database: database || ":memory:" };
-  if (type === "duckdb") return { host: "", database: dsn ? database : redactDuckdbTarget(database) };
+  if (type === "duckdb") return { host: "", database };
 
   // A seed list already labels each port. SRV records supply their own ports.
-  if (!host || (type === "mongodb" && (host.includes(",") || dsn?.startsWith("mongodb+srv://")))) {
+  if (!host || (type === "mongodb" && (host.includes(",") || dsn.startsWith("mongodb+srv://")))) {
     return { host, database };
   }
-  const sslmode = type === "clickhouse" && dsn ? decodedQuery(dsn).getAll("sslmode").at(-1) : config.sslmode;
+  const sslmode = type === "clickhouse" ? decodedQuery(dsn).getAll("sslmode").at(-1) : undefined;
   const port = info.port ?? getDefaultPortForType(type, sslmode);
   return { host: port ? `${bracketIPv6(host)}:${port}` : host, database };
 }
