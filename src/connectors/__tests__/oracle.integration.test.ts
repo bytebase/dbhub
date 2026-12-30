@@ -255,6 +255,9 @@ describe('Oracle Connector Integration Tests', () => {
     it('lists views separately from tables', async () => {
       expect(await oracleTest.connector.getViews()).toContain('ACTIVE_USERS');
       expect(await oracleTest.connector.getTables()).not.toContain('ACTIVE_USERS');
+      expect(await oracleTest.connector.getTablesAndViews!('test')).toEqual({
+        tables: await oracleTest.connector.getTables(), views: await oracleTest.connector.getViews(),
+      });
     });
 
     it('reports the connected user as the default schema', async () => {

@@ -122,6 +122,25 @@ describe('OracleConnector session tags', () => {
     }
   );
 
+  it('lists tables and views with one tagged catalog read', async () => {
+    const { connector, connection, pool } = await connectRecording();
+    pool.getConnection.mockClear();
+    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
+      { TABLE_NAME: 'ACTIVE', TABLE_TYPE: 'VIEW' }, { TABLE_NAME: 'USERS', TABLE_TYPE: 'TABLE' },
+    ] });
+    expect(await connector.getTablesAndViews('sales')).toEqual({ tables: ['USERS'], views: ['ACTIVE'] });
+    expect(pool.getConnection).toHaveBeenCalledTimes(1);
+    expect(connection.action).toBe('getTablesAndViews');
+    expect(connection.execute).toHaveBeenCalledTimes(1);
+    expect(connection.execute.mock.calls[0][1]).toEqual({ schema: 'SALES' });
+  });
+
+  it('keeps tables when the view catalog is inaccessible', async () => {
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce({ rows: [{ TABLE_NAME: 'USERS' }] });
+    expect(await connector.getTablesAndViews()).toEqual({ tables: ['USERS'], views: [] });
+  });
+
   it.each([false, true])('reads metadata in one session (indexes: %s)', async (full) => {
     const { connector, connection, pool } = await connectRecording();
     pool.getConnection.mockClear();
