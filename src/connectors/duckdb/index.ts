@@ -36,7 +36,6 @@ import type {
 } from "@duckdb/node-api";
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -82,16 +81,14 @@ const LIST_NAME_QUERIES = {
  */
 const READ_ONLY_STATEMENT_TYPES = new Set(["SELECT", "EXPLAIN"]);
 
-class DuckDBDSNParser implements DSNParser {
-  async parse(dsn: string, _config?: ConnectorConfig): Promise<DuckDBTarget> {
-    assertDSNScheme(dsn, "duckdb");
-    try {
-      return parseDuckdbDsn(dsn);
-    } catch (error) {
-      throw new Error(
-        `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+function duckdbTarget(dsn: string): DuckDBTarget {
+  assertDSNScheme(dsn, "duckdb");
+  try {
+    return parseDuckdbDsn(dsn);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -277,7 +274,6 @@ class SanitizedError extends Error {}
 export class DuckDBConnector implements Connector {
   readonly id = "duckdb";
   name = DATABASES[this.id].name;
-  dsnParser = new DuckDBDSNParser();
 
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
@@ -333,7 +329,7 @@ export class DuckDBConnector implements Connector {
   }
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
-    const target = await this.dsnParser.parse(dsn, config);
+    const target = duckdbTarget(dsn);
     const readonly = config?.readonly === true;
     this.queryTimeoutMs =
       config?.queryTimeoutSeconds !== undefined ? config.queryTimeoutSeconds * 1000 : undefined;

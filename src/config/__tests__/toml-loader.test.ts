@@ -5,10 +5,10 @@ import { buildDSNFromSource } from '../source-dsn.js';
 import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../prepare.js';
 import { CONNECTOR_TYPES, DATABASES, type ConnectorType } from '../../connectors/databases.js';
-import { SQLiteConnector } from '../../connectors/sqlite/index.js';
+import { parseSqliteDsn } from '../../connectors/sqlite/index.js';
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from '../../utils/connect-timeout.js';
 import { MAX_QUERY_TIMEOUT_SECONDS } from '../../utils/query-timeout.js';
-import { SQLServerConnector } from '../../connectors/sqlserver/index.js';
+import { parseSqlServerDsn } from '../../connectors/sqlserver/index.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -121,17 +121,16 @@ dsn = "sqlite:///path/to/database.db"
       ['sqlite:///./data/app.db'],
       ['sqlite://./data/app.db'],
       ['sqlite://data/app.db'],
-    ])('should resolve the relative path in dsn = "%s" against the config file directory', async (dsn) => {
+    ])('should resolve the relative path in dsn = "%s" against the config file directory', (dsn) => {
       const { confDir, source } = loadFromConfDir(`dsn = "${dsn}"`);
       const expected = path.join(confDir, 'data', 'app.db');
 
       expect(source.database).toBe(expected);
       // What matters is the file the connector ends up opening
-      const { dbPath } = await new SQLiteConnector().dsnParser.parse(buildDSNFromSource(source));
-      expect(dbPath).toBe(expected);
+      expect(parseSqliteDsn(buildDSNFromSource(source))).toBe(expected);
     });
 
-    it('should expand ~ in a sqlite dsn', async () => {
+    it('should expand ~ in a sqlite dsn', () => {
       const source = loadToml(`
 [[sources]]
 id = "home"
@@ -140,8 +139,7 @@ dsn = "sqlite:///~/databases/local.db"
       const expected = path.join(os.homedir(), 'databases', 'local.db');
 
       expect(source.database).toBe(expected);
-      const { dbPath } = await new SQLiteConnector().dsnParser.parse(buildDSNFromSource(source));
-      expect(dbPath).toBe(expected);
+      expect(parseSqliteDsn(buildDSNFromSource(source))).toBe(expected);
     });
 
     it('should reject a sqlite dsn that names no file', () => {
@@ -634,7 +632,7 @@ sslmode = "verify-full"
 `);
         const builtDSN = buildDSNFromSource(result!.sources[0]);
         expect(builtDSN).toBe(dsn);
-        const config = await new SQLServerConnector().dsnParser.parse(builtDSN);
+        const config = await parseSqlServerDsn(builtDSN);
         expect(config.options?.encrypt).toBe(true);
         expect(config.options?.trustServerCertificate).toBe(false);
       });
@@ -664,7 +662,7 @@ sslmode = "verify-full"
           const builtDSN = buildDSNFromSource(result!.sources[0]);
           expect(result?.sources[0].sslmode).toBe('verify-full');
           expect(builtDSN).toBe(dsn);
-          await expect(new SQLServerConnector().dsnParser.parse(builtDSN)).rejects.toMatchObject({
+          await expect(parseSqlServerDsn(builtDSN)).rejects.toMatchObject({
             message: 'Failed to parse SQL Server DSN: Invalid sslmode. Specify exactly one value: disable, require, verify-full',
           });
         }
@@ -1009,11 +1007,10 @@ aws_profile = "development"
     // The DSN is only an intermediate encoding; what matters is the path the
     // connector ends up opening. Asserting the DSN string on its own let an
     // encoding that rewrote absolute paths into relative ones pass unnoticed.
-    describe('SQLite path round-trip through SQLiteDSNParser', () => {
-      const roundTrip = async (database: string): Promise<string> => {
+    describe('SQLite path round-trip through parseSqliteDsn', () => {
+      const roundTrip = (database: string): string => {
         const dsn = buildDSNFromSource({ id: 'test', type: 'sqlite', database });
-        const { dbPath } = await new SQLiteConnector().dsnParser.parse(dsn);
-        return dbPath;
+        return parseSqliteDsn(dsn);
       };
 
       it.each([
@@ -1021,8 +1018,8 @@ aws_profile = "development"
         ['a Windows drive-letter path', 'C:/Data/app/data.db'],
         ['a path containing spaces', '/var/lib/my app/data.db'],
         ['the :memory: sentinel', ':memory:'],
-      ])('preserves %s', async (_label, database) => {
-        await expect(roundTrip(database)).resolves.toBe(database);
+      ])('preserves %s', (_label, database) => {
+        expect(roundTrip(database)).toBe(database);
       });
     });
   });
@@ -1084,7 +1081,7 @@ database = "~/databases/local.db"
       // Verify third source (SQLite). Separators are normalised to forward
       // slashes. On Windows path.join yields backslashes, and
       // `sqlite:///C:\Users\...` does not match the drive-letter branch of
-      // SQLiteDSNParser, so the expanded path came back out as `/C:\Users\...`
+      // parseSqliteDsn, so the expanded path came back out as `/C:\Users\...`
       // and could never be opened.
       expect(result?.sources[2]).toMatchObject({
         id: 'local_sqlite',

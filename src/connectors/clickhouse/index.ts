@@ -2,7 +2,6 @@ import https from "node:https";
 import { createClient, ClickHouseError, ClickHouseLogLevel, type ClickHouseClient } from "@clickhouse/client";
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   DatabaseMessage,
@@ -50,36 +49,34 @@ export interface ClickHouseConnectionConfig {
  * `sslmode` is `require` or `verify-full`. The user defaults to `default` and
  * the database to `default`, as on the server.
  */
-export class ClickHouseDSNParser implements DSNParser {
-  async parse(dsn: string, _config?: ConnectorConfig): Promise<ClickHouseConnectionConfig> {
-    assertDSNScheme(dsn, "clickhouse");
+export function parseClickHouseDsn(dsn: string): ClickHouseConnectionConfig {
+  assertDSNScheme(dsn, "clickhouse");
 
-    try {
-      const url = new SafeURL(dsn);
+  try {
+    const url = new SafeURL(dsn);
 
-      const sslmode = (readSslMode(dsn, "clickhouse") ?? "disable") as ClickHouseSslMode;
-      const host = url.hostname;
-      if (!host) {
-        throw new Error("ClickHouse DSN must include a host");
-      }
-      const port = url.port
-        ? parseInt(url.port, 10)
-        : getDefaultPortForType("clickhouse", sslmode);
-      const scheme = sslmode === "disable" ? "http" : "https";
-
-      return {
-        // SafeURL hands back an IPv6 address without its brackets
-        url: `${scheme}://${bracketIPv6(host)}:${port}`,
-        username: url.username || "default",
-        password: url.password ?? "",
-        database: url.database || "default",
-        sslmode,
-      };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse ClickHouse DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
+    const sslmode = (readSslMode(dsn, "clickhouse") ?? "disable") as ClickHouseSslMode;
+    const host = url.hostname;
+    if (!host) {
+      throw new Error("ClickHouse DSN must include a host");
     }
+    const port = url.port
+      ? parseInt(url.port, 10)
+      : getDefaultPortForType("clickhouse", sslmode);
+    const scheme = sslmode === "disable" ? "http" : "https";
+
+    return {
+      // SafeURL hands back an IPv6 address without its brackets
+      url: `${scheme}://${bracketIPv6(host)}:${port}`,
+      username: url.username || "default",
+      password: url.password ?? "",
+      database: url.database || "default",
+      sslmode,
+    };
+  } catch (error) {
+    throw new Error(
+      `Failed to parse ClickHouse DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -169,7 +166,6 @@ export function splitKeyExpression(expression: string): string[] {
 export class ClickHouseConnector implements Connector {
   readonly id = "clickhouse";
   name = DATABASES[this.id].name;
-  dsnParser = new ClickHouseDSNParser();
 
   private connection?: { client: ClickHouseClient } | ClickHouseConnection;
   private defaultDatabase = "default";
@@ -177,7 +173,7 @@ export class ClickHouseConnector implements Connector {
   constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
-    const parsed = await this.dsnParser.parse(dsn, config);
+    const parsed = parseClickHouseDsn(dsn);
     const timeout = queryTimeouts(config?.queryTimeoutSeconds);
 
     const client = createClient({

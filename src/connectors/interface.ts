@@ -214,28 +214,12 @@ export interface ConnectorConfig {
   sessionSettings?: SessionSettings;
 }
 
-/**
- * Connection string (DSN) parser interface
- * Each connector needs to implement its own DSN parser
- */
-export interface DSNParser {
-  /**
-   * Parse a connection string into connector-specific configuration
-   * @param dsn - Database connection string
-   * @param config - Optional database-specific configuration options
-   */
-  parse(dsn: string, config?: ConnectorConfig): Promise<any>;
-}
-
 export interface Connector {
   /** A unique identifier for the connector */
   readonly id: ConnectorType;
 
   /** Human-readable name of the connector */
   name: string;
-
-  /** DSN parser for this connector */
-  dsnParser: DSNParser;
 
   /** The configured source that owns this connection. */
   readonly sourceId: string;

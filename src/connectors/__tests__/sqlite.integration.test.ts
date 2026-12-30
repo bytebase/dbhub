@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
-import { SQLiteConnector } from "../sqlite/index.js";
+import { SQLiteConnector, parseSqliteDsn } from "../sqlite/index.js";
 import { ConnectorManager } from "../manager.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import {
@@ -1127,7 +1127,7 @@ describe("SQLite Connector Integration Tests", () => {
         const expected = path.join(workDir, relativePath);
         const connector = new SQLiteConnector();
 
-        expect((await connector.dsnParser.parse(dsn)).dbPath).toBe(expected);
+        expect(parseSqliteDsn(dsn)).toBe(expected);
 
         await connector.connect(dsn);
         try {
@@ -1248,9 +1248,8 @@ describe("SQLite Connector Integration Tests", () => {
     // platform. sqlite-dsn.test.ts covers the upper-case C: spellings.
     it.each(["c:/temp/test.db", "D:/path/to/db.db"])(
       "should parse the Windows drive letter path %s as written",
-      async (dbPath) => {
-        const parsed = await new SQLiteConnector().dsnParser.parse(`sqlite:///${dbPath}`);
-        expect(parsed.dbPath).toBe(dbPath);
+      (dbPath) => {
+        expect(parseSqliteDsn(`sqlite:///${dbPath}`)).toBe(dbPath);
       }
     );
   });

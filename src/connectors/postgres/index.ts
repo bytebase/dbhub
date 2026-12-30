@@ -2,7 +2,6 @@ import pg from "pg";
 const { Pool } = pg;
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -68,60 +67,58 @@ function withDefaultConnectTimeout(Base: typeof pg.Client): typeof pg.Client {
   };
 }
 
-class PostgresDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<pg.PoolConfig> {
-    const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
-    const poolMaxConnections = config?.poolMaxConnections;
-    assertDSNScheme(dsn, "postgres");
+export async function parsePostgresDsn(dsn: string, config?: ConnectorConfig): Promise<pg.PoolConfig> {
+  const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
+  const poolMaxConnections = config?.poolMaxConnections;
+  assertDSNScheme(dsn, "postgres");
 
-    try {
-      const url = new SafeURL(dsn);
+  try {
+    const url = new SafeURL(dsn);
 
-      const poolConfig: pg.PoolConfig = {
-        host: url.hostname,
-        port: url.port ? parseInt(url.port) : DATABASES.postgres.port,
-        database: url.database,
-        user: url.username,
-        password: config?.password ?? url.password,
-        // Identifies DBHub in pg_stat_activity and log_line_prefix %a. A
-        // fallback, so PGAPPNAME wins; connect() drops it when
-        // [sources.session] sets application_name.
-        fallback_application_name: getApplicationName(),
-      };
+    const poolConfig: pg.PoolConfig = {
+      host: url.hostname,
+      port: url.port ? parseInt(url.port) : DATABASES.postgres.port,
+      database: url.database,
+      user: url.username,
+      password: config?.password ?? url.password,
+      // Identifies DBHub in pg_stat_activity and log_line_prefix %a. A
+      // fallback, so PGAPPNAME wins; connect() drops it when
+      // [sources.session] sets application_name.
+      fallback_application_name: getApplicationName(),
+    };
 
-      await configurePostgresTls(poolConfig, readSslMode(dsn, "postgres"), url.searchParams);
+    await configurePostgresTls(poolConfig, readSslMode(dsn, "postgres"), url.searchParams);
 
-      // Apply connection timeout if specified
-      if (connectionTimeoutSeconds !== undefined) {
-        // pg library expects timeout in milliseconds
-        poolConfig.connectionTimeoutMillis = connectionTimeoutSeconds * 1000;
-      } else {
-        poolConfig.Client = withDefaultConnectTimeout(
-          (poolConfig.Client as typeof pg.Client | undefined) ?? pg.Client
-        ) as unknown as pg.PoolConfig["Client"];
-      }
-
-      const timeout = queryTimeouts(config?.queryTimeoutSeconds);
-      if (timeout) {
-        poolConfig.statement_timeout = timeout.serverMs;
-        poolConfig.query_timeout = timeout.clientMs;
-      }
-
-      if (poolMaxConnections !== undefined) {
-        poolConfig.max = poolMaxConnections;
-      }
-
-      return poolConfig;
-    } catch (error) {
-      if (error instanceof FailedToReadCertificate) {
-        throw error;
-      }
-      const originalError = error instanceof Error ? error : new Error(String(error));
-      throw new Error(
-        `Failed to parse PostgreSQL DSN: ${originalError.message}`,
-        { cause: originalError }
-      );
+    // Apply connection timeout if specified
+    if (connectionTimeoutSeconds !== undefined) {
+      // pg library expects timeout in milliseconds
+      poolConfig.connectionTimeoutMillis = connectionTimeoutSeconds * 1000;
+    } else {
+      poolConfig.Client = withDefaultConnectTimeout(
+        (poolConfig.Client as typeof pg.Client | undefined) ?? pg.Client
+      ) as unknown as pg.PoolConfig["Client"];
     }
+
+    const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+    if (timeout) {
+      poolConfig.statement_timeout = timeout.serverMs;
+      poolConfig.query_timeout = timeout.clientMs;
+    }
+
+    if (poolMaxConnections !== undefined) {
+      poolConfig.max = poolMaxConnections;
+    }
+
+    return poolConfig;
+  } catch (error) {
+    if (error instanceof FailedToReadCertificate) {
+      throw error;
+    }
+    const originalError = error instanceof Error ? error : new Error(String(error));
+    throw new Error(
+      `Failed to parse PostgreSQL DSN: ${originalError.message}`,
+      { cause: originalError }
+    );
   }
 }
 
@@ -131,7 +128,6 @@ class PostgresDSNParser implements DSNParser {
 export class PostgresConnector implements Connector {
   readonly id = "postgres";
   name = DATABASES[this.id].name;
-  dsnParser = new PostgresDSNParser();
 
   private pool: pg.Pool | null = null;
 
@@ -145,7 +141,7 @@ export class PostgresConnector implements Connector {
     this.defaultSchema = "public";
 
     try {
-      const poolConfig = await this.dsnParser.parse(dsn, config);
+      const poolConfig = await parsePostgresDsn(dsn, config);
 
       // Return date/timestamp and interval values as the server's verbatim text
       // instead of host-local Dates and interval objects (see type-parsers.ts).

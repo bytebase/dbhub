@@ -4,12 +4,12 @@ import os from 'os';
 import path from 'path';
 import pg from 'pg';
 import { connectorTypeForDSN, getDefaultPortForType } from '../databases.js';
-import { PostgresConnector } from '../postgres/index.js';
-import { MySQLConnector } from '../mysql/index.js';
-import { MariaDBConnector } from '../mariadb/index.js';
-import { SQLServerConnector } from '../sqlserver/index.js';
-import { OracleConnector } from '../oracle/index.js';
-import { ClickHouseConnector } from '../clickhouse/index.js';
+import { parsePostgresDsn } from '../postgres/index.js';
+import { parseMySQLDsn } from '../mysql/index.js';
+import { parseMariaDBDsn } from '../mariadb/index.js';
+import { parseSqlServerDsn } from '../sqlserver/index.js';
+import { parseOracleDsn } from '../oracle/index.js';
+import { parseClickHouseDsn } from '../clickhouse/index.js';
 import { buildDSNFromSource } from '../../config/source-dsn.js';
 
 /** Write a PEM fixture into a temp dir and return its path. */
@@ -21,7 +21,7 @@ function writeTempPem(dir: string, name: string, pem: string): string {
 
 describe('DSN routing and defaults', () => {
   it('redacts credentials when reporting a mismatched scheme', async () => {
-    await expect(new PostgresConnector().dsnParser.parse('mysql://u:secret@db/test')).rejects.toThrow(
+    await expect(parsePostgresDsn('mysql://u:secret@db/test')).rejects.toThrow(
       'Invalid PostgreSQL DSN format.\nProvided: mysql://u:******@db/test\nExpected: postgres://'
     );
   });
@@ -40,39 +40,39 @@ describe('DSN routing and defaults', () => {
 
 describe('DSN Parser - IPv6 hosts', () => {
   it.each([
-    [new PostgresConnector(), 'postgres', 5432],
-    [new MySQLConnector(), 'mysql', 3306],
-    [new MariaDBConnector(), 'mariadb', 3306],
-  ] as const)('passes an IPv6 host and port to the %s driver', async (connector, scheme, defaultPort) => {
-    const explicit = await connector.dsnParser.parse(`${scheme}://user:pass@[::1]:15432/db`);
+    ['postgres', parsePostgresDsn, 5432],
+    ['mysql', parseMySQLDsn, 3306],
+    ['mariadb', parseMariaDBDsn, 3306],
+  ] as const)('passes an IPv6 host and port to the %s driver', async (scheme, parse, defaultPort) => {
+    const explicit = await parse(`${scheme}://user:pass@[::1]:15432/db`);
     expect(explicit).toMatchObject({ host: '::1', port: 15432, database: 'db' });
-    const implicit = await connector.dsnParser.parse(`${scheme}://user:pass@[::1]/db`);
+    const implicit = await parse(`${scheme}://user:pass@[::1]/db`);
     expect(implicit).toMatchObject({ host: '::1', port: defaultPort, database: 'db' });
   });
 });
 
 describe('DSN Parser - database name', () => {
   it.each([
-    ['postgres', new PostgresConnector()],
-    ['mysql', new MySQLConnector()],
-    ['mariadb', new MariaDBConnector()],
-    ['sqlserver', new SQLServerConnector()],
-    ['clickhouse', new ClickHouseConnector()],
-  ] as const)('decodes a percent-encoded database name for the %s driver', async (type, connector) => {
+    ['postgres', parsePostgresDsn],
+    ['mysql', parseMySQLDsn],
+    ['mariadb', parseMariaDBDsn],
+    ['sqlserver', parseSqlServerDsn],
+    ['clickhouse', parseClickHouseDsn],
+  ] as const)('decodes a percent-encoded database name for the %s driver', async (type, parse) => {
     // A TOML source with separate fields encodes the name into the DSN.
     const dsn = buildDSNFromSource({ id: 'reports', type, host: 'localhost', user: 'user', password: 'pass', database: 'Sales Reports' });
     expect(dsn).toContain('/Sales%20Reports');
 
-    const config = await connector.dsnParser.parse(dsn);
+    const config = await parse(dsn);
     expect(config).toMatchObject({ database: 'Sales Reports' });
   });
 });
 
 describe.each([
-  ['postgres', new PostgresConnector().dsnParser],
-  ['mysql', new MySQLConnector().dsnParser],
-  ['mariadb', new MariaDBConnector().dsnParser],
-] as const)('%s TLS options', (scheme, parser) => {
+  ['postgres', parsePostgresDsn],
+  ['mysql', parseMySQLDsn],
+  ['mariadb', parseMariaDBDsn],
+] as const)('%s TLS options', (scheme, parse) => {
   const base = `${scheme}://user:pass@db/test`;
   const verifyFull = scheme === 'mysql' ? { rejectUnauthorized: true, verifyIdentity: true } : { rejectUnauthorized: true };
 
@@ -84,11 +84,11 @@ describe.each([
     ['?sslmode=disable&sslmode=require', { rejectUnauthorized: false }],
     ['?sslmode=verify-full', verifyFull],
   ])('maps TLS options for "%s"', async (query, ssl) => {
-    expect((await parser.parse(base + query)).ssl).toStrictEqual(ssl);
+    expect((await parse(base + query)).ssl).toStrictEqual(ssl);
   });
 
   it('checks the chain but skips hostname verification for verify-ca', async () => {
-    const { ssl } = await parser.parse(`${base}?sslmode=verify-ca`);
+    const { ssl } = await parse(`${base}?sslmode=verify-ca`);
     if (scheme === 'mysql') {
       expect(ssl).toStrictEqual({ rejectUnauthorized: true });
     } else {
@@ -100,12 +100,11 @@ describe.each([
 
   it('creates fresh TLS settings because drivers mutate them', async () => {
     const dsn = `${base}?sslmode=verify-full`;
-    expect((await parser.parse(dsn)).ssl).not.toBe((await parser.parse(dsn)).ssl);
+    expect((await parse(dsn)).ssl).not.toBe((await parse(dsn)).ssl);
   });
 });
 
 describe('PostgreSQL certificates and pool connections', () => {
-  const parser = new PostgresConnector().dsnParser;
   const base = 'postgres://user:pass@localhost:5432/db';
   const ca = 'sslrootcert=~/ca.pem';
   const pair = 'sslcert=~/client.crt&sslkey=~/client.key';
@@ -137,7 +136,7 @@ describe('PostgreSQL certificates and pool connections', () => {
     [`verify-full&${ca}`, { rejectUnauthorized: true, ca: 'ca' }],
     [`verify-full&${ca}&${pair}`, { rejectUnauthorized: true, ca: 'ca', cert: 'cert', key: 'key' }],
   ])('loads PEM files for %s', async (params, expected) => {
-    expect((await parser.parse(`${base}?sslmode=${params}`)).ssl).toEqual(expected);
+    expect((await parsePostgresDsn(`${base}?sslmode=${params}`)).ssl).toEqual(expected);
   });
 
   it.each([
@@ -149,7 +148,7 @@ describe('PostgreSQL certificates and pool connections', () => {
     ['sslmode=require&sslcert=~/client.crt', 'sslcert and sslkey must be set together'],
     ['sslmode=require&sslkey=~/client.key', 'sslcert and sslkey must be set together'],
   ])('rejects inconsistent parameters (%s)', async (query, message) => {
-    await expect(parser.parse(`${base}?${query}`)).rejects.toMatchObject({
+    await expect(parsePostgresDsn(`${base}?${query}`)).rejects.toMatchObject({
       name: 'FailedToReadCertificate', message: expect.stringContaining(message),
     });
   });
@@ -162,14 +161,14 @@ describe('PostgreSQL certificates and pool connections', () => {
     ['client.crt', 'client certificate'],
     ['client.key', 'client key'],
   ])('names missing %s at startup and rotation without publishing partial changes', async (name, label) => {
-    const config = await parser.parse(dsn);
+    const config = await parsePostgresDsn(dsn);
     const connect = vi.spyOn(pg.Client.prototype, 'connect');
     const file = path.join(dir, name);
     fs.writeFileSync(caPath, 'new ca');
     fs.writeFileSync(keyPath, 'new key');
     fs.rmSync(file);
     const error = { name: 'FailedToReadCertificate', message: expect.stringContaining(`Failed to read SSL ${label} at '${file}'`) };
-    await expect(parser.parse(dsn)).rejects.toMatchObject(error);
+    await expect(parsePostgresDsn(dsn)).rejects.toMatchObject(error);
     await expect(newPoolClient(config).connect()).rejects.toMatchObject(error);
     expect(await new Promise<Error>(resolve => newPoolClient(config).connect(resolve))).toMatchObject(error);
     expect(connect).not.toHaveBeenCalled();
@@ -177,14 +176,14 @@ describe('PostgreSQL certificates and pool connections', () => {
   });
 
   it.each([encrypted, 'Proc-Type: 4,ENCRYPTED'])('rejects encrypted keys at startup and rotation (%s)', async marker => {
-    const config = await parser.parse(dsn);
+    const config = await parsePostgresDsn(dsn);
     fs.writeFileSync(keyPath, marker);
-    await expect(parser.parse(dsn)).rejects.toThrow('encrypted private keys are not supported');
+    await expect(parsePostgresDsn(dsn)).rejects.toThrow('encrypted private keys are not supported');
     await expect(newPoolClient(config).connect()).rejects.toThrow('encrypted private keys are not supported');
   });
 
   it('does not start a connection if the pool closes its socket during a PEM reload', async () => {
-    const client = newPoolClient(await parser.parse(dsn));
+    const client = newPoolClient(await parsePostgresDsn(dsn));
     const connect = vi.spyOn(pg.Client.prototype, 'connect');
     const pending = new Promise<Error>(resolve => client.connect(resolve));
     client.connection.stream.destroy();
@@ -193,7 +192,7 @@ describe('PostgreSQL certificates and pool connections', () => {
   });
 
   it('reloads rotated PEM files before opening a socket', async () => {
-    const config = await parser.parse(dsn);
+    const config = await parsePostgresDsn(dsn);
     const connect = vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(() => Promise.resolve());
     fs.writeFileSync(caPath, 'new ca');
     fs.writeFileSync(certPath, 'new cert');
@@ -206,7 +205,7 @@ describe('PostgreSQL certificates and pool connections', () => {
   });
 
   it.each([dsn, `${base}?sslmode=require`])('keeps the default timeout on the client and preserves the pool password (%s)', async url => {
-    const config = await parser.parse(url);
+    const config = await parsePostgresDsn(url);
     expect(config.connectionTimeoutMillis).toBeUndefined();
     const options = new pg.Pool(config).options;
     expect(Object.keys(options)).not.toContain('password');
@@ -217,9 +216,9 @@ describe('PostgreSQL certificates and pool connections', () => {
 
   it('with an explicit timeout only PEM files require a custom client', async () => {
     const timeout = { connectionTimeoutSeconds: 5 };
-    const withPems = await parser.parse(dsn, timeout);
+    const withPems = await parsePostgresDsn(dsn, timeout);
     expect(withPems.Client).toBeDefined();
-    const withoutPems = await parser.parse(`${base}?sslmode=require`, timeout);
+    const withoutPems = await parsePostgresDsn(`${base}?sslmode=require`, timeout);
     expect(withoutPems.connectionTimeoutMillis).toBe(5000);
     expect(withoutPems.Client).toBeUndefined();
   });
@@ -227,24 +226,22 @@ describe('PostgreSQL certificates and pool connections', () => {
 
 describe('DSN Parser - query timeout and pool size', () => {
   it('PostgreSQL sets a server-side statement timeout before the client fallback, and pg PoolConfig.max', async () => {
-    const parser = new PostgresConnector().dsnParser;
     const dsn = 'postgres://user:pass@localhost:5432/db';
-    const config = await parser.parse(dsn, { queryTimeoutSeconds: 30, poolMaxConnections: 5 });
+    const config = await parsePostgresDsn(dsn, { queryTimeoutSeconds: 30, poolMaxConnections: 5 });
 
     expect(config.statement_timeout).toBe(30_000);
     expect(config.query_timeout).toBe(35_000);
     expect(config.max).toBe(5);
     // pg's default pool size stays in place when no maximum is configured
-    expect((await parser.parse(dsn)).max).toBeUndefined();
+    expect((await parsePostgresDsn(dsn)).max).toBeUndefined();
   });
 
-  it('MySQL maps the configured maximum to mysql2 connectionLimit', async () => {
-    const parser = new MySQLConnector().dsnParser;
+  it('MySQL maps the configured maximum to mysql2 connectionLimit', () => {
     const dsn = 'mysql://user:pass@localhost:3306/db';
 
-    expect((await parser.parse(dsn, { poolMaxConnections: 5 })).connectionLimit).toBe(5);
+    expect(parseMySQLDsn(dsn, { poolMaxConnections: 5 }).connectionLimit).toBe(5);
     // mysql2's default pool size stays in place when no maximum is configured
-    expect((await parser.parse(dsn)).connectionLimit).toBeUndefined();
+    expect(parseMySQLDsn(dsn).connectionLimit).toBeUndefined();
   });
 });
 
@@ -252,26 +249,26 @@ const awsToken = 'db:3306/?Action=connect&X-Amz-Credential=example/20240101/us-e
 const iamDsn = (scheme: string) => `${scheme}://user:${encodeURIComponent(awsToken)}@db:3306/mydb`;
 
 describe.each([
-  ['mysql', 'MySQL', new MySQLConnector().dsnParser],
-  ['mariadb', 'MariaDB', new MariaDBConnector().dsnParser],
-] as const)('%s DSN', (scheme, label, parser) => {
+  ['mysql', 'MySQL', parseMySQLDsn],
+  ['mariadb', 'MariaDB', parseMariaDBDsn],
+] as const)('%s DSN', (scheme, label, parse) => {
   const base = `${scheme}://user:hunter2@db:3306`;
   const verifyFull = scheme === 'mysql' ? { rejectUnauthorized: true, verifyIdentity: true } : { rejectUnauthorized: true };
 
-  it.each(['', '/', '/?sslmode=disable'])('requires a database and redacts credentials for path "%s"', async (path) => {
-    const result = parser.parse(base + path);
-    await expect(result).rejects.toThrow(`${label} DSN must name a database`);
-    await expect(result).rejects.toThrow('https://dbhub.ai/docs/config/toml');
-    await expect(result).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('hunter2') }));
+  it.each(['', '/', '/?sslmode=disable'])('requires a database and redacts credentials for path "%s"', (path) => {
+    const parseMissingDatabase = () => parse(base + path);
+    expect(parseMissingDatabase).toThrow(`${label} DSN must name a database`);
+    expect(parseMissingDatabase).toThrow('https://dbhub.ai/docs/config/toml');
+    expect(parseMissingDatabase).toThrow(expect.objectContaining({ message: expect.not.stringContaining('hunter2') }));
   });
 
   it.each([
     ['', { rejectUnauthorized: false }],
     ['?sslmode=disable', { rejectUnauthorized: false }],
     ['?sslmode=verify-full', verifyFull],
-  ])('requires TLS for IAM and preserves stronger verification for "%s"', async (query, ssl) => {
-    const supplied = await parser.parse(iamDsn(scheme) + query);
-    const generated = await parser.parse(`${base}/db${query}`, { iamToken: 'generated/+?=' });
+  ])('requires TLS for IAM and preserves stronger verification for "%s"', (query, ssl) => {
+    const supplied = parse(iamDsn(scheme) + query);
+    const generated = parse(`${base}/db${query}`, { iamToken: 'generated/+?=' });
     expect(supplied.ssl).toStrictEqual(ssl);
     expect(generated.ssl).toStrictEqual(ssl);
     expect(supplied.password).toBe(awsToken);
@@ -279,26 +276,25 @@ describe.each([
   });
 });
 
-it('configures the mysql2 cleartext plugin only for IAM and sends the NUL-terminated token', async () => {
-  const parser = new MySQLConnector().dsnParser;
+it('configures the mysql2 cleartext plugin only for IAM and sends the NUL-terminated token', () => {
   for (const config of [
-    await parser.parse(iamDsn('mysql')),
-    await parser.parse('mysql://user@localhost/db', { iamToken: 'generated/+?=' }),
+    parseMySQLDsn(iamDsn('mysql')),
+    parseMySQLDsn('mysql://user@localhost/db', { iamToken: 'generated/+?=' }),
   ]) {
     const plugin = config.authPlugins!.mysql_clear_password({} as any);
     expect(plugin(Buffer.alloc(0))).toEqual(Buffer.from(config.password + '\0'));
   }
-  expect((await parser.parse('mysql://user:regularpassword@localhost/db')).authPlugins).toBeUndefined();
+  expect(parseMySQLDsn('mysql://user:regularpassword@localhost/db').authPlugins).toBeUndefined();
 });
 
 const standardModes = '. Valid values: disable, require, verify-ca, verify-full';
 describe.each([
-  ['postgres', new PostgresConnector().dsnParser, standardModes],
-  ['mysql', new MySQLConnector().dsnParser, standardModes],
-  ['mariadb', new MariaDBConnector().dsnParser, standardModes],
-  ['oracle', new OracleConnector().dsnParser, ' for Oracle. Supported: disable, require, verify-full'],
-  ['clickhouse', new ClickHouseConnector().dsnParser, ' for ClickHouse. Supported: disable, require, verify-full'],
-] as const)('%s sslmode validation', (scheme, parser, suffix) => {
+  ['postgres', parsePostgresDsn, standardModes],
+  ['mysql', parseMySQLDsn, standardModes],
+  ['mariadb', parseMariaDBDsn, standardModes],
+  ['oracle', parseOracleDsn, ' for Oracle. Supported: disable, require, verify-full'],
+  ['clickhouse', parseClickHouseDsn, ' for ClickHouse. Supported: disable, require, verify-full'],
+] as const)('%s sslmode validation', (scheme, parse, suffix) => {
   it.each([
     ['sslmode=', ''],
     ['sslmode', ''],
@@ -309,22 +305,20 @@ describe.each([
     ['sslmode=disable&sslmode=verify_full', 'verify_full'],
     ['sslmode=VERIFY_IDENTITY', 'VERIFY_IDENTITY'],
   ])('rejects invalid values in %s', async (query, invalid) => {
-    await expect(parser.parse(`${scheme}://user:pass@db/test?${query}`)).rejects.toThrow(
+    await expect(async () => parse(`${scheme}://user:pass@db/test?${query}`)).rejects.toThrow(
       `Unsupported sslmode '${invalid}'${suffix}`
     );
   });
 });
 
 describe('DSN Parser - SQL Server SSL/TLS Configuration', () => {
-  const parser = new SQLServerConnector().dsnParser;
-
   it.each([
     ['no sslmode (defaults to unencrypted)', '', false, false],
     ['sslmode=disable', '?sslmode=disable', false, false],
     ['sslmode=require', '?sslmode=require', true, true],
     ['sslmode=verify-full', '?sslmode=verify-full', true, false],
   ])('should map %s to encrypt=%s / trustServerCertificate=%s', async (_label, query, encrypt, trust) => {
-    const config = await parser.parse(`sqlserver://user:pass@localhost:1433/db${query}`);
+    const config = await parseSqlServerDsn(`sqlserver://user:pass@localhost:1433/db${query}`);
 
     expect(config.options?.encrypt).toBe(encrypt);
     expect(config.options?.trustServerCertificate).toBe(trust);
@@ -359,7 +353,7 @@ describe('DSN Parser - SQL Server SSL/TLS Configuration', () => {
     '%73slmode=verify%2Dfull&sslmode=disable',
   ])('should reject invalid sslmode query %s with a fixed error', async (query) => {
     await expect(
-      parser.parse(`sqlserver://user:pass@localhost:1433/db?${query}`)
+      parseSqlServerDsn(`sqlserver://user:pass@localhost:1433/db?${query}`)
     ).rejects.toMatchObject({
       message: 'Failed to parse SQL Server DSN: Invalid sslmode. Specify exactly one value: disable, require, verify-full',
     });
@@ -369,7 +363,7 @@ describe('DSN Parser - SQL Server SSL/TLS Configuration', () => {
     ['p@ss#word:&=+', 'p@ss#word:&=+'],
     ['p%3Fsslmode%3Ddisable%26sslmode%3Dverify_ful', 'p?sslmode=disable&sslmode=verify_ful'],
   ])('should preserve password %s with an encoded sslmode and a named instance', async (password, decodedPassword) => {
-    const config = await parser.parse(
+    const config = await parseSqlServerDsn(
       `sqlserver://user%40domain:${password}@localhost:1433/db?%73slmode=verify%2Dfull&instanceName=ENV1`,
       { connectionTimeoutSeconds: 15, queryTimeoutSeconds: 30 }
     );
@@ -392,15 +386,13 @@ describe('DSN Parser - SQL Server SSL/TLS Configuration', () => {
 });
 
 describe('DSN Parser - SQL Server applicationIntent', () => {
-  const parser = new SQLServerConnector().dsnParser;
-
   it.each([
     ['ReadOnly', true],
     ['readonly', true],
     ['ReadWrite', false],
     ['READWRITE', false],
   ])('should map applicationIntent=%s to readOnlyIntent=%s', async (intent, expected) => {
-    const config = await parser.parse(
+    const config = await parseSqlServerDsn(
       `sqlserver://user:pass@mi.database.windows.net:1433/db?sslmode=verify-full&applicationIntent=${intent}`
     );
 
@@ -409,20 +401,20 @@ describe('DSN Parser - SQL Server applicationIntent', () => {
   });
 
   it.each(['ApplicationIntent', 'APPLICATIONINTENT'])('should accept the %s key spelling', async (key) => {
-    const config = await parser.parse(`sqlserver://user:pass@localhost:1433/db?${key}=ReadOnly`);
+    const config = await parseSqlServerDsn(`sqlserver://user:pass@localhost:1433/db?${key}=ReadOnly`);
 
     expect(config.options?.readOnlyIntent).toBe(true);
   });
 
   it('should leave readOnlyIntent unset when applicationIntent is absent', async () => {
-    const config = await parser.parse('sqlserver://user:pass@localhost:1433/db');
+    const config = await parseSqlServerDsn('sqlserver://user:pass@localhost:1433/db');
 
     expect(config.options).not.toHaveProperty('readOnlyIntent');
   });
 
   it.each(['applicationIntent=', 'applicationIntent=Read-Only', 'applicationIntent=secondary', 'applicationIntent=ReadOnly&applicationIntent=ReadWrite', 'applicationIntent=ReadOnly&ApplicationIntent=ReadOnly'])('should reject %j', async (intent) => {
     await expect(
-      parser.parse(`sqlserver://user:pass@localhost:1433/db?${intent}`)
+      parseSqlServerDsn(`sqlserver://user:pass@localhost:1433/db?${intent}`)
     ).rejects.toThrow(/Invalid applicationIntent/);
   });
 });
@@ -433,7 +425,6 @@ vi.mock('@azure/identity', () => ({
 }));
 
 describe('SQL Server authentication', () => {
-  const parser = new SQLServerConnector().dsnParser;
   const base = 'sqlserver://jsmith:secret@server:1433/db?';
   const azure = 'azure-active-directory-access-token';
   const principal = 'entra-service-principal';
@@ -455,7 +446,7 @@ describe('SQL Server authentication', () => {
     vi.stubEnv('AZURE_CLIENT_SECRET', 'client-secret');
     vi.stubEnv('AZURE_TENANT_ID', 'tenant-id');
     getAzureToken.mockResolvedValue({ token: 'access-token' });
-    const config = await parser.parse(`${base}authentication=${method}&sslmode=require&instanceName=PROD`);
+    const config = await parseSqlServerDsn(`${base}authentication=${method}&sslmode=require&instanceName=PROD`);
     expect(config.authentication).toEqual(expected);
     expect(config.user).toBeUndefined();
     expect(config.password).toBeUndefined();
@@ -468,15 +459,15 @@ describe('SQL Server authentication', () => {
   it('propagates Azure failures and retries the next login without falling back to the DSN password', async () => {
     getAzureToken.mockRejectedValueOnce(new Error('login required')).mockResolvedValueOnce({ token: 'fresh' });
     const dsn = `${base}%61uthentication=${azure}`;
-    await expect(parser.parse(dsn)).rejects.toThrow('Failed to get Azure AD token: login required');
-    expect((await parser.parse(dsn)).authentication).toEqual({ type: azure, options: { token: 'fresh' } });
+    await expect(parseSqlServerDsn(dsn)).rejects.toThrow('Failed to get Azure AD token: login required');
+    expect((await parseSqlServerDsn(dsn)).authentication).toEqual({ type: azure, options: { token: 'fresh' } });
   });
 
   it('reports all missing or blank service-principal settings by name', async () => {
     vi.stubEnv('AZURE_CLIENT_ID', 'client-id');
     vi.stubEnv('AZURE_CLIENT_SECRET', '   ');
     vi.stubEnv('AZURE_TENANT_ID', undefined);
-    await expect(parser.parse(`${base}authentication=${principal}`)).rejects.toThrow(
+    await expect(parseSqlServerDsn(`${base}authentication=${principal}`)).rejects.toThrow(
       'requires environment variables: AZURE_CLIENT_SECRET, AZURE_TENANT_ID'
     );
   });
@@ -490,16 +481,14 @@ describe('SQL Server authentication', () => {
     ['domain=CORP', "Parameter 'domain' requires 'authentication=ntlm'"],
     [`authentication=${azure}&domain=CORP`, "Parameter 'domain' requires 'authentication=ntlm'"],
   ])('rejects %s before requesting credentials', async (query, message) => {
-    await expect(parser.parse(base + query)).rejects.toThrow(message);
+    await expect(parseSqlServerDsn(base + query)).rejects.toThrow(message);
     expect(getAzureToken).not.toHaveBeenCalled();
   });
 });
 
 describe('DSN Parser - ClickHouse', () => {
-  const parser = new ClickHouseConnector().dsnParser;
-
-  it('points the client at the HTTP interface, with credentials decoded', async () => {
-    expect(await parser.parse('clickhouse://reader:p%40ss%3Aw%2Frd@ch.example.com:8124/analytics')).toEqual({
+  it('points the client at the HTTP interface, with credentials decoded', () => {
+    expect(parseClickHouseDsn('clickhouse://reader:p%40ss%3Aw%2Frd@ch.example.com:8124/analytics')).toEqual({
       url: 'http://ch.example.com:8124',
       username: 'reader',
       password: 'p@ss:w/rd',
@@ -508,15 +497,15 @@ describe('DSN Parser - ClickHouse', () => {
     });
   });
 
-  it("falls back to the server's defaults: user default, no password, database default, port 8123", async () => {
-    expect(await parser.parse('clickhouse://localhost')).toEqual({
+  it("falls back to the server's defaults: user default, no password, database default, port 8123", () => {
+    expect(parseClickHouseDsn('clickhouse://localhost')).toEqual({
       url: 'http://localhost:8123',
       username: 'default',
       password: '',
       database: 'default',
       sslmode: 'disable',
     });
-    expect(await parser.parse('clickhouse://default:@localhost/')).toMatchObject({
+    expect(parseClickHouseDsn('clickhouse://default:@localhost/')).toMatchObject({
       username: 'default',
       password: '',
       database: 'default',
@@ -527,21 +516,21 @@ describe('DSN Parser - ClickHouse', () => {
     ['require', 'https://x.clickhouse.cloud:8443'],
     ['verify-full', 'https://x.clickhouse.cloud:8443'],
     ['disable', 'http://x.clickhouse.cloud:8123'],
-  ])('uses the port that goes with sslmode=%s when none is given', async (sslmode, url) => {
-    expect(await parser.parse(`clickhouse://default:pw@x.clickhouse.cloud/default?sslmode=${sslmode}`)).toMatchObject({
+  ])('uses the port that goes with sslmode=%s when none is given', (sslmode, url) => {
+    expect(parseClickHouseDsn(`clickhouse://default:pw@x.clickhouse.cloud/default?sslmode=${sslmode}`)).toMatchObject({
       url,
       sslmode,
     });
   });
 
-  it('keeps an explicit port whatever the sslmode, and the last sslmode given', async () => {
+  it('keeps an explicit port whatever the sslmode, and the last sslmode given', () => {
     expect(
-      await parser.parse('clickhouse://default:pw@ch:9000/default?sslmode=disable&sslmode=verify-full')
+      parseClickHouseDsn('clickhouse://default:pw@ch:9000/default?sslmode=disable&sslmode=verify-full')
     ).toMatchObject({ url: 'https://ch:9000', sslmode: 'verify-full' });
   });
 
-  it('brackets an IPv6 host in the URL', async () => {
-    expect(await parser.parse('clickhouse://default:pw@[::1]:8123/default')).toMatchObject({
+  it('brackets an IPv6 host in the URL', () => {
+    expect(parseClickHouseDsn('clickhouse://default:pw@[::1]:8123/default')).toMatchObject({
       url: 'http://[::1]:8123',
     });
   });
@@ -550,23 +539,21 @@ describe('DSN Parser - ClickHouse', () => {
     ['verify-ca, which the HTTP client cannot do', 'clickhouse://u:p@ch/db?sslmode=verify-ca', "Unsupported sslmode 'verify-ca' for ClickHouse"],
     ['an unknown sslmode', 'clickhouse://u:p@ch/db?sslmode=on', "Unsupported sslmode 'on' for ClickHouse"],
     ['another scheme', 'https://u:p@ch:8443/db', 'Invalid ClickHouse DSN format'],
-  ])('rejects %s', async (_label, dsn, message) => {
-    await expect(parser.parse(dsn)).rejects.toThrow(message);
+  ])('rejects %s', (_label, dsn, message) => {
+    expect(() => parseClickHouseDsn(dsn)).toThrow(message);
   });
 
-  it('does not echo the password when the DSN is rejected', async () => {
-    await expect(parser.parse('clickhous://reader:hunter2@ch/db')).rejects.toThrow(
+  it('does not echo the password when the DSN is rejected', () => {
+    expect(() => parseClickHouseDsn('clickhous://reader:hunter2@ch/db')).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining('hunter2') })
     );
   });
 });
 
 describe('DSN Parser - Oracle', () => {
-  const parser = new OracleConnector().dsnParser;
-
-  it('builds an Easy Connect string from host, port and service name', async () => {
+  it('builds an Easy Connect string from host, port and service name', () => {
     // The password is URL-encoded in the DSN and handed to the driver decoded
-    const config = await parser.parse('oracle://app:p%40ss%3Aw%2Frd@db.example.com:1521/FREEPDB1');
+    const config = parseOracleDsn('oracle://app:p%40ss%3Aw%2Frd@db.example.com:1521/FREEPDB1');
     expect(config.pool).toMatchObject({
       user: 'app',
       password: 'p@ss:w/rd',
@@ -581,27 +568,27 @@ describe('DSN Parser - Oracle', () => {
     expect(config.callTimeoutMs).toBeUndefined();
   });
 
-  it('defaults the port to 1521', async () => {
-    const config = await parser.parse('oracle://app:secret@db/FREEPDB1');
+  it('defaults the port to 1521', () => {
+    const config = parseOracleDsn('oracle://app:secret@db/FREEPDB1');
     expect(config.pool.connectString).toBe('db:1521/FREEPDB1');
   });
 
-  it('brackets an IPv6 host in the Easy Connect string only', async () => {
-    const service = await parser.parse('oracle://app:secret@[::1]:1521/FREEPDB1');
+  it('brackets an IPv6 host in the Easy Connect string only', () => {
+    const service = parseOracleDsn('oracle://app:secret@[::1]:1521/FREEPDB1');
     expect(service.pool.connectString).toBe('[::1]:1521/FREEPDB1');
-    const sid = await parser.parse('oracle://app:secret@[::1]:1521/?sid=ORCL');
+    const sid = parseOracleDsn('oracle://app:secret@[::1]:1521/?sid=ORCL');
     expect(sid.pool.connectString).toContain('(HOST=::1)');
   });
 
-  it('uses a connect descriptor for ?sid=', async () => {
-    const config = await parser.parse('oracle://app:secret@db:1522/?sid=ORCL');
+  it('uses a connect descriptor for ?sid=', () => {
+    const config = parseOracleDsn('oracle://app:secret@db:1522/?sid=ORCL');
     expect(config.pool.connectString).toBe(
       '(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db)(PORT=1522))(CONNECT_DATA=(SID=ORCL)))'
     );
   });
 
-  it('switches to TCPS for sslmode=require without DN matching', async () => {
-    const config = await parser.parse('oracle://app:secret@db:2484/PROD?sslmode=require');
+  it('switches to TCPS for sslmode=require without DN matching', () => {
+    const config = parseOracleDsn('oracle://app:secret@db:2484/PROD?sslmode=require');
     expect(config.pool.connectString).toBe('tcps://db:2484/PROD');
     expect(config.pool.sslServerDNMatch).toBe(false);
     // Wallet attributes stay unset when not given
@@ -609,18 +596,18 @@ describe('DSN Parser - Oracle', () => {
     expect(config.pool.walletPassword).toBeUndefined();
   });
 
-  it('switches to TCPS with DN matching for sslmode=verify-full, including the SID form', async () => {
-    const service = await parser.parse('oracle://app:secret@db:2484/PROD?sslmode=verify-full');
+  it('switches to TCPS with DN matching for sslmode=verify-full, including the SID form', () => {
+    const service = parseOracleDsn('oracle://app:secret@db:2484/PROD?sslmode=verify-full');
     expect(service.pool.connectString).toBe('tcps://db:2484/PROD');
     expect(service.pool.sslServerDNMatch).toBe(true);
 
-    const sid = await parser.parse('oracle://app:secret@db:2484/?sid=ORCL&sslmode=verify-full');
+    const sid = parseOracleDsn('oracle://app:secret@db:2484/?sid=ORCL&sslmode=verify-full');
     expect(sid.pool.connectString).toContain('(PROTOCOL=TCPS)');
     expect(sid.pool.sslServerDNMatch).toBe(true);
   });
 
-  it('maps connection timeout, query timeout and pool size from ConnectorConfig', async () => {
-    const config = await parser.parse('oracle://app:secret@db:1521/FREEPDB1', {
+  it('maps connection timeout, query timeout and pool size from ConnectorConfig', () => {
+    const config = parseOracleDsn('oracle://app:secret@db:1521/FREEPDB1', {
       connectionTimeoutSeconds: 15,
       queryTimeoutSeconds: 30,
       poolMaxConnections: 8,
@@ -635,8 +622,8 @@ describe('DSN Parser - Oracle', () => {
     ['wallet_location=~%2Fwallets%2Fmydb', path.join(os.homedir(), 'wallets/mydb'), undefined, undefined],
     ['wallet_location=%2Fw&wallet_password=a+b==&ssl_server_cert_dn=CN=db,O=Acme', '/w', 'a+b==', 'CN=db,O=Acme'],
     ['ssl_server_cert_dn=CN%3Ddb%2C%20O%3DAcme', undefined, undefined, 'CN=db, O=Acme'],
-  ])('passes wallet options and checks any explicit DN with sslmode=require (%s)', async (query, dir, password, dn) => {
-    const { pool } = await parser.parse(`oracle://app:secret@db:1522/svc?sslmode=require&${query}`);
+  ])('passes wallet options and checks any explicit DN with sslmode=require (%s)', (query, dir, password, dn) => {
+    const { pool } = parseOracleDsn(`oracle://app:secret@db:1522/svc?sslmode=require&${query}`);
     expect(pool).toMatchObject({ user: 'app', password: 'secret', connectString: 'tcps://db:1522/svc' });
     expect(pool.walletLocation).toBe(dir);
     expect(pool.walletPassword).toBe(password);
@@ -653,20 +640,20 @@ describe('DSN Parser - Oracle', () => {
     ['sslmode=require&ssl_server_cert_dn=', 'invalid ssl_server_cert_dn'],
     ['sslmode=verify-full&ssl_server_cert_dn=CN=a&ssl_server_cert_dn=CN=b', 'ssl_server_cert_dn more than once'],
     ['sslmode=require&wallet_password=a&wallet_password=b', 'wallet_password more than once'],
-  ])('rejects invalid Oracle wallet options (%s)', async (query, message) => {
-    await expect(parser.parse(`oracle://app:secret@db:1522/svc?${query}`)).rejects.toThrow(message);
+  ])('rejects invalid Oracle wallet options (%s)', (query, message) => {
+    expect(() => parseOracleDsn(`oracle://app:secret@db:1522/svc?${query}`)).toThrow(message);
   });
 
   it.each([
     ['oracle://app:secret@db:1521/X?sslmode=verify-ca', "Unsupported sslmode 'verify-ca'"],
     ['oracle://app:secret@db:1521/', 'must include a service name'],
     ['postgres://app:secret@db:5432/X', 'Invalid Oracle DSN format'],
-  ])('rejects %s', async (dsn, message) => {
-    await expect(parser.parse(dsn)).rejects.toThrow(message);
+  ])('rejects %s', (dsn, message) => {
+    expect(() => parseOracleDsn(dsn)).toThrow(message);
   });
 
-  it('applies the last sslmode when it is given more than once', async () => {
-    const config = await parser.parse('oracle://app:secret@db:2484/PROD?sslmode=disable&sslmode=require');
+  it('applies the last sslmode when it is given more than once', () => {
+    const config = parseOracleDsn('oracle://app:secret@db:2484/PROD?sslmode=disable&sslmode=require');
     expect(config.pool.connectString).toContain('tcps://');
   });
 });
