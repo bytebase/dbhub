@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex';
-import { useMemo, useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
+import { useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
 import { AlertCircle, Table2, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { ResultsTable } from './ResultsTable';
+import { resultTabLabels } from '../../lib/result-tabs';
 import type { ResultTab } from './types';
 import { Spinner } from '../ui/spinner';
 import XIcon from '../icons/XIcon';
@@ -109,23 +110,6 @@ interface ResultsTabsProps {
   executedLabel?: string;
 }
 
-function formatTimestamp(date: Date): string {
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function formatTabLabel(tab: ResultTab): string {
-  const time = formatTimestamp(tab.timestamp);
-  if (tab.statementTotal && tab.statementTotal > 1) {
-    return `${time} · ${tab.statementIndex} of ${tab.statementTotal}`;
-  }
-  return time;
-}
-
 export function ResultsTabs({
   tabs,
   activeTabId,
@@ -141,11 +125,6 @@ export function ResultsTabs({
   const focusAfterClose = useRef(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-
-  const activeTab = useMemo(
-    () => tabs.find((tab) => tab.id === activeTabId),
-    [tabs, activeTabId]
-  );
 
   const updateScrollButtons = useCallback(() => {
     const container = tabsContainerRef.current;
@@ -256,7 +235,7 @@ export function ResultsTabs({
           onScroll={updateScrollButtons} {...stylex.props(styles.list)}>
           {tabs.map((tab, index) => {
             const selected = tab.id === activeTabId;
-            const label = `Result at ${formatTimestamp(tab.timestamp)}${tab.statementTotal && tab.statementTotal > 1 ? `, statement ${tab.statementIndex} of ${tab.statementTotal}` : ''}${tab.error ? ', failed' : ''}`;
+            const { title, label } = resultTabLabels(tab);
             return (
               <div key={tab.id} role="presentation" {...stylex.props(styles.item, selected && styles.itemSelected)}>
                 <button type="button" role="tab" id={`${id}-tab-${tab.id}`} aria-controls={`${id}-panel-${tab.id}`}
@@ -265,7 +244,7 @@ export function ResultsTabs({
                   onClick={() => onTabSelect(tab.id)} onKeyDown={event => handleTabKeyDown(event, index)}
                   onFocus={() => revealTab(tab.id)}
                   {...stylex.props(styles.control, styles.tab, selected && styles.tabSelected, text.tabular, focus.ring, focus.inset)}>
-                  <span>{formatTabLabel(tab)}</span>
+                  <span>{title}</span>
                   {tab.error && <span {...stylex.props(styles.failed)}><AlertCircle {...stylex.props(styles.small)} aria-hidden="true" />Failed</span>}
                 </button>
                 <button type="button" tabIndex={selected ? 0 : -1} onClick={() => closeTab(tab.id)}
@@ -288,9 +267,9 @@ export function ResultsTabs({
         <div key={tab.id} role="tabpanel" id={`${id}-panel-${tab.id}`} aria-labelledby={`${id}-tab-${tab.id}`}
           hidden={tab.id !== activeTabId} tabIndex={0}
           {...stylex.props(styles.panel, focus.ring, focus.offset)}>
-          {tab.id === activeTabId && activeTab && (
-            <ResultsTable result={activeTab.result} error={activeTab.error} onEditQuery={onEditQuery}
-              executedSql={activeTab.executedSql} executionTimeMs={activeTab.executionTimeMs}
+          {tab.id === activeTabId && (
+            <ResultsTable result={tab.result} error={tab.error} onEditQuery={onEditQuery}
+              executedSql={tab.executedSql} executionTimeMs={tab.executionTimeMs}
               executedLabel={executedLabel} />
           )}
         </div>
