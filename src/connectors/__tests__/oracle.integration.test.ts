@@ -199,6 +199,18 @@ describe('Oracle Connector Integration Tests', () => {
     });
   });
 
+  it('summarizes views with comments and no row counts', async () => {
+    const { connector } = oracleTest;
+    await connector.executeSQL("COMMENT ON TABLE active_users IS 'Active accounts'", {});
+    try {
+      const views = await connector.getRelationSummaries!(APP_USER, 'view');
+      expect(views?.map(row => row.name)).toEqual(await connector.getViews(APP_USER));
+      expect(views).toContainEqual({ name: 'ACTIVE_USERS', column_count: 2, comment: 'Active accounts' });
+    } finally {
+      await connector.executeSQL("COMMENT ON TABLE active_users IS ''", {});
+    }
+  });
+
   it('reads table comments, estimates and indexes together', async () => {
     const { connector } = oracleTest;
     const schema = (await connector.getDefaultSchema!())!;
