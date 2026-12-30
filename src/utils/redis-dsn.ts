@@ -25,11 +25,11 @@ export function isRedisDsn(dsn: string): boolean {
 }
 
 /** Read a Redis DSN, throwing on one the connector could not connect with as written. */
-export function parseRedisDsn(dsn: string): ParsedRedisDsn {
+export function parseRedisDsn(dsn: string, parsed?: SafeURL): ParsedRedisDsn {
   if (!isRedisDsn(dsn)) {
     throw new Error("expected redis:// or rediss://");
   }
-  const url = new SafeURL(dsn);
+  const url = parsed ?? new SafeURL(dsn);
   if (!url.hostname) {
     throw new Error("the host is missing");
   }

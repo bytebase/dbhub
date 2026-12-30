@@ -25,81 +25,54 @@ export interface ParsedConnectionInfo {
   user?: string;
 }
 
-/**
- * Parse connection information from a DSN string
- * Extracts host, port, database, user, and type without exposing password
- *
- * @param dsn - Database connection string
- * @returns Parsed connection info or null if parsing fails
- */
+/** Public display fields never include the parsed credentials. */
 export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | null {
-  if (!dsn) {
-    return null;
-  }
+  return parseDsnDetails(dsn).info;
+}
 
+/** Only validation may use the private fields alongside the display information. */
+export interface DsnDetails {
+  info: ParsedConnectionInfo | null;
+  url?: SafeURL;
+  mongoPassword?: string;
+}
+
+export function parseDsnDetails(dsn: string): DsnDetails {
+  let url: SafeURL | undefined;
   try {
     const type = inferDatabaseType(dsn);
-    if (typeof type === 'undefined') {
-      return null;
-    }
-
-    // Handle SQLite specially - it only has a database path
     if (type === 'sqlite') {
-      // The path as written in the DSN; a DSN that names no path yields none
       try {
-        return { type, database: parseSqliteDsnPath(dsn) };
+        return { info: { type, database: parseSqliteDsnPath(dsn) } };
       } catch {
-        return { type };
+        return { info: { type } };
       }
     }
-
-    // DuckDB names a file, `:memory:` or a remote target (quack:, s3://, ducklake:, ...)
     if (type === 'duckdb') {
       const database = duckdbDsnDatabase(dsn);
-      return database ? { type, database } : { type };
+      return { info: database ? { type, database } : { type } };
     }
-
-    // MongoDB: a seed list of hosts is not a URL SafeURL can read
     if (type === 'mongodb') {
       const parsed = parseMongodbDsn(dsn);
       const info: ParsedConnectionInfo = { type, host: mongodbHostLabel(parsed.hosts) };
-      if (parsed.hosts.length === 1 && parsed.hosts[0].port !== undefined) {
-        info.port = parsed.hosts[0].port;
-      }
-      if (parsed.database) {
-        info.database = parsed.database;
-      }
-      if (parsed.user) {
-        info.user = parsed.user;
-      }
-      return info;
+      if (parsed.hosts.length === 1 && parsed.hosts[0].port !== undefined) info.port = parsed.hosts[0].port;
+      if (parsed.database) info.database = parsed.database;
+      if (parsed.user) info.user = parsed.user;
+      return { info, mongoPassword: parsed.password };
     }
 
-    // Parse other database DSNs using SafeURL
-    const url = new SafeURL(dsn);
-
+    url = new SafeURL(dsn);
+    if (!type) return { info: null, url };
     const info: ParsedConnectionInfo = { type };
-
-    if (url.hostname) {
-      info.host = url.hostname;
-    }
-
-    if (url.port) {
-      info.port = url.portNumber;
-    }
-
-    if (url.database) {
-      info.database = url.database;
-    }
-
-    if (url.username) {
-      info.user = url.username;
-    }
-
-    return info;
+    if (url.hostname) info.host = url.hostname;
+    if (url.port) info.port = url.portNumber;
+    const database = url.database;
+    if (database) info.database = database;
+    if (url.username) info.user = url.username;
+    return { info, url };
   } catch {
-    // If parsing fails, return null
-    return null;
+    // A malformed lazy source reports its connection error on first use.
+    return { info: null, url };
   }
 }
 

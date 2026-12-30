@@ -14,7 +14,7 @@ import { SESSION_SETTINGS_ENGINES, validateSessionSettings } from "../utils/sess
 import { parseRedisDsn } from "../utils/redis-dsn.js";
 import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS, resolveOracleWallet } from "../connectors/oracle/wallet.js";
-import { checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
+import { checkDsnConflicts, resolveSourceFields, type SourceDsn } from "./source-dsn.js";
 
 // These validators also check options supplied through the DSN alone.
 const ENGINE_VALIDATORS = [
@@ -92,7 +92,7 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
   resolveAwsIam(source, prefix);
   validateConnectionOptions(source, prefix);
   validateSsh(source, prefix);
-  if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed?.query.has("sslmode") ?? false);
+  if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed);
   validateSslMode(source, prefix);
   if (parsed) checkDsnConflicts(source, parsed, prefix);
   validateEngineOptions(source, prefix, parsed?.query);
@@ -148,14 +148,14 @@ function validateSsh(source: SourceConfig, prefix: string): void {
   }
 }
 
-function validateCommandSource(source: SourceConfig, prefix: string, dsnHasSslmode: boolean): void {
+function validateCommandSource(source: SourceConfig, prefix: string, parsed?: SourceDsn): void {
   const redis = source.type === "redis";
   const { name } = DATABASES[source.type];
-  if (source.sslmode !== undefined || dsnHasSslmode) {
+  if (source.sslmode !== undefined || parsed?.query.has("sslmode")) {
     const tls = redis ? "a rediss:// DSN for TLS" : "the connection string's own TLS options (e.g. tls=true, tlsCAFile=...)";
     throw new Error(`${prefix} has sslmode but it is not a ${name} option. Remove it and use ${tls}.`);
   }
-  if (redis) validateRedisSource(source, prefix);
+  if (redis) validateRedisSource(source, prefix, parsed);
   if (source.init_script !== undefined) {
     throw new Error(`${prefix} has init_script but it is a SQL script and is not supported for ${name} sources.`);
   }
@@ -168,10 +168,10 @@ function validateCommandSource(source: SourceConfig, prefix: string, dsnHasSslmo
   }
 }
 
-function validateRedisSource(source: SourceConfig, prefix: string): void {
+function validateRedisSource(source: SourceConfig, prefix: string, parsed?: SourceDsn): void {
   if (source.dsn !== undefined) {
     try {
-      parseRedisDsn(source.dsn);
+      parseRedisDsn(source.dsn, parsed?.url);
     } catch (error) {
       throw new Error(`${prefix} has an invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}`);
     }
