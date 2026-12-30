@@ -38,6 +38,12 @@ describe('SSH config files', () => {
     return parseSSHConfig(alias, config);
   }
 
+  it.each(['22oops', '22.5', '0', '65536'])('rejects invalid alias Port %s without falling back to 22', port => {
+    writeFileSync(config, `Host db\n  User deploy\n  Port ${port}`);
+    expect(() => parseSSHConfig('db', config)).toThrow(/SSH config Port/);
+    expect(() => resolveJumpHosts('db', config)).toThrow(/SSH config Port/);
+  });
+
   it.each([
     ['Host db\n  HostName 10.0.0.1\n  User deploy\n  Port 2222', { host: '10.0.0.1', username: 'deploy', port: 2222 }],
     ['Host db\n  User deploy', { host: 'db', username: 'deploy' }],
@@ -241,6 +247,7 @@ describe('parseJumpHost', () => {
     ['@bastion.example.com', 'bastion.example.com', 22, undefined],
     // Upper bound of the valid port range, hostname and IPv6
     ['host:65535', 'host', 65535, undefined],
+    ['2001:db8::1', '2001:db8::1', 22, undefined],
     ['[::1]:8080', '::1', 8080, undefined],
     // The user name ends at the last @, as in OpenSSH
     ['alice@corp.example@bastion.example.com', 'bastion.example.com', 22, 'alice@corp.example'],
@@ -255,14 +262,19 @@ describe('parseJumpHost', () => {
     ['user@:22', /host cannot be empty/],
     ['@', /host cannot be empty/],
     [':22', /host cannot be empty/],
-    ['host:0', /Invalid port number.*port must be between 1 and 65535/],
-    ['host:99999', /Invalid port number.*port must be between 1 and 65535/],
-    ['[::1]:0', /Invalid port number.*port must be between 1 and 65535/],
-    ['[2001:db8::1]:99999', /Invalid port number.*port must be between 1 and 65535/],
+    ['host:22oops', /ProxyJump port/],
+    ['host:', /ProxyJump port/],
+    ['[::1]:22oops', /ProxyJump port/],
+    ['[::1]:22.5', /ProxyJump port/],
+    ['[::1]oops', /expected :port/],
+    ['host:0', /ProxyJump port.*between 1 and 65535/],
+    ['host:99999', /ProxyJump port.*between 1 and 65535/],
+    ['[::1]:0', /ProxyJump port.*between 1 and 65535/],
+    ['[2001:db8::1]:99999', /ProxyJump port.*between 1 and 65535/],
     ['[::1', /missing closing bracket/],
     ['user@[2001:db8::1', /missing closing bracket/],
     ['ssh://', /host cannot be empty/],
-    ['ssh://bastion:65536/', /Invalid port number/],
+    ['ssh://bastion:65536/', /ProxyJump port/],
     ['ssh://bastion/path', /Invalid ProxyJump URI/],
     ['ssh://alice%ZZ@bastion', /Invalid percent-encoding in ProxyJump URI username/],
   ])('should throw for %j', (input, message) => {
