@@ -131,6 +131,17 @@ describe("SQL Server catalog", () => {
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ROUTINE_TYPE = 'FUNCTION'"));
   });
 
+  it("reads only column names in ordinal order using bound Unicode filters", async () => {
+    const { connector, requests } = await catalog([
+      { table_name: "客户", name: "z" }, { table_name: "客户", name: "a" },
+    ]);
+    expect(await connector.getColumnNames("销售", [])).toEqual(new Map());
+    expect(await connector.getColumnNames("销售", ["客户", "x'y"])).toEqual(new Map([["客户", ["z", "a"]]]));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].parameters.table1).toMatchObject({ type: sql.NVarChar, value: "x'y" });
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"));
+  });
+
   it("binds index name batches and preserves a case-insensitive table filter", async () => {
     const tables = Array.from({ length: 100 }, (_, i) => `商品'${i}`);
     const { connector, requests } = await catalog([], [{ table_name: "items", name: "pk" }]);
