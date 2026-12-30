@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex';
 import { useRef, useState, useMemo, useCallback, useId, useLayoutEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertCircle, CheckCircle2, ChevronDown, X } from 'lucide-react';
-import { buildResultTable, cellText, filterRows, formatValue } from '../../lib/result-table';
+import { buildResultTable, cellText, filterRows, formatValue, resultPattern } from '../../lib/result-table';
 import type { QueryResult } from '../../api/tools';
 import { Button } from '../ui/button';
 import { useClipboard } from '../../hooks/use-clipboard';
@@ -214,24 +214,12 @@ function formatExecutionTime(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
-function highlightText(text: string, searchTerm: string): React.ReactNode {
-  if (!searchTerm) return text;
-  const lowerText = text.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let index = lowerText.indexOf(searchTerm);
-  while (index !== -1) {
-    if (index > lastIndex) parts.push(text.substring(lastIndex, index));
-    parts.push(
-      <mark key={index} {...stylex.props(styles.match)}>
-        {text.substring(index, index + searchTerm.length)}
-      </mark>
-    );
-    lastIndex = index + searchTerm.length;
-    index = lowerText.indexOf(searchTerm, lastIndex);
-  }
-  if (lastIndex < text.length) parts.push(text.substring(lastIndex));
-  return parts;
+function highlightText(text: string, pattern: RegExp | null): React.ReactNode {
+  if (!pattern || !pattern.test(text)) return text;
+  return text.split(pattern).map((part, index) => index % 2 === 0
+    ? part
+    : <mark key={index} {...stylex.props(styles.match)}>{part}</mark>
+  );
 }
 
 export function ResultsTable({ result, error, onEditQuery, executedSql, executionTimeMs, executedLabel = 'executed SQL' }: ResultsTableProps) {
@@ -244,7 +232,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const [sqlExpanded, setSqlExpanded] = useState(Boolean(error));
   const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
   const [searchTerm, setSearchTerm] = useState('');
-  const query = searchTerm.trim().toLowerCase();
+  const query = useMemo(() => resultPattern(searchTerm), [searchTerm]);
 
   const { columns, rows } = useMemo(() => buildResultTable(result), [result]);
   const filteredRows = useMemo(() => filterRows(rows, query), [rows, query]);

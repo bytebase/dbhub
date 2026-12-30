@@ -41,8 +41,16 @@ export function buildResultTable(result: Pick<QueryResult, 'columns' | 'rows'> |
   return { rows, columns };
 }
 
-// The same normalized query is used to highlight matches in the visible rows.
-export function filterRows(rows: ResultRow[], query: string): ResultRow[] {
-  if (!query) return rows;
-  return rows.filter(row => row.values.some((_, i) => cellText(row, i).toLowerCase().includes(query)));
+// Lowercasing can change string length (İ becomes i plus a combining dot).
+// Match the original text and capture each literal match for highlighting.
+export function resultPattern(search: string): RegExp | null {
+  const query = search.trim();
+  if (!query) return null;
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(${literal})`, 'iu');
+}
+
+export function filterRows(rows: ResultRow[], pattern: RegExp | null): ResultRow[] {
+  if (!pattern) return rows;
+  return rows.filter(row => row.values.some((_, i) => pattern.test(cellText(row, i))));
 }
