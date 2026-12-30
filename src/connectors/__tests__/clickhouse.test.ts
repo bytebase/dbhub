@@ -920,7 +920,7 @@ describe('ClickHouseConnector', () => {
 
     it('runs catalog queries read-only, binding names as parameters', async () => {
       await connect();
-      catalog({ 'system.tables': [{ name: 'events' }] });
+      catalog({ 'system.tables': [{ TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' }] });
 
       expect(await connector.getTables("o'dd")).toEqual(['events']);
 
@@ -932,7 +932,7 @@ describe('ClickHouseConnector', () => {
 
     it('lists tables and views from the DSN database by default', async () => {
       await connect();
-      catalog({ 'system.tables': [{ name: 'events' }] });
+      catalog({ 'system.tables': [{ TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' }] });
 
       await connector.getTables();
       await connector.getViews();
@@ -940,6 +940,19 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[0].params.get('param_database')).toBe('analytics');
       expect(fake.statements[0].body).toMatch(/engine NOT IN \('View', 'MaterializedView'/);
       expect(fake.statements[1].body).toMatch(/engine IN \('View', 'MaterializedView'/);
+    });
+
+    it('discovers tables and views together in one request', async () => {
+      await connect();
+      catalog({ 'system.tables': [
+        { TABLE_NAME: 'a_view', TABLE_TYPE: 'VIEW' },
+        { TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' },
+        { TABLE_NAME: 'summary', TABLE_TYPE: 'VIEW' },
+      ] });
+      expect(await connector.getTablesAndViews('logs')).toEqual({ tables: ['events'], views: ['a_view', 'summary'] });
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_database')).toBe('logs');
+      expect(fake.statements[0].body).toContain('is_temporary = 0 OR engine IN');
     });
 
     it('maps columns: nullability from the type, computed defaults with their keyword', async () => {

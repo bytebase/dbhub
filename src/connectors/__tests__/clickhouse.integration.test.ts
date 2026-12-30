@@ -782,6 +782,7 @@ describe('ClickHouse Connector Integration Tests', () => {
       const tables = await clickhouseTest.connector.getTables();
       expect(tables).toContain('events_per_day');
       expect(tables).not.toContain('events_per_day_mv');
+      expect(await clickhouseTest.connector.getTablesAndViews!()).toEqual({ tables, views });
     });
 
     it('should describe columns with nullability from the type and computed defaults', async () => {
