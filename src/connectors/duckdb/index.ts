@@ -40,6 +40,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
@@ -65,14 +66,15 @@ type CatalogQuery = (sql: string) => Promise<Record<string, unknown>[]>;
 // A missing or empty schema follows USE and SET schema on this connection.
 const CATALOG_SCOPE = "database_name = current_database() AND schema_name = COALESCE($1, current_schema())";
 
+const USER_MACROS = `FROM duckdb_functions()
+  WHERE ${CATALOG_SCOPE} AND NOT internal AND function_type IN ('macro', 'table_macro')`;
+
 const LIST_NAME_QUERIES = {
   tables: `SELECT table_name AS name FROM duckdb_tables()
            WHERE ${CATALOG_SCOPE} AND NOT internal`,
   views: `SELECT view_name AS name FROM duckdb_views()
           WHERE ${CATALOG_SCOPE} AND NOT internal`,
-  macros: `SELECT DISTINCT function_name AS name FROM duckdb_functions()
-           WHERE ${CATALOG_SCOPE} AND NOT internal
-             AND function_type IN ('macro', 'table_macro')`,
+  macros: `SELECT DISTINCT function_name AS name ${USER_MACROS}`,
 };
 
 /**
@@ -696,13 +698,28 @@ export class DuckDBConnector implements Connector {
     return this.listNames("macros", schema);
   }
 
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    if (type === "procedure") return [];
+    return this.readCatalog({ schema }, async (query) => {
+      const rows = await query(
+        `SELECT DISTINCT ON (function_name) function_name,
+                CASE WHEN function_type = 'table_macro' THEN 'TABLE' ELSE return_type END AS return_type
+         ${USER_MACROS} ORDER BY function_name`
+      );
+      return rows.map((row) => ({
+        name: String(row.function_name),
+        type,
+        language: "sql",
+        return_type: (row.return_type as string | null) ?? undefined,
+      }));
+    });
+  }
+
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
     return this.readCatalog({ schema, name: procedureName }, async (query) => {
       const rows = await query(
         `SELECT function_type, parameters, macro_definition, return_type
-         FROM duckdb_functions()
-         WHERE ${CATALOG_SCOPE} AND function_name = $2
-           AND NOT internal AND function_type IN ('macro', 'table_macro')`
+         ${USER_MACROS} AND function_name = $2`
       );
       if (rows.length === 0) {
         throw new Error(
