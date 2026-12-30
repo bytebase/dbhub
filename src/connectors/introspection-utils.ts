@@ -1,7 +1,13 @@
 import type { TableIndex } from "./interface.js";
 
 /** Preserve the catalog order of each table's columns or indexes. */
-export function groupMemberNames(rows: readonly { table_name: string; name: string }[]): Map<string, string[]> {
+export function groupMemberNames(
+  rows: readonly { table_name: string; name: string }[],
+  tables?: readonly string[]
+): Map<string, string[]> {
+  // A single table filter may use different casing on case-insensitive servers.
+  // For multi-table batches the names already come from discovery.
+  if (tables?.length === 1 && rows.length) return new Map([[tables[0], rows.map(row => row.name)]]);
   const groups = new Map<string, string[]>();
   for (const { table_name, name } of rows) {
     const names = groups.get(table_name);

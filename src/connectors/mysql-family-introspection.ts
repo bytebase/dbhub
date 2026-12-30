@@ -1,5 +1,5 @@
 import type { RelationSummary, RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
-import { groupIndexColumns, groupRelations, type RelationRow } from "./introspection-utils.js";
+import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
@@ -69,6 +69,19 @@ export async function getViews(query: MySQLFamilyQuery, schema?: string): Promis
 
 export async function getTablesAndViews(query: MySQLFamilyQuery, schema?: string) {
   return groupRelations(await listRelations(query, "both", schema));
+}
+
+export async function getIndexNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
+  if (!tables.length) return new Map<string, string[]>();
+  const { schemaSql, params } = catalogScope(schema, ...tables);
+  const rows = await query(
+    `SELECT DISTINCT TABLE_NAME AS table_name, INDEX_NAME AS name
+     FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${tables.map(() => "?").join(", ")})
+     ORDER BY TABLE_NAME, INDEX_NAME`,
+    params
+  );
+  return groupMemberNames(rows, tables);
 }
 
 export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableIndex[]> {
