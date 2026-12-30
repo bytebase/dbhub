@@ -598,9 +598,28 @@ describe('PostgreSQL Connector Integration Tests', () => {
           new Map([[filter, [`${'t'.repeat(58)}_pkey`]]])
         );
         expect((await connector.getTableSchema(filter, 'public')).map(column => column.column_name)).toEqual(['id', 'v']);
+        const columns = await connector.getColumns!('public', [filter]);
+        expect([...columns.keys()]).toEqual([filter]);
+        expect(columns.get(filter)).toEqual(await connector.getTableSchema(table, 'public'));
       } finally {
         await connector.executeSQL(`DROP TABLE ${table}`, {});
       }
+    });
+
+    it('reads the columns of many relations as it reads each alone', async () => {
+      const { connector } = postgresTest;
+      const { tables, views } = await connector.getTablesAndViews!();
+      const relations = [...tables, ...views];
+      expect(relations.length).toBeGreaterThan(5);
+      for (const size of [2, 5, relations.length]) {
+        const group = relations.slice(0, size);
+        const columns = await connector.getColumns!('public', group);
+        for (const relation of group) {
+          expect(columns.get(relation) ?? [], relation).toEqual(await connector.getTableSchema(relation, 'public'));
+        }
+        expect(columns.size).toBeLessThanOrEqual(size);
+      }
+      expect(await connector.getColumns!('public', [])).toEqual(new Map());
     });
 
     // Runs `run` with a connector signed in as `role`, created with the password 'testpass'.
@@ -632,6 +651,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
         expect(await limited.getColumnNames('reports', ['payroll'])).toEqual(new Map());
+        expect(await limited.getColumns('reports', ['payroll'])).toEqual(new Map());
       });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
     });
@@ -668,6 +688,12 @@ describe('PostgreSQL Connector Integration Tests', () => {
         );
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
+        // A group of relations shows what each shows alone, and leaves out one that is not there
+        const teamId = { column_name: 'team_id', data_type: 'integer', description: null };
+        expect(await limited.getColumns('staffing', ['teams', 'missing', 'headcount'])).toEqual(new Map([
+          ['teams', [{ ...teamId, is_nullable: 'NO', column_default: '7' }]],
+          ['headcount', [{ ...teamId, is_nullable: 'YES', column_default: null }]],
+        ]));
       });
 
       const columns = await connector.getTableSchema('headcount', 'staffing');

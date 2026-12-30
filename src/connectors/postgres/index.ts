@@ -13,7 +13,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupByTable, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -64,10 +64,10 @@ const VISIBLE_COLUMN_COUNT = `(
 
 // information_schema supplies column visibility except on materialized views,
 // where only columns with a SELECT grant are visible.
-const VISIBLE_COLUMNS = `FROM pg_catalog.pg_class c
+const visibleColumns = (columns: string) => `FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-LEFT JOIN information_schema.columns col
+LEFT JOIN ${columns} col
   ON col.table_schema = n.nspname
   AND col.table_name = c.relname
   AND col.ordinal_position = a.attnum
@@ -75,6 +75,15 @@ WHERE n.nspname = $1
   AND a.attnum > 0 AND NOT a.attisdropped
   AND (col.column_name IS NOT NULL
     OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))`;
+const VISIBLE_COLUMNS = visibleColumns("information_schema.columns");
+
+// Joined a row at a time, the view is read again for every attribute of a few
+// relations. Read once for the relations asked for, any number of them plans alike.
+const REQUESTED_COLUMNS = `WITH requested AS MATERIALIZED (
+  SELECT table_schema, table_name, ordinal_position, column_name, data_type, is_nullable, column_default
+  FROM information_schema.columns
+  WHERE table_schema = $1 AND table_name = ANY($2::name[])
+)`;
 
 const INDEX_RELATIONS = `FROM pg_catalog.pg_class t
 JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
@@ -448,10 +457,12 @@ export class PostgresConnector implements Connector {
     return groupMemberNames(rows, tables);
   }
 
-  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return this.catalogRows<TableColumn>(
+  async getColumns(schema: string, relations: readonly string[]) {
+    const rows = await this.catalogRows<TableColumn & { table_name: string }>(
       `
+        ${REQUESTED_COLUMNS}
         SELECT
+          c.relname AS table_name,
           a.attname AS column_name,
           CASE
             WHEN col.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(a.atttypid, a.atttypmod)
@@ -460,11 +471,16 @@ export class PostgresConnector implements Connector {
           COALESCE(col.is_nullable, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END) AS is_nullable,
           col.column_default,
           col_description(c.oid, a.attnum) AS description
-        ${VISIBLE_COLUMNS} AND c.relname = $2
-        ORDER BY a.attnum
+        ${visibleColumns("requested")} AND c.relname = ANY($2::name[])
+        ORDER BY c.relname, a.attnum
       `,
-      [schema || this.defaultSchema, tableName]
+      [schema || this.defaultSchema, relations]
     );
+    return groupByTable(rows, ({ table_name: _, ...column }): TableColumn => column, relations);
+  }
+
+  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
+    return (await this.getColumns(schema ?? "", [tableName])).get(tableName) ?? [];
   }
 
   async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
