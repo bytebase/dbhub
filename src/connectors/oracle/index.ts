@@ -89,7 +89,8 @@ export function parseOracleDsn(dsn: string, config?: ConnectorConfig): OracleCon
     const url = new SafeURL(dsn);
 
     const sid = url.searchParams.get("sid");
-    const sslmode = readSslMode(dsn, "oracle");
+    const query = readDsnQuery(dsn);
+    const sslmode = readSslMode(query, "oracle");
 
     const host = url.hostname;
     const port = url.portNumber ?? DATABASES.oracle.port;
@@ -101,7 +102,7 @@ export function parseOracleDsn(dsn: string, config?: ConnectorConfig): OracleCon
       throw new Error("Oracle DSN must include a service name in the path (or ?sid=)");
     }
 
-    const { wallet, useTls } = resolveOracleWallet({ sslmode }, readDsnQuery(dsn));
+    const { wallet, useTls } = resolveOracleWallet({ sslmode }, query);
     let connectString: string;
     if (sid) {
       // Easy Connect has no SID form; use a full connect descriptor.
