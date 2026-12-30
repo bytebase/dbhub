@@ -40,9 +40,9 @@ function writeSql(query: URLSearchParams, { sql }: ToolInputs): void {
 }
 
 function writeCustomParams(query: URLSearchParams, { params }: ToolInputs): void {
-  // Custom tools own every query parameter except the reserved SQL text.
+  // Preserve editor SQL unless the custom form has its own parameter named sql.
   for (const key of Array.from(query.keys())) {
-    if (key !== 'sql') query.delete(key);
+    if (key !== 'sql' || 'sql' in params) query.delete(key);
   }
   for (const [key, value] of Object.entries(params)) {
     if (value != null && value !== '') query.set(key, String(value));
