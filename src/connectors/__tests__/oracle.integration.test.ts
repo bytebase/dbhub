@@ -189,6 +189,16 @@ describe('Oracle Connector Integration Tests', () => {
 
   oracleTest.createCommonTests();
 
+  it('summarizes the same tables as name discovery and retains comments and estimates', async () => {
+    const { connector } = oracleTest;
+    const summaries = await connector.getRelationSummaries!(APP_USER, 'table');
+    expect(summaries?.map(row => row.name)).toEqual(await connector.getTables(APP_USER));
+    expect(summaries).toContainEqual({
+      name: 'USERS', column_count: 4, comment: 'Application users',
+      row_count: await connector.getTableRowCount!('users', APP_USER),
+    });
+  });
+
   it('reads table comments, estimates and indexes together', async () => {
     const { connector } = oracleTest;
     const schema = (await connector.getDefaultSchema!())!;

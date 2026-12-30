@@ -8,6 +8,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RelationSummary,
   RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
@@ -46,13 +47,13 @@ interface SessionTag {
   action: string;
 }
 
-const TABLES_SQL = `SELECT table_name, 'TABLE' AS table_type
-  FROM all_tables
+const TABLES_FROM = `FROM all_tables
   WHERE owner = :schema
     AND nested = 'NO'
     AND secondary = 'N'
     AND (iot_type IS NULL OR iot_type = 'IOT')
     AND table_name NOT LIKE 'BIN$%'`;
+const TABLES_SQL = `SELECT table_name, 'TABLE' AS table_type ${TABLES_FROM}`;
 const VIEWS_SQL = `SELECT view_name AS table_name, 'VIEW' AS table_type FROM all_views WHERE owner = :schema`;
 
 type CatalogQuery = <Row>(sql: string, binds?: oracledb.BindParameters) => Promise<Row[]>;
@@ -440,6 +441,32 @@ export class OracleConnector implements Connector {
 
   async getViews(schema?: string): Promise<string[]> {
     return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
+    if (type === "view") return null;
+    return this.readCatalog("getRelationSummaries", "table summaries", async (query) => {
+      const rows = await query<{
+        TABLE_NAME: string;
+        COLUMN_COUNT: number;
+        NUM_ROWS: number | null;
+        COMMENTS: string | null;
+      }>(
+        `SELECT t.table_name, t.num_rows, c.comments,
+                (SELECT COUNT(*) FROM all_tab_columns col
+                 WHERE col.owner = :schema AND col.table_name = t.table_name) AS column_count
+         FROM (SELECT table_name, num_rows ${TABLES_FROM}) t
+         LEFT JOIN all_tab_comments c ON c.owner = :schema AND c.table_name = t.table_name
+         ORDER BY t.table_name`,
+        { schema: this.schemaOrDefault(schema) }
+      );
+      return rows.map((row) => ({
+        name: row.TABLE_NAME,
+        column_count: Number(row.COLUMN_COUNT),
+        row_count: row.NUM_ROWS == null ? null : Number(row.NUM_ROWS),
+        ...(row.COMMENTS ? { comment: row.COMMENTS } : {}),
+      }));
+    });
   }
 
   async getTablesAndViews(schema?: string) {

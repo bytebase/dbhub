@@ -135,6 +135,20 @@ describe('OracleConnector session tags', () => {
     expect(connection.execute.mock.calls[0][1]).toEqual({ schema: 'SALES' });
   });
 
+  it('reads table summaries in one tagged query without column defaults', async () => {
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
+      { TABLE_NAME: 'ORDERS', COLUMN_COUNT: 3, NUM_ROWS: null, COMMENTS: null },
+    ] });
+    expect(await connector.getRelationSummaries('sales', 'table')).toEqual([
+      { name: 'ORDERS', column_count: 3, row_count: null },
+    ]);
+    expect(connection.action).toBe('getRelationSummaries');
+    expect(connection.execute).toHaveBeenCalledOnce();
+    expect(connection.execute.mock.calls[0][0]).not.toContain('data_default');
+    expect(connection.execute.mock.calls[0][1]).toEqual({ schema: 'SALES' });
+  });
+
   it('keeps tables when the view catalog is inaccessible', async () => {
     const { connector, connection } = await connectRecording();
     connection.execute.mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce({ rows: [{ TABLE_NAME: 'USERS' }] });
