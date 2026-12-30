@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
-import { SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
+import { formatSearchObjectsCall, SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
 
 export const searchDatabaseObjectsInputSchema = z.object({
   object_type: z
@@ -298,7 +298,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
     return runToolRequest(
       {
         binding,
-        sql: `search_objects(object_type=${object_type}, pattern=${pattern}, schema=${schema || "all"}, table=${table || "all"}, detail_level=${detail_level})`,
+        sql: formatSearchObjectsCall(binding.name, { ...filters, limit }),
         extra,
         describeError: (error) => ({
           message: `Error searching database objects: ${error.message}`,
