@@ -101,9 +101,9 @@ export function buildAccessState(access: AccessConfig, registry: ToolRegistry, o
 
   access.iam.forEach((rule, index) => {
     const label = `[[iam]] entry ${index + 1}`;
-    const sourceTools = registry.getEnabledToolConfigs(rule.source).map((tool) => tool.name);
-    const missing = rule.tools.findIndex((tool) => !sourceTools.includes(tool));
+    const missing = rule.tools.findIndex((name) => !registry.getToolConfig(rule.source, name));
     if (missing !== -1) {
+      const sourceTools = registry.getEnabledToolConfigs(rule.source).map((tool) => tool.name);
       throw new Error(
         `${label}: tool ${missing + 1} is not a tool of source '${rule.source}'. ` +
           `Its tools are ${sourceTools.join(", ")}. A rule cannot enable a tool: add a [[tools]] entry for it.`

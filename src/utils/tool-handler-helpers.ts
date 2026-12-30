@@ -163,7 +163,7 @@ export async function runToolRequest(
     const live = manager.configIfLive;
     if (
       live?.sources.get(sourceId) !== source ||
-      !live.tools.getEnabledToolConfigs(sourceId).includes(tool) ||
+      live.tools.getToolConfig(sourceId, tool.name) !== tool ||
       (principal !== undefined && !isGranted(live.access, principal, sourceId, tool.name))
     ) {
       throw new ToolError(
