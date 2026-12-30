@@ -35,6 +35,7 @@ export interface DsnDetails {
   info: ParsedConnectionInfo | null;
   url?: SafeURL;
   mongoPassword?: string;
+  mongoMultipleEndpoints?: boolean;
 }
 
 export function parseDsnDetails(dsn: string): DsnDetails {
@@ -58,7 +59,7 @@ export function parseDsnDetails(dsn: string): DsnDetails {
       if (parsed.hosts.length === 1 && parsed.hosts[0].port !== undefined) info.port = parsed.hosts[0].port;
       if (parsed.database) info.database = parsed.database;
       if (parsed.user) info.user = parsed.user;
-      return { info, mongoPassword: parsed.password };
+      return { info, mongoPassword: parsed.password, mongoMultipleEndpoints: parsed.srv || parsed.hosts.length > 1 };
     }
 
     url = new SafeURL(dsn);
