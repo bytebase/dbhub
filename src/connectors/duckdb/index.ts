@@ -46,7 +46,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { groupRelations } from "../introspection-utils.js";
+import { groupMemberNames, groupRelations } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -640,6 +640,15 @@ export class DuckDBConnector implements Connector {
     });
   }
 
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    if (!tables.length) return new Map<string, string[]>();
+    return this.serialize(async () => {
+      const filter = `IN (${tables.map((_, i) => `$${i + 2}`).join(", ")})`;
+      const rows = await this.query(DuckDBConnector.indexSql(filter, true), [schema, ...tables]);
+      return groupMemberNames(rows.map(row => ({ table_name: String(row.table_name), name: String(row.index_name) })));
+    });
+  }
+
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
     return this.readCatalog({ schema, name: tableName }, this.tableIndexes);
   }
@@ -649,20 +658,23 @@ export class DuckDBConnector implements Connector {
    * the PRIMARY KEY and UNIQUE constraints, which DuckDB backs with ART
    * indexes it does not list there.
    */
-  private async tableIndexes(query: CatalogQuery): Promise<TableIndex[]> {
-    const rows = await query(
-      `SELECT constraint_name AS index_name, constraint_column_names AS columns, NULL AS expressions,
-              true AS is_unique, constraint_type = 'PRIMARY KEY' AS is_primary,
+  private static indexSql(filter: string, namesOnly: boolean) {
+    const scope = `${CATALOG_SCOPE} AND table_name ${filter}`;
+    return `SELECT table_name, constraint_name AS index_name,
               CASE WHEN constraint_type = 'PRIMARY KEY' THEN 0 ELSE 1 END AS source_order, constraint_index AS position
+              ${namesOnly ? "" : ", constraint_column_names AS columns, NULL AS expressions, true AS is_unique, constraint_type = 'PRIMARY KEY' AS is_primary"}
        FROM duckdb_constraints()
-       WHERE ${CATALOG_SCOPE} AND table_name = $2
-         AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+       WHERE ${scope} AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
        UNION ALL
-       SELECT index_name, NULL, expressions, is_unique, is_primary, 2, NULL
+       SELECT table_name, index_name, 2, NULL
+              ${namesOnly ? "" : ", NULL, expressions, is_unique, is_primary"}
        FROM duckdb_indexes()
-       WHERE ${CATALOG_SCOPE} AND table_name = $2
-       ORDER BY source_order, position, index_name`
-    );
+       WHERE ${scope}
+       ORDER BY table_name, source_order, position, index_name`;
+  }
+
+  private async tableIndexes(query: CatalogQuery): Promise<TableIndex[]> {
+    const rows = await query(DuckDBConnector.indexSql("= $2", false));
     return rows.map((row) => ({
       index_name: String(row.index_name),
       column_names: (row.columns as string[] | null) ?? parseIndexExpressions(row.expressions as string | null),

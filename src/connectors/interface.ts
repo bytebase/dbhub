@@ -316,6 +316,9 @@ export interface Connector {
    */
   getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]>;
 
+  /** Names in catalog order for a batch of tables. Missing keys have no indexes. */
+  getIndexNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
+
   /** List index names when fetching their key columns would take extra reads. */
   getTableIndexNames?(tableName: string, schema?: string): Promise<string[]>;
 
