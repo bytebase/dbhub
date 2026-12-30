@@ -13,7 +13,8 @@ import type {
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
-import { sqlServerAuth, sqlServerCredentials } from "./auth.js";
+import { sqlServerCredentials } from "./auth.js";
+import { sqlServerOptions } from "./options.js";
 import { SafeURL, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -88,12 +89,7 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
     const sslmode = readSslMode(dsn, "sqlserver");
     const url = new SafeURL(dsn);
     const query = readDsnQuery(dsn);
-    const auth = sqlServerAuth(query);
-    const intents = (query.get("applicationIntent") ?? []).map(value => value.toLowerCase());
-    if (intents.length > 1 || (intents.length === 1 && !["readonly", "readwrite"].includes(intents[0]))) {
-      throw new Error("Invalid applicationIntent. Specify exactly one value: ReadOnly, ReadWrite");
-    }
-    const readOnlyIntent = intents.length === 1 ? intents[0] === "readonly" : undefined;
+    const { auth, readOnlyIntent } = sqlServerOptions(query);
 
     return {
       ...(await sqlServerCredentials(auth, url)),
