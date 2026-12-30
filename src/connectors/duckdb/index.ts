@@ -44,7 +44,6 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
@@ -273,7 +272,6 @@ class SanitizedError extends Error {}
 
 export class DuckDBConnector implements Connector {
   readonly id = "duckdb";
-  name = DATABASES[this.id].name;
 
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;

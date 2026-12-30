@@ -1,3 +1,4 @@
+import { DATABASES } from "../connectors/databases.js";
 import { CommandInputError, isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
 import type { BuiltinToolConfig } from "../types/config.js";
 import { runToolRequest, ToolError, type ToolBinding, type ToolResponse } from "../utils/tool-handler-helpers.js";
@@ -20,7 +21,7 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinTool
       try {
         const cls = engine.classify(command);
         const connector = await connect();
-        if (!isCommandConnector(connector)) unsupported(connector.sourceId, connector.name);
+        if (!isCommandConnector(connector)) unsupported(connector.sourceId, DATABASES[connector.id].name);
 
         if (isCommandReadOnly(engine, tool.readonly) && cls !== "read") {
           throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");

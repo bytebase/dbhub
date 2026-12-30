@@ -17,7 +17,6 @@ export const createMockConnector = (
   extra: Partial<Connector> = {}
 ): Connector => ({
   id,
-  name: 'Mock Connector',
   sourceId,
   connect: vi.fn(),
   disconnect: vi.fn(),

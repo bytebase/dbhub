@@ -125,7 +125,6 @@ function connectTimeoutError(timeoutMs: number): Error {
  */
 export class RedisConnector implements CommandConnector {
   readonly id = "redis";
-  name = DATABASES[this.id].name;
 
   private target: ParsedRedisDsn | null = null;
   private connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;

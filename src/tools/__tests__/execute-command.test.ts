@@ -57,7 +57,9 @@ describe('execute_command', () => {
 
   it('refuses a SQL connector even on a configured MongoDB source', async () => {
     const { run, executeCommand } = setup('mongodb', {}, 'postgres');
-    expect(await run({ find: 'orders' })).toMatchObject({ success: false, code: 'UNSUPPORTED' });
+    expect(await run({ find: 'orders' })).toMatchObject({
+      success: false, code: 'UNSUPPORTED', error: expect.stringContaining("Source 'orders' is PostgreSQL"),
+    });
     expect(executeCommand).not.toHaveBeenCalled();
   });
 

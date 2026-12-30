@@ -4,7 +4,6 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
@@ -89,7 +88,6 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
  */
 export class MariaDBConnector extends MySQLFamilyConnector {
   readonly id = "mariadb";
-  name = DATABASES[this.id].name;
 
   private pool: mariadb.Pool | null = null;
   // Client-side fallback deadline; the mariadb driver has no client-side
