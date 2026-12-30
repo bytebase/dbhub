@@ -140,8 +140,8 @@ function describeFailure(request: ToolRequest, stage: FailureStage, thrown: unkn
   }
 
   const tracked = request.traceError?.(error) ?? message;
-  const { id, type } = request.binding.source.config;
-  const connection = type && classifyConnectionError(error, type, id, stage);
+  const { config: { id }, type } = request.binding.source;
+  const connection = classifyConnectionError(error, type, id, stage);
   if (connection) return { ...connection, tracked, details: { source_id: id } };
 
   const described = request.describeError?.(error instanceof Error ? error : new Error(message));

@@ -129,10 +129,12 @@ describe('runToolRequest', () => {
     expect(dispatch).toHaveBeenCalledTimes(stage === 'connecting' ? 0 : 1);
   });
 
-  it('skips connection classification without a source type', async () => {
-    const { run, dispatch } = setup('prod', { source: { type: undefined } });
-    dispatch.mockRejectedValue(refused);
-    expect(await run()).toEqual({ success: false, error: refused.message, code: 'EXECUTION_ERROR' });
+  it('classifies a lazy connection failure using the resolved source type', async () => {
+    const { run, binding } = setup('prod', { source: { type: undefined, lazy: true, dsn: 'postgres://[broken/db' } });
+    binding.manager.connect.mockRejectedValue(refused);
+    const result = await run();
+    expect(result).toMatchObject({ success: false, code: 'SOURCE_UNREACHABLE', details: { source_id: 'prod' } });
+    expect(result.error).not.toContain('sentinel');
   });
 
   it('records a failure even when a driver throws null', async () => {
