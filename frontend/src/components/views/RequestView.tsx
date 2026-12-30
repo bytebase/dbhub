@@ -175,9 +175,9 @@ function requestColumns(showPrincipal: boolean) {
       header: styles.sqlHeader,
       cell: [styles.controlCell, styles.sqlCell, text.code, text.mono],
       render: ({ sql }) => (
-        <RequestTextDialog title="Executed SQL" content={sql} sx={[styles.sqlTrigger, text.truncate]}>
+        <RequestTextTrigger title="Executed SQL" content={sql} sx={[styles.sqlTrigger, text.truncate]}>
           {sql}
-        </RequestTextDialog>
+        </RequestTextTrigger>
       ),
     },
     {
@@ -208,36 +208,51 @@ function requestColumns(showPrincipal: boolean) {
   return columns.filter(column => column.visible !== false);
 }
 
-function RequestTextDialog({ title, content, children, sx }: {
+interface RequestText {
   title: string;
   content: string;
+}
+
+function RequestTextTrigger({ title, content, children, sx }: RequestText & {
   children: React.ReactNode;
   sx: StyleXStyles;
 }) {
+  return (
+    <DialogTrigger payload={{ title, content }} aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
+      {children}
+    </DialogTrigger>
+  );
+}
+
+function RequestTextDialog({ children }: { children: React.ReactNode }) {
   const { copy, copied, failed, reset } = useClipboard();
   return (
-    <Dialog onOpenChange={reset}>
-      <DialogTrigger aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
-        {children}
-      </DialogTrigger>
-      <DialogPopup sx={styles.dialog}>
-        <DialogHeader>
-          <DialogTitle sx={styles.dialogTitle}>{title}</DialogTitle>
-          <DialogDescription>Select text or copy the full value.</DialogDescription>
-        </DialogHeader>
-        <pre tabIndex={0} {...stylex.props(styles.dialogText, text.code, text.mono, text.anywhere, focus.ring)}>
-          {content}
-        </pre>
-        <DialogFooter variant="bare" sx={styles.dialogFooter}>
-          <p role="status" {...stylex.props(text.caption, text.muted)}>
-            {copied ? 'Copied' : failed ? 'Could not copy. Select the text and copy it manually.' : ''}
-          </p>
-          <Button variant="outline" sx={styles.action} onClick={() => copy(content)}>
-            {copied ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
-            Copy
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
+    <Dialog<RequestText> onOpenChange={reset}>
+      {({ payload }) => (
+        <>
+          {children}
+          {payload && (
+            <DialogPopup sx={styles.dialog}>
+              <DialogHeader>
+                <DialogTitle sx={styles.dialogTitle}>{payload.title}</DialogTitle>
+                <DialogDescription>Select text or copy the full value.</DialogDescription>
+              </DialogHeader>
+              <pre tabIndex={0} {...stylex.props(styles.dialogText, text.code, text.mono, text.anywhere, focus.ring)}>
+                {payload.content}
+              </pre>
+              <DialogFooter variant="bare" sx={styles.dialogFooter}>
+                <p role="status" {...stylex.props(text.caption, text.muted)}>
+                  {copied ? 'Copied' : failed ? 'Could not copy. Select the text and copy it manually.' : ''}
+                </p>
+                <Button variant="outline" sx={styles.action} onClick={() => copy(payload.content)}>
+                  {copied ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
+                  Copy
+                </Button>
+              </DialogFooter>
+            </DialogPopup>
+          )}
+        </>
+      )}
     </Dialog>
   );
 }
@@ -250,9 +265,9 @@ function StatusBadge({ success, error }: { success: boolean; error?: string }) {
   );
   if (!success && error) {
     return (
-      <RequestTextDialog title="Request error" content={error} sx={styles.errorTrigger}>
+      <RequestTextTrigger title="Request error" content={error} sx={styles.errorTrigger}>
         {icon}
-      </RequestTextDialog>
+      </RequestTextTrigger>
     );
   }
   return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} {...stylex.props(success ? styles.succeeded : styles.failed)}>{icon}</span>;
@@ -318,28 +333,30 @@ export default function RequestView() {
               ))}
             </div>
             <div {...stylex.props(card.base, styles.tableScroll)}>
-              <table {...stylex.props(styles.table)}>
-              <thead>
-                <tr {...stylex.props(styles.headRow)}>
-                  {columns.map(column => (
-                    <th key={column.label} {...stylex.props(columnHeader, column.header ?? styles.nowrap)}>
-                      {column.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRequests.map((request) => (
-                  <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
-                    {columns.map(column => (
-                      <td key={column.label} title={column.title?.(request)} {...stylex.props(column.cell)}>
-                        {column.render(request)}
-                      </td>
+              <RequestTextDialog>
+                <table {...stylex.props(styles.table)}>
+                  <thead>
+                    <tr {...stylex.props(styles.headRow)}>
+                      {columns.map(column => (
+                        <th key={column.label} {...stylex.props(columnHeader, column.header ?? styles.nowrap)}>
+                          {column.label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRequests.map((request) => (
+                      <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
+                        {columns.map(column => (
+                          <td key={column.label} title={column.title?.(request)} {...stylex.props(column.cell)}>
+                            {column.render(request)}
+                          </td>
+                        ))}
+                      </tr>
                     ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  </tbody>
+                </table>
+              </RequestTextDialog>
             </div>
           </>
         )}
