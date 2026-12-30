@@ -16,8 +16,19 @@ const schemas: Record<CallerParameterConfig["type"], z.ZodType> = {
 };
 const validTypes = Object.keys(schemas);
 
-export function isRequiredParameter(param: CallerParameterConfig): boolean {
-  return param.required !== false && param.default === undefined;
+/** One input per caller name, in first-use order. Bound positions can refer to different claims. */
+export function customToolInputs(parameters: ParameterConfig[] = []) {
+  const inputs = new Map<string | number, { param: ParameterConfig; required: boolean }>();
+  for (const [index, param] of parameters.entries()) {
+    if (isBoundParameter(param)) {
+      inputs.set(index, { param, required: false });
+      continue;
+    }
+    // Keep the last declaration's schema as before, but every position needs a value.
+    const required = param.required !== false && param.default === undefined;
+    inputs.set(param.name, { param, required: required || inputs.get(param.name)?.required === true });
+  }
+  return [...inputs.values()];
 }
 
 // The same allowed_values apply to defaults and arguments, element by element for arrays.
@@ -46,10 +57,10 @@ function fieldSchema(param: CallerParameterConfig): z.ZodType {
 /** A bound parameter is neither advertised nor accepted as caller input. */
 export function buildCustomToolInputSchema(parameters: ParameterConfig[] = []) {
   const shape: Record<string, z.ZodType> = {};
-  for (const param of parameters) {
+  for (const { param, required } of customToolInputs(parameters)) {
     if (isBoundParameter(param)) continue;
     const field = fieldSchema(param).describe(param.description);
-    shape[param.name] = isRequiredParameter(param) ? field : field.optional();
+    shape[param.name] = required ? field : field.optional();
   }
   return parameters.some(isBoundParameter) ? z.strictObject(shape) : z.object(shape);
 }

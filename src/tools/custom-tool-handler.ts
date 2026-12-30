@@ -10,7 +10,7 @@ import {
   toStatementsPayload,
   type ToolBinding,
 } from "../utils/tool-handler-helpers.js";
-import { buildCustomToolInputSchema, isRequiredParameter } from "./custom-tool-parameters.js";
+import { buildCustomToolInputSchema } from "./custom-tool-parameters.js";
 
 export function createCustomTool(binding: ToolBinding<CustomToolConfig>) {
   const { tool, manager, name } = binding;
@@ -36,10 +36,8 @@ export function createCustomTool(binding: ToolBinding<CustomToolConfig>) {
       const access = manager.configIfLive?.access;
       values = parameters.map((param) => {
         if (!isBoundParameter(param)) {
-          if (input[param.name] !== undefined) return input[param.name];
-          // A repeated name can have a different default at each position.
-          if (!isRequiredParameter(param)) return param.default ?? null;
-          throw new Error(`Required parameter '${param.name}' is missing and has no default value.`);
+          // The schema checks required inputs. Defaults belong to individual SQL positions.
+          return input[param.name] ?? param.default ?? null;
         }
         const value = resolveBoundParameter(access, principal, param);
         if (value === undefined) {
