@@ -103,7 +103,7 @@ function SearchField({ name, label, value, onChange, placeholder, required, hint
         id={id}
         name={name}
         {...(name === 'limit'
-          ? { type: 'number', inputMode: 'numeric', min: SEARCH_LIMIT.min, max: SEARCH_LIMIT.max, step: 1 } as const
+          ? { type: 'text', inputMode: 'numeric' } as const
           : { type: 'text', spellCheck: false, 'data-1p-ignore': true } as const)}
         value={value}
         onChange={event => onChange(event.currentTarget.value)}
