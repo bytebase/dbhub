@@ -396,7 +396,8 @@ describe("SQLite Connector Integration Tests", () => {
       await sqliteTest.connector.executeSQL(
         `
         CREATE TABLE pk_unique_first (k TEXT UNIQUE PRIMARY KEY);
-        CREATE TABLE pk_desc (id INTEGER PRIMARY KEY DESC);
+        CREATE TABLE pk_desc (id INTEGER PRIMARY KEY DESC, van TEXT);
+        INSERT INTO pk_desc VALUES (NULL, 'dented white Berlingo'), (NULL, 'dented white Berlingo');
         CREATE TABLE pk_plus_unique (id INTEGER PRIMARY KEY, UNIQUE (id));
         CREATE TABLE pk_without_rowid (a TEXT, b INTEGER, PRIMARY KEY (b, a)) WITHOUT ROWID;
         CREATE VIEW pk_view AS SELECT * FROM pk_desc;
@@ -416,11 +417,20 @@ describe("SQLite Connector Integration Tests", () => {
         ]);
         // `INTEGER PRIMARY KEY DESC` is not a rowid alias, so it has a real index
         expect(await summary("pk_desc")).toEqual([["sqlite_autoindex_pk_desc_1", ["id"], true]]);
+        const stored = await sqliteTest.connector.executeSQL("SELECT id, van FROM pk_desc", {});
+        expect(stored.resultSets[0].rows).toEqual([
+          { id: null, van: "dented white Berlingo" },
+          { id: null, van: "dented white Berlingo" },
+        ]);
+        const [desc] = await sqliteTest.connector.getTableSchema("pk_desc", "main");
+        expect(desc.is_nullable).toBe("YES");
         // A rowid alias with its own UNIQUE index: the index is real, but not the key
         expect(await summary("pk_plus_unique")).toEqual([
           ["PRIMARY KEY", ["id"], true],
           ["sqlite_autoindex_pk_plus_unique_1", ["id"], false],
         ]);
+        const [alias] = await sqliteTest.connector.getTableSchema("pk_plus_unique", "main");
+        expect(alias.is_nullable).toBe("NO");
         // Key columns come in key order, not table order
         expect(await summary("pk_without_rowid")).toEqual([
           ["sqlite_autoindex_pk_without_rowid_1", ["b", "a"], true],

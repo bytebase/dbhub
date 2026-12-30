@@ -442,21 +442,24 @@ export class SQLiteConnector implements Connector {
 
     // A PRIMARY KEY column of a rowid table accepts NULL unless it is declared
     // NOT NULL (https://www.sqlite.org/lang_createtable.html#the_primary_key).
-    // The exception is a single-column INTEGER PRIMARY KEY, an alias for the
-    // rowid: a NULL inserted there is replaced by a new rowid. WITHOUT ROWID and
-    // STRICT tables already report notnull=1 for their key columns.
-    const pkColumnCount = rows.filter((row) => row.pk > 0).length;
+    // A rowid alias replaces NULL with a new rowid. An inline INTEGER PRIMARY
+    // KEY DESC looks the same in table_xinfo but has a separate primary key
+    // index. An unrelated UNIQUE index on a rowid alias has origin 'u'.
+    const pk = rows.filter((row) => row.pk > 0);
+    const isRowidAlias =
+      pk.length === 1 &&
+      pk[0].notnull === 0 &&
+      pk[0].type.toUpperCase() === "INTEGER" &&
+      !this.queryAll<{ origin: string }>(
+        `PRAGMA ${schemaPrefix}index_list(${quotedTableName})`
+      ).some((index) => index.origin === "pk");
 
     // Convert SQLite schema format to our standard TableColumn format
     // SQLite does not support column comments, so description is always null
     const columns = rows.map((row) => ({
       column_name: row.name,
       data_type: row.type,
-      is_nullable:
-        row.notnull === 1 ||
-        (row.pk > 0 && pkColumnCount === 1 && row.type.toUpperCase() === "INTEGER")
-          ? "NO"
-          : "YES",
+      is_nullable: row.notnull === 1 || (row.pk > 0 && isRowidAlias) ? "NO" : "YES",
       column_default: row.dflt_value,
       description: null,
     }));
