@@ -557,6 +557,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
       `, {});
 
       expect(await connector.getViews()).toEqual(['active_users', 'user_ages']);
+      expect(await connector.getRelationSummaries!('public', 'view')).toEqual([
+        { name: 'active_users', column_count: 3, comment: 'Users aged 25 or older' },
+        { name: 'user_ages', column_count: 3 },
+      ]);
       expect(await connector.getTables()).not.toContain('user_ages');
       expect(await connector.getTablesAndViews!()).toEqual({
         tables: await connector.getTables(), views: ['active_users', 'user_ages'],
@@ -599,6 +603,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
       await withRole('no_reports', async (limited) => {
         expect(await limited.getViews('reports')).toEqual([]);
+        expect(await limited.getRelationSummaries('reports', 'view')).toEqual([]);
         expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
       });
@@ -622,6 +627,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
 
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        expect(await limited.getRelationSummaries('staffing', 'view')).toEqual([{ name: 'headcount', column_count: 1 }]);
         expect(await limited.getTablesAndViews!('staffing')).toEqual({ tables: ['teams'], views: ['headcount'] });
         expect(await limited.getTableMetadata('teams', 'staffing', false)).toMatchObject({ columnCount: 1 });
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
