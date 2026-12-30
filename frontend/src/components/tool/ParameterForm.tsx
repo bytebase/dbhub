@@ -7,8 +7,6 @@ import type { ToolParameter } from '../../types/datasource';
 import { layout, text } from '../../styles';
 import { colors, radius } from '../../tokens.stylex';
 
-export { parseParameterValues, validateParameterInput } from '../../lib/tool-parameters';
-
 const styles = stylex.create({
   form: { gap: '1.25rem' },
   field: { gap: '0.375rem' },
