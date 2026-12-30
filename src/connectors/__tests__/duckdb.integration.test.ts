@@ -361,6 +361,7 @@ describe("DuckDB Connector Integration Tests", () => {
 
       expect(await c.getTables(schema)).toEqual(["items"]);
       expect(await c.getViews(schema)).toEqual(["stock"]);
+      expect(await c.getTablesAndViews(schema)).toEqual({ tables: ["items"], views: ["stock"] });
       expect((await c.getTableSchema("items", schema)).map((col) => col.column_name)).toEqual(["code"]);
       expect(await c.getTableIndexes("items", schema)).toMatchObject([{ column_names: ["code"], is_primary: true }]);
       expect(await c.getTableComment("items", schema)).toBe("Stock");
@@ -375,6 +376,21 @@ describe("DuckDB Connector Integration Tests", () => {
       const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
       try {
         expect(await c.getTables()).toEqual(["items"]);
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        query.mockRestore();
+      }
+    });
+
+    it("lists tables and views in name order with one catalog query", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE z(id INT); CREATE TABLE b(id INT);
+        CREATE VIEW c AS SELECT * FROM z; CREATE VIEW a AS SELECT * FROM b
+      `);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getTablesAndViews()).toEqual({ tables: ["b", "z"], views: ["a", "c"] });
         expect(query).toHaveBeenCalledTimes(1);
       } finally {
         query.mockRestore();
