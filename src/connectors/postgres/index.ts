@@ -76,6 +76,11 @@ WHERE n.nspname = $1
   AND (col.column_name IS NOT NULL
     OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))`;
 
+const INDEX_RELATIONS = `FROM pg_catalog.pg_class t
+JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
+JOIN pg_catalog.pg_index ix ON ix.indrelid = t.oid
+JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid`;
+
 // Match the visible overload using PostgreSQL's own specific_name builder.
 const ROUTINE_FIELDS = `r.external_language AS language,
   CASE WHEN r.data_type IN ('ARRAY', 'USER-DEFINED')
@@ -384,6 +389,17 @@ export class PostgresConnector implements Connector {
     }
   }
 
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    const rows = await this.catalogRows<{ table_name: string; name: string }>(
+      `SELECT t.relname AS table_name, i.relname AS name
+       ${INDEX_RELATIONS}
+       WHERE t.relkind IN ('r','p','m') AND ns.nspname = $1 AND t.relname = ANY($2::name[])
+       ORDER BY t.relname, i.relname`,
+      [schema || this.defaultSchema, tables]
+    );
+    return groupMemberNames(rows);
+  }
+
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
     // Walk indkey positionally: INCLUDE columns follow indnkeyatts, and
     // expression keys have attnum 0 (no matching pg_attribute row).
@@ -401,10 +417,7 @@ export class PostgresConnector implements Connector {
             FILTER (WHERE k.position > ix.indnkeyatts) as included_columns,
           ix.indisunique as is_unique,
           ix.indisprimary as is_primary
-        FROM pg_class t
-        JOIN pg_namespace ns ON ns.oid = t.relnamespace
-        JOIN pg_index ix ON ix.indrelid = t.oid
-        JOIN pg_class i ON i.oid = ix.indexrelid
+        ${INDEX_RELATIONS}
         CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, position)
         LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
         WHERE t.relkind IN ('r','p','m')

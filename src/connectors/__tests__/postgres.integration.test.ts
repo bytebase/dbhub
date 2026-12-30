@@ -221,6 +221,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
       try {
         if (indexSql) await postgresTest.connector.executeSQL(indexSql, {});
         const indexes = await postgresTest.connector.getTableIndexes(table, 'public');
+        const names = await postgresTest.connector.getIndexNames!('public', [table, 'users', 'missing']);
+        expect(names.get(table)).toEqual(indexes.map(index => index.index_name));
+        expect(names.get('users')).toEqual((await postgresTest.connector.getTableIndexes('users')).map(index => index.index_name));
+        expect(names.has('missing')).toBe(false);
         expect(indexes).toEqual([{
           index_name: primary ? `${table}_pkey` : 'expression_idx',
           column_names: [...keys],
@@ -576,6 +580,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         { ...column, column_name: 'ages', data_type: 'integer[]' },
       ]);
 
+      expect(await connector.getIndexNames!('public', ['user_ages'])).toEqual(new Map([['user_ages', ['user_ages_id_idx']]]));
       expect(await connector.getTableIndexes('user_ages')).toEqual([
         { index_name: 'user_ages_id_idx', column_names: ['id'], is_unique: true, is_primary: false },
       ]);
