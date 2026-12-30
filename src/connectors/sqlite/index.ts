@@ -127,6 +127,11 @@ export class SQLiteConnector implements Connector {
 
   constructor(readonly sourceId = "default") {}
 
+  private requireDatabase(): SqliteDatabase {
+    if (!this.db) throw new Error("Not connected to SQLite database");
+    return this.db;
+  }
+
   /**
    * Prepare a user-facing query statement with BigInt reads enabled, so 64-bit
    * integer values in the result rows keep full precision.
@@ -137,10 +142,7 @@ export class SQLiteConnector implements Connector {
    * `queryAll`/`queryOne` (plain numbers) so comparisons like `=== 1` work.
    */
   private prepare(sql: string): StatementSync {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    const statement = this.db.prepare(sql);
+    const statement = this.requireDatabase().prepare(sql);
     statement.setReadBigInts(true);
     return statement;
   }
@@ -200,18 +202,12 @@ export class SQLiteConnector implements Connector {
    * array, so the result is cast to the caller's expected row shape.
    */
   private queryAll<T>(sql: string, ...params: any[]): T[] {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    return this.db.prepare(sql).all(...params) as unknown as T[];
+    return this.requireDatabase().prepare(sql).all(...params) as unknown as T[];
   }
 
   /** Run an introspection query and return a single row (or undefined). */
   private queryOne<T>(sql: string, ...params: any[]): T | undefined {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    return this.db.prepare(sql).get(...params) as unknown as T | undefined;
+    return this.requireDatabase().prepare(sql).get(...params) as unknown as T | undefined;
   }
 
   /**
@@ -309,10 +305,6 @@ export class SQLiteConnector implements Connector {
   }
 
   async getSchemas(): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-
     // SQLite has no schemas like PostgreSQL or MySQL, but each database on the
     // connection has a name: 'main', 'temp' once it is used, and any database
     // added with ATTACH DATABASE. PRAGMA database_list lists them, main first.
@@ -334,10 +326,6 @@ export class SQLiteConnector implements Connector {
   }
 
   async getTables(schema?: string): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-
     // The schema is the name of a database on the connection (main or attached).
     const schemaPrefix = this.schemaPrefix(schema ?? "main");
     const rows = this.queryAll<SQLiteTableNameRow>(`
@@ -369,10 +357,6 @@ export class SQLiteConnector implements Connector {
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-
     // The schema is the name of a database on the connection (main or attached)
     const rows = this.queryAll<SQLiteTableNameRow>(`
       SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
@@ -384,9 +368,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
@@ -447,9 +429,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
@@ -488,9 +468,7 @@ export class SQLiteConnector implements Connector {
     schema?: string,
     routineType?: "procedure" | "function"
   ): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // SQLite doesn't have built-in stored procedures like other databases.
     // While SQLite does support user-defined functions, these are registered through
@@ -506,9 +484,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // SQLite doesn't have true stored procedures:
     // 1. SQLite doesn't support the CREATE PROCEDURE syntax
@@ -544,7 +520,7 @@ export class SQLiteConnector implements Connector {
   private transactionAfter(statement: string, state: BatchTransaction): BatchTransaction {
     const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
     if (/^release\b/.test(stripped)) {
-      return this.inTransaction(this.db!) ? state : { own: false, closed: true };
+      return this.inTransaction(this.requireDatabase()) ? state : { own: false, closed: true };
     }
     if (/^begin\b/.test(stripped) || (state.closed && /^savepoint\b/.test(stripped))) {
       return { own: true, closed: false };
@@ -556,9 +532,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    const db = this.requireDatabase();
 
     // Engine-level read-only backstop: PRAGMA query_only=ON makes SQLite reject any
     // write (including header-writing pragmas like `PRAGMA user_version=N` and
@@ -567,12 +541,12 @@ export class SQLiteConnector implements Connector {
     // call can interleave between toggling the flag on and restoring it.
     let priorQueryOnly = 0;
     if (options.readonly) {
-      const row = this.db.prepare("PRAGMA query_only").get() as
+      const row = db.prepare("PRAGMA query_only").get() as
         | { query_only?: number | bigint }
         | undefined;
       priorQueryOnly = Number(row?.query_only ?? 0);
       if (priorQueryOnly === 0) {
-        this.db.exec("PRAGMA query_only = ON");
+        db.exec("PRAGMA query_only = ON");
       }
     }
 
@@ -580,7 +554,7 @@ export class SQLiteConnector implements Connector {
     // opened and never one the caller began in an earlier call. What the batch
     // does to the transaction is tracked as well, which catches a batch that
     // ends the caller's transaction and opens another.
-    const wasInTransaction = this.inTransaction(this.db);
+    const wasInTransaction = this.inTransaction(db);
     let batchTransaction: BatchTransaction = { own: false, closed: !wasInTransaction };
 
     try {
@@ -605,7 +579,7 @@ export class SQLiteConnector implements Connector {
         // statement in the batch (e.g. `PRAGMA query_only = OFF` / `query_only(0)`)
         // cannot disable it for the ones that follow.
         if (options.readonly) {
-          this.db.exec("PRAGMA query_only = ON");
+          db.exec("PRAGMA query_only = ON");
         }
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
@@ -657,10 +631,10 @@ export class SQLiteConnector implements Connector {
       // that transaction: later calls would see its uncommitted writes and could not
       // BEGIN again (bytebase/dbhub#554).
       const leftOwnTransactionOpen =
-        this.inTransaction(this.db) && (!wasInTransaction || batchTransaction.own);
+        this.inTransaction(db) && (!wasInTransaction || batchTransaction.own);
       if (leftOwnTransactionOpen) {
         try {
-          this.db.exec("ROLLBACK");
+          db.exec("ROLLBACK");
         } catch {
           // ignore; preserve the original error
         }
@@ -672,7 +646,7 @@ export class SQLiteConnector implements Connector {
       // Best-effort: if this throws it must not mask the primary execution error.
       if (options.readonly) {
         try {
-          this.db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
+          db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
         } catch {
           // ignore; preserve the original error
         }
