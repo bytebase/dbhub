@@ -306,6 +306,16 @@ export class ClickHouseConnector implements Connector {
     return groupRelations(await this.listRelations("both", schema));
   }
 
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    const rows = await this.catalog<{ table_name: string; name: string }>(
+      `SELECT table AS table_name, name FROM system.columns
+       WHERE database = {database:String} AND table IN {tables:Array(String)}
+       ORDER BY table, position`,
+      { database: this.databaseOrDefault(schema), tables }
+    );
+    return groupMemberNames(rows);
+  }
+
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
     const rows = await this.catalog<{
       name: string;
