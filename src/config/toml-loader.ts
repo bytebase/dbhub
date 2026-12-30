@@ -8,7 +8,7 @@ import { SQLITE_MEMORY_PATH, parseSqliteDsnPath } from "../utils/sqlite-dsn.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
 import { DATABASES, isSqlConnectorType } from "../connectors/databases.js";
 import { buildDSNFromSource } from "./source-dsn.js";
-import { resolveAndValidateSource } from "./source-validation.js";
+import { nonEmpty, resolveAndValidateSource } from "./source-validation.js";
 
 interface LoadedConfig {
   sources: SourceConfig[];
@@ -62,8 +62,8 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
     const byId = new Map<string, SourceConfig>();
     const duplicates: string[] = [];
     for (const source of sources) {
-      if (!source.id) {
-        throw new Error(`Configuration file ${configPath}: each source must have an 'id' field. Example: [[sources]]\nid = "my_db"`);
+      if (!nonEmpty(source.id)) {
+        throw new Error(`Configuration file ${configPath}: each source must have an 'id' field with a non-empty string. Example: [[sources]]\nid = "my_db"`);
       }
       if (byId.has(source.id)) duplicates.push(source.id);
       byId.set(source.id, source);
@@ -142,12 +142,12 @@ function validateToolsConfig(
   const bySource = new Map<string, Map<string, UnvalidatedToolConfig>>();
 
   for (const tool of tools) {
-    if (!tool.name) {
-      throw new Error(`${prefix} all tools must have a 'name' field`);
+    if (!nonEmpty(tool.name)) {
+      throw new Error(`${prefix} all tools must have a 'name' field with a non-empty string`);
     }
 
-    if (!tool.source) {
-      throw new Error(`${prefix} tool '${tool.name}' must have a 'source' field`);
+    if (!nonEmpty(tool.source)) {
+      throw new Error(`${prefix} tool '${tool.name}' must have a 'source' field with a non-empty string`);
     }
 
     if ((tool as { members?: unknown }).members !== undefined) {
@@ -179,7 +179,7 @@ function validateToolsConfig(
     }
 
     if (isBuiltinToolName(tool.name)) {
-      if (tool.description || tool.statement || tool.parameters) {
+      if (tool.description !== undefined || tool.statement !== undefined || tool.parameters !== undefined) {
         throw new Error(`${prefix} built-in tool '${tool.name}' cannot have description, statement, or parameters fields`);
       }
 
@@ -189,8 +189,8 @@ function validateToolsConfig(
             "(these are only valid for the execute_sql and execute_command tools)"
         );
       }
-    } else if (!tool.description || !tool.statement) {
-      throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields`);
+    } else if (!nonEmpty(tool.description) || !nonEmpty(tool.statement)) {
+      throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields with non-empty strings`);
     }
 
     if (tool.max_rows !== undefined && (!Number.isSafeInteger(tool.max_rows) || tool.max_rows <= 0)) {

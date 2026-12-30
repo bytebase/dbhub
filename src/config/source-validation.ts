@@ -43,12 +43,24 @@ function requireSupportedEngine<K extends keyof typeof OPTION_ENGINES>(
   throw new Error(`${prefix} has ${label} but it is only supported for ${supported} sources.`);
 }
 
-function nonEmpty(value: unknown): boolean {
+export function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
 }
 
 export function resolveAndValidateSource(source: SourceConfig, configPath: string): void {
   const prefix = `Configuration file ${configPath}: source '${source.id}'`;
+  // Validate text before expanding paths or parsing the DSN.
+  for (const field of [
+    "description", "dsn", "type", "host", "database", "user", "password", "init_script",
+    "ssh_host", "ssh_user", "ssh_password", "ssh_key", "ssh_passphrase", "ssh_proxy_jump",
+  ] as const) {
+    if (source[field] !== undefined && typeof source[field] !== "string") {
+      throw new Error(`${prefix} has invalid ${field}. Must be a string.`);
+    }
+  }
+  if (source.lazy !== undefined && typeof source.lazy !== "boolean") {
+    throw new Error(`${prefix} has invalid lazy. Must be a boolean (true or false).`);
+  }
   // Check explicit ports before filling display fields from the driver's DSN.
   for (const field of ["port", "ssh_port"] as const) {
     const port = source[field];
@@ -57,9 +69,6 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
     }
   }
   const parsed = resolveSourceFields(source, configPath, prefix);
-  if (source.description !== undefined && typeof source.description !== "string") {
-    throw new Error(`${prefix} has invalid description. Must be a string.`);
-  }
 
   const hasConnectionParams =
     source.type &&
