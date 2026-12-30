@@ -1,5 +1,6 @@
 import type { RelationSummary, RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
-import { groupByTable, groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "./introspection-utils.js";
+import { readCatalog as readDeclaredCatalog, type CatalogRunner, type EngineCatalog } from "./catalog-reads.js";
+import { groupIndexColumns, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
@@ -71,24 +72,52 @@ export async function getTablesAndViews(query: MySQLFamilyQuery, schema?: string
   return groupRelations(await listRelations(query, "both", schema));
 }
 
+/** These engines' query for each declared catalog read. */
+const CATALOG = {
+  columns: {
+    sql: ({ schema, inNames }) => `
+      SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, DATA_TYPE AS data_type,
+             IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default,
+             COLUMN_COMMENT AS description
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME ${inNames}
+      ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+    value: ({ table_name: _, ...column }) => ({ ...column, description: column.description || null }) as TableColumn,
+  },
+  columnNames: {
+    sql: ({ schema, inNames }) => `
+      SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME ${inNames}
+      ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+    value: (row) => row.name,
+  },
+  indexNames: {
+    sql: ({ schema, inNames }) => `
+      SELECT DISTINCT TABLE_NAME AS table_name, INDEX_NAME AS name
+      FROM INFORMATION_SCHEMA.STATISTICS
+      WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME ${inNames}
+      ORDER BY TABLE_NAME, INDEX_NAME`,
+    value: (row) => row.name,
+  },
+} satisfies EngineCatalog;
+
+/** How a declared catalog read is bound and run on these engines. Each name is bound once, in order. */
+function catalogRunner(query: MySQLFamilyQuery): CatalogRunner {
+  return {
+    run: (sql, schema, names) => {
+      const { schemaSql, params } = catalogScope(schema, ...names);
+      return query(sql({ schema: schemaSql, inNames: `IN (${names.map(() => "?").join(", ")})` }), params);
+    },
+  };
+}
+
 export function getColumnNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
-  return memberNames(query, schema, tables, "column");
+  return readDeclaredCatalog(catalogRunner(query), CATALOG.columnNames, schema, tables);
 }
 
 export function getIndexNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
-  return memberNames(query, schema, tables, "index");
-}
-
-async function memberNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[], kind: "column" | "index") {
-  if (!tables.length) return new Map<string, string[]>();
-  const { schemaSql, params } = catalogScope(schema, ...tables);
-  const scope = `WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${tables.map(() => "?").join(", ")})`;
-  const sql = kind === "column"
-    ? `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
-       FROM INFORMATION_SCHEMA.COLUMNS ${scope} ORDER BY TABLE_NAME, ORDINAL_POSITION`
-    : `SELECT DISTINCT TABLE_NAME AS table_name, INDEX_NAME AS name
-       FROM INFORMATION_SCHEMA.STATISTICS ${scope} ORDER BY TABLE_NAME, INDEX_NAME`;
-  return groupMemberNames(await query(sql, params), tables);
+  return readDeclaredCatalog(catalogRunner(query), CATALOG.indexNames, schema, tables);
 }
 
 export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableIndex[]> {
@@ -113,24 +142,9 @@ export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, sche
 }
 
 export function getColumns(query: MySQLFamilyQuery, schema: string, relations: readonly string[]) {
-  return readCatalog("table schema", async () => {
-    if (!relations.length) return new Map<string, TableColumn[]>();
-    const { schemaSql, params } = catalogScope(schema, ...relations);
-    const rows = await query(
-      `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, DATA_TYPE AS data_type,
-              IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default,
-              COLUMN_COMMENT AS description
-       FROM INFORMATION_SCHEMA.COLUMNS
-       WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${relations.map(() => "?").join(", ")})
-       ORDER BY TABLE_NAME, ORDINAL_POSITION`,
-      params
-    );
-    return groupByTable(
-      rows,
-      ({ table_name: _, ...column }): TableColumn => ({ ...column, description: column.description || null }),
-      relations
-    );
-  });
+  return readCatalog("table schema", () =>
+    readDeclaredCatalog(catalogRunner(query), CATALOG.columns, schema, relations)
+  );
 }
 
 export async function getTableSchema(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableColumn[]> {
