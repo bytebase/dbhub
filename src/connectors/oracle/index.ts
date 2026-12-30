@@ -17,7 +17,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
@@ -553,6 +553,29 @@ export class OracleConnector implements Connector {
     // TIMESTAMP(6), TIMESTAMP(6) WITH TIME ZONE, INTERVAL DAY(2) TO SECOND(6)
     // already carry their precision in DATA_TYPE.
     return type;
+  }
+
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    if (!tables.length) return new Map<string, string[]>();
+    return this.readCatalog("getIndexNames", "index names", async (query) => {
+      const binds: Record<string, string> = { schema: this.schemaOrDefault(schema) };
+      const slots = tables.map((table, i) => {
+        binds[`t${i}`] = OracleConnector.foldIdentifier(table);
+        return `:t${i}`;
+      });
+      const rows = await query<{ table_name: string; name: string }>(
+        `SELECT i.table_name AS "table_name", i.index_name AS "name"
+         FROM all_indexes i
+         WHERE i.table_owner = :schema AND i.table_name IN (${slots.join(", ")})
+           AND EXISTS (SELECT 1 FROM all_ind_columns ic
+                       WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
+         ORDER BY i.table_name, i.index_name`,
+        binds
+      );
+      const names = groupMemberNames(rows);
+      // A caller can spell an unquoted identifier in lower case.
+      return new Map(tables.map(table => [table, names.get(OracleConnector.foldIdentifier(table)) ?? []]));
+    });
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {

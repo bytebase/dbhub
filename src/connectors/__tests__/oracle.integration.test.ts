@@ -298,6 +298,9 @@ describe('Oracle Connector Integration Tests', () => {
       await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_v ON index_probe (v)', {});
 
       const indexes = await oracleTest.connector.getTableIndexes('index_probe');
+      const names = await oracleTest.connector.getIndexNames!('', ['index_probe', 'users']);
+      expect(names.get('index_probe')).toEqual(indexes.map(index => index.index_name));
+      expect(names.get('users')).toEqual((await oracleTest.connector.getTableIndexes('users')).map(index => index.index_name));
       expect(Object.fromEntries(indexes.map((i) => [i.index_name, i.column_names]))).toEqual({
         IDX_PROBE_UPPER_B: ['UPPER("B")'],
         IDX_PROBE_A_B: ['A', 'B'],
