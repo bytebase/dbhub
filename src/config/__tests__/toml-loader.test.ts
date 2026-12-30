@@ -889,6 +889,8 @@ sslmode = "require"
         ['authentication = "ntlm"', "NTLM authentication requires 'domain'"],
         ['domain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
         ['authentication = "azure-active-directory-access-token"\ndomain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
+        ['instanceName = 123', 'Invalid instanceName'],
+        ['instanceName = "  "', 'Invalid instanceName'],
         ['applicationIntent = "Secondary"', "invalid applicationIntent 'Secondary'"],
         ['applicationIntent = true', "invalid applicationIntent 'true'"],
       ])('rejects invalid SQL Server settings (%s)', (fields, message) => {
@@ -904,6 +906,22 @@ sslmode = "require"
         ['applicationIntent=ReadOnly&ApplicationIntent=ReadOnly', 'Invalid applicationIntent'],
       ])('validates SQL Server DSN options in lazy sources (%s)', (query, message) => {
         expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "sqlserver://user@host/db?${query}"`)).toThrow(message);
+      });
+
+      it.each(['instanceName=', 'instanceName=%20', 'instanceName=EAST&instanceName=WEST', 'instanceName=EAST&%49nstanceName=WEST'])(
+        'rejects ambiguous or empty instances before connecting (%s)', async query => {
+          const dsn = `sqlserver://user@host/db?${query}`;
+          const field = query.includes('EAST') ? '\ninstanceName = "EAST"' : '';
+          expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "${dsn}"${field}`)).toThrow(/instanceName/);
+          await expect(parseSqlServerDsn(dsn)).rejects.toThrow(/instanceName/);
+        }
+      );
+
+      it('passes the validated instance to the driver once', async () => {
+        const dsn = 'sqlserver://user@host/db?InstanceName=E%41ST';
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\ninstanceName = "EAST"`)!.sources[0];
+        expect(buildDSNFromSource(source)).toBe(dsn);
+        expect((await parseSqlServerDsn(dsn)).options?.instanceName).toBe('EAST');
       });
 
       it.each(['ReadOnly', 'readwrite'])('should accept applicationIntent = "%s"', (intent) => {
