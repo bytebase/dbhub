@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState, useCallback, useRef } from 'react';
+import { useEffect, useReducer, useState, useCallback, useMemo, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate } from 'react-router-dom';
 import { useSource } from '../../hooks/use-page-data';
@@ -15,7 +15,7 @@ import {
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
-import { parseParameterValues, validateParameterInput } from '../tool/ParameterForm';
+import { parseParameterValues, validateParameterInput } from '../../lib/tool-parameters';
 import { emptyTabs, resultTabsReducer, statementTabs } from '../../lib/result-tabs';
 import { Button } from '../ui/button';
 import { useClipboard } from '../../hooks/use-clipboard';
@@ -154,13 +154,13 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
     resetFeedback
   );
 
-  const getSqlPreview = useCallback((values?: typeof params): string => {
-    if (tool.kind !== 'custom') return '';
-    // No form to fill in, so show the statement as it is configured. A value
-    // in the URL must not pass for the bound one.
-    if (needsPrincipal) return tool.statement ?? '';
-    return buildSqlPreview(tool, values ?? parseParameterValues(tool.parameters, params), database);
+  const customCall = useMemo(() => {
+    if (tool.kind !== 'custom' || needsPrincipal) return;
+    const args = parseParameterValues(tool.parameters, params);
+    return { args, executedSql: buildSqlPreview(tool, args, database) };
   }, [needsPrincipal, params, tool, database]);
+  // Bound statements stay as configured. URL values cannot stand in for the principal.
+  const editorSql = takesSql ? sql : customCall?.executedSql ?? tool.statement ?? '';
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
     setSearchValues(nextValues);
@@ -203,9 +203,8 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
       const executedSql = sqlEditorRef.current?.getSelectedSql() ?? sql;
       return { args: { sql: executedSql }, executedSql };
     }
-    const args = parseParameterValues(tool.parameters, params);
-    return { args, executedSql: getSqlPreview(args) };
-  }, [tool, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+    return customCall ?? { args: {}, executedSql: '' };
+  }, [tool, toolType, takesSql, needsPrincipal, sql, searchValues, customCall]);
 
   const handleRun = useCallback(async () => {
     if (runningRef.current) return;
@@ -293,7 +292,7 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => copy(takesSql ? sql : getSqlPreview())}
+                onClick={() => copy(editorSql)}
                 sx={[styles.copy, styles.copyColor]}
                 aria-label={copied ? 'SQL copied' : 'Copy SQL'}
                 title="Copy SQL"
@@ -313,7 +312,7 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
             </div>
             <SqlEditor
               ref={sqlEditorRef}
-              value={takesSql ? sql : getSqlPreview()}
+              value={editorSql}
               onChange={takesSql ? handleSqlChange : undefined}
               onRunShortcut={needsPrincipal ? undefined : handleRun}
               disabled={isRunning}
