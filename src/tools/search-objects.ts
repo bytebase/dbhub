@@ -243,6 +243,8 @@ function validateFilters({ object_type: type, schema, table }: SearchInput): voi
 async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
   const { object_type: type, detail_level: level } = search;
   const schemas = await resolveSchemas(connector, search.schema);
+  // Redis has no indexes. Listing its tables would sample the keyspace for nothing.
+  if (type === "index" && connector.id === "redis") return [];
   const pattern = likePatternToRegex(search.pattern);
   // Probe one extra match to detect truncation, but only fetch details for the page.
   const limit = search.limit + 1;

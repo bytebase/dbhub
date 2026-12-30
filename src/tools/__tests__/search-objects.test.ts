@@ -366,14 +366,20 @@ describe('search_objects', () => {
     });
 
     it('reports a failed Redis sample for tables but still lists no indexes', async () => {
-      const run = handlerFor(createMockConnector('redis', 'default', {
+      const redis = createMockConnector('redis', 'default', {
         getSchemas: vi.fn().mockResolvedValue(['0']),
         getTables: vi.fn().mockRejectedValue(new Error('SCAN denied')),
-      }));
+      });
+      const run = handlerFor(redis);
       const tables = parseToolResponse(await run({ object_type: 'table' }, null));
       const indexes = parseToolResponse(await run({ object_type: 'index' }, null));
       expect(tables).toMatchObject({ success: false, error: expect.stringContaining('SCAN denied') });
       expect(indexes).toMatchObject({ success: true, data: { results: [] } });
+      await run({ object_type: 'index', schema: '0', table: 'users' }, null);
+      expect(redis.getTables).toHaveBeenCalledTimes(1);
+      expect(redis.getTableIndexes).not.toHaveBeenCalled();
+      const unknown = await run({ object_type: 'index', schema: 'unknown' }, null);
+      expect(parseToolResponse(unknown).code).toBe('SCHEMA_NOT_FOUND');
     });
 
     it('propagates a login failure during schema selection', async () => {
