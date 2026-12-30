@@ -59,6 +59,18 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
           instant: '2024-03-01T03:34:56.000Z',
         }),
       },
+      catalog: {
+        schema: 'TEST',
+        table: 'USERS',
+        view: 'ACTIVE_USERS',
+        // An unquoted name is stored in upper case, and a caller can spell it in lower case.
+        respelled: {
+          create: 'CREATE TABLE catalog_case_probe (id NUMBER PRIMARY KEY, v NUMBER)',
+          drop: 'DROP TABLE catalog_case_probe',
+          stored: 'CATALOG_CASE_PROBE',
+          requested: 'catalog_case_probe',
+        },
+      },
       sessionState: [
         {
           state: 'the current schema',
@@ -253,15 +265,10 @@ describe('Oracle Connector Integration Tests', () => {
 
       const columns = await oracleTest.connector.getTableSchema('users');
       expect(columns.map((c) => c.column_name)).toEqual(['ID', 'NAME', 'EMAIL', 'AGE']);
-      const names = await oracleTest.connector.getColumnNames!('test', ['users', 'ACTIVE_USERS', 'Users']);
-      expect(names.get('users')).toEqual(columns.map(column => column.column_name));
-      expect(names.get('ACTIVE_USERS')).toEqual(['ID', 'NAME']);
-      expect(names.get('Users')).toEqual([]);
-      // A group of relations shows what each shows alone, and leaves out one that is not there
-      const details = await oracleTest.connector.getColumns!('test', ['users', 'ACTIVE_USERS', 'Users']);
-      expect([...details.keys()]).toEqual(['users', 'ACTIVE_USERS']);
-      expect(details.get('users')).toEqual(columns);
-      expect(details.get('ACTIVE_USERS')).toEqual(await oracleTest.connector.getTableSchema('ACTIVE_USERS', 'test'));
+      // A quoted mixed-case name is taken as spelled, so it is another relation, and there is none
+      expect(await oracleTest.connector.getColumnNames!('test', ['users', 'Users'])).toEqual(
+        new Map([['users', columns.map(column => column.column_name)]])
+      );
       expect(await oracleTest.connector.getColumns!('test', ['Users'])).toEqual(new Map());
     });
 
