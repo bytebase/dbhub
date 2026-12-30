@@ -138,9 +138,13 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   try {
     const columns = await connector.getTableSchema(name, schema);
     // Some engines reject index lookups on views. Never count their rows either.
-    const indexes = full && isTable ? await connector.getTableIndexes(name, schema) : [];
-    const rowCount = isTable ? await getTableRowCount(connector, name, schema) : undefined;
-    const comment = await connector.getTableComment?.(name, schema).catch(() => null);
+    // Fall back to individual lookups if only some catalog fields are readable.
+    const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full).catch(() => null) : null;
+    const { indexes, rowCount, comment } = metadata ?? {
+      indexes: full && isTable ? await connector.getTableIndexes(name, schema) : [],
+      rowCount: isTable ? await getTableRowCount(connector, name, schema) : undefined,
+      comment: await connector.getTableComment?.(name, schema).catch(() => null),
+    };
     return {
       column_count: columns.length,
       row_count: rowCount,

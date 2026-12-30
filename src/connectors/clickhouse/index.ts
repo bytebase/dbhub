@@ -304,6 +304,57 @@ export class ClickHouseConnector implements Connector {
     return kind === "DEFAULT" ? expression : `${kind} ${expression}`.trim();
   }
 
+  getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
+    return this.readTableMetadata(tableName, schema, ["comment", "total_rows"], includeIndexes);
+  }
+
+  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
+    return (await this.readTableMetadata(tableName, schema, [], true)).indexes;
+  }
+
+  async getTableComment(tableName: string, schema?: string): Promise<string | null> {
+    return (await this.readTableMetadata(tableName, schema, ["comment"])).comment;
+  }
+
+  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+    return (await this.readTableMetadata(tableName, schema, ["total_rows"])).rowCount;
+  }
+
+  private async readTableMetadata(
+    tableName: string,
+    schema: string | undefined,
+    fields: ("comment" | "total_rows")[],
+    includeIndexes = false
+  ) {
+    const params = { database: this.databaseOrDefault(schema), table: tableName };
+    const columns = includeIndexes ? [...fields, "primary_key", "sorting_key"] : fields;
+    const [tables, skipping] = await Promise.all([
+      this.catalog<{
+        comment?: string;
+        total_rows?: string | number | null;
+        primary_key?: string;
+        sorting_key?: string;
+      }>(
+        `SELECT ${columns.join(", ")} FROM system.tables
+         WHERE database = {database:String} AND name = {table:String}`,
+        params
+      ),
+      includeIndexes ? this.catalog<{ name: string; expr: string }>(
+        `SELECT name, expr FROM system.data_skipping_indices
+         WHERE database = {database:String} AND table = {table:String}
+         ORDER BY name`,
+        params
+      ) : [],
+    ]);
+    const table = tables[0];
+    return {
+      comment: table?.comment || null,
+      // Exact for MergeTree, NULL where the engine does not track a count.
+      rowCount: table?.total_rows == null ? null : Number(table.total_rows),
+      indexes: includeIndexes ? this.tableIndexes(table?.primary_key, table?.sorting_key, skipping) : [],
+    };
+  }
+
   /**
    * ClickHouse has no unique indexes. What it has is reported in their place,
    * none of it marked unique:
@@ -312,71 +363,17 @@ export class ClickHouseConnector implements Connector {
    * - each data-skipping index, under its own name.
    * A "column" may be an expression such as `toDate(ts)`.
    */
-  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    const params = { database: this.databaseOrDefault(schema), table: tableName };
-    const [tables, skipping] = await Promise.all([
-      this.catalog<{ primary_key: string; sorting_key: string }>(
-        `SELECT primary_key, sorting_key FROM system.tables
-         WHERE database = {database:String} AND name = {table:String}`,
-        params
-      ),
-      this.catalog<{ name: string; expr: string }>(
-        `SELECT name, expr FROM system.data_skipping_indices
-         WHERE database = {database:String} AND table = {table:String}
-         ORDER BY name`,
-        params
-      ),
-    ]);
-
+  private tableIndexes(primary = "", sorting = "", skipping: { name: string; expr: string }[]): TableIndex[] {
     const indexes: TableIndex[] = [];
-    const primaryKey = splitKeyExpression(tables[0]?.primary_key ?? "");
-    const sortingKey = splitKeyExpression(tables[0]?.sorting_key ?? "");
-    if (primaryKey.length > 0) {
-      indexes.push({
-        index_name: "PRIMARY KEY",
-        column_names: primaryKey,
-        is_unique: false,
-        is_primary: true,
-      });
-    }
-    if (sortingKey.length > 0 && sortingKey.join(",") !== primaryKey.join(",")) {
-      indexes.push({
-        index_name: "ORDER BY",
-        column_names: sortingKey,
-        is_unique: false,
-        is_primary: false,
-      });
-    }
-    for (const index of skipping) {
-      indexes.push({
-        index_name: index.name,
-        column_names: splitKeyExpression(index.expr),
-        is_unique: false,
-        is_primary: false,
-      });
-    }
+    const add = (name: string, columns: string[], isPrimary = false) => {
+      indexes.push({ index_name: name, column_names: columns, is_unique: false, is_primary: isPrimary });
+    };
+    const primaryKey = splitKeyExpression(primary);
+    const sortingKey = splitKeyExpression(sorting);
+    if (primaryKey.length) add("PRIMARY KEY", primaryKey, true);
+    if (sortingKey.length && sortingKey.join(",") !== primaryKey.join(",")) add("ORDER BY", sortingKey);
+    for (const index of skipping) add(index.name, splitKeyExpression(index.expr));
     return indexes;
-  }
-
-  async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    const rows = await this.catalog<{ comment: string }>(
-      `SELECT comment FROM system.tables
-       WHERE database = {database:String} AND name = {table:String}`,
-      { database: this.databaseOrDefault(schema), table: tableName }
-    );
-    return rows[0]?.comment || null;
-  }
-
-  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    // total_rows is exact for MergeTree tables and NULL where the engine does
-    // not track it (views, Distributed, most integration engines).
-    const rows = await this.catalog<{ total_rows: string | number | null }>(
-      `SELECT total_rows FROM system.tables
-       WHERE database = {database:String} AND name = {table:String}`,
-      { database: this.databaseOrDefault(schema), table: tableName }
-    );
-    const totalRows = rows[0]?.total_rows;
-    return totalRows === null || totalRows === undefined ? null : Number(totalRows);
   }
 
   /**

@@ -988,6 +988,27 @@ describe('ClickHouseConnector', () => {
       expect(await connector.getTableIndexes('log')).toEqual([]);
     });
 
+    it.each([false, true])('reads table metadata from one system.tables row (indexes %s)', async full => {
+      await connect();
+      catalog({
+        'system.tables': [{ comment: 'Raw events', total_rows: '0', primary_key: 'id', sorting_key: 'id' }],
+        'system.data_skipping_indices': [{ name: 'idx_url', expr: 'lower(url)' }],
+      });
+      const metadata = await connector.getTableMetadata('events', 'logs', full);
+      expect(metadata).toMatchObject({ comment: 'Raw events', rowCount: 0 });
+      expect(metadata.indexes.map(index => index.index_name)).toEqual(full ? ['PRIMARY KEY', 'idx_url'] : []);
+      const queries = fake.statements.filter(({ body }) => body.includes('system.tables'));
+      expect(queries).toHaveLength(1);
+      expect(queries[0].body).toContain(full
+        ? 'SELECT comment, total_rows, primary_key, sorting_key FROM system.tables'
+        : 'SELECT comment, total_rows FROM system.tables');
+      expect(fake.statements).toHaveLength(full ? 2 : 1);
+      for (const { params } of fake.statements) {
+        expect(params.get('param_database')).toBe('logs');
+        expect(params.get('param_table')).toBe('events');
+      }
+    });
+
     it('reads row counts and comments, with null where the engine tracks none', async () => {
       await connect();
       catalog({ 'system.tables': [{ total_rows: '1234', comment: 'Raw events' }] });
