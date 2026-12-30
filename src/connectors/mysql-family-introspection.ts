@@ -71,17 +71,24 @@ export async function getTablesAndViews(query: MySQLFamilyQuery, schema?: string
   return groupRelations(await listRelations(query, "both", schema));
 }
 
-export async function getIndexNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
+export function getColumnNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
+  return memberNames(query, schema, tables, "column");
+}
+
+export function getIndexNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
+  return memberNames(query, schema, tables, "index");
+}
+
+async function memberNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[], kind: "column" | "index") {
   if (!tables.length) return new Map<string, string[]>();
   const { schemaSql, params } = catalogScope(schema, ...tables);
-  const rows = await query(
-    `SELECT DISTINCT TABLE_NAME AS table_name, INDEX_NAME AS name
-     FROM INFORMATION_SCHEMA.STATISTICS
-     WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${tables.map(() => "?").join(", ")})
-     ORDER BY TABLE_NAME, INDEX_NAME`,
-    params
-  );
-  return groupMemberNames(rows, tables);
+  const scope = `WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${tables.map(() => "?").join(", ")})`;
+  const sql = kind === "column"
+    ? `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
+       FROM INFORMATION_SCHEMA.COLUMNS ${scope} ORDER BY TABLE_NAME, ORDINAL_POSITION`
+    : `SELECT DISTINCT TABLE_NAME AS table_name, INDEX_NAME AS name
+       FROM INFORMATION_SCHEMA.STATISTICS ${scope} ORDER BY TABLE_NAME, INDEX_NAME`;
+  return groupMemberNames(await query(sql, params), tables);
 }
 
 export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableIndex[]> {
