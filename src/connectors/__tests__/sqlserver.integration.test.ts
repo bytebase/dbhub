@@ -508,6 +508,9 @@ describe('SQL Server Connector Integration Tests', () => {
       expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
       expect(await connector.getTableComment!('客户', '销售')).toBe('客户表');
       expect(await connector.getStoredProcedures('销售')).toEqual(['过程']);
+      expect(await connector.getRoutineSummaries!('销售', 'procedure')).toEqual([
+        { name: '过程', type: 'procedure', language: 'sql' },
+      ]);
       expect(await connector.getStoredProcedureDetail('过程', '销售')).toMatchObject({
         procedure_name: '过程',
         parameter_list: '@id IN int',
@@ -542,6 +545,9 @@ describe('SQL Server Connector Integration Tests', () => {
         END
       `);
       try {
+        expect(await sqlServerTest.connector.getRoutineSummaries!('dbo', 'function')).toContainEqual({
+          name: 'add_tax', type: 'function', language: 'sql', return_type: 'decimal',
+        });
         expect(await sqlServerTest.connector.getStoredProcedureDetail('add_tax', 'dbo')).toMatchObject({
           procedure_type: 'function',
           parameter_list: '@price IN decimal, @rate IN decimal',
