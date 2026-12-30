@@ -624,6 +624,25 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
     });
 
     describe('DSN/field conflicts', () => {
+      it.each([
+        ['postgres://u:p@db/shop', 5432],
+        ['postgres://u:p@db:5555/shop', 5555],
+        ['clickhouse://db/shop?sslmode=require', 8443],
+        ['clickhouse://db/shop', 8123],
+        ['redis://cache/0', 6379],
+        ['mongodb://db/shop', 27017],
+      ] as const)('checks the effective port of %s', (dsn, port) => {
+        const load = (value: number) => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nport = ${value}`);
+        expect(load(port).sources[0].port).toBe(port);
+        expect(() => load(port + 1)).toThrow('conflicting port');
+      });
+
+      it.each(['mongodb+srv://cluster.example.com/shop', 'mongodb://a,b/shop'])(
+        'rejects a standalone port for %s', dsn => {
+          expect(() => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nport = 27017`)).toThrow('SRV or seed list');
+        }
+      );
+
       // A DSN already encodes the connection identity; setting a field to a
       // different value is silently ignored at connection time, so it must error.
       it.each([

@@ -122,8 +122,12 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
     if (source.host && info.host && source.host.toLowerCase() !== info.host.toLowerCase()) {
       conflict(prefix, "host", source.host, info.host);
     }
-    if (source.port !== undefined && info.port !== undefined && source.port !== info.port) {
-      conflict(prefix, "port", String(source.port), String(info.port));
+    if (source.port !== undefined && info.type) {
+      if (parsed.mongoMultipleEndpoints) {
+        throw new Error(`${prefix} has a 'port' field that is ignored for a MongoDB SRV or seed list DSN. Remove the port field.`);
+      }
+      const port = info.port ?? getDefaultPortForType(info.type, source.sslmode);
+      if (port !== undefined && source.port !== port) conflict(prefix, "port", String(source.port), String(port));
     }
     if (source.database && info.database && source.database !== info.database) {
       conflict(prefix, "database", source.database, info.database);
