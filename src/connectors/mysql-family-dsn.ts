@@ -29,7 +29,7 @@ export function parseMySQLFamilyDsn(dsn: string, type: "mysql" | "mariadb", conf
     const sslmode = readSslMode(dsn, type);
     const options = {
       host: url.hostname,
-      port: url.port ? parseInt(url.port) : port,
+      port: url.portNumber ?? port,
       database,
       user: url.username,
       password: config?.iamToken ?? url.password,

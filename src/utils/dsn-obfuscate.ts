@@ -85,7 +85,7 @@ export function parseConnectionInfoFromDSN(dsn: string): ParsedConnectionInfo | 
     }
 
     if (url.port) {
-      info.port = parseInt(url.port, 10);
+      info.port = url.portNumber;
     }
 
     if (url.database) {

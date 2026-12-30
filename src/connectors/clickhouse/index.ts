@@ -60,9 +60,7 @@ export function parseClickHouseDsn(dsn: string): ClickHouseConnectionConfig {
     if (!host) {
       throw new Error("ClickHouse DSN must include a host");
     }
-    const port = url.port
-      ? parseInt(url.port, 10)
-      : getDefaultPortForType("clickhouse", sslmode);
+    const port = url.portNumber ?? getDefaultPortForType("clickhouse", sslmode);
     const scheme = sslmode === "disable" ? "http" : "https";
 
     return {

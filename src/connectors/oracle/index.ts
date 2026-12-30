@@ -92,7 +92,7 @@ export function parseOracleDsn(dsn: string, config?: ConnectorConfig): OracleCon
     const sslmode = readSslMode(dsn, "oracle");
 
     const host = url.hostname;
-    const port = url.port ? parseInt(url.port, 10) : DATABASES.oracle.port;
+    const port = url.portNumber ?? DATABASES.oracle.port;
     const service = url.database;
     if (!host) {
       throw new Error("Oracle DSN must include a host");

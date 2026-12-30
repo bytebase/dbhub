@@ -106,6 +106,7 @@ describe('parseConnectionInfoFromDSN', () => {
   });
 
   it.each([
+    ['postgres://db:5432oops/app', 'malformed port'],
     ['', 'empty'],
     ['not-a-valid-dsn', 'invalid'],
     ['db2://localhost/db', 'unknown protocol'],
