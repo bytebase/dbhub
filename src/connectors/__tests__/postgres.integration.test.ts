@@ -586,6 +586,23 @@ describe('PostgreSQL Connector Integration Tests', () => {
       ]);
     });
 
+    it('keys batched names by the table filter as the caller spelled it', async () => {
+      // PostgreSQL cuts a name to 63 bytes, so a longer filter still matches the table.
+      const table = 't'.repeat(63);
+      const filter = `${table}t`;
+      const { connector } = postgresTest;
+      await connector.executeSQL(`CREATE TABLE ${table} (id int PRIMARY KEY, v text)`, {});
+      try {
+        expect(await connector.getColumnNames!('public', [filter])).toEqual(new Map([[filter, ['id', 'v']]]));
+        expect(await connector.getIndexNames!('public', [filter])).toEqual(
+          new Map([[filter, [`${'t'.repeat(58)}_pkey`]]])
+        );
+        expect((await connector.getTableSchema(filter, 'public')).map(column => column.column_name)).toEqual(['id', 'v']);
+      } finally {
+        await connector.executeSQL(`DROP TABLE ${table}`, {});
+      }
+    });
+
     // Runs `run` with a connector signed in as `role`, created with the password 'testpass'.
     async function withRole(role: string, run: (limited: PostgresConnector) => Promise<void>): Promise<void> {
       const uri = new URL(postgresTest.connectionString);
