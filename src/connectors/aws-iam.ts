@@ -32,8 +32,8 @@ export function resolveAwsIam(source: SourceConfig, prefix: string) {
 export type ConnectionAuth = { dsn: string } & Pick<ConnectorConfig, "password" | "iamToken">;
 
 /** Sign the database endpoint before SSH rewrites it. Keep generated tokens out of the DSN. */
-export async function connectionAuth(source: Source, dsn: string): Promise<ConnectionAuth> {
-  const { config } = source;
+export async function connectionAuth(source: Source): Promise<ConnectionAuth> {
+  const { config, dsn } = source;
   const iam = resolveAwsIam(config, `Source '${config.id}'`);
   if (!iam) return { dsn };
 

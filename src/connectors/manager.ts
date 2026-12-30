@@ -1,7 +1,6 @@
 import type { Connector, ConnectorConfig } from "./interface.js";
 import { openSourceTunnel, closeSourceTunnel } from "./ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
-import { buildDSNFromSource } from "../config/source-dsn.js";
 import { connectionAuth, type ConnectionAuth } from "./aws-iam.js";
 import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
 import { replaceDSNHostPort } from "../utils/safe-url.js";
@@ -87,8 +86,7 @@ export class ConnectorManager {
 
     for (const source of unconnected) {
       if (source.config.lazy) {
-        const dsn = buildDSNFromSource(source.config);
-        console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
+        console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(source.dsn)} (lazy, will connect on first use)`);
       } else {
         try {
           await this.connect(source);
@@ -210,7 +208,7 @@ export class ConnectorManager {
     let auth: ConnectionAuth;
     let connection: Connection;
     try {
-      auth = await connectionAuth(source, buildDSNFromSource(source.config));
+      auth = await connectionAuth(source);
       connection = await this.openConnection(source.config, auth);
     } catch (error) {
       if (this.isLiveSource(source)) {

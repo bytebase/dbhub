@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { SSH_FINGERPRINTS } from "../../__fixtures__/ssh-keys.js";
 import { ConnectorManager } from "../manager.js";
 import type { Connector, ConnectorConfig } from "../interface.js";
+import * as sourceDsn from "../../config/source-dsn.js";
 import * as loader from "../../utils/module-loader.js";
 import { CONNECTOR_TYPES, connectorTypeForDSN, isSqlConnectorType } from "../databases.js";
 import type { SourceConfig, ToolConfig } from "../../types/config.js";
@@ -482,6 +483,17 @@ describe("ConnectorManager source lifecycle", () => {
     expect(manager.getAllSourceConfigs()).toEqual([srcA, srcB]);
     expect(errorSpy).toHaveBeenCalledWith("Configuration reloaded: 1 sources added, 0 changed, 0 removed.");
     expect(errorSpy).toHaveBeenCalledWith("Config reload: source 'b' connected.");
+  });
+
+  it("builds the base DSN once across lazy startup and login retries", async () => {
+    const build = vi.spyOn(sourceDsn, "buildDSNFromSource");
+    await start({ ...srcA, lazy: true, sslmode: "require" });
+    const source = manager.config.sources.get("a")!;
+    connect.mockRejectedValueOnce(new Error("offline"));
+    await expect(manager.connect(source)).rejects.toThrow("offline");
+    await manager.connect(source);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(connect.mock.calls.map(([dsn]) => dsn)).toEqual(Array(2).fill(srcA.dsn + "?sslmode=require"));
   });
 
   it("registers a lazy source and connects it on first use", async () => {

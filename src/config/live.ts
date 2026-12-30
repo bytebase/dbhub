@@ -17,6 +17,8 @@ export interface Connection {
  */
 export interface Source {
   readonly config: Readonly<SourceConfig>;
+  /** Validated base DSN before per-connection IAM signing and SSH forwarding. */
+  readonly dsn: string;
   /** The registry can infer the type even when a lazy source has an unparseable host. */
   readonly type: ConnectorType;
   /** Present while the source is connected. */
