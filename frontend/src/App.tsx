@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
+import { sourcePath } from './lib/routes';
 import Layout from './components/Layout';
 import RequestView from './components/views/RequestView';
 import SourceDetailView from './components/views/SourceDetailView';
@@ -21,7 +22,7 @@ export default function App() {
             <Route index element={
               isLoading ? <PageLoading label="Loading data sources…" /> :
               error ? <PageLoadError title="Could not load data sources" message={error.message} onRetry={retry} /> :
-              <Navigate to={firstSourceId ? `/source/${firstSourceId}` : '/requests'} replace />
+              <Navigate to={firstSourceId ? sourcePath(firstSourceId) : '/requests'} replace />
             } />
             <Route path="requests" element={<RequestView />} />
             <Route path="source/:sourceId" element={<SourceDetailView />} />
