@@ -137,6 +137,22 @@ describe('OracleConnector session tags', () => {
     expect(sql).not.toContain('all_ind_expressions');
   });
 
+  it('reads names without fetching column types, comments or defaults', async () => {
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
+      { table_name: 'ORDERS', name: 'ID' }, { table_name: 'LineItems', name: 'Amount' },
+    ] });
+    expect(await connector.getColumnNames('sales', [])).toEqual(new Map());
+    expect(await connector.getColumnNames('sales', ['orders', 'LineItems'])).toEqual(
+      new Map([['orders', ['ID']], ['LineItems', ['Amount']]])
+    );
+    expect(connection.action).toBe('getColumnNames');
+    expect(connection.execute).toHaveBeenCalledOnce();
+    const [sql, binds] = connection.execute.mock.calls[0];
+    expect(binds).toEqual({ schema: 'SALES', t0: 'ORDERS', t1: 'LineItems' });
+    expect(sql).not.toMatch(/data_default|data_type|all_col_comments/i);
+  });
+
   it('lists tables and views with one tagged catalog read', async () => {
     const { connector, connection, pool } = await connectRecording();
     pool.getConnection.mockClear();

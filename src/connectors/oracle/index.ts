@@ -555,23 +555,35 @@ export class OracleConnector implements Connector {
     return type;
   }
 
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "column");
+  }
+
   async getIndexNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "index");
+  }
+
+  private async memberNames(schema: string, tables: readonly string[], kind: "column" | "index") {
     if (!tables.length) return new Map<string, string[]>();
-    return this.readCatalog("getIndexNames", "index names", async (query) => {
+    const action = kind === "column" ? "getColumnNames" : "getIndexNames";
+    return this.readCatalog(action, `${kind} names`, async (query) => {
       const binds: Record<string, string> = { schema: this.schemaOrDefault(schema) };
       const slots = tables.map((table, i) => {
         binds[`t${i}`] = OracleConnector.foldIdentifier(table);
         return `:t${i}`;
       });
-      const rows = await query<{ table_name: string; name: string }>(
+      const sql = kind === "column" ?
+        `SELECT table_name AS "table_name", column_name AS "name"
+         FROM all_tab_columns
+         WHERE owner = :schema AND table_name IN (${slots.join(", ")})
+         ORDER BY table_name, column_id` :
         `SELECT i.table_name AS "table_name", i.index_name AS "name"
          FROM all_indexes i
          WHERE i.table_owner = :schema AND i.table_name IN (${slots.join(", ")})
            AND EXISTS (SELECT 1 FROM all_ind_columns ic
                        WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
-         ORDER BY i.table_name, i.index_name`,
-        binds
-      );
+         ORDER BY i.table_name, i.index_name`;
+      const rows = await query<{ table_name: string; name: string }>(sql, binds);
       const names = groupMemberNames(rows);
       // A caller can spell an unquoted identifier in lower case.
       return new Map(tables.map(table => [table, names.get(OracleConnector.foldIdentifier(table)) ?? []]));
