@@ -76,3 +76,8 @@ describe('buildSqlPreview', () => {
     expect(preview('SELECT ?, ?', '?', { on: true, off: false }, { database })).toBe(expected);
   });
 });
+
+it('leaves inherited parameter names unfilled', () => {
+  const placeholders = [{ start: 7, end: 8, parameter: 'constructor' }];
+  expect(buildSqlPreview({ statement: 'SELECT ?', placeholders, parameters: [] }, {}, 'sqlite')).toBe('SELECT :constructor');
+});

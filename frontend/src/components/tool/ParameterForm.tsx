@@ -1,3 +1,4 @@
+import { ownValue } from '../../lib/utils';
 import { useId, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { Input } from '../ui/input';
@@ -40,7 +41,7 @@ export function ParameterForm({ parameters, values, onChange }: ParameterFormPro
         <ParameterInput
           key={parameter.name}
           parameter={parameter}
-          value={values[parameter.name]}
+          value={ownValue(values, parameter.name)}
           onChange={value => onChange({ ...values, [parameter.name]: value })}
         />
       ))}

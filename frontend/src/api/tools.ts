@@ -1,6 +1,6 @@
 import type { Tool } from '../types/datasource';
 import { ApiError } from './errors';
-import { generateId } from '../lib/utils';
+import { generateId, ownValue } from '../lib/utils';
 
 export interface QueryResult {
   /** Source text of the statement that produced this result, when known. */
@@ -89,7 +89,7 @@ function toQueryResult(
   return {
     sql,
     columns,
-    rows: items.map(row => columns.map(key => row[key] ?? null)),
+    rows: items.map(row => columns.map(key => ownValue(row, key) ?? null)),
     rowCount: count, // A write can affect rows without returning any.
     truncated,
     note,
