@@ -5,7 +5,6 @@ import mysqlCallbacks from "mysql2";
 
 import { closeSocket, LoginDeadline } from "./login-deadline.js";
 import type {
-  DSNParser,
   SQLResult,
   ExecuteOptions,
   ConnectorConfig,
@@ -32,20 +31,18 @@ import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-time
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
-class MySQLDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<mysql.PoolOptions> {
-    const { options, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
-    const pool: mysql.PoolOptions = { ...options, supportBigNumbers: true };
-    if (config?.poolMaxConnections !== undefined) pool.connectionLimit = config.poolMaxConnections;
+export function parseMySQLDsn(dsn: string, config?: ConnectorConfig): mysql.PoolOptions {
+  const { options, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
+  const pool: mysql.PoolOptions = { ...options, supportBigNumbers: true };
+  if (config?.poolMaxConnections !== undefined) pool.connectionLimit = config.poolMaxConnections;
 
-    // mysql2 accepts a collation or a character set through the same option.
-    const charset = config?.collation ?? config?.charset;
-    if (charset !== undefined) pool.charset = charset;
-    if (iam) {
-      pool.authPlugins = { mysql_clear_password: () => () => Buffer.from(options.password + "\0") };
-    }
-    return pool;
+  // mysql2 accepts a collation or a character set through the same option.
+  const charset = config?.collation ?? config?.charset;
+  if (charset !== undefined) pool.charset = charset;
+  if (iam) {
+    pool.authPlugins = { mysql_clear_password: () => () => Buffer.from(options.password + "\0") };
   }
+  return pool;
 }
 
 /** The callback-style connection mysql2 passes to the pool's 'connection' event. */
@@ -290,7 +287,6 @@ function isRefusedByServer(error: unknown): boolean {
 export class MySQLConnector extends MySQLFamilyConnector {
   readonly id = "mysql";
   name = DATABASES[this.id].name;
-  dsnParser = new MySQLDSNParser();
 
   private pool: mysql.Pool | null = null;
   // Real backend thread ids queried via SELECT CONNECTION_ID() once per new
@@ -311,7 +307,7 @@ export class MySQLConnector extends MySQLFamilyConnector {
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
-      const connectionOptions = await this.dsnParser.parse(dsn, config);
+      const connectionOptions = parseMySQLDsn(dsn, config);
       const timeout = queryTimeouts(config?.queryTimeoutSeconds);
       this.clientQueryTimeoutMs = timeout?.clientMs;
 

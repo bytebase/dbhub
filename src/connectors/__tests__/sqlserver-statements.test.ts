@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sql from 'mssql';
-import { SQLServerConnector, SQLServerDSNParser } from '../sqlserver/index.js';
+import { SQLServerConnector, parseSqlServerDsn } from '../sqlserver/index.js';
 import type { ExecuteOptions } from '../interface.js';
 import { setApplicationVersion } from '../../utils/app-identity.js';
 
@@ -233,7 +233,7 @@ describe('SQLServerConnector: what reaches the driver', () => {
   });
 });
 
-describe('SQLServerDSNParser: application name', () => {
+describe('parseSqlServerDsn: application name', () => {
   const dsn = 'sqlserver://sa:secret@localhost:1433/master';
 
   afterEach(() => {
@@ -242,9 +242,9 @@ describe('SQLServerDSNParser: application name', () => {
 
   it('identifies the connection as dbhub with its version', async () => {
     // Unset, node-mssql names every connection "node-mssql".
-    expect((await new SQLServerDSNParser().parse(dsn)).options?.appName).toBe('dbhub');
+    expect((await parseSqlServerDsn(dsn)).options?.appName).toBe('dbhub');
 
     setApplicationVersion('9.8.7');
-    expect((await new SQLServerDSNParser().parse(dsn)).options?.appName).toBe('dbhub/9.8.7');
+    expect((await parseSqlServerDsn(dsn)).options?.appName).toBe('dbhub/9.8.7');
   });
 });

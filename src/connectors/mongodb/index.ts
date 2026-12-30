@@ -21,7 +21,6 @@ import {
   type CommandResult,
   type ConnectorConfig,
   type CommandConnector,
-  type DSNParser,
   type ExecuteCommandOptions,
   type HealthCheckResult,
   type SQLResult,
@@ -71,27 +70,25 @@ const REPLY_ENVELOPE_FIELDS = ["ok", "$clusterTime", "operationTime", "electionI
 // with `s` fails the whole read.
 const COMMAND_BSON_OPTIONS = { useBigInt64: true, bsonRegExp: true } as const;
 
-class MongoDBDSNParser implements DSNParser {
-  async parse(dsn: string): Promise<ParsedMongodbDsn> {
-    if (!isMongodbDsn(dsn)) {
-      throw new Error(`Invalid MongoDB DSN. Expected format: ${DATABASES.mongodb.sampleDSN}`);
-    }
-    let parsed: ParsedMongodbDsn;
-    try {
-      parsed = parseMongodbDsn(dsn);
-    } catch (error) {
-      throw new Error(`Invalid MongoDB DSN: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    // DBHub's sslmode is not a MongoDB option. Passing it on would have the
-    // driver reject it by a message that does not say what to use instead.
-    const hasSslmode = parsed.query.split("&").some((pair) => pair.split("=")[0].toLowerCase() === "sslmode");
-    if (hasSslmode) {
-      throw new Error(
-        "Invalid MongoDB DSN: sslmode is not a MongoDB option. Use the connection string's own TLS options (tls=true, tlsCAFile=...)."
-      );
-    }
-    return parsed;
+function mongodbTarget(dsn: string): ParsedMongodbDsn {
+  if (!isMongodbDsn(dsn)) {
+    throw new Error(`Invalid MongoDB DSN. Expected format: ${DATABASES.mongodb.sampleDSN}`);
   }
+  let parsed: ParsedMongodbDsn;
+  try {
+    parsed = parseMongodbDsn(dsn);
+  } catch (error) {
+    throw new Error(`Invalid MongoDB DSN: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  // DBHub's sslmode is not a MongoDB option. Passing it on would have the
+  // driver reject it by a message that does not say what to use instead.
+  const hasSslmode = parsed.query.split("&").some((pair) => pair.split("=")[0].toLowerCase() === "sslmode");
+  if (hasSslmode) {
+    throw new Error(
+      "Invalid MongoDB DSN: sslmode is not a MongoDB option. Use the connection string's own TLS options (tls=true, tlsCAFile=...)."
+    );
+  }
+  return parsed;
 }
 
 /**
@@ -132,7 +129,6 @@ export function createMongoClient(
 export class MongoDBConnector implements CommandConnector {
   readonly id = "mongodb";
   name = DATABASES[this.id].name;
-  dsnParser = new MongoDBDSNParser();
 
   private client: MongoClient | null = null;
   private defaultDatabase: string | undefined;
@@ -144,7 +140,7 @@ export class MongoDBConnector implements CommandConnector {
     if (initScript) {
       throw new Error("init_script is a SQL script and is not supported for MongoDB sources.");
     }
-    const parsed = await this.dsnParser.parse(dsn);
+    const parsed = mongodbTarget(dsn);
     const timeoutMs =
       config?.connectionTimeoutSeconds !== undefined ? config.connectionTimeoutSeconds * 1000 : undefined;
     const defaultTimeoutMs = DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;

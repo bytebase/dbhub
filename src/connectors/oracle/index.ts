@@ -4,7 +4,6 @@ import type { Socket } from "node:net";
 import oracledb from "oracledb";
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -82,67 +81,65 @@ export interface OracleConnectionConfig {
 }
 
 /** The path selects a service name. An old-style SID uses ?sid=ORCL instead. */
-export class OracleDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<OracleConnectionConfig> {
-    assertDSNScheme(dsn, "oracle");
+export function parseOracleDsn(dsn: string, config?: ConnectorConfig): OracleConnectionConfig {
+  assertDSNScheme(dsn, "oracle");
 
-    try {
-      const url = new SafeURL(dsn);
+  try {
+    const url = new SafeURL(dsn);
 
-      const sid = url.searchParams.get("sid");
-      const sslmode = readSslMode(dsn, "oracle");
+    const sid = url.searchParams.get("sid");
+    const sslmode = readSslMode(dsn, "oracle");
 
-      const host = url.hostname;
-      const port = url.port ? parseInt(url.port, 10) : DATABASES.oracle.port;
-      const service = url.database;
-      if (!host) {
-        throw new Error("Oracle DSN must include a host");
-      }
-      if (!service && !sid) {
-        throw new Error("Oracle DSN must include a service name in the path (or ?sid=)");
-      }
-
-      const { wallet, useTls } = resolveOracleWallet({ sslmode }, readDsnQuery(dsn));
-      let connectString: string;
-      if (sid) {
-        // Easy Connect has no SID form; use a full connect descriptor.
-        const protocol = useTls ? "TCPS" : "TCP";
-        connectString =
-          `(DESCRIPTION=(ADDRESS=(PROTOCOL=${protocol})(HOST=${host})(PORT=${port}))` +
-          `(CONNECT_DATA=(SID=${sid})))`;
-      } else {
-        connectString = `${useTls ? "tcps://" : ""}${bracketIPv6(host)}:${port}/${service}`;
-      }
-
-      const pool: oracledb.PoolAttributes = {
-        user: url.username,
-        password: url.password,
-        connectString,
-        // V$SESSION.PROGRAM; the driver default is process.argv0 ("node").
-        program: "dbhub",
-        poolMin: 0,
-        poolMax: config?.poolMaxConnections ?? 4,
-        poolIncrement: 1,
-        // Bound login even if the listener accepts TCP but never answers.
-        connectTimeout: config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS,
-        // An explicit certificate DN must be checked even with sslmode=require.
-        ...(useTls && { sslServerDNMatch: sslmode === "verify-full" || !!wallet.ssl_server_cert_dn }),
-        ...(wallet.ssl_server_cert_dn && { sslServerCertDN: wallet.ssl_server_cert_dn }),
-        ...(wallet.wallet_location && { walletLocation: wallet.wallet_location }),
-        ...(wallet.wallet_password && { walletPassword: wallet.wallet_password }),
-      };
-
-      return {
-        pool,
-        ...(config?.queryTimeoutSeconds !== undefined && {
-          callTimeoutMs: config.queryTimeoutSeconds * 1000,
-        }),
-      };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse Oracle DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
+    const host = url.hostname;
+    const port = url.port ? parseInt(url.port, 10) : DATABASES.oracle.port;
+    const service = url.database;
+    if (!host) {
+      throw new Error("Oracle DSN must include a host");
     }
+    if (!service && !sid) {
+      throw new Error("Oracle DSN must include a service name in the path (or ?sid=)");
+    }
+
+    const { wallet, useTls } = resolveOracleWallet({ sslmode }, readDsnQuery(dsn));
+    let connectString: string;
+    if (sid) {
+      // Easy Connect has no SID form; use a full connect descriptor.
+      const protocol = useTls ? "TCPS" : "TCP";
+      connectString =
+        `(DESCRIPTION=(ADDRESS=(PROTOCOL=${protocol})(HOST=${host})(PORT=${port}))` +
+        `(CONNECT_DATA=(SID=${sid})))`;
+    } else {
+      connectString = `${useTls ? "tcps://" : ""}${bracketIPv6(host)}:${port}/${service}`;
+    }
+
+    const pool: oracledb.PoolAttributes = {
+      user: url.username,
+      password: url.password,
+      connectString,
+      // V$SESSION.PROGRAM; the driver default is process.argv0 ("node").
+      program: "dbhub",
+      poolMin: 0,
+      poolMax: config?.poolMaxConnections ?? 4,
+      poolIncrement: 1,
+      // Bound login even if the listener accepts TCP but never answers.
+      connectTimeout: config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS,
+      // An explicit certificate DN must be checked even with sslmode=require.
+      ...(useTls && { sslServerDNMatch: sslmode === "verify-full" || !!wallet.ssl_server_cert_dn }),
+      ...(wallet.ssl_server_cert_dn && { sslServerCertDN: wallet.ssl_server_cert_dn }),
+      ...(wallet.wallet_location && { walletLocation: wallet.wallet_location }),
+      ...(wallet.wallet_password && { walletPassword: wallet.wallet_password }),
+    };
+
+    return {
+      pool,
+      ...(config?.queryTimeoutSeconds !== undefined && {
+        callTimeoutMs: config.queryTimeoutSeconds * 1000,
+      }),
+    };
+  } catch (error) {
+    throw new Error(
+      `Failed to parse Oracle DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -194,7 +191,6 @@ async function withLoginTimeout(seconds: number | undefined, login: () => Promis
 export class OracleConnector implements Connector {
   readonly id = "oracle";
   name = DATABASES[this.id].name;
-  dsnParser = new OracleDSNParser();
 
   private pool?: oracledb.Pool;
   private callTimeoutMs?: number;
@@ -204,7 +200,7 @@ export class OracleConnector implements Connector {
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
-      const parsed = await this.dsnParser.parse(dsn, config);
+      const parsed = parseOracleDsn(dsn, config);
       this.callTimeoutMs = parsed.callTimeoutMs;
       // Thin mode (the default) cannot negotiate Oracle Native Network Encryption
       // (NJS-533 / ORA-12660). --oracle-thick / DBHUB_ORACLE_THICK opts into Thick

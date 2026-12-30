@@ -1,6 +1,5 @@
 import * as mariadb from "mariadb";
 import type {
-  DSNParser,
   SQLResult,
   ExecuteOptions,
   ConnectorConfig,
@@ -34,20 +33,18 @@ function maxStatementTimeSql(seconds: number): string {
   return `SET max_statement_time=${seconds}`;
 }
 
-class MariadbDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<mariadb.ConnectionConfig> {
-    const { options } = parseMySQLFamilyDsn(dsn, "mariadb", config);
-    const connection: mariadb.ConnectionConfig = { ...options };
-    if (config?.queryTimeoutSeconds !== undefined) {
-      // The driver awaits initSql. Its queryTimeout option can leave an
-      // unhandled rejection if the connection closes during setup.
-      connection.initSql = maxStatementTimeSql(config.queryTimeoutSeconds);
-    }
-    // MariaDB ignores collation when both options are set.
-    if (config?.collation !== undefined) connection.collation = config.collation;
-    else if (config?.charset !== undefined) connection.charset = config.charset;
-    return connection;
+export function parseMariaDBDsn(dsn: string, config?: ConnectorConfig): mariadb.ConnectionConfig {
+  const { options } = parseMySQLFamilyDsn(dsn, "mariadb", config);
+  const connection: mariadb.ConnectionConfig = { ...options };
+  if (config?.queryTimeoutSeconds !== undefined) {
+    // The driver awaits initSql. Its queryTimeout option can leave an
+    // unhandled rejection if the connection closes during setup.
+    connection.initSql = maxStatementTimeSql(config.queryTimeoutSeconds);
   }
+  // MariaDB ignores collation when both options are set.
+  if (config?.collation !== undefined) connection.collation = config.collation;
+  else if (config?.charset !== undefined) connection.charset = config.charset;
+  return connection;
 }
 
 /**
@@ -93,7 +90,6 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
 export class MariaDBConnector extends MySQLFamilyConnector {
   readonly id = "mariadb";
   name = DATABASES[this.id].name;
-  dsnParser = new MariadbDSNParser();
 
   private pool: mariadb.Pool | null = null;
   // Client-side fallback deadline; the mariadb driver has no client-side
@@ -102,7 +98,7 @@ export class MariaDBConnector extends MySQLFamilyConnector {
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
-      const connectionConfig = await this.dsnParser.parse(dsn, config);
+      const connectionConfig = parseMariaDBDsn(dsn, config);
       this.clientQueryTimeoutMs = queryTimeouts(config?.queryTimeoutSeconds)?.clientMs;
 
       // Identifies DBHub in performance_schema.session_connect_attrs, on a

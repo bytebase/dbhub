@@ -13,7 +13,6 @@ import type { DatabaseSync as SqliteDatabase, StatementSync } from "node:sqlite"
 import { suppressSqliteExperimentalWarning } from "./suppress-experimental-warning.js";
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -42,23 +41,20 @@ import {
  * - sqlite:///:memory: (in-memory database)
  *
  * The full set of accepted forms is documented in utils/sqlite-dsn.ts. The
- * returned dbPath is always absolute (or `:memory:`), so it names the file that
+ * returned path is always absolute (or `:memory:`), so it names the file that
  * is actually opened.
  *
  * Note: SQLite is a local file-based database and does not support connection timeouts.
- * The config parameter is accepted for interface compliance but ignored.
  */
-class SQLiteDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<{ dbPath: string }> {
-    assertDSNScheme(dsn, "sqlite");
+export function parseSqliteDsn(dsn: string): string {
+  assertDSNScheme(dsn, "sqlite");
 
-    try {
-      return { dbPath: resolveSqliteDsnPath(dsn) };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse SQLite DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+  try {
+    return resolveSqliteDsnPath(dsn);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse SQLite DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -127,7 +123,6 @@ type RowStatement = StatementSync & {
 export class SQLiteConnector implements Connector {
   readonly id = "sqlite";
   name = DATABASES[this.id].name;
-  dsnParser = new SQLiteDSNParser();
 
   private db: SqliteDatabase | null = null;
   private dbPath: string = ":memory:"; // Default to in-memory database
@@ -224,11 +219,9 @@ export class SQLiteConnector implements Connector {
   /**
    * Connect to SQLite database
    * Note: SQLite does not support connection timeouts as it's a local file-based database.
-   * The config parameter is accepted for interface compliance but ignored.
    */
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
-    const parsedConfig = await this.dsnParser.parse(dsn, config);
-    this.dbPath = parsedConfig.dbPath;
+    this.dbPath = parseSqliteDsn(dsn);
 
     const isMemory = this.dbPath === SQLITE_MEMORY_PATH;
 

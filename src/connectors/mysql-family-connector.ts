@@ -1,7 +1,6 @@
 import type {
   Connector,
   ConnectorConfig,
-  DSNParser,
   ExecuteOptions,
   HealthCheckResult,
   SQLResult,
@@ -100,7 +99,6 @@ function bindParameters(
 export abstract class MySQLFamilyConnector implements Connector {
   abstract id: OmniDialect;
   abstract name: string;
-  abstract dsnParser: DSNParser;
 
   constructor(readonly sourceId = "default") {}
 

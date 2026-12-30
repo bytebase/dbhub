@@ -1,7 +1,6 @@
 import sql from "mssql";
 import type {
   Connector,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -80,51 +79,49 @@ const SYSTEM_SCHEMAS = new Set([
  * SQL Server DSN parser
  * Expected format: sqlserver://username:password@host:port/database
  */
-export class SQLServerDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<sql.config> {
-    const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
-    const queryTimeoutSeconds = config?.queryTimeoutSeconds;
-    assertDSNScheme(dsn, "sqlserver");
+export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): Promise<sql.config> {
+  const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
+  const queryTimeoutSeconds = config?.queryTimeoutSeconds;
+  assertDSNScheme(dsn, "sqlserver");
 
-    try {
-      const sslmode = readSslMode(dsn, "sqlserver");
-      const url = new SafeURL(dsn);
-      const query = readDsnQuery(dsn);
-      const auth = sqlServerAuth(query);
-      const intents = (query.get("applicationIntent") ?? []).map(value => value.toLowerCase());
-      if (intents.length > 1 || (intents.length === 1 && !["readonly", "readwrite"].includes(intents[0]))) {
-        throw new Error("Invalid applicationIntent. Specify exactly one value: ReadOnly, ReadWrite");
-      }
-      const readOnlyIntent = intents.length === 1 ? intents[0] === "readonly" : undefined;
-
-      return {
-        ...(await sqlServerCredentials(auth, url)),
-        server: url.hostname,
-        port: url.port ? parseInt(url.port) : DATABASES.sqlserver.port,
-        database: url.database,
-        options: {
-          // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
-          // every connection "node-mssql" when this is unset.
-          appName: getApplicationName(),
-          encrypt: sslmode === "require" || sslmode === "verify-full",
-          trustServerCertificate: sslmode === "require",
-          ...(connectionTimeoutSeconds !== undefined && {
-            connectTimeout: connectionTimeoutSeconds * 1000
-          }),
-          ...(queryTimeoutSeconds !== undefined && {
-            requestTimeout: queryTimeoutSeconds * 1000
-          }),
-          instanceName: url.searchParams.get("instanceName"),
-          // Fabric rejects SET XACT_ABORT. Tedious accepts null to omit it.
-          ...(auth.method === "entra-service-principal" && { abortTransactionOnError: null as unknown as undefined }),
-          ...(readOnlyIntent !== undefined && { readOnlyIntent }),
-        },
-      };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse SQL Server DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
+  try {
+    const sslmode = readSslMode(dsn, "sqlserver");
+    const url = new SafeURL(dsn);
+    const query = readDsnQuery(dsn);
+    const auth = sqlServerAuth(query);
+    const intents = (query.get("applicationIntent") ?? []).map(value => value.toLowerCase());
+    if (intents.length > 1 || (intents.length === 1 && !["readonly", "readwrite"].includes(intents[0]))) {
+      throw new Error("Invalid applicationIntent. Specify exactly one value: ReadOnly, ReadWrite");
     }
+    const readOnlyIntent = intents.length === 1 ? intents[0] === "readonly" : undefined;
+
+    return {
+      ...(await sqlServerCredentials(auth, url)),
+      server: url.hostname,
+      port: url.port ? parseInt(url.port) : DATABASES.sqlserver.port,
+      database: url.database,
+      options: {
+        // sys.dm_exec_sessions.program_name and APP_NAME(); node-mssql calls
+        // every connection "node-mssql" when this is unset.
+        appName: getApplicationName(),
+        encrypt: sslmode === "require" || sslmode === "verify-full",
+        trustServerCertificate: sslmode === "require",
+        ...(connectionTimeoutSeconds !== undefined && {
+          connectTimeout: connectionTimeoutSeconds * 1000
+        }),
+        ...(queryTimeoutSeconds !== undefined && {
+          requestTimeout: queryTimeoutSeconds * 1000
+        }),
+        instanceName: url.searchParams.get("instanceName"),
+        // Fabric rejects SET XACT_ABORT. Tedious accepts null to omit it.
+        ...(auth.method === "entra-service-principal" && { abortTransactionOnError: null as unknown as undefined }),
+        ...(readOnlyIntent !== undefined && { readOnlyIntent }),
+      },
+    };
+  } catch (error) {
+    throw new Error(
+      `Failed to parse SQL Server DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -134,7 +131,6 @@ export class SQLServerDSNParser implements DSNParser {
 export class SQLServerConnector implements Connector {
   readonly id = "sqlserver";
   name = DATABASES[this.id].name;
-  dsnParser = new SQLServerDSNParser();
 
   private connection?: sql.ConnectionPool;
   private config?: sql.config;
@@ -142,7 +138,7 @@ export class SQLServerConnector implements Connector {
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
-      this.config = await this.dsnParser.parse(dsn, config);
+      this.config = await parseSqlServerDsn(dsn, config);
 
       // Assign before connecting so a failed connect() leaves the pool reachable
       // for teardown below. connect() resolves to this same ConnectionPool.

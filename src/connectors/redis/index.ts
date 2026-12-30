@@ -4,7 +4,6 @@ import type {
   CommandResult,
   Connector,
   ConnectorConfig,
-  DSNParser,
   ExecuteCommandOptions,
   SQLResult,
   StoredProcedure,
@@ -91,15 +90,13 @@ interface SampledField {
   binary: boolean;
 }
 
-class RedisDSNParser implements DSNParser {
-  async parse(dsn: string): Promise<ParsedRedisDsn> {
-    try {
-      return parseRedisDsn(dsn);
-    } catch (error) {
-      throw new Error(
-        `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${DATABASES.redis.sampleDSN}`
-      );
-    }
+function redisTarget(dsn: string): ParsedRedisDsn {
+  try {
+    return parseRedisDsn(dsn);
+  } catch (error) {
+    throw new Error(
+      `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${DATABASES.redis.sampleDSN}`
+    );
   }
 }
 
@@ -129,7 +126,6 @@ function connectTimeoutError(timeoutMs: number): Error {
 export class RedisConnector implements CommandConnector {
   readonly id = "redis";
   name = DATABASES[this.id].name;
-  dsnParser = new RedisDSNParser();
 
   private target: ParsedRedisDsn | null = null;
   private connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
@@ -146,7 +142,7 @@ export class RedisConnector implements CommandConnector {
     if (initScript) {
       throw new Error("init_script is a SQL script and is not supported for Redis sources.");
     }
-    this.target = await this.dsnParser.parse(dsn);
+    this.target = redisTarget(dsn);
     if (config?.connectionTimeoutSeconds !== undefined) {
       this.connectTimeoutMs = config.connectionTimeoutSeconds * 1000;
     }

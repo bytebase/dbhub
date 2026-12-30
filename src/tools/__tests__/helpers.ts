@@ -19,7 +19,6 @@ export const createMockConnector = (
   id,
   name: 'Mock Connector',
   sourceId,
-  dsnParser: {} as any,
   connect: vi.fn(),
   disconnect: vi.fn(),
   getSchemas: vi.fn(),
