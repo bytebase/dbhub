@@ -11,6 +11,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
+import { groupRelations, type RelationRow } from "../introspection-utils.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -250,48 +251,49 @@ export class PostgresConnector implements Connector {
     return rows.map((row) => row.schema_name);
   }
 
-  async getTables(schema?: string): Promise<string[]> {
-    // 'FOREIGN' covers foreign tables (postgres_fdw, file_fdw, ...). They are
-    // queryable like base tables and information_schema.columns already
-    // describes them, so they must be discoverable here too (#418).
-    const rows = await this.catalogRows<{ table_name: string }>(
-      `
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = $1
-        AND table_type IN ('BASE TABLE', 'FOREIGN')
-        ORDER BY table_name
-      `,
-      [schema || this.defaultSchema]
-    );
-
-    return rows.map((row) => row.table_name);
-  }
-
-  async getViews(schema?: string): Promise<string[]> {
-    // information_schema leaves materialized views out, so they are read from
-    // pg_class. Like information_schema, a grant on a single column is enough
-    // to list one: has_any_column_privilege also holds for a grant on the
-    // whole relation.
-    const rows = await this.catalogRows<{ table_name: string }>(
-      `
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = $1
-        AND table_type = 'VIEW'
+  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+    // FOREIGN tables have discoverable columns too (#418).
+    const types = {
+      tables: "'BASE TABLE', 'FOREIGN'",
+      views: "'VIEW'",
+      both: "'BASE TABLE', 'FOREIGN', 'VIEW'",
+    };
+    // information_schema omits materialized views. As for ordinary views, a
+    // grant on a single column is enough to make one discoverable.
+    const materialized = kind === "tables" ? "" : `
         UNION ALL
-        SELECT c.relname
+        SELECT c.relname, 'VIEW'
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = $1
         AND c.relkind = 'm'
-        AND has_any_column_privilege(c.oid, 'SELECT')
-        ORDER BY table_name
-      `,
+        AND has_any_column_privilege(c.oid, 'SELECT')`;
+
+    return this.catalogRows<RelationRow>(
+      `SELECT table_name AS "TABLE_NAME", table_type AS "TABLE_TYPE"
+       FROM information_schema.tables
+       WHERE table_schema = $1 AND table_type IN (${types[kind]})
+       ${materialized}
+       ORDER BY "TABLE_NAME"`,
       [schema || this.defaultSchema]
     );
+  }
 
-    return rows.map((row) => row.table_name);
+  async getTables(schema?: string): Promise<string[]> {
+    return (await this.listRelations("tables", schema)).map((row) => row.TABLE_NAME);
+  }
+
+  async getViews(schema?: string): Promise<string[]> {
+    return (await this.listRelations("views", schema)).map((row) => row.TABLE_NAME);
+  }
+
+  async getTablesAndViews(schema?: string) {
+    try {
+      return groupRelations(await this.listRelations("both", schema));
+    } catch {
+      // Column search can still list tables when the view catalog is restricted.
+      return { tables: await this.getTables(schema), views: [] };
+    }
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
