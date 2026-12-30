@@ -828,6 +828,14 @@ describe('ClickHouse Connector Integration Tests', () => {
       );
     });
 
+    it('summarizes ordinary and materialized views in discovery order', async () => {
+      const { connector } = clickhouseTest;
+      const views = await connector.getRelationSummaries!(APP_DATABASE, 'view');
+      expect(views?.map(view => view.name)).toEqual(await connector.getViews(APP_DATABASE));
+      expect(views).toContainEqual({ name: 'active_users', column_count: 2 });
+      expect(views).toContainEqual({ name: 'events_per_day_mv', column_count: 3 });
+    });
+
     it('should read exact row counts from table metadata, and none for a view', async () => {
       expect(await clickhouseTest.connector.getTableRowCount!('events')).toBe(3);
       expect(await clickhouseTest.connector.getTableRowCount!('products', 'test_schema')).toBe(2);

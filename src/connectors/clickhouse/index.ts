@@ -91,6 +91,7 @@ const NO_REQUEST_TIMEOUT_MS = 2_147_483_647;
 
 /** Engines whose rows come from a stored SELECT rather than stored data. */
 const VIEW_ENGINES = "('View', 'MaterializedView', 'LiveView', 'WindowView')";
+const VIEW_FILTER = `engine IN ${VIEW_ENGINES}`;
 const TABLE_FILTER = `engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0`;
 
 /**
@@ -255,7 +256,7 @@ export class ClickHouseConnector implements Connector {
     // Materialized views belong with views. Only tables exclude temporary objects.
     const filter = {
       tables: TABLE_FILTER,
-      views: `engine IN ${VIEW_ENGINES}`,
+      views: VIEW_FILTER,
       both: `(is_temporary = 0 OR engine IN ${VIEW_ENGINES})`,
     }[kind];
     return this.catalog<RelationRow>(
@@ -275,28 +276,28 @@ export class ClickHouseConnector implements Connector {
     return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
   }
 
-  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
-    if (type === "view") return null;
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    const table = type === "table";
     const rows = await this.catalog<{
       name: string;
       column_count: number | string | null;
-      total_rows: number | string | null;
+      total_rows?: number | string | null;
       comment: string;
     }>(
-      `SELECT t.name AS name, t.total_rows AS total_rows, t.comment AS comment, c.column_count AS column_count
+      `SELECT t.name AS name, ${table ? "t.total_rows AS total_rows," : ""} t.comment AS comment, c.column_count AS column_count
        FROM system.tables AS t
        LEFT JOIN (
          SELECT table, count() AS column_count FROM system.columns
          WHERE database = {database:String} GROUP BY table
        ) AS c ON c.table = t.name
-       WHERE t.database = {database:String} AND ${TABLE_FILTER}
+       WHERE t.database = {database:String} AND ${table ? TABLE_FILTER : VIEW_FILTER}
        ORDER BY t.name`,
       { database: this.databaseOrDefault(schema) }
     );
     return rows.map((row) => ({
       name: row.name,
       column_count: Number(row.column_count ?? 0),
-      row_count: row.total_rows == null ? null : Number(row.total_rows),
+      ...(table ? { row_count: row.total_rows == null ? null : Number(row.total_rows) } : {}),
       ...(row.comment ? { comment: row.comment } : {}),
     }));
   }
