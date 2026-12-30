@@ -154,6 +154,10 @@ export class ToolRegistry {
     }
   }
 
+  getSourceType(sourceId: string): ConnectorType | undefined {
+    return this.sourceTypes.get(sourceId);
+  }
+
   get definitions(): readonly ToolDefinition[] {
     return this.allDefinitions;
   }

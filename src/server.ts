@@ -11,7 +11,6 @@ import { ConnectorManager } from "./connectors/manager.js";
 import { DATABASES, type ConnectorType } from "./connectors/databases.js";
 import { loadConnectors } from "./utils/module-loader.js";
 import type { Config } from "./config/live.js";
-import type { SourceConfig } from "./types/config.js";
 import { reloadConfig } from "./config/reload.js";
 import { describeAccess, digestToken } from "./access/grants.js";
 import { CliOptions } from "./config/cli-options.js";
@@ -82,7 +81,7 @@ export async function main(): Promise<void> {
     if (stopWatching) process.once("exit", stopWatching);
 
     const transport = resolveTransport(args);
-    logStartup(manager.config, file.sources, args.get("demo"));
+    logStartup(manager.config, args.get("demo"));
     if (transport.type === "http") {
       startHttp(manager, transport, auth);
     } else {
@@ -136,12 +135,12 @@ function resolveTransport(args: CliOptions): HttpOptions | { type: "stdio" } {
   return { type, port, host, allowedHosts };
 }
 
-function logStartup(config: Config, sources: SourceConfig[], demo: boolean): void {
+function logStartup(config: Config, demo: boolean): void {
   if (demo) console.error("Running in DEMO mode - using sample employee database");
   console.error(generateBanner(SERVER_VERSION, demo ? ["DEMO"] : []));
 
   const rows = buildSourceDisplayInfo(
-    sources,
+    config.sources.values(),
     id => getToolLabelsForSource(id, config),
     demo
   );

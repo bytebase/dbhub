@@ -1,9 +1,7 @@
 import type { Response } from "express";
-import type { Config } from "../config/live.js";
-import { resolveSourceType } from "../utils/dsn-obfuscate.js";
+import type { Config, Source } from "../config/live.js";
 import { DUCKDB_DSN_PREFIX, redactDuckdbTarget } from "../utils/duckdb-dsn.js";
 import { getToolsForSource } from "./tools.js";
-import type { SourceConfig } from "../types/config.js";
 import type { components } from "./openapi.js";
 
 type DataSource = components["schemas"]["DataSource"];
@@ -14,12 +12,7 @@ type ErrorResponse = components["schemas"]["Error"];
  * Transform a SourceConfig into an API DataSource response
  * Excludes sensitive fields like passwords and SSH credentials
  */
-function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): DataSource {
-  const type = resolveSourceType(source);
-  if (!type) {
-    throw new Error(`Source ${source.id} is missing required type field`);
-  }
-
+function transformSourceConfig({ config: source, type }: Source, config: Config): DataSource {
   // `tools` is added last so it stays the final key of the response
   const dataSource: Omit<DataSource, "tools"> = {
     id: source.id,
@@ -77,7 +70,7 @@ function transformSourceConfig(source: Readonly<SourceConfig>, config: Config): 
  */
 export function listSources(config: Config, res: Response): void {
   try {
-    res.json(Array.from(config.sources.values(), (source) => transformSourceConfig(source.config, config)));
+    res.json(Array.from(config.sources.values(), (source) => transformSourceConfig(source, config)));
   } catch (error) {
     console.error("Error listing sources:", error);
     const errorResponse: ErrorResponse = {
@@ -93,8 +86,8 @@ export function listSources(config: Config, res: Response): void {
  */
 export function getSource(config: Config, sourceId: string, res: Response): void {
   try {
-    const sourceConfig = config.sources.get(sourceId)?.config;
-    if (!sourceConfig) {
+    const source = config.sources.get(sourceId);
+    if (!source) {
       const errorResponse: ErrorResponse = {
         error: "Source not found",
         source_id: sourceId,
@@ -104,7 +97,7 @@ export function getSource(config: Config, sourceId: string, res: Response): void
     }
 
     // Transform and return
-    const dataSource = transformSourceConfig(sourceConfig, config);
+    const dataSource = transformSourceConfig(source, config);
     res.json(dataSource);
   } catch (error) {
     console.error(`Error getting source ${sourceId}:`, error);

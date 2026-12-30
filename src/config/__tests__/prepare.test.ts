@@ -1,3 +1,5 @@
+import { loadFixtureConfig } from "../../__fixtures__/helpers.js";
+import { buildSourceDisplayInfo } from "../../utils/startup-table.js";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -43,6 +45,17 @@ describe("prepareConfig", () => {
     // Each definition carries the registry's own settings object for its tool.
     expect(definitions[0].tool).toBe(prepared.tools.getEnabledToolConfigs("app")[0]);
     expect(definitions[0].config.description).toContain("[READ-ONLY MODE]");
+  });
+
+  it("uses the DSN scheme for startup and custom SQL even if a lazy host cannot be parsed", () => {
+    const { sources } = loadFixtureConfig("lazy-malformed-host");
+    const tool = { ...customTool("find_row", "partial"), statement: "SELECT $1" };
+    const config = prepareConfig({ sources, tools: [tool] }, manager);
+
+    expect(sources[0].type).toBeUndefined();
+    expect(buildSourceDisplayInfo(config.sources.values(), () => [], false)[0].type).toBe("postgres");
+    expect(config.tools.definitions[0].config.annotations.title).toBe("find_row (postgres)");
+    expect(getToolsForSource("partial", config)[0].placeholders).toEqual([{ start: 7, end: 9, parameter: "id" }]);
   });
 
   it("keeps registration order and display locks for each source", () => {
