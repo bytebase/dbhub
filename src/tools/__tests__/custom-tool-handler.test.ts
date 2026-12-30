@@ -36,6 +36,27 @@ function setup(dialect: SqlConnectorType, statement: string, parameters?: Parame
 }
 
 describe("custom tool parameters", () => {
+  it.each(["constructor", "toString", "hasOwnProperty"])("binds only supplied %s values", async name => {
+    const parameters = [param(name, "string", { default: "fallback" })];
+    const schema = buildCustomToolInputSchema(parameters);
+    const published = z.toJSONSchema(schema, { io: "input" });
+    expect(published.properties?.[name]).toMatchObject({ type: "string", description: `${name} value` });
+    expect(published.required ?? []).not.toContain(name);
+    const { run, executeSQL } = setup("postgres", "SELECT $1", parameters);
+    expect((await run(schema.parse({}))).success).toBe(true);
+    expect((await run(schema.parse({ [name]: "given" }))).success).toBe(true);
+    expect(executeSQL.mock.calls.map(call => call[2])).toEqual([["fallback"], ["given"]]);
+    expect(schema.safeParse({ [name]: 123 }).success).toBe(false);
+    expect(buildCustomToolInputSchema([param(name, "string")]).safeParse({}).success).toBe(false);
+  });
+
+  it("rejects caller keys that MCP strips before the handler sees them", () => {
+    expect(() => prepareConfig({
+      sources: [{ id: tool.source, type: "sqlite", database: ":memory:" }],
+      tools: [{ ...tool, statement: "SELECT ?", parameters: [param("__proto__", "string")] }],
+    }, new ConnectorManager())).toThrow(/__proto__.*Rename the parameter/);
+  });
+
   it.each([
     ["string", ["hello"], [123]],
     ["integer", [123], [123.45, "123"]],

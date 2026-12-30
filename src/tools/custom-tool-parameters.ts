@@ -62,7 +62,13 @@ export function buildCustomToolInputSchema(parameters: ParameterConfig[] = []) {
   for (const { param, required } of customToolInputs(parameters)) {
     if (isBoundParameter(param)) continue;
     const field = fieldSchema(param).describe(param.description);
-    shape[param.name] = required ? field : field.optional();
+    // Zod reads inherited functions for missing keys such as "constructor".
+    // Treat them as absent without changing the advertised parameter type.
+    const inherited = Object.getOwnPropertyDescriptor(Object.prototype, param.name)?.value;
+    const input = required ? field : field.optional();
+    shape[param.name] = !required && inherited !== undefined
+      ? z.preprocess(value => value === inherited ? undefined : value, input).optional()
+      : input;
   }
   return parameters.some(isBoundParameter) ? z.strictObject(shape) : z.object(shape);
 }
@@ -118,6 +124,10 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
   if (isBoundParameter(param)) {
     validateBoundParameter(param, label);
     return;
+  }
+  // MCP strips this key from the arguments before tool validation.
+  if (param.name === "__proto__") {
+    throw new Error(`${label}: MCP cannot carry '__proto__' as an argument. Rename the parameter.`);
   }
   if (!nonEmpty(param.description)) {
     throw new Error(`${label} requires a non-empty string for 'description'`);
