@@ -14,6 +14,11 @@ describe('parseParameterValues', () => {
     ['string', true, '  a  ', { p: '  a  ' }],
     ['integer', true, '0', { p: 0 }],
     ['integer', false, '', {}],
+    ['integer', true, '9007199254740991', { p: Number.MAX_SAFE_INTEGER }],
+    ['integer', true, '-9007199254740991', { p: Number.MIN_SAFE_INTEGER }],
+    ['integer', true, '9007199254740993', {}],
+    ['integer', false, '-9007199254740992', {}],
+    ['integer', false, '', {}],
     ['float', true, '2.3', { p: 2.3 }],
     ['number', false, '-1.5', { p: -1.5 }],
     ['array', false, undefined, {}],
@@ -36,6 +41,10 @@ describe('validateParameterInput', () => {
     ['integer', true, '', 'Enter a value.', { valueMissing: true }],
     ['integer', true, '2.5', 'Enter a whole number.'],
     ['integer', true, '2.0', ''],
+    ['integer', true, '9007199254740991', ''],
+    ['integer', false, '-9007199254740991', ''],
+    ['integer', true, '9007199254740993', 'Enter a whole number between -9007199254740991 and 9007199254740991.'],
+    ['integer', false, '-9007199254740992', 'Enter a whole number between -9007199254740991 and 9007199254740991.'],
     ['float', true, '2.5', ''],
   ] as const)('validates %s (required %s) from %j with message %j', (type, required, value, expected, validity: Partial<ValidityState> = {}) => {
     const input = {
