@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { PlayIcon } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -25,46 +25,31 @@ const styles = stylex.create({
 
 interface RunButtonProps {
   onShortcut: () => void;
-  disabled?: boolean;
-  loading?: boolean;
+  loading: boolean;
 }
 
-export function RunButton({ onShortcut, disabled = false, loading = false }: RunButtonProps) {
-  const onShortcutRef = useRef(onShortcut);
-  const disabledRef = useRef(disabled);
-  const loadingRef = useRef(loading);
-
+export function RunButton({ onShortcut, loading }: RunButtonProps) {
   useEffect(() => {
-    onShortcutRef.current = onShortcut;
-    disabledRef.current = disabled;
-    loadingRef.current = loading;
-  }, [onShortcut, disabled, loading]);
+    if (loading) return;
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        const target = event.target as HTMLElement;
-        const isInEditorOrDialog = target.closest('.cm-editor, [role=dialog]') !== null;
-
-        if (!isInEditorOrDialog && !disabledRef.current && !loadingRef.current) {
-          event.preventDefault();
-          onShortcutRef.current();
-        }
-      }
-    };
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
+      if (event.target instanceof Element && event.target.closest('.cm-editor')) return;
+      // During the opening animation, focus can still be on the dialog's trigger.
+      if (document.querySelector('[role=dialog]')) return;
+      event.preventDefault();
+      onShortcut();
+    }
 
     window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [loading, onShortcut]);
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
   const shortcutKey = isMac ? '⌘' : 'Ctrl';
 
   return (
-    <Button type="submit" disabled={disabled || loading} aria-busy={loading} sx={styles.button} title={`Run (${shortcutKey}+Enter)`}>
+    <Button type="submit" disabled={loading} aria-busy={loading} sx={styles.button} title={`Run (${shortcutKey}+Enter)`}>
       <span {...stylex.props(styles.labels)}>
         <span aria-hidden={loading || undefined} {...stylex.props(styles.label, loading && styles.hidden)}>
           <PlayIcon {...stylex.props(styles.icon)} />
