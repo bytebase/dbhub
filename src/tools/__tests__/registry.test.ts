@@ -108,6 +108,29 @@ describe("ToolRegistry", () => {
     });
   });
 
+  describe("repeated caller parameters", () => {
+    const id = { name: "id", type: "integer", description: "ID" } as const;
+    const register = (...parameters: ParameterConfig[]) => new ToolRegistry({ sources, tools: [{
+      name: "lookup", source: "db1", description: "Lookup", statement: "SELECT $1, $2", parameters,
+    }] });
+
+    it("allows reordered choices, different defaults and optional positions", () => {
+      expect(() => register(
+        { ...id, allowed_values: [1, 2], default: 1 },
+        { ...id, allowed_values: [2, 1, 2], default: 2, required: false },
+      )).not.toThrow();
+    });
+
+    it("rejects different types and differing or missing choices in either order", () => {
+      expect(() => register(id, { ...id, type: "string" })).toThrow(/parameter 'id'.*same type/);
+      const restricted = { ...id, allowed_values: [1, 2] };
+      for (const other of [id, { ...id, allowed_values: [2, 3] }]) {
+        expect(() => register(restricted, other)).toThrow(/parameter 'id'.*same allowed_values/);
+        expect(() => register(other, restricted)).toThrow(/parameter 'id'.*same allowed_values/);
+      }
+    });
+  });
+
   it("checks an array default against allowed_values element by element", () => {
     const tool = (value: string[]) => ({
       name: "by_status",
