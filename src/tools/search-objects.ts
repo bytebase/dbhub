@@ -136,17 +136,18 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   const isTable = search.object_type === "table";
   const full = search.detail_level === "full";
   try {
-    const columns = await connector.getTableSchema(name, schema);
     // Some engines reject index lookups on views. Never count their rows either.
     // Fall back to individual lookups if only some catalog fields are readable.
     const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full).catch(() => null) : null;
+    const count = full ? undefined : metadata?.columnCount;
+    const columns = count === undefined ? await connector.getTableSchema(name, schema) : [];
     const { indexes, rowCount, comment } = metadata ?? {
       indexes: full && isTable ? await connector.getTableIndexes(name, schema) : [],
       rowCount: isTable ? await getTableRowCount(connector, name, schema) : undefined,
       comment: await connector.getTableComment?.(name, schema).catch(() => null),
     };
     return {
-      column_count: columns.length,
+      column_count: count ?? columns.length,
       row_count: rowCount,
       ...(comment ? { comment } : {}),
       ...(full ? { columns: columns.map(columnDetails), indexes: indexes.map(indexDetails) } : {}),

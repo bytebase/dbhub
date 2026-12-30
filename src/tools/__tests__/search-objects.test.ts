@@ -223,6 +223,17 @@ describe('search_objects', () => {
       expect(db.executeSQL).not.toHaveBeenCalled();
     });
 
+    it('skips the column lookup only when the summary includes a native count', async () => {
+      db.getTableMetadata = vi.fn().mockResolvedValue({ columnCount: 3, rowCount: 50, comment: null, indexes: [] });
+      const args = { object_type: 'table', pattern: 'users' } as const;
+      const summary = await search({ ...args, detail_level: 'summary' });
+      expect(summary.results[0]).toMatchObject({ column_count: 3, row_count: 50 });
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+      const full = await search({ ...args, detail_level: 'full' });
+      expect(full.results[0]).toMatchObject({ column_count: 2, columns });
+      expect(db.getTableSchema).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps readable fields when the combined metadata lookup fails', async () => {
       db.getTableMetadata = vi.fn().mockRejectedValue(new Error('access denied'));
       db.getTableComment = vi.fn().mockRejectedValue(new Error('access denied'));
