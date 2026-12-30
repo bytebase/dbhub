@@ -122,6 +122,21 @@ describe('OracleConnector session tags', () => {
     }
   );
 
+  it('batches folded and mixed-case index lookups with bound table names', async () => {
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
+      { table_name: 'ORDERS', name: 'ORDERS_PK' }, { table_name: "My'Table", name: 'IDX_ID' },
+    ] });
+    expect(await connector.getIndexNames('sales', ['orders', "My'Table"])).toEqual(
+      new Map([['orders', ['ORDERS_PK']], ["My'Table", ['IDX_ID']]])
+    );
+    expect(connection.action).toBe('getIndexNames');
+    expect(connection.execute).toHaveBeenCalledOnce();
+    const [sql, binds] = connection.execute.mock.calls[0];
+    expect(binds).toEqual({ schema: 'SALES', t0: 'ORDERS', t1: "My'Table" });
+    expect(sql).not.toContain('all_ind_expressions');
+  });
+
   it('lists tables and views with one tagged catalog read', async () => {
     const { connector, connection, pool } = await connectRecording();
     pool.getConnection.mockClear();
