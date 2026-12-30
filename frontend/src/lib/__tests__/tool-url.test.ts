@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildSearchObjectsArgs, validateSearchObjects } from '../search-objects';
 import { parseParameterValues, parameterSpec } from '../tool-parameters';
 import { readToolInputs, toolQueryWriters } from '../tool-url';
 
@@ -24,6 +25,16 @@ describe('Workbench tool URLs', () => {
     expect(parameterSpec('integer').validate!(String(params.n), true)).toBe('Enter a whole number.');
     expect(parseParameterValues(parameters, params)).toEqual({ text: 'a b' });
     expect(sql).toBe('SELECT\n1');
+  });
+
+  it('uses the displayed search filters for submission and limit validation', () => {
+    const query = new URLSearchParams('object_type=column&pattern=ab%0Acd&schema=te%0Dst&table=my%0D%0Atable&limit=1%0A2');
+    const { searchValues } = readToolInputs(query, []);
+    expect(searchValues.limit).toBe('1 2');
+    expect(validateSearchObjects(searchValues).limit).toBeDefined();
+    expect(buildSearchObjectsArgs({ ...searchValues, limit: '12' })).toMatchObject({
+      pattern: 'ab cd', schema: 'te st', table: 'my table', limit: 12,
+    });
   });
 
   it.each(['execute_sql', 'explain_sql'] as const)('%s preserves SQL whitespace and drops blank SQL', kind => {
