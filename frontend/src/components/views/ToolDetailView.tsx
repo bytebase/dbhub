@@ -234,6 +234,15 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
     }
   }, [tool, prepareRun]);
 
+  // Edits in the form leave existing results unchanged.
+  const selectTab = useCallback((id: string) => dispatch({ type: 'select', id }), []);
+  const closeTab = useCallback((id: string) => dispatch({ type: 'close', id }), []);
+  const editQuery = useCallback(() => {
+    const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
+    if (input) input.focus();
+    else sqlEditorRef.current?.focus();
+  }, []);
+
   const handleSqlChange = useCallback((value: string) => {
     updateInputs({ sql: value });
     if (value.trim()) setSqlError('');
@@ -348,15 +357,11 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
       {!needsPrincipal && <ResultsTabs
         tabs={tabs}
         activeTabId={activeTabId}
-        onTabSelect={id => dispatch({ type: 'select', id })}
-        onTabClose={id => dispatch({ type: 'close', id })}
+        onTabSelect={selectTab}
+        onTabClose={closeTab}
         isLoading={isRunning}
         executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
-        onEditQuery={() => {
-          const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
-          if (input) input.focus();
-          else sqlEditorRef.current?.focus();
-        }}
+        onEditQuery={editQuery}
       />}
     </>
   );
