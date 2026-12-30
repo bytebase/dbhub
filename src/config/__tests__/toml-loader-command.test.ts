@@ -60,6 +60,10 @@ describe.each([
     if (extra === "readonly = true") expect(toolsAreReadOnly("db", config.tools)).toBe(true);
   });
 
+  it("rejects a fractional command limit", () => {
+    expect(() => load(source + tool("execute_command", "max_rows = 1.5"))).toThrow("invalid max_rows");
+  });
+
   it("explains how to configure the bundle for commands", () => {
     expect(() => load(source + tool("execute_sql"))).toThrow(
       `Source "db" is ${name}, which has no execute_sql tool. Use execute_command.\n` +

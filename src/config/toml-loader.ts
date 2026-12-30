@@ -189,8 +189,8 @@ function validateToolsConfig(
       throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields`);
     }
 
-    if (tool.max_rows !== undefined && (typeof tool.max_rows !== "number" || tool.max_rows <= 0)) {
-      throw new Error(`${prefix} tool '${tool.name}' has invalid max_rows. Must be a positive integer.`);
+    if (tool.max_rows !== undefined && (!Number.isSafeInteger(tool.max_rows) || tool.max_rows <= 0)) {
+      throw new Error(`${prefix} tool '${tool.name}' has invalid max_rows. Must be a positive integer up to ${Number.MAX_SAFE_INTEGER}.`);
     }
 
     if (tool.readonly !== undefined && typeof tool.readonly !== "boolean") {
