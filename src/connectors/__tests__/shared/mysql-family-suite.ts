@@ -226,6 +226,19 @@ export abstract class MySQLFamilyIntegrationTest<
         ]);
       });
 
+      it('lists each composite index once and keeps same-named indexes on different tables', async () => {
+        await this.connector.executeSQL('CREATE INDEX idx_pair ON products (name, price)', {});
+        try {
+          const names = await this.connector.getIndexNames!('testdb', ['users', 'products']);
+          for (const table of ['users', 'products']) {
+            const indexes = await this.connector.getTableIndexes(table, 'testdb');
+            expect(names.get(table)).toEqual(indexes.map(index => index.index_name));
+          }
+        } finally {
+          await this.connector.executeSQL('DROP INDEX idx_pair ON products', {});
+        }
+      });
+
       it('should exclude server-level system databases from getSchemas()', async () => {
         const schemas = await this.connector.getSchemas();
         expect(schemas).toContain('testdb');

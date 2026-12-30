@@ -37,6 +37,16 @@ describe("MySQL and MariaDB catalog", () => {
     expect(await catalog.getTableComment(query, "items")).toBe(expected);
   });
 
+  it("binds a batch of index lookups and keeps the spelling of a single table filter", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([{ table_name: "items", name: "PRIMARY" }]);
+    const tables = Array.from({ length: 100 }, (_, i) => `item'${i}`);
+    expect(await catalog.getIndexNames(query, "shop", [])).toEqual(new Map());
+    await catalog.getIndexNames(query, "shop", tables);
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("SELECT DISTINCT"), ["shop", ...tables]);
+    expect(await catalog.getIndexNames(query, "", ["Items"])).toEqual(new Map([["Items", ["PRIMARY"]]]));
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining("TABLE_SCHEMA = DATABASE()"), ["Items"]);
+  });
+
   it("summarizes views once, preserving diagnostics and views with no visible columns", async () => {
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
       { TABLE_NAME: "active", TABLE_COMMENT: "VIEW", COLUMN_COUNT: "2" },
