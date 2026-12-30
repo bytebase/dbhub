@@ -340,6 +340,25 @@ describe("DuckDB Connector Integration Tests", () => {
       ]);
     });
 
+    it("reads column names in ordinal order for selected tables and views in one query", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE "a'b" (z INT, a VARCHAR);
+        CREATE TABLE omitted (a INT);
+        CREATE VIEW v AS SELECT a, z FROM "a'b";
+      `);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getColumnNames("main", [])).toEqual(new Map());
+        expect(await c.getColumnNames("main", ["a'b", "v"])).toEqual(new Map([
+          ["a'b", ["z", "a"]], ["v", ["a", "z"]],
+        ]));
+        expect(query).toHaveBeenCalledOnce();
+      } finally {
+        query.mockRestore();
+      }
+    });
+
     it("reports macros as functions", async () => {
       const c = await open("duckdb:///:memory:", "CREATE MACRO add1(a) AS a + 1; CREATE MACRO two_rows() AS TABLE SELECT 1 UNION ALL SELECT 2");
       expect(await c.getStoredProcedures(undefined, "function")).toEqual(["add1", "two_rows"]);
