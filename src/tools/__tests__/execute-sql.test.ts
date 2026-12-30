@@ -17,7 +17,7 @@ function setup(
     return parseToolResponse(await handler({ sql }, null));
   }
 
-  return { execute, executeSQL };
+  return { execute, executeSQL, connect: binding.manager.connect };
 }
 
 describe('execute_sql', () => {
@@ -87,9 +87,11 @@ describe('execute_sql', () => {
       ['mysql', "SELECT 1 # it's a note\n; DROP TABLE users"],
       ['mysql', 'SELECT 1; /*!50000 DROP TABLE users */'],
     ] as const)('blocks a write on %s before dispatch (%s)', async (type, sql) => {
-      const { execute, executeSQL } = setup(type, { readonly: true });
+      const { execute, executeSQL, connect } = setup(type, { readonly: true });
+      connect.mockRejectedValue(new Error('offline'));
       const result = await execute(sql);
       expect(result).toMatchObject({ success: false, code: 'READONLY_VIOLATION' });
+      expect(connect).not.toHaveBeenCalled();
       expect(result.error).toMatch(/^Read-only mode is enabled\./);
       expect(executeSQL).not.toHaveBeenCalled();
     });

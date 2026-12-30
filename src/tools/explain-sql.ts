@@ -108,8 +108,8 @@ function explainStatement(sql: string, dialect: SqlConnectorType): string {
 export function createExplainSqlToolHandler(binding: ToolBinding) {
   return ({ sql }: z.infer<typeof explainSqlInputSchema>, extra: unknown) =>
     runToolRequest({ binding, sql, extra }, async ({ connect, sourceId, attribution }) => {
+      const plan = explainStatement(sql, requireSqlDialect(binding.source));
       const connector = await connect();
-      const plan = explainStatement(sql, requireSqlDialect(connector));
       const { resultSets: [result], messages } = await connector.executeSQL(plan, { readonly: true, ...attribution });
       return {
         rows: result.rows,

@@ -30,9 +30,9 @@ export function createCustomTool(binding: ToolBinding<CustomToolConfig>) {
     return runToolRequest({ binding, sql, extra, describeError }, async ({ connect, sourceId, attribution, principal }) => {
       // Validate before opening a lazy connection, then use the grants in effect after connecting.
       const input = inputSchema.parse(args);
-      const connector = await connect();
-      const dialect = requireSqlDialect(connector);
+      const dialect = requireSqlDialect(binding.source);
       const options = checkedSqlOptions(tool, sql, dialect, attribution);
+      const connector = await connect();
       const access = manager.configIfLive?.access;
       values = parameters.map((param) => {
         if (!isBoundParameter(param)) {

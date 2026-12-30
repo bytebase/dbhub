@@ -13,10 +13,9 @@ const options = {
 function setup(dialect: ConnectorType) {
   const executeSQL = vi.fn<Connector['executeSQL']>().mockResolvedValue({ resultSets: [{ rows, rowCount: 1 }] });
   const connector = createMockConnector(dialect, 'test_source', { executeSQL });
-  const handler = createExplainSqlToolHandler(
-    bindTool(connector, { name: 'explain_sql', source: 'test_source' })
-  );
-  return { executeSQL, explain: (sql: string) => handler({ sql }, null) };
+  const binding = bindTool(connector, { name: 'explain_sql', source: 'test_source' });
+  const handler = createExplainSqlToolHandler(binding);
+  return { executeSQL, connect: binding.manager.connect, explain: (sql: string) => handler({ sql }, null) };
 }
 
 describe('explain_sql', () => {
@@ -107,12 +106,13 @@ describe('explain_sql', () => {
     ['duckdb', '("analyze") SELECT 1', 'written unquoted'],
     ['postgres', '() SELECT 1', 'valid PostgreSQL EXPLAIN syntax'],
   ] as const)('rejects %s input %j before dispatch', async (dialect, sql, reason) => {
-    const { executeSQL, explain } = setup(dialect);
+    const { executeSQL, explain, connect } = setup(dialect);
     const response = await explain(sql);
     expect(response.isError).toBe(true);
     expect(parseToolResponse(response)).toMatchObject({
       success: false, code: 'INVALID_INPUT', error: expect.stringContaining(reason),
     });
+    expect(connect).not.toHaveBeenCalled();
     expect(executeSQL).not.toHaveBeenCalled();
   });
 });

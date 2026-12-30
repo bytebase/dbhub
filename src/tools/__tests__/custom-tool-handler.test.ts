@@ -124,8 +124,9 @@ describe("custom tool execution", () => {
     ["postgres", "DELETE FROM users WHERE id = $1", "Only read-only SQL operations are allowed"],
     ["postgres", "SELECT * FORM users WHERE id = $1", "Its statement could not be parsed as PostgreSQL"],
   ] as const)("refuses %s template %j before dispatch", async (dialect, sql, reason) => {
-    const { run, executeSQL } = setup(dialect, sql, [id], true);
+    const { run, executeSQL, connect } = setup(dialect, sql, [id], true);
     const result = await run({ id: 7 });
+    expect(connect).not.toHaveBeenCalled();
     expect(result.code).toBe("READONLY_VIOLATION");
     expect(result.error).toContain("Tool 'get_user' cannot execute in readonly mode for source 'prod'");
     expect(result.error).toContain(reason);
