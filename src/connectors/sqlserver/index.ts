@@ -262,11 +262,24 @@ export class SQLServerConnector implements Connector {
     });
   }
 
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "column");
+  }
+
   async getIndexNames(schema: string, tables: readonly string[]) {
+    return this.memberNames(schema, tables, "index");
+  }
+
+  private async memberNames(schema: string, tables: readonly string[], kind: "column" | "index") {
     if (!tables.length) return new Map<string, string[]>();
-    return this.readCatalog("index names", { schema }, async (request) => {
+    return this.readCatalog(`${kind} names`, { schema }, async (request) => {
       const names = bindNames(request, "table", tables);
-      const { recordset } = await request.query<{ table_name: string; name: string }>(`
+      const query = kind === "column" ? `
+        SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = @schema AND TABLE_NAME IN (${names})
+        ORDER BY TABLE_NAME, ORDINAL_POSITION
+      ` : `
         SELECT t.name AS table_name, i.name AS name
         FROM sys.indexes i
         JOIN sys.tables t ON i.object_id = t.object_id
@@ -278,7 +291,8 @@ export class SQLServerConnector implements Connector {
             WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
           )
         ORDER BY t.name, i.name
-      `);
+      `;
+      const { recordset } = await request.query<{ table_name: string; name: string }>(query);
       return groupMemberNames(recordset, tables);
     });
   }
