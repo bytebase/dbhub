@@ -79,6 +79,17 @@ describe("registerTools", () => {
     expect(tools.operatorDefinitions).toBe(visible);
   });
 
+  it("reuses named definitions only for the same grants", () => {
+    const { tools, access } = manager.config;
+    const visible = tools.getPrincipalDefinitions(access, "alice");
+    expect(visible.map(({ name }) => name)).toEqual(register("alice").names);
+    expect(tools.getPrincipalDefinitions(access, "alice")).toBe(visible);
+    const revoked = { ...access!, grants: new Map([["alice", new Map()]]) };
+    expect(tools.getPrincipalDefinitions(revoked, "alice")).toEqual([]);
+    expect(tools.getPrincipalDefinitions(undefined, "alice")).toEqual([]);
+    expect(register("alice").names).toEqual(["search_objects_a", "whoami", "execute_sql_b"]);
+  });
+
   // The built-ins are exposed as execute_sql_a and so on; a grant names them without the suffix.
   it.each([
     ["alice", ["search_objects_a", "whoami", "execute_sql_b"]],
