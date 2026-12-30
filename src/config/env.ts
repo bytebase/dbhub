@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
+import { buildDSNFromSource } from "./source-dsn.js";
 import { parsePort } from "./port.js";
 import { resolveSSHHost } from "./ssh.js";
 import { type CliOptions, rejectRemovedEnvVars } from "./cli-options.js";
@@ -10,9 +11,9 @@ import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, isConnectorType } f
 import type { ConfigInput, SourceConfig, SSHConfig } from "../types/config.js";
 import { loadTomlConfig } from "./toml-loader.js";
 import { obfuscateDSNPassword, parseConnectionInfoFromDSN } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
-import { buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
-import { buildDuckdbDSN, isDuckdbRemoteTarget, normalizeDuckdbDsn } from "../utils/duckdb-dsn.js";
+import { SafeURL } from "../utils/safe-url.js";
+import { normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
+import { isDuckdbRemoteTarget, normalizeDuckdbDsn } from "../utils/duckdb-dsn.js";
 import { isMongodbDsn } from "../utils/mongodb-dsn.js";
 
 // Development prefers .env.local. For each filename the working directory
@@ -41,12 +42,9 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
 
   const source = "individual environment variables";
   const type = DB_TYPE.toLowerCase();
-  if (type === "sqlite") {
-    return { dsn: buildSqliteDSN(resolveSqliteFilePath(DB_NAME)), source };
-  }
-  if (type === "duckdb") {
-    const database = isDuckdbRemoteTarget(DB_NAME) ? DB_NAME : resolveSqliteFilePath(DB_NAME);
-    return { dsn: buildDuckdbDSN(database), source };
+  if (type === "sqlite" || type === "duckdb") {
+    const database = type === "duckdb" && isDuckdbRemoteTarget(DB_NAME) ? DB_NAME : resolveSqliteFilePath(DB_NAME);
+    return { dsn: buildDSNFromSource({ id: "default", type, database }), source };
   }
 
   if (!DB_HOST || !DB_USER || !DB_PASSWORD) return null;
@@ -59,9 +57,10 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
     throw new Error(`Unsupported DB_TYPE: ${DB_TYPE}. Supported types: ${supported.join(", ")}`);
   }
 
-  const port = DB_PORT ? parsePort(DB_PORT, "DB_PORT") : DATABASES[protocol].port;
-  const credentials = `${encodeURIComponent(DB_USER)}:${encodeURIComponent(DB_PASSWORD)}`;
-  const dsn = `${protocol}://${credentials}@${bracketIPv6(DB_HOST)}:${port}/${encodeURIComponent(DB_NAME)}`;
+  const dsn = buildDSNFromSource({
+    id: "default", type: protocol, host: DB_HOST, user: DB_USER, password: DB_PASSWORD, database: DB_NAME,
+    port: DB_PORT ? parsePort(DB_PORT, "DB_PORT") : undefined,
+  });
   return { dsn, source };
 }
 

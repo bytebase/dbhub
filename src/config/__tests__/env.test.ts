@@ -85,6 +85,13 @@ describe('Environment Configuration Tests', () => {
       expect(result?.dsn).toBe('postgres://user:pass@localhost:9999/db');
     });
 
+    it.each(['redis', 'mongodb'])('encodes credentials and IPv6 once for %s', DB_TYPE => {
+      Object.assign(process.env, baseEnv, {
+        DB_TYPE, DB_NAME: '2', DB_HOST: '[::1]', DB_PORT: '9999', DB_USER: 'a@b', DB_PASSWORD: 'p/ss',
+      });
+      expect(buildDSNFromEnvParams()?.dsn).toBe(`${DB_TYPE}://a%40b:p%2Fss@[::1]:9999/2`);
+    });
+
     it('should bracket an IPv6 DB_HOST', () => {
       Object.assign(process.env, baseEnv, { DB_HOST: '::1' });
 
