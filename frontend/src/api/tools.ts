@@ -41,16 +41,24 @@ interface ToolResult {
   error: string | null;
 }
 
+function isObject(value: unknown): value is Row {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function invalidResponse(): never {
+  throw new ApiError('Invalid response format', 500);
+}
+
 // Both the JSON-RPC envelope and the tool's text contain JSON. A parser
 // error can quote the response body, so keep it out of Workbench errors.
 function readJsonObject<T>(text: string): T {
   try {
     const value = JSON.parse(text);
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    if (isObject(value)) return value as T;
   } catch {
     throw new ApiError('Invalid JSON in MCP response', 500);
   }
-  throw new ApiError('Invalid response format', 500);
+  invalidResponse();
 }
 
 async function readToolData(response: Response): Promise<ToolResult['data']> {
@@ -67,7 +75,7 @@ async function readToolData(response: Response): Promise<ToolResult['data']> {
   const { error, result } = readJsonObject<McpResponse>(body);
   if (error) throw new ApiError(error.message, error.code);
   const text = result?.content?.[0]?.text;
-  if (typeof text !== 'string' || !text) throw new ApiError('Invalid response format', 500);
+  if (typeof text !== 'string' || !text) invalidResponse();
 
   const tool = readJsonObject<ToolResult>(text);
   if (!tool.success || tool.error) throw new ApiError(tool.error || 'Tool execution failed', 500);
@@ -78,9 +86,14 @@ function toQueryResult(
   items: Row[],
   { count, sql, truncated, note }: { count: number; sql?: string; truncated?: boolean; note?: string },
 ): QueryResult {
+  if (!Array.isArray(items) || !Number.isInteger(count) || count < 0 ||
+      (sql !== undefined && typeof sql !== 'string') ||
+      (note !== undefined && typeof note !== 'string') ||
+      (truncated !== undefined && typeof truncated !== 'boolean')) invalidResponse();
   // Optional fields may first appear on a later row. Keep columns in first-seen order.
   const keys = new Set<string>();
   for (const item of items) {
+    if (!isObject(item)) invalidResponse();
     for (const key of Object.keys(item)) {
       if (item[key] !== undefined) keys.add(key);
     }
@@ -97,18 +110,24 @@ function toQueryResult(
 }
 
 function queryResults(kind: Tool['kind'], data: ToolResult['data']): QueryResult[] {
-  if (data && kind === 'health_check') return [toQueryResult([data], { count: 1 })];
-  if (data?.statements?.length) {
-    return data.statements.map(({ rows, sql, count, truncated }) =>
-      toQueryResult(rows, { sql, count, truncated })
-    );
-  }
+  if (data != null) {
+    if (!isObject(data)) invalidResponse();
+    if (kind === 'health_check') return [toQueryResult([data], { count: 1 })];
+    const { statements, rows, results, count, truncated, note } = data;
+    if (statements !== undefined) {
+      if (!Array.isArray(statements)) invalidResponse();
+      if (statements.length) return statements.map(statement => {
+        if (!isObject(statement)) invalidResponse();
+        return toQueryResult(statement.rows, statement);
+      });
+    }
 
-  // explain_sql returns plan rows and search_objects returns matching objects.
-  const rows = data?.rows ?? data?.results;
-  if (data && rows) {
-    const { count, truncated, note } = data;
-    return [toQueryResult(rows, { count: count ?? rows.length, truncated, note })];
+    // explain_sql returns plan rows and search_objects returns matching objects.
+    const items = rows === undefined ? results : rows;
+    if (items !== undefined) {
+      if (!Array.isArray(items)) invalidResponse();
+      return [toQueryResult(items, { count: count ?? items.length, truncated, note })];
+    }
   }
   return [{ columns: [], rows: [], rowCount: 0 }];
 }

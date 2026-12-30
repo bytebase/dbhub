@@ -81,3 +81,15 @@ it('leaves missing cells null even for column names inherited from Object', asyn
   vi.stubGlobal('fetch', async () => Response.json(result({ statements: [{ rows, count: 2 }] })));
   expect((await executeTool(sql, {}))[0].rows).toEqual([[1, null, null, null], [2, 'x', 5, false]]);
 });
+
+it.each([
+  false, [], { statements: {} }, { statements: [null] }, { statements: [{ count: 1 }] },
+  { statements: [{ rows: [null], count: 1 }] }, { statements: [{ rows: [[]], count: 1 }] },
+  { statements: [{ rows: [], count: '1' }] }, { statements: [{ rows: [], count: 0, sql: {} }] },
+  { rows: {} }, { rows: null }, { results: ['private'] }, { results: [], note: {} },
+])('reports malformed result data %j without echoing the payload', async data => {
+  vi.stubGlobal('fetch', async () => Response.json(result(data)));
+  await expect(executeTool(sql, {})).rejects.toMatchObject({
+    name: 'ApiError', status: 500, message: 'Invalid response format',
+  });
+});
