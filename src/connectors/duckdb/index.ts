@@ -61,15 +61,18 @@ type DuckDBModule = typeof import("@duckdb/node-api");
 
 type CatalogQuery = (sql: string) => Promise<Record<string, unknown>[]>;
 
+// A missing or empty schema follows USE and SET schema on this connection.
+const CATALOG_SCOPE = "database_name = current_database() AND schema_name = COALESCE($1, current_schema())";
+
 const LIST_NAME_QUERIES = {
   tables: `SELECT table_name AS name FROM duckdb_tables()
-           WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+           WHERE ${CATALOG_SCOPE} AND NOT internal
            ORDER BY table_name`,
   views: `SELECT view_name AS name FROM duckdb_views()
-          WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+          WHERE ${CATALOG_SCOPE} AND NOT internal
           ORDER BY view_name`,
   macros: `SELECT DISTINCT function_name AS name FROM duckdb_functions()
-           WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
+           WHERE ${CATALOG_SCOPE} AND NOT internal
              AND function_type IN ('macro', 'table_macro')
            ORDER BY function_name`,
 };
@@ -552,30 +555,14 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  /** `schema`, or the one an unqualified name resolves to (DuckDB's current schema, normally `main`). */
-  private async resolveSchema(schema?: string): Promise<string> {
-    if (schema) {
-      return schema;
-    }
-    const rows = await this.query("SELECT current_schema() AS schema");
-    return (rows[0]?.schema as string | undefined) ?? "main";
-  }
-
-  /**
-   * Keep schema resolution and every query in a lookup in one queue entry.
-   * A queued USE or SET schema can change how unqualified names resolve.
-   */
+  /** Keep multi-query lookups together so a queued USE or SET schema cannot split them. */
   private readCatalog<T>(
     { schema, name }: { schema?: string; name?: string },
     read: (query: CatalogQuery) => Promise<T>
   ): Promise<T> {
-    return this.serialize(async () => {
-      const values = [await this.resolveSchema(schema)];
-      if (name !== undefined) {
-        values.push(name);
-      }
-      return read((sql) => this.query(sql, values));
-    });
+    const values = [schema || null];
+    if (name !== undefined) values.push(name);
+    return this.serialize(() => read((sql) => this.query(sql, values)));
   }
 
   private listNames(kind: keyof typeof LIST_NAME_QUERIES, schema?: string): Promise<string[]> {
@@ -598,7 +585,7 @@ export class DuckDBConnector implements Connector {
       const rows = await query(
         `SELECT column_name, data_type, is_nullable, column_default, comment
          FROM duckdb_columns()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
          ORDER BY column_index`
       );
       return rows.map((row) => ({
@@ -621,14 +608,14 @@ export class DuckDBConnector implements Connector {
       const constraints = await query(
         `SELECT constraint_type, constraint_name, constraint_column_names
          FROM duckdb_constraints()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
            AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
          ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`
       );
       const indexes = await query(
         `SELECT index_name, is_unique, is_primary, expressions
          FROM duckdb_indexes()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
          ORDER BY index_name`
       );
 
@@ -654,10 +641,10 @@ export class DuckDBConnector implements Connector {
     return this.readCatalog({ schema, name: tableName }, async (query) => {
       const rows = await query(
         `SELECT comment FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
          UNION ALL
          SELECT comment FROM duckdb_views()
-         WHERE database_name = current_database() AND schema_name = $1 AND view_name = $2`
+         WHERE ${CATALOG_SCOPE} AND view_name = $2`
       );
       return (rows[0]?.comment as string | null) || null;
     });
@@ -668,7 +655,7 @@ export class DuckDBConnector implements Connector {
     return this.readCatalog({ schema, name: tableName }, async (query) => {
       const rows = await query(
         `SELECT estimated_size FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2`
+         WHERE ${CATALOG_SCOPE} AND table_name = $2`
       );
       const size = rows[0]?.estimated_size;
       return size === undefined || size === null ? null : Number(size);
@@ -694,7 +681,7 @@ export class DuckDBConnector implements Connector {
       const rows = await query(
         `SELECT function_type, parameters, macro_definition, return_type
          FROM duckdb_functions()
-         WHERE database_name = current_database() AND schema_name = $1 AND function_name = $2
+         WHERE ${CATALOG_SCOPE} AND function_name = $2
            AND NOT internal AND function_type IN ('macro', 'table_macro')`
       );
       if (rows.length === 0) {
