@@ -114,6 +114,14 @@ describe("MongoDB", () => {
 });
 
 describe("Redis", () => {
+  it.each(["sslmode", "sslmode=", "%73slmode=require", "%53SLMode=", "SSLMode=disable"])(
+    "rejects %s in direct and configured DSNs", query => {
+      const dsn = `${redis}?${query}`;
+      expect(() => parseRedisDsn(dsn)).toThrow(/sslmode.*rediss:/);
+      expect(() => load(`dsn = "${dsn}"`)).toThrow(/sslmode.*rediss:/);
+    }
+  );
+
   it("infers mixed-case Redis schemes and preserves TLS", () => {
     const [source] = load('dsn = "ReDiSs://cache/3"').sources;
     expect(source).toMatchObject({ type: "redis", host: "cache", database: "3" });

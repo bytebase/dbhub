@@ -151,7 +151,7 @@ function validateSsh(source: SourceConfig, prefix: string): void {
 function validateCommandSource(source: SourceConfig, prefix: string, parsed?: SourceDsn): void {
   const redis = source.type === "redis";
   const { name } = DATABASES[source.type];
-  if (source.sslmode !== undefined || parsed?.query.has("sslmode")) {
+  if (source.sslmode !== undefined || (!redis && parsed?.query.has("sslmode"))) {
     const tls = redis ? "a rediss:// DSN for TLS" : "the connection string's own TLS options (e.g. tls=true, tlsCAFile=...)";
     throw new Error(`${prefix} has sslmode but it is not a ${name} option. Remove it and use ${tls}.`);
   }
