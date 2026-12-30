@@ -41,6 +41,18 @@ interface ToolResult {
   error: string | null;
 }
 
+// Both the JSON-RPC envelope and the tool's text contain JSON. A parser
+// error can quote the response body, so keep it out of Workbench errors.
+function readJsonObject<T>(text: string): T {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    throw new ApiError('Invalid JSON in MCP response', 500);
+  }
+  throw new ApiError('Invalid response format', 500);
+}
+
 async function readToolData(response: Response): Promise<ToolResult['data']> {
   if (!response.ok) throw new ApiError(`HTTP error: ${response.status}`, response.status);
 
@@ -52,12 +64,12 @@ async function readToolData(response: Response): Promise<ToolResult['data']> {
     body = line.slice('data: '.length);
   }
 
-  const { error, result }: McpResponse = JSON.parse(body);
+  const { error, result } = readJsonObject<McpResponse>(body);
   if (error) throw new ApiError(error.message, error.code);
   const text = result?.content?.[0]?.text;
-  if (!text) throw new ApiError('Invalid response format', 500);
+  if (typeof text !== 'string' || !text) throw new ApiError('Invalid response format', 500);
 
-  const tool: ToolResult = JSON.parse(text);
+  const tool = readJsonObject<ToolResult>(text);
   if (!tool.success || tool.error) throw new ApiError(tool.error || 'Tool execution failed', 500);
   return tool.data;
 }
