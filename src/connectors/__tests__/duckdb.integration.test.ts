@@ -399,7 +399,7 @@ describe("DuckDB Connector Integration Tests", () => {
 
     it("reads an estimate and comment together and adds indexes only for full details", async () => {
       const c = await open("duckdb:///:memory:", `
-        CREATE TABLE items(id INTEGER PRIMARY KEY);
+        CREATE TABLE items(id INTEGER PRIMARY KEY, copy INTEGER GENERATED ALWAYS AS (id));
         COMMENT ON TABLE items IS 'Stock';
         CREATE VIEW inventory AS SELECT * FROM items;
         COMMENT ON VIEW inventory IS 'Inventory'
@@ -408,7 +408,7 @@ describe("DuckDB Connector Integration Tests", () => {
       const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
       try {
         const summary = await c.getTableMetadata("items", "main", false);
-        expect(summary).toEqual({ rowCount: 0, comment: "Stock", indexes: [] });
+        expect(summary).toEqual({ columnCount: 2, rowCount: 0, comment: "Stock", indexes: [] });
         expect(query).toHaveBeenCalledTimes(1);
         expect(query.mock.calls[0][0]).not.toContain("duckdb_views");
         expect(await c.getTableMetadata("items", "main", true)).toEqual({

@@ -315,6 +315,7 @@ export interface Connector {
 
   /** Read table metadata together when a single catalog row supplies several fields. */
   getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{
+    columnCount?: number;
     rowCount: number | null;
     comment: string | null;
     indexes: TableIndex[];

@@ -665,10 +665,11 @@ export class DuckDBConnector implements Connector {
   async getTableMetadata(tableName: string, schema: string | undefined, includeIndexes: boolean) {
     return this.readCatalog({ schema, name: tableName }, async (query) => {
       const [table] = await query(
-        `SELECT estimated_size, comment FROM duckdb_tables()
+        `SELECT estimated_size, column_count, comment FROM duckdb_tables()
          WHERE ${CATALOG_SCOPE} AND table_name = $2`
       );
       return {
+        columnCount: table?.column_count == null ? undefined : Number(table.column_count),
         rowCount: table?.estimated_size == null ? null : Number(table.estimated_size),
         comment: (table?.comment as string | null) || null,
         indexes: includeIndexes ? await this.tableIndexes(query) : [],
