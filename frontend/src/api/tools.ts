@@ -14,11 +14,6 @@ export interface QueryResult {
   note?: string;
 }
 
-interface McpResponse {
-  result?: { content: Array<{ text: string }> };
-  error?: { code: number; message: string };
-}
-
 type Row = Record<string, unknown>;
 
 interface StatementResult {
@@ -72,12 +67,18 @@ async function readToolData(response: Response): Promise<ToolResult['data']> {
     body = line.slice('data: '.length);
   }
 
-  const { error, result } = readJsonObject<McpResponse>(body);
-  if (error) throw new ApiError(error.message, error.code);
-  const text = result?.content?.[0]?.text;
-  if (typeof text !== 'string' || !text) invalidResponse();
+  const { error, result } = readJsonObject<Row>(body);
+  if (error != null) {
+    if (!isObject(error) || typeof error.message !== 'string' ||
+        typeof error.code !== 'number' || !Number.isInteger(error.code)) invalidResponse();
+    throw new ApiError(error.message, error.code);
+  }
+  if (!isObject(result) || !Array.isArray(result.content)) invalidResponse();
+  const item = result.content[0];
+  if (!isObject(item) || typeof item.text !== 'string' || !item.text) invalidResponse();
 
-  const tool = readJsonObject<ToolResult>(text);
+  const tool = readJsonObject<ToolResult>(item.text);
+  if (typeof tool.success !== 'boolean' || (tool.error != null && typeof tool.error !== 'string')) invalidResponse();
   if (!tool.success || tool.error) throw new ApiError(tool.error || 'Tool execution failed', 500);
   return tool.data;
 }

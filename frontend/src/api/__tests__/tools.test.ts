@@ -76,6 +76,23 @@ it.each([
   await expect(executeTool(sql, {})).rejects.toMatchObject({ name: 'ApiError', status, message });
 });
 
+it.each([
+  { error: { code: '500', message: 'private' } },
+  { error: { code: -32601, message: {} } },
+  { result: { content: { 0: { text: '{"success":true}' } } } },
+  { result: { content: [null] } },
+  { result: { content: [{ text: 1 }] } },
+  { result: { content: [{ text: '{}' }] } },
+  { result: { content: [{ text: '{"success":"false"}' }] } },
+  { result: { content: [{ text: '{"success":1}' }] } },
+  { result: { content: [{ text: '{"success":false,"error":{}}' }] } },
+])('rejects a malformed MCP reply %j', async body => {
+  vi.stubGlobal('fetch', async () => Response.json(body));
+  await expect(executeTool(sql, {})).rejects.toMatchObject({
+    name: 'ApiError', status: 500, message: 'Invalid response format',
+  });
+});
+
 it('leaves missing cells null even for column names inherited from Object', async () => {
   const rows: Record<string, unknown>[] = [{ id: 1 }, { id: 2, constructor: 'x', toString: 5, ['__proto__']: false }];
   vi.stubGlobal('fetch', async () => Response.json(result({ statements: [{ rows, count: 2 }] })));
