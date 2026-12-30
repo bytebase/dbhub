@@ -359,6 +359,29 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it("reads column details for selected tables and views in one query, as it reads each alone", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE "a'b" (z INT NOT NULL DEFAULT 7, a VARCHAR);
+        COMMENT ON COLUMN "a'b".a IS 'Note';
+        CREATE TABLE omitted (a INT);
+        CREATE VIEW v AS SELECT a, z FROM "a'b";
+      `);
+      const alone = { "a'b": await c.getTableSchema("a'b", "main"), v: await c.getTableSchema("v", "main") };
+      expect(alone["a'b"]).toEqual([
+        { column_name: "z", data_type: "INTEGER", is_nullable: "NO", column_default: "7", description: null },
+        { column_name: "a", data_type: "VARCHAR", is_nullable: "YES", column_default: null, description: "Note" },
+      ]);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getColumns("main", [])).toEqual(new Map());
+        expect(await c.getColumns("main", ["a'b", "missing", "v"])).toEqual(new Map(Object.entries(alone)));
+        expect(query).toHaveBeenCalledOnce();
+      } finally {
+        query.mockRestore();
+      }
+    });
+
     it("reports macros as functions", async () => {
       const c = await open("duckdb:///:memory:", "CREATE MACRO add1(a) AS a + 1; CREATE MACRO two_rows() AS TABLE SELECT 1 UNION ALL SELECT 2");
       expect(await c.getStoredProcedures(undefined, "function")).toEqual(["add1", "two_rows"]);
