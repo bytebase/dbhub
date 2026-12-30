@@ -5,6 +5,11 @@ import type { ToolParameter } from '../types/datasource';
 type ParameterValue = string | number | boolean | string[] | undefined;
 export type ParameterValues = Record<string, ParameterValue>;
 
+// Named controls become properties of their form and can hide methods like checkValidity.
+export function parameterInputName(name: string): string {
+  return `dbhub-param-${name}`;
+}
+
 interface ParameterSpec {
   inputType: 'text' | 'checkbox';
   inputMode?: 'numeric' | 'decimal';

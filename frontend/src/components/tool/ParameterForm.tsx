@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { Input } from '../ui/input';
 import { Checkbox } from '../ui/checkbox';
-import { parameterSpec, validateParameterInput, type ParameterValues } from '../../lib/tool-parameters';
+import { parameterInputName, parameterSpec, validateParameterInput, type ParameterValues } from '../../lib/tool-parameters';
 import type { ToolParameter } from '../../types/datasource';
 import { layout, text } from '../../styles';
 import { colors, radius } from '../../tokens.stylex';
@@ -71,7 +71,7 @@ function ParameterInput({ parameter, value, onChange }: {
     <div {...stylex.props(layout.stack, styles.field)}>
       {spec.inputType === 'checkbox' ? (
         <label htmlFor={id} {...stylex.props(styles.checkboxLabel)}>
-          <Checkbox id={id} name={name} checked={spec.parse(value, required) === true} onCheckedChange={onChange} aria-describedby={describedBy} />
+          <Checkbox id={id} name={parameterInputName(name)} checked={spec.parse(value, required) === true} onCheckedChange={onChange} aria-describedby={describedBy} />
           {label}
         </label>
       ) : (
@@ -79,7 +79,7 @@ function ParameterInput({ parameter, value, onChange }: {
           <label htmlFor={id} {...stylex.props(styles.inputLabel)}>{label}</label>
           <Input
             id={id}
-            name={name}
+            name={parameterInputName(name)}
             type={spec.inputType}
             inputMode={spec.inputMode}
             required={required}

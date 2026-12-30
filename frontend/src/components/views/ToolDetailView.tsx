@@ -16,7 +16,7 @@ import {
 import { buildSqlPreview } from '../../lib/sql-preview';
 import { generateId } from '../../lib/utils';
 import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
-import { parseParameterValues, validateParameterInput } from '../../lib/tool-parameters';
+import { parameterInputName, parseParameterValues, validateParameterInput } from '../../lib/tool-parameters';
 import { emptyTabs, resultTabsReducer, statementTabs } from '../../lib/result-tabs';
 import { Button } from '../ui/button';
 import { useClipboard } from '../../hooks/use-clipboard';
@@ -185,7 +185,7 @@ function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) 
     }
 
     for (const parameter of tool.parameters) {
-      const input = formRef.current?.elements.namedItem(parameter.name);
+      const input = formRef.current?.elements.namedItem(parameterInputName(parameter.name));
       if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
         validateParameterInput(input, parameter);
       }

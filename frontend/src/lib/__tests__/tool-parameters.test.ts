@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parameterSpec, parseParameterValues, validateParameterInput, type ParameterValues } from '../tool-parameters';
+import { parameterInputName, parameterSpec, parseParameterValues, validateParameterInput, type ParameterValues } from '../tool-parameters';
+
+it.each(['elements', 'checkValidity', 'querySelector'])('keeps %s as an argument without masking the form API', name => {
+  const parameters = [{ name, type: 'string', required: true, description: '' }];
+  expect(parameterInputName(name)).not.toBe(name);
+  expect(parseParameterValues(parameters, { [name]: 'ok' })).toStrictEqual({ [name]: 'ok' });
+});
 
 describe('parseParameterValues', () => {
   it.each<[string, boolean, ParameterValues[string], ParameterValues]>([
