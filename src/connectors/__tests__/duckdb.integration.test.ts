@@ -416,6 +416,14 @@ describe("DuckDB Connector Integration Tests", () => {
         expect(summary).toEqual({ columnCount: 2, rowCount: 0, comment: "Stock", indexes: [] });
         expect(query).toHaveBeenCalledTimes(1);
         expect(query.mock.calls[0][0]).not.toContain("duckdb_views");
+        query.mockClear();
+        expect(await c.getRelationSummaries("main", "table")).toEqual([
+          { name: "items", column_count: 2, row_count: 0, comment: "Stock" },
+        ]);
+        expect(await c.getRelationSummaries("main", "view")).toEqual([
+          { name: "inventory", column_count: 2, comment: "Inventory" },
+        ]);
+        expect(query).toHaveBeenCalledTimes(2);
         expect(await c.getTableMetadata("items", "main", true)).toEqual({
           ...summary, indexes: await c.getTableIndexes("items"),
         });

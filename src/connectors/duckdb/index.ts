@@ -40,6 +40,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RelationSummary,
   RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
@@ -578,6 +579,21 @@ export class DuckDBConnector implements Connector {
 
   async getViews(schema?: string): Promise<string[]> {
     return this.listNames("views", schema);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    return this.readCatalog({ schema }, async (query) => {
+      const source = type === "table"
+        ? "table_name AS name, estimated_size, column_count, comment FROM duckdb_tables()"
+        : "view_name AS name, column_count, comment FROM duckdb_views()";
+      const rows = await query(`SELECT ${source} WHERE ${CATALOG_SCOPE} AND NOT internal ORDER BY name`);
+      return rows.map((row) => ({
+        name: String(row.name),
+        column_count: Number(row.column_count),
+        ...(type === "table" ? { row_count: row.estimated_size == null ? null : Number(row.estimated_size) } : {}),
+        ...(row.comment ? { comment: String(row.comment) } : {}),
+      }));
+    });
   }
 
   async getTablesAndViews(schema?: string) {
