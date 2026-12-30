@@ -142,6 +142,27 @@ describe("SQL Server catalog", () => {
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"));
   });
 
+  it("reads column details for a bound batch, keyed by table in ordinal order", async () => {
+    const column = { data_type: "int", is_nullable: "NO", column_default: null };
+    const { connector, requests } = await catalog([
+      { table_name: "客户", column_name: "z", ...column, description: null },
+      { table_name: "客户", column_name: "a", ...column, description: "备注" },
+      { table_name: "orders", column_name: "id", ...column, description: "" },
+    ], [{ table_name: "items", column_name: "id", ...column, description: null }]);
+    expect(await connector.getColumns("销售", [])).toEqual(new Map());
+    expect(await connector.getColumns("销售", ["客户", "x'y", "orders"])).toEqual(new Map([
+      ["客户", [{ column_name: "z", ...column, description: null }, { column_name: "a", ...column, description: "备注" }]],
+      ["orders", [{ column_name: "id", ...column, description: null }]],
+    ]));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "销售" });
+    expect(requests[0].parameters.table1).toMatchObject({ type: sql.NVarChar, value: "x'y" });
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION"));
+    // A single table filter keeps its spelling on a case-insensitive server
+    expect([...(await connector.getColumns("", ["Items"])).keys()]).toEqual(["Items"]);
+    expect(requests[1].parameters.schema).toMatchObject({ value: "dbo" });
+  });
+
   it("binds index name batches and preserves a case-insensitive table filter", async () => {
     const tables = Array.from({ length: 100 }, (_, i) => `商品'${i}`);
     const { connector, requests } = await catalog([], [{ table_name: "items", name: "pk" }]);

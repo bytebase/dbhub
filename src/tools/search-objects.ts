@@ -214,8 +214,8 @@ async function searchColumnsAndIndexes(
   let nextBatch = 0;
   for (const [i, table] of tables.entries()) {
     if (batch && i === nextBatch) {
-      // Details start with one table, so a search that fills its page there reads no other.
-      nextBatch += detailed && i === 0 ? 1 : TABLE_BATCH_SIZE;
+      // Details read 1 table, then 10, then groups of 100: a search that fills its page early reads little more than it needs.
+      nextBatch += !detailed ? TABLE_BATCH_SIZE : i === 0 ? 1 : i === 1 ? 10 : TABLE_BATCH_SIZE;
       // A failed batch falls back to individual lookups so one inaccessible table cannot hide the rest.
       names = await batch.call(connector, schema, tables.slice(i, nextBatch)).catch(() => undefined);
     }

@@ -14,7 +14,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupByTable, groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -342,10 +342,13 @@ export class SQLServerConnector implements Connector {
     });
   }
 
-  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return this.readCatalog(`schema for table ${tableName}`, { tableName, schema }, async (request) => {
-      const { recordset } = await request.query<TableColumn>(`
-        SELECT c.COLUMN_NAME as    column_name,
+  async getColumns(schema: string, relations: readonly string[]) {
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const target = relations.length === 1 ? `schema for table ${relations[0]}` : "table schemas";
+    return this.readCatalog(target, { schema }, async (request) => {
+      const { recordset } = await request.query<TableColumn & { table_name: string }>(`
+        SELECT c.TABLE_NAME as     table_name,
+               c.COLUMN_NAME as    column_name,
                c.DATA_TYPE as      data_type,
                c.IS_NULLABLE as    is_nullable,
                c.COLUMN_DEFAULT as column_default,
@@ -358,12 +361,20 @@ export class SQLServerConnector implements Connector {
           ON ep.major_id = sc.object_id
           AND ep.minor_id = sc.column_id
           AND ep.name = 'MS_Description'
-        WHERE c.TABLE_NAME = @tableName
+        WHERE c.TABLE_NAME IN (${bindNames(request, "table", relations)})
           AND c.TABLE_SCHEMA = @schema
-        ORDER BY c.ORDINAL_POSITION
+        ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
       `);
-      return recordset.map((row) => ({ ...row, description: row.description || null }));
+      return groupByTable(
+        recordset,
+        ({ table_name: _, ...column }): TableColumn => ({ ...column, description: column.description || null }),
+        relations
+      );
     });
+  }
+
+  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
+    return (await this.getColumns(schema ?? "", [tableName])).get(tableName) ?? [];
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
