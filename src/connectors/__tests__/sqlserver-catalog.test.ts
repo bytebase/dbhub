@@ -131,6 +131,16 @@ describe("SQL Server catalog", () => {
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ROUTINE_TYPE = 'FUNCTION'"));
   });
 
+  it("binds index name batches and preserves a case-insensitive table filter", async () => {
+    const tables = Array.from({ length: 100 }, (_, i) => `商品'${i}`);
+    const { connector, requests } = await catalog([], [{ table_name: "items", name: "pk" }]);
+    expect(await connector.getIndexNames("sales", [])).toEqual(new Map());
+    await connector.getIndexNames("sales", tables);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].parameters.table99).toMatchObject({ type: sql.NVarChar, value: tables[99] });
+    expect(await connector.getIndexNames("sales", ["Items"])).toEqual(new Map([["Items", ["pk"]]]));
+  });
+
   it("keeps INCLUDE columns separate from ordered key columns", async () => {
     const pk = { index_name: "PK_orders", is_unique: true, is_primary_key: true, is_included: 0 };
     const cover = { index_name: "ix_cover", is_unique: false, is_primary_key: false };

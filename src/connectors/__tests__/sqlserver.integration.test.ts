@@ -528,6 +528,10 @@ describe('SQL Server Connector Integration Tests', () => {
       await execute('CREATE INDEX index_include_cover ON index_include (b, a) INCLUDE (d, c)');
       try {
         const indexes = await sqlServerTest.connector.getTableIndexes('index_include', 'dbo');
+        const names = await sqlServerTest.connector.getIndexNames!('dbo', ['index_include', 'users', 'missing']);
+        expect(names.get('index_include')).toEqual(indexes.map(index => index.index_name));
+        expect(names.get('users')).toEqual((await sqlServerTest.connector.getTableIndexes('users')).map(index => index.index_name));
+        expect(names.has('missing')).toBe(false);
         expect(indexes.find((i) => i.index_name === 'index_include_cover')).toEqual({
           index_name: 'index_include_cover',
           column_names: ['b', 'a'],

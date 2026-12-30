@@ -14,7 +14,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -38,6 +38,14 @@ import {
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
 
 const DEFAULT_SCHEMA = "dbo";
+
+function bindNames(request: sql.Request, prefix: "schema" | "table", names: readonly string[]) {
+  return names.map((name, i) => {
+    const key = `${prefix}${i}`;
+    request.input(key, sql.NVarChar, name);
+    return `@${key}`;
+  }).join(", ");
+}
 
 interface CatalogNames {
   schema?: string;
@@ -182,14 +190,11 @@ export class SQLServerConnector implements Connector {
   async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
     if (!schemas.length) return new Map();
     return this.readCatalog("table counts", null, async (request) => {
-      const names = schemas.map((schema, i) => {
-        request.input(`schema${i}`, sql.NVarChar, schema);
-        return `@schema${i}`;
-      });
+      const names = bindNames(request, "schema", schemas);
       const { recordset } = await request.query<{ TABLE_SCHEMA: string; table_count: number }>(`
         SELECT TABLE_SCHEMA, COUNT(*) AS table_count
         FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA IN (${names.join(", ")})
+        WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA IN (${names})
         GROUP BY TABLE_SCHEMA
       `);
       return new Map(recordset.map(row => [row.TABLE_SCHEMA, row.table_count]));
@@ -254,6 +259,27 @@ export class SQLServerConnector implements Connector {
         ORDER BY TABLE_NAME
       `);
       return recordset;
+    });
+  }
+
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    if (!tables.length) return new Map<string, string[]>();
+    return this.readCatalog("index names", { schema }, async (request) => {
+      const names = bindNames(request, "table", tables);
+      const { recordset } = await request.query<{ table_name: string; name: string }>(`
+        SELECT t.name AS table_name, i.name AS name
+        FROM sys.indexes i
+        JOIN sys.tables t ON i.object_id = t.object_id
+        JOIN sys.schemas s ON t.schema_id = s.schema_id
+        WHERE s.name = @schema AND t.name IN (${names})
+          AND EXISTS (
+            SELECT 1 FROM sys.index_columns ic
+            JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+            WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+          )
+        ORDER BY t.name, i.name
+      `);
+      return groupMemberNames(recordset, tables);
     });
   }
 
