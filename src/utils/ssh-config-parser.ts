@@ -1,8 +1,10 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isIPv6 } from 'node:net';
 import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import SSHConfig from 'ssh-config';
 import type { SSHTunnelConfig, JumpHost } from '../types/ssh.js';
+import { parsePort } from '../config/port.js';
 import { expandHomeDir } from './home-dir.js';
 
 export function getDefaultSSHConfigPath(): string {
@@ -108,29 +110,31 @@ const defaultKeys = ['~/.ssh/id_rsa', '~/.ssh/id_ed25519', '~/.ssh/id_ecdsa', '~
 
 function lookup(config: Config | null, alias: string) {
   if (!config) return null;
+  let options;
   try {
-    const { HostName, User, Port, IdentityFile, ProxyJump, ProxyCommand, HostKeyAlias } = config.compute(alias);
-    if (!HostName && !User && !Port && !IdentityFile && !ProxyJump) return null;
-    if (ProxyCommand) {
-      console.error('Warning: ProxyCommand in SSH config is not supported by DBHub. Use ProxyJump instead.');
-    }
-
-    const host = first(HostName)?.replace(/%([%h])/g, (_, token) => token === '%' ? '%' : alias) ?? alias;
-    if (!host) return null;
-    const port = first(Port);
-    const settings: HostSettings = {
-      host,
-      username: first(User),
-      port: port ? parseInt(port, 10) : undefined,
-      proxyJump: first(ProxyJump),
-    };
-    const identities = typeof IdentityFile === 'string' ? [IdentityFile] : IdentityFile ?? [];
-    const paths = identities.map(path => expandIdentityFile(path, alias, settings, first(HostKeyAlias)));
-    const privateKey = firstFile(...paths, ...defaultKeys);
-    return { ...settings, ...(privateKey && { privateKey, privateKeyDiscovered: true }) };
+    options = config.compute(alias);
   } catch (error) {
     return reportConfigError(error);
   }
+  const { HostName, User, Port, IdentityFile, ProxyJump, ProxyCommand, HostKeyAlias } = options;
+  if (!HostName && !User && !Port && !IdentityFile && !ProxyJump) return null;
+  if (ProxyCommand) {
+    console.error('Warning: ProxyCommand in SSH config is not supported by DBHub. Use ProxyJump instead.');
+  }
+
+  const host = first(HostName)?.replace(/%([%h])/g, (_, token) => token === '%' ? '%' : alias) ?? alias;
+  if (!host) return null;
+  const port = first(Port);
+  const settings: HostSettings = {
+    host,
+    username: first(User),
+    port: port === undefined ? undefined : parsePort(port, 'SSH config Port'),
+    proxyJump: first(ProxyJump),
+  };
+  const identities = typeof IdentityFile === 'string' ? [IdentityFile] : IdentityFile ?? [];
+  const paths = identities.map(path => expandIdentityFile(path, alias, settings, first(HostKeyAlias)));
+  const privateKey = firstFile(...paths, ...defaultKeys);
+  return { ...settings, ...(privateKey && { privateKey, privateKeyDiscovered: true }) };
 }
 
 // Only jump hosts can inherit the target's username.
@@ -166,17 +170,16 @@ function parseHop(input: string) {
   if (host.startsWith('[')) {
     const end = host.indexOf(']');
     if (end < 0) throw new Error(`Invalid ProxyJump host "${input}": missing closing bracket in IPv6 address`);
-    if (host[end + 1] === ':') port = parseInt(host.slice(end + 2), 10);
+    const suffix = host.slice(end + 1);
+    if (suffix && !suffix.startsWith(':')) throw new Error('Invalid ProxyJump host: expected :port after ]');
+    if (suffix) port = parsePort(suffix.slice(1), 'ProxyJump port');
     host = host.slice(1, end);
-  } else {
-    const suffix = /:(\d+)$/.exec(host);
-    if (suffix) {
-      port = Number(suffix[1]);
-      host = host.slice(0, suffix.index);
+  } else if (!isIPv6(host)) {
+    const colon = host.indexOf(':');
+    if (colon >= 0) {
+      port = parsePort(host.slice(colon + 1), 'ProxyJump port');
+      host = host.slice(0, colon);
     }
-  }
-  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
-    throw new Error(`Invalid port number in "${input}": port must be between 1 and 65535`);
   }
   if (!host) throw new Error(`Invalid jump host format: "${input}" - host cannot be empty`);
   return { host, username, port };
