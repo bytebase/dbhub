@@ -369,6 +369,18 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(await c.getStoredProcedureDetail("twice", schema)).toMatchObject({ parameter_list: "n" });
     });
 
+    it("resolves the current schema in the table lookup itself", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE items(id INT)");
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getTables()).toEqual(["items"]);
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        query.mockRestore();
+      }
+    });
+
     it("queues schema resolution and both index reads together with SQL calls", async () => {
       const c = await open(
         "duckdb:///:memory:",
