@@ -37,6 +37,18 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
           nullDate: 'NULL::date',
         },
       },
+      catalog: {
+        schema: 'public',
+        table: 'users',
+        view: 'active_users',
+        // PostgreSQL cuts a name to 63 bytes, so a longer filter still matches the table.
+        respelled: {
+          create: `CREATE TABLE ${'t'.repeat(63)} (id int PRIMARY KEY, v text)`,
+          drop: `DROP TABLE ${'t'.repeat(63)}`,
+          stored: 't'.repeat(63),
+          requested: 't'.repeat(64),
+        },
+      },
       sessionState: [
         {
           state: 'the search path',
@@ -584,42 +596,6 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(await connector.getTableIndexes('user_ages')).toEqual([
         { index_name: 'user_ages_id_idx', column_names: ['id'], is_unique: true, is_primary: false },
       ]);
-    });
-
-    it('keys batched names by the table filter as the caller spelled it', async () => {
-      // PostgreSQL cuts a name to 63 bytes, so a longer filter still matches the table.
-      const table = 't'.repeat(63);
-      const filter = `${table}t`;
-      const { connector } = postgresTest;
-      await connector.executeSQL(`CREATE TABLE ${table} (id int PRIMARY KEY, v text)`, {});
-      try {
-        expect(await connector.getColumnNames!('public', [filter])).toEqual(new Map([[filter, ['id', 'v']]]));
-        expect(await connector.getIndexNames!('public', [filter])).toEqual(
-          new Map([[filter, [`${'t'.repeat(58)}_pkey`]]])
-        );
-        expect((await connector.getTableSchema(filter, 'public')).map(column => column.column_name)).toEqual(['id', 'v']);
-        const columns = await connector.getColumns!('public', [filter]);
-        expect([...columns.keys()]).toEqual([filter]);
-        expect(columns.get(filter)).toEqual(await connector.getTableSchema(table, 'public'));
-      } finally {
-        await connector.executeSQL(`DROP TABLE ${table}`, {});
-      }
-    });
-
-    it('reads the columns of many relations as it reads each alone', async () => {
-      const { connector } = postgresTest;
-      const { tables, views } = await connector.getTablesAndViews!();
-      const relations = [...tables, ...views];
-      expect(relations.length).toBeGreaterThan(5);
-      for (const size of [2, 5, relations.length]) {
-        const group = relations.slice(0, size);
-        const columns = await connector.getColumns!('public', group);
-        for (const relation of group) {
-          expect(columns.get(relation) ?? [], relation).toEqual(await connector.getTableSchema(relation, 'public'));
-        }
-        expect(columns.size).toBeLessThanOrEqual(size);
-      }
-      expect(await connector.getColumns!('public', [])).toEqual(new Map());
     });
 
     // Runs `run` with a connector signed in as `role`, created with the password 'testpass'.
