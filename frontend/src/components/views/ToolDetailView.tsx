@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useState, useCallback, useMemo, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { useParams, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import { useSourceParams } from '../../lib/routes';
 import { useSource } from '../../hooks/use-page-data';
 import type { DatabaseType, Tool } from '../../types/datasource';
 import { executeTool } from '../../api/tools';
@@ -78,7 +79,7 @@ const styles = stylex.create({
 });
 
 export default function ToolDetailView() {
-  const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
+  const { sourceId, toolName } = useSourceParams();
   const { data: source, isLoading, error, retry } = useSource(toolName ? sourceId : undefined, toolName);
 
   if (!sourceId || !toolName) {
@@ -111,7 +112,7 @@ export default function ToolDetailView() {
             <p {...stylex.props(text.muted)}>Interactive UI for this tool is coming soon.</p>
           </div>
         ) : (
-          <ToolRunner key={`${sourceId}/${toolName}`} tool={tool} database={source.type} />
+          <ToolRunner key={JSON.stringify([sourceId, toolName])} tool={tool} database={source.type} />
         )}
       </div>
     </div>

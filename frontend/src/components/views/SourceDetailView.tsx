@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
-import { useParams, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import { useSourceParams } from '../../lib/routes';
 import { Lock } from 'lucide-react';
 import { useSource } from '../../hooks/use-page-data';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
@@ -96,7 +97,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export default function SourceDetailView() {
-  const { sourceId } = useParams<{ sourceId: string }>();
+  const { sourceId } = useSourceParams();
   const { data: source, isLoading, error, retry } = useSource(sourceId);
 
   if (!sourceId) {

@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
-import { Link, useParams } from 'react-router-dom';
-import { sourcePath } from '../../lib/routes';
+import { Link } from 'react-router-dom';
+import { useSourceParams, sourcePath } from '../../lib/routes';
 import { Tooltip, TooltipTrigger, TooltipPopup } from '../ui/tooltip';
 import { DB_LOGOS } from '../../lib/db-logos';
 import type { DataSource } from '../../types/datasource';
@@ -62,7 +62,7 @@ interface GutterSourceItemProps {
 }
 
 export default function GutterSourceItem({ source, expanded }: GutterSourceItemProps) {
-  const { sourceId } = useParams<{ sourceId: string }>();
+  const { sourceId } = useSourceParams();
   const isActive = sourceId === source.id;
 
   return (

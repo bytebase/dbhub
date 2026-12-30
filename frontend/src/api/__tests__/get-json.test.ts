@@ -8,6 +8,9 @@ afterEach(() => vi.unstubAllGlobals());
 it.each([
   [fetchSources, '/api/sources', [{ id: 'shop' }]],
   [() => fetchSource('a ?#'), '/api/sources/a%20%3F%23', { id: 'a ?#' }],
+  [() => fetchSource('east/west'), '/api/sources/east%2Fwest', { id: 'east/west' }],
+  [() => fetchSource('east%2Fwest'), '/api/sources/east%252Fwest', { id: 'east%2Fwest' }],
+  [() => fetchSource('a..b'), '/api/sources/a..b', { id: 'a..b' }],
   [fetchRequests, '/api/requests', { requests: [], total: 0 }],
   [() => fetchRequests('a &/'), '/api/requests?source_id=a%20%26%2F', { requests: [], total: 0 }],
 ] as const)('reads %s from %s', async (load, url, data) => {
@@ -20,8 +23,8 @@ it.each([
 it.each([
   ['', 'Source ID cannot be empty'],
   ['  ', 'Source ID cannot be empty'],
-  ['a/b', 'Invalid source ID format'],
-  ['a..b', 'Invalid source ID format'],
+  ['.', 'Invalid source ID format'],
+  ['..', 'Invalid source ID format'],
 ])('rejects source ID "%s" before fetching', async (id, message) => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
