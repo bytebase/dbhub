@@ -44,6 +44,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
+import { groupRelations } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -66,15 +67,12 @@ const CATALOG_SCOPE = "database_name = current_database() AND schema_name = COAL
 
 const LIST_NAME_QUERIES = {
   tables: `SELECT table_name AS name FROM duckdb_tables()
-           WHERE ${CATALOG_SCOPE} AND NOT internal
-           ORDER BY table_name`,
+           WHERE ${CATALOG_SCOPE} AND NOT internal`,
   views: `SELECT view_name AS name FROM duckdb_views()
-          WHERE ${CATALOG_SCOPE} AND NOT internal
-          ORDER BY view_name`,
+          WHERE ${CATALOG_SCOPE} AND NOT internal`,
   macros: `SELECT DISTINCT function_name AS name FROM duckdb_functions()
            WHERE ${CATALOG_SCOPE} AND NOT internal
-             AND function_type IN ('macro', 'table_macro')
-           ORDER BY function_name`,
+             AND function_type IN ('macro', 'table_macro')`,
 };
 
 /**
@@ -567,7 +565,7 @@ export class DuckDBConnector implements Connector {
 
   private listNames(kind: keyof typeof LIST_NAME_QUERIES, schema?: string): Promise<string[]> {
     return this.readCatalog({ schema }, async (query) => {
-      const rows = await query(LIST_NAME_QUERIES[kind]);
+      const rows = await query(`${LIST_NAME_QUERIES[kind]} ORDER BY name`);
       return rows.map((row) => String(row.name));
     });
   }
@@ -578,6 +576,18 @@ export class DuckDBConnector implements Connector {
 
   async getViews(schema?: string): Promise<string[]> {
     return this.listNames("views", schema);
+  }
+
+  async getTablesAndViews(schema?: string) {
+    return this.readCatalog({ schema }, async (query) => {
+      const rows = await query(
+        `SELECT name, 'TABLE' AS kind FROM (${LIST_NAME_QUERIES.tables})
+         UNION ALL
+         SELECT name, 'VIEW' AS kind FROM (${LIST_NAME_QUERIES.views})
+         ORDER BY name`
+      );
+      return groupRelations(rows.map((row) => ({ TABLE_NAME: String(row.name), TABLE_TYPE: String(row.kind) })));
+    });
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
