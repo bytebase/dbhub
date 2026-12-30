@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { SourceConfig } from "../types/config.js";
-import { sqlServerAuth } from "../connectors/sqlserver/auth.js";
+import { SQLSERVER_FIELDS, sqlServerOptions } from "../connectors/sqlserver/options.js";
 import { resolveAwsIam } from "../connectors/aws-iam.js";
 import { CONNECTOR_TYPES, DATABASES, type ConnectorType, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -16,7 +16,7 @@ import { checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
 // These validators also check options supplied through the DSN alone.
 const ENGINE_VALIDATORS = [
   { type: "postgres", fields: SSL_FILES, validate: validatePostgresCertificates },
-  { type: "sqlserver", fields: ["authentication", "domain", "applicationIntent"], validate: validateSqlServerOptions },
+  { type: "sqlserver", fields: SQLSERVER_FIELDS, validate: validateSqlServerOptions },
   { type: "oracle", fields: ORACLE_WALLET_FIELDS, validate: validateOracleWallet },
 ] as const;
 
@@ -237,21 +237,9 @@ function validatePostgresCertificates(source: SourceConfig, prefix: string): voi
 
 function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
   try {
-    sqlServerAuth(query, source);
+    sqlServerOptions(query, source);
   } catch (error) {
     throw new Error(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  if (source.applicationIntent !== undefined) {
-    if (
-      typeof source.applicationIntent !== "string" ||
-      !["readonly", "readwrite"].includes(source.applicationIntent.toLowerCase())
-    ) {
-      throw new Error(
-        `${prefix} has invalid applicationIntent '${source.applicationIntent}'. ` +
-          `Valid values: ReadOnly, ReadWrite`
-      );
-    }
   }
 }
 

@@ -4,6 +4,7 @@ import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/
 import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
 import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS } from "../connectors/oracle/wallet.js";
+import { SQLSERVER_FIELDS } from "../connectors/sqlserver/options.js";
 import { isEntraAuthentication } from "../connectors/sqlserver/auth.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -14,8 +15,6 @@ import {
 } from "../utils/duckdb-dsn.js";
 import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
 import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
-
-const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
 
 // A backslash in a POSIX filename is literal. Drive-letter paths follow
 // Windows separator rules on every host.

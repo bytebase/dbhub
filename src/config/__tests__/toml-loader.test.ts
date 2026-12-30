@@ -393,6 +393,7 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       ['sslkey = "client.key"', ['postgres'], 'sslcert/sslkey but they are only supported for PostgreSQL'],
       ['authentication = "ntlm"', ['sqlserver'], 'authentication but it is only supported for SQL Server'],
       ['domain = "CORP"', ['sqlserver'], 'domain but it is only supported for SQL Server'],
+      ['instanceName = "PROD"', ['sqlserver'], 'instanceName but it is only supported for SQL Server'],
       ['applicationIntent = "ReadOnly"', ['sqlserver'], 'applicationIntent but it is only supported for SQL Server'],
       ['wallet_location = "/opt/wallet"', ['oracle'], 'wallet_location but it is only supported for Oracle'],
       ['wallet_password = "secret"', ['oracle'], 'wallet_password but it is only supported for Oracle'],
@@ -824,7 +825,10 @@ sslmode = "require"
         ['authentication=unknown', 'Invalid authentication'],
         ['authentication=ntlm&%61uthentication=entra-service-principal', 'Specify authentication only once'],
         ['authentication=entra-service-principal&domain=CORP', "requires 'authentication=ntlm'"],
-      ])('validates SQL Server DSN authentication in lazy sources (%s)', (query, message) => {
+        ['applicationIntent=Secondary', 'Invalid applicationIntent'],
+        ['applicationIntent=', 'Invalid applicationIntent'],
+        ['applicationIntent=ReadOnly&ApplicationIntent=ReadOnly', 'Invalid applicationIntent'],
+      ])('validates SQL Server DSN options in lazy sources (%s)', (query, message) => {
         expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "sqlserver://user@host/db?${query}"`)).toThrow(message);
       });
 
