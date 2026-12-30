@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
-import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
+import { parseDsnDetails, type DsnDetails } from "../utils/dsn-obfuscate.js";
 import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS } from "../connectors/oracle/wallet.js";
 import { SQLSERVER_FIELDS } from "../connectors/sqlserver/options.js";
@@ -13,7 +13,7 @@ import {
   DUCKDB_DSN_PREFIX, DUCKDB_MEMORY_PATH, buildDuckdbDSN, isDuckdbRemoteTarget,
   normalizeDuckdbDsn, parseDuckdbDsn, redactDuckdbTarget,
 } from "../utils/duckdb-dsn.js";
-import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
+import { buildMongodbDSN } from "../utils/mongodb-dsn.js";
 import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
 
 // A backslash in a POSIX filename is literal. Drive-letter paths follow
@@ -46,12 +46,8 @@ function resolveFilePaths(source: SourceConfig, baseDir: string, prefix: string)
   }
 }
 
-// Keep parsed credentials local to validation, separate from the source's
-// display fields. An absent URL is normal for MongoDB seed lists.
-interface SourceDsn {
-  info: ParsedConnectionInfo | null;
+export interface SourceDsn extends DsnDetails {
   query: Map<string, string[]>;
-  url?: SafeURL;
 }
 
 /** Resolve paths and fill missing fields before checking engine-specific options. */
@@ -71,7 +67,8 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   const { dsn } = source;
   if (!dsn) return;
 
-  const info = parseConnectionInfoFromDSN(dsn);
+  const details = parseDsnDetails(dsn);
+  const { info, url } = details;
   if (info) {
     if (!source.type && info.type) source.type = info.type;
     if (!source.host && info.host) source.host = info.host;
@@ -82,23 +79,15 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   }
 
   const query = readDsnQuery(dsn);
-  if (isMongodbDsn(dsn)) return { info, query };
-  let url: SafeURL;
-  try {
-    url = new SafeURL(dsn);
-  } catch {
-    // A lazy source may have an unparseable DSN. Its connector reports it on use.
-    return { info, query };
-  }
-  if (!isRedisDsn(dsn)) {
+  if ((url || info?.type === "sqlite" || info?.type === "duckdb") && !isRedisDsn(dsn)) {
     const sslmode = query.get("sslmode")?.at(-1);
     if (source.sslmode === undefined && sslmode) source.sslmode = sslmode as SourceConfig["sslmode"];
     for (const key of SSL_FILES) {
-      const value = url.searchParams.get(key);
+      const value = query.get(key)?.filter(Boolean).at(-1);
       if (!source[key] && value) source[key] = value;
     }
   }
-  return { info, query, url };
+  return { ...details, query };
 }
 
 function conflict(prefix: string, field: string, fieldValue: string, dsnValue: string): never {
@@ -147,7 +136,7 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
     }
     if (source.user && info.user && source.user !== info.user) conflict(prefix, "user", source.user, info.user);
   }
-  const password = mongodb && source.password ? parseMongodbDsn(source.dsn!).password : url?.password;
+  const password = mongodb ? parsed.mongoPassword : url?.password;
   if (source.password && source.password !== password) {
     throw new Error(password
       ? `${prefix} has a 'password' field that conflicts with the password in the DSN. Set the password in only one place.`

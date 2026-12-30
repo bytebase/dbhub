@@ -81,6 +81,15 @@ describe.each([
 describe("MongoDB", () => {
   const seeds = "mongodb://u:p@a:27017,b:27017/shop?replicaSet=rs0";
 
+  it("checks the seed list password without copying or echoing it", () => {
+    const dsn = 'dsn = "mongodb://u:private%40word@a,b/shop"';
+    expect(load(dsn).sources[0].password).toBeUndefined();
+    expect(() => load(dsn + '\npassword = "private@word"')).not.toThrow();
+    const conflict = () => load(dsn + '\npassword = "different"');
+    expect(conflict).toThrow(/conflicts with the password/);
+    expect(conflict).not.toThrow(/private|different/);
+  });
+
   it("preserves the seed list and rejects conflicting fields", () => {
     const [source] = load(`dsn = "${seeds}"`).sources;
     expect(source).toMatchObject({ type: "mongodb", host: "a:27017,b:27017", database: "shop" });
