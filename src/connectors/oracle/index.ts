@@ -8,6 +8,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
@@ -721,6 +722,28 @@ export class OracleConnector implements Connector {
         { schema: this.schemaOrDefault(schema) }
       );
       return rows.map((row) => row.OBJECT_NAME);
+    });
+  }
+
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    return this.readCatalog("getRoutineSummaries", "routine summaries", async (query) => {
+      const rows = await query<{ OBJECT_NAME: string; DATA_TYPE: string | null }>(
+        `SELECT o.object_name, a.data_type
+         FROM all_objects o
+         LEFT JOIN all_arguments a ON o.object_type = 'FUNCTION'
+           AND a.owner = o.owner AND a.object_name = o.object_name
+           AND a.package_name IS NULL AND a.data_level = 0
+           AND a.position = 0 AND a.argument_name IS NULL
+         WHERE o.owner = :schema AND o.object_type = :object_type
+         ORDER BY o.object_name`,
+        { schema: this.schemaOrDefault(schema), object_type: type.toUpperCase() }
+      );
+      return rows.map((row) => ({
+        name: row.OBJECT_NAME,
+        type,
+        language: "plsql",
+        return_type: row.DATA_TYPE ?? undefined,
+      }));
     });
   }
 
