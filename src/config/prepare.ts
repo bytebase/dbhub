@@ -35,13 +35,14 @@ export function prepareConfig(file: ConfigInput, manager: ConnectorManager): Con
   const live = manager.configIfLive;
   prepareSources(file.sources);
 
+  const tools = new ToolRegistry(file, live?.tools);
   const sources = new Map<string, Source>();
   for (const config of file.sources) {
     const current = live?.sources.get(config.id);
-    sources.set(config.id, current && keepsSource(current, config) ? current : { config });
+    const type = tools.sourceTypes.get(config.id)!;
+    sources.set(config.id, current && keepsSource(current, config) ? current : { config, type });
   }
 
-  const tools = new ToolRegistry(file, live?.tools);
   const access = prepareAccess(file, tools, live);
   const config: Config = { sources, tools, access };
   const definitions = buildToolDefinitions(config, manager);

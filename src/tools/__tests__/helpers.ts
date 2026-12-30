@@ -65,6 +65,7 @@ export function bindTool<T extends ToolConfig>(
   } = {}
 ) {
   const bound: Source = {
+    type: source.type ?? connector.id,
     config: { id: tool.source, type: connector.id, ...source },
     connection: { connector },
   };

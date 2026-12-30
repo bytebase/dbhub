@@ -1,4 +1,4 @@
-import type { Connector } from "../connectors/interface.js";
+import type { Connector, ConnectorType } from "../connectors/interface.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { SourceConfig } from "../types/config.js";
 import type { SSHTunnel } from "../utils/ssh-tunnel.js";
@@ -17,6 +17,8 @@ export interface Connection {
  */
 export interface Source {
   readonly config: Readonly<SourceConfig>;
+  /** The registry can infer the type even when a lazy source has an unparseable host. */
+  readonly type: ConnectorType;
   /** Present while the source is connected. */
   connection?: Connection;
   /** The connect under way, if any, shared by every caller waiting on it. */

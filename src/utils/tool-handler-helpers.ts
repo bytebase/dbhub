@@ -191,7 +191,7 @@ export async function runToolRequest(
   try {
     assertUnchanged();
     const run = () => body({ connect, sourceId, principal, attribution: { toolName: name, sqlComment } });
-    const data = isOmniDialect(source.config.type) ? await withMySQLAnalysis(tool.max_rows, run) : await run();
+    const data = isOmniDialect(source.type) ? await withMySQLAnalysis(tool.max_rows, run) : await run();
     return createToolSuccessResponse(data);
   } catch (error) {
     failure = describeFailure(request, stage, error, sqlComment);

@@ -5,7 +5,6 @@ import { COMMAND_ENGINES, isCommandReadOnly } from "./command-engines.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
 import type { ToolResponse } from "../utils/tool-handler-helpers.js";
-import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomTool } from "./custom-tool-handler.js";
@@ -89,9 +88,9 @@ function buildBuiltinToolDefinition(
   manager: ConnectorManager
 ): ToolDefinition {
   const { id, description } = source.config;
-  const dbType = resolveSourceType(source.config);
+  const dbType = source.type;
   const spec = builtinTools[tool.name];
-  if (!dbType || !spec.supports(dbType)) {
+  if (!spec.supports(dbType)) {
     throw new Error(`Tool '${tool.name}' is not available on source '${id}' (${dbType}).`);
   }
   const { isSingleSource } = config.tools;
@@ -126,7 +125,8 @@ function buildCustomToolDefinition(
   toolConfig: CustomToolConfig,
   manager: ConnectorManager
 ): ToolDefinition {
-  const { id, type: dbType } = source.config;
+  const { id } = source.config;
+  const dbType = source.type;
   // The registry rejects a custom tool on a document source at load.
   if (!isSqlConnectorType(dbType)) {
     throw new Error(`Custom tool '${toolConfig.name}' needs a SQL source; '${id}' is ${dbType}.`);

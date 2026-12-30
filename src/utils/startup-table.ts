@@ -1,3 +1,4 @@
+import type { Source } from "../config/live.js";
 import type { SourceConfig } from "../types/config.js";
 import { getDefaultPortForType } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN } from "./dsn-obfuscate.js";
@@ -136,16 +137,16 @@ export function generateStartupTable(sources: SourceDisplayInfo[]): string {
  * Build SourceDisplayInfo from source configs and tool names
  */
 export function buildSourceDisplayInfo(
-  sourceConfigs: SourceConfig[],
+  sources: Iterable<Source>,
   getToolsForSource: (sourceId: string) => string[],
   isDemo: boolean
 ): SourceDisplayInfo[] {
-  return sourceConfigs.map((source) => {
+  return Array.from(sources, ({ config: source, type }) => {
     const { host, database } = parseHostAndDatabase(source);
 
     return {
       id: source.id,
-      type: source.type || "sqlite",
+      type,
       host,
       database,
       isDemo,

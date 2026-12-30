@@ -15,7 +15,7 @@ import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import type { ToolDefinition } from "./index.js";
 
 export class ToolRegistry {
-  private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
+  readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
   private readonly toolsBySource = new Map<string, ToolConfig[]>();
   private allDefinitions: readonly ToolDefinition[] = [];
   private readonly definitionsBySource = new Map<string, ToolDefinition[]>();

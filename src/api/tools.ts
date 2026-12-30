@@ -5,7 +5,6 @@ import { isRequiredParameter } from "../tools/custom-tool-parameters.js";
 import type { ToolDefinition } from "../tools/index.js";
 import { isCustomToolConfig } from "../tools/builtin-tools.js";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
-import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { findPlaceholders } from "../utils/parameter-mapper.js";
 import type { components } from "./openapi.js";
 
@@ -46,7 +45,7 @@ function customInputs(
   toolConfig: CustomToolConfig,
   config: Config
 ): Pick<Tool, "parameters" | "statement" | "placeholders"> {
-  const sourceType = resolveSourceType(config.sources.get(toolConfig.source)!.config);
+  const sourceType = config.sources.get(toolConfig.source)!.type;
   const parameters = customParamsToToolParams(toolConfig.parameters);
   return {
     parameters,
