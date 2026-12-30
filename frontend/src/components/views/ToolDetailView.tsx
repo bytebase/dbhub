@@ -2,6 +2,7 @@ import { useEffect, useReducer, useState, useCallback, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { useParams, Navigate } from 'react-router-dom';
 import { useSource } from '../../hooks/use-page-data';
+import type { DatabaseType, Tool } from '../../types/datasource';
 import { executeTool } from '../../api/tools';
 import { useToolUrlState } from '../../hooks/use-tool-url-state';
 import {
@@ -79,47 +80,68 @@ const styles = stylex.create({
 export default function ToolDetailView() {
   const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
   const { data: source, isLoading, error, retry } = useSource(toolName ? sourceId : undefined, toolName);
-  const tool = source?.tools.find(t => t.name === toolName) ?? null;
-  const database = source?.type;
 
-  // Ref to access SqlEditor's selection
+  if (!sourceId || !toolName) {
+    return <Navigate to="/" replace />;
+  }
+
+  if (isLoading) return <PageLoading label="Loading tool details…" />;
+
+  if (error) {
+    if (error.status === 404) return <Navigate to="/404" replace />;
+    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={retry} />;
+  }
+
+  const tool = source?.tools.find(t => t.name === toolName);
+  if (!source || !tool) return <Navigate to="/404" replace />;
+
+  const command = tool.kind === 'execute_command';
+  return (
+    <div {...stylex.props(layout.page, layout.narrow)}>
+      <div {...stylex.props(layout.stack, command ? styles.placeholderSections : styles.sections)}>
+        <div {...stylex.props(layout.stack, styles.header)}>
+          <div {...stylex.props(styles.heading)}>
+            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
+            <ToolAccessBadge readonly={tool.readonly} />
+          </div>
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere, command && styles.preLine)}>{tool.description}</p>
+        </div>
+        {command ? (
+          <div {...stylex.props(styles.placeholder)}>
+            <p {...stylex.props(text.muted)}>Interactive UI for this tool is coming soon.</p>
+          </div>
+        ) : (
+          <ToolRunner key={`${sourceId}/${toolName}`} tool={tool} database={source.type} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Pending runs can only update the runner that started them. Query string edits keep it mounted.
+function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) {
   const sqlEditorRef = useRef<SqlEditorHandle>(null);
-
-  // Query state
   const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
   const [{ tabs, activeTabId }, dispatch] = useReducer(resultTabsReducer, emptyTabs);
-  const [isRunning, setIsRunning] = useState(false);
-  const [justCompleted, setJustCompleted] = useState(false);
+  const [status, setStatus] = useState<'idle' | 'running' | 'completed'>('idle');
+  const isRunning = status === 'running';
   const { copy, copied, failed: copyFailed, reset: resetCopy } = useClipboard(2000);
   const [sqlError, setSqlError] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
+  // A shortcut and a submit can arrive before the button renders as disabled.
   const runningRef = useRef(false);
-  const runGeneration = useRef(0);
 
   useEffect(() => {
-    if (!justCompleted) return;
-    const timer = setTimeout(() => setJustCompleted(false), 2500);
+    if (status !== 'completed') return;
+    const timer = setTimeout(() => setStatus('idle'), 2500);
     return () => clearTimeout(timer);
-  }, [justCompleted]);
+  }, [status]);
 
-  useEffect(() => {
-    if (!sourceId || !toolName) return;
-
-    runGeneration.current++;
-    runningRef.current = false;
-    setIsRunning(false);
-    setJustCompleted(false);
-    // Reset result state when switching tools
-    dispatch({ type: 'reset' });
-
-    return () => { runGeneration.current++; };
-  }, [sourceId, toolName]);
-
-  const toolType = tool?.kind;
+  const toolType = tool.kind;
   const takesSql = toolType === 'execute_sql' || toolType === 'explain_sql';
   // DBHub fills these in from the principal making the call. The Workbench is
   // for operators, who are none, so it shows such a tool and cannot run it.
-  const boundParameters = tool?.parameters.filter(parameter => parameter.from) ?? [];
+  const boundParameters = tool.parameters.filter(parameter => parameter.from);
   const needsPrincipal = boundParameters.length > 0;
 
   const resetFeedback = useCallback(() => {
@@ -133,7 +155,7 @@ export default function ToolDetailView() {
   );
 
   const getSqlPreview = useCallback((values?: typeof params): string => {
-    if (tool?.kind !== 'custom' || !database) return '';
+    if (tool.kind !== 'custom') return '';
     // No form to fill in, so show the statement as it is configured. A value
     // in the URL must not pass for the bound one.
     if (needsPrincipal) return tool.statement ?? '';
@@ -146,7 +168,7 @@ export default function ToolDetailView() {
   }, [setSearchValues]);
 
   const prepareRun = useCallback(() => {
-    if (!tool || !toolName || needsPrincipal) return;
+    if (needsPrincipal) return;
 
     if (toolType === 'search_objects') {
       const nextErrors = validateSearchObjects(searchValues);
@@ -159,7 +181,7 @@ export default function ToolDetailView() {
       }
       setSearchErrors({});
       const args = buildSearchObjectsArgs(searchValues);
-      return { args, executedSql: formatSearchObjectsCall(toolName, args) };
+      return { args, executedSql: formatSearchObjectsCall(tool.name, args) };
     }
 
     for (const parameter of tool.parameters) {
@@ -183,27 +205,24 @@ export default function ToolDetailView() {
     }
     const args = parseParameterValues(tool.parameters, params);
     return { args, executedSql: getSqlPreview(args) };
-  }, [tool, toolName, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+  }, [tool, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
 
   const handleRun = useCallback(async () => {
-    if (!tool || runningRef.current) return;
+    if (runningRef.current) return;
     const call = prepareRun();
     if (!call) return;
 
     runningRef.current = true;
-    setIsRunning(true);
-    setJustCompleted(false);
+    setStatus('running');
 
     const startTime = performance.now();
-    const generation = runGeneration.current;
 
     try {
       const results = await executeTool(tool, call.args);
-      if (generation !== runGeneration.current) return;
       dispatch({ type: 'add', tabs: statementTabs(results, call.executedSql, performance.now() - startTime) });
-      setJustCompleted(true);
+      setStatus('completed');
     } catch (err) {
-      if (generation !== runGeneration.current) return;
+      setStatus('idle');
       const errorTab: ResultTab = {
         id: generateId(),
         timestamp: new Date(),
@@ -214,10 +233,7 @@ export default function ToolDetailView() {
       };
       dispatch({ type: 'add', tabs: [errorTab] });
     } finally {
-      if (generation === runGeneration.current) {
-        runningRef.current = false;
-        setIsRunning(false);
-      }
+      runningRef.current = false;
     }
   }, [tool, prepareRun]);
 
@@ -226,173 +242,126 @@ export default function ToolDetailView() {
     if (value.trim()) setSqlError('');
   }, [setSql]);
 
-  if (!sourceId || !toolName) {
-    return <Navigate to="/" replace />;
-  }
-
-  if (isLoading) return <PageLoading label="Loading tool details…" />;
-
-  if (error) {
-    if (error.status === 404) return <Navigate to="/404" replace />;
-    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={retry} />;
-  }
-
-  if (!tool) {
-    return <Navigate to="/404" replace />;
-  }
-
-  // execute_command (MongoDB / Redis) placeholder: a command document has no input here yet.
-  if (toolType === 'execute_command') {
-    return (
-      <div {...stylex.props(layout.page, layout.narrow)}>
-        <div {...stylex.props(layout.stack, styles.placeholderSections)}>
-          <div {...stylex.props(styles.heading)}>
-            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
-            <ToolAccessBadge readonly={tool.readonly} />
+  return (
+    <>
+      <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
+        {/* Search Objects Form */}
+        {toolType === 'search_objects' && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>Search parameters</h2>
+            <div {...stylex.props(card.base, card.padded)}>
+              <SearchObjectsForm
+                values={searchValues}
+                errors={searchErrors}
+                onChange={handleSearchChange}
+              />
+            </div>
           </div>
-          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere, styles.preLine)}>{tool.description}</p>
-          <div {...stylex.props(styles.placeholder)}>
-            <p {...stylex.props(text.muted)}>
-              Interactive UI for this tool is coming soon.
+        )}
+
+        {needsPrincipal && (
+          <div role="note" {...stylex.props(card.base, card.padded, layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>This tool needs a named principal</h2>
+            <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty, text.anywhere)}>
+              DBHub fills in {boundParameters.map(parameter => `${parameter.name} (${parameter.from})`).join(', ')} from
+              the caller. Call it from an MCP client that uses a principal's token. It cannot run in the Workbench.
             </p>
           </div>
-        </div>
-      </div>
-    );
-  }
+        )}
 
-  return (
-    <div {...stylex.props(layout.page, layout.narrow)}>
-      <div {...stylex.props(layout.stack, styles.sections)}>
-        {/* Header */}
-        <div {...stylex.props(layout.stack, styles.header)}>
-          <div {...stylex.props(styles.heading)}>
-            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
-            <ToolAccessBadge readonly={tool.readonly} />
+        {/* Parameter Form (custom tools only, show before SQL) */}
+        {toolType === 'custom' && !needsPrincipal && tool.parameters.length > 0 && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
+            <div {...stylex.props(card.base, card.padded)}>
+              <ParameterForm
+                parameters={tool.parameters}
+                values={params}
+                onChange={setParams}
+              />
+            </div>
           </div>
-          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere)}>{tool.description}</p>
-        </div>
+        )}
 
-        <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
-          {/* Search Objects Form */}
-          {toolType === 'search_objects' && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Search parameters</h2>
-              <div {...stylex.props(card.base, card.padded)}>
-                <SearchObjectsForm
-                  values={searchValues}
-                  errors={searchErrors}
-                  onChange={handleSearchChange}
-                />
-              </div>
+        {/* SQL Editor */}
+        {(takesSql || toolType === 'custom') && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <div {...stylex.props(styles.editorHeader)}>
+              <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
+                SQL statement
+              </h2>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => copy(takesSql ? sql : getSqlPreview())}
+                sx={[styles.copy, styles.copyColor]}
+                aria-label={copied ? 'SQL copied' : 'Copy SQL'}
+                title="Copy SQL"
+              >
+                {copied ? (
+                  <>
+                    <CheckIcon />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <CopyIcon />
+                    Copy
+                  </>
+                )}
+              </Button>
             </div>
-          )}
+            <SqlEditor
+              ref={sqlEditorRef}
+              value={takesSql ? sql : getSqlPreview()}
+              onChange={takesSql ? handleSqlChange : undefined}
+              onRunShortcut={needsPrincipal ? undefined : handleRun}
+              disabled={isRunning}
+              ariaLabelledBy="sql-statement-label"
+              error={sqlError}
+              readOnly={!takesSql}
+              placeholder={
+                takesSql
+                  ? 'SELECT * FROM table_name LIMIT 10;'
+                  : undefined
+              }
+            />
+            {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
+            {copyFailed && <p role="alert" {...stylex.props(text.caption, styles.error)}>Could not copy SQL. Select the statement and copy it manually.</p>}
+            <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
+          </div>
+        )}
 
-          {needsPrincipal && (
-            <div role="note" {...stylex.props(card.base, card.padded, layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>This tool needs a named principal</h2>
-              <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty, text.anywhere)}>
-                DBHub fills in {boundParameters.map(parameter => `${parameter.name} (${parameter.from})`).join(', ')} from
-                the caller. Call it from an MCP client that uses a principal's token. It cannot run in the Workbench.
-              </p>
-            </div>
-          )}
+        {/* Run Button */}
+        {!needsPrincipal && (
+          <div {...stylex.props(styles.run)}>
+            <RunButton
+              onShortcut={handleRun}
+              loading={isRunning}
+            />
+            <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
+              {status === 'completed' && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
+            </span>
+          </div>
+        )}
 
-          {/* Parameter Form (custom tools only, show before SQL) */}
-          {toolType === 'custom' && !needsPrincipal && tool.parameters.length > 0 && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
-              <div {...stylex.props(card.base, card.padded)}>
-                <ParameterForm
-                  key={`${sourceId}/${toolName}`}
-                  parameters={tool.parameters}
-                  values={params}
-                  onChange={setParams}
-                />
-              </div>
-            </div>
-          )}
+      </form>
 
-          {/* SQL Editor */}
-          {(takesSql || toolType === 'custom') && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <div {...stylex.props(styles.editorHeader)}>
-                <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
-                  SQL statement
-                </h2>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => copy(takesSql ? sql : getSqlPreview())}
-                  sx={[styles.copy, styles.copyColor]}
-                  aria-label={copied ? 'SQL copied' : 'Copy SQL'}
-                  title="Copy SQL"
-                >
-                  {copied ? (
-                    <>
-                      <CheckIcon />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <CopyIcon />
-                      Copy
-                    </>
-                  )}
-                </Button>
-              </div>
-              <SqlEditor
-                ref={sqlEditorRef}
-                value={takesSql ? sql : getSqlPreview()}
-                onChange={takesSql ? handleSqlChange : undefined}
-                onRunShortcut={needsPrincipal ? undefined : handleRun}
-                disabled={isRunning}
-                ariaLabelledBy="sql-statement-label"
-                error={sqlError}
-                readOnly={!takesSql}
-                placeholder={
-                  takesSql
-                    ? 'SELECT * FROM table_name LIMIT 10;'
-                    : undefined
-                }
-              />
-              {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
-              {copyFailed && <p role="alert" {...stylex.props(text.caption, styles.error)}>Could not copy SQL. Select the statement and copy it manually.</p>}
-              <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
-            </div>
-          )}
-
-          {/* Run Button */}
-          {!needsPrincipal && (
-            <div {...stylex.props(styles.run)}>
-              <RunButton
-                onShortcut={handleRun}
-                loading={isRunning}
-              />
-              <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
-                {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
-              </span>
-            </div>
-          )}
-
-        </form>
-
-        {/* Results */}
-        {!needsPrincipal && <ResultsTabs
-          tabs={tabs}
-          activeTabId={activeTabId}
-          onTabSelect={id => dispatch({ type: 'select', id })}
-          onTabClose={id => dispatch({ type: 'close', id })}
-          isLoading={isRunning}
-          executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
-          onEditQuery={() => {
-            const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
-            if (input) input.focus();
-            else sqlEditorRef.current?.focus();
-          }}
-        />}
-      </div>
-    </div>
+      {/* Results */}
+      {!needsPrincipal && <ResultsTabs
+        tabs={tabs}
+        activeTabId={activeTabId}
+        onTabSelect={id => dispatch({ type: 'select', id })}
+        onTabClose={id => dispatch({ type: 'close', id })}
+        isLoading={isRunning}
+        executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
+        onEditQuery={() => {
+          const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
+          if (input) input.focus();
+          else sqlEditorRef.current?.focus();
+        }}
+      />}
+    </>
   );
 }
 
