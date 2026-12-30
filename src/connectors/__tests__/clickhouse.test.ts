@@ -1014,6 +1014,30 @@ describe('ClickHouseConnector', () => {
       ]);
     });
 
+    it('reads column details in one request for a batch of tables', async () => {
+      await connect();
+      const column = { type: 'UInt64', default_kind: '', default_expression: '' };
+      catalog({ 'system.columns': [
+        { table_name: 'events', name: 'id', ...column, comment: 'Row id' },
+        { table_name: 'events', name: 'note', ...column, type: 'Nullable(String)', comment: '' },
+        { table_name: 'visits', name: 'id', ...column, comment: '' },
+      ] });
+      expect(await connector.getColumns('logs', [])).toEqual(new Map());
+      expect(fake.statements).toHaveLength(0);
+      const detail = { data_type: 'UInt64', is_nullable: 'NO', column_default: null, description: null };
+      expect(await connector.getColumns('logs', ['events', 'missing', 'visits'])).toEqual(new Map([
+        ['events', [
+          { column_name: 'id', ...detail, description: 'Row id' },
+          { column_name: 'note', ...detail, data_type: 'Nullable(String)', is_nullable: 'YES' },
+        ]],
+        ['visits', [{ column_name: 'id', ...detail }]],
+      ]));
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_database')).toBe('logs');
+      expect(fake.statements[0].params.get('param_tables')).toContain('missing');
+      expect(fake.statements[0].body).toContain('ORDER BY table, position');
+    });
+
     it('batches primary, sorting and skipping index names in two requests', async () => {
       await connect();
       const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
