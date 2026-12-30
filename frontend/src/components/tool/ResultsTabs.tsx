@@ -121,8 +121,8 @@ export function ResultsTabs({
 }: ResultsTabsProps) {
   const id = useId();
   const tabsContainerRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const focusAfterClose = useRef(false);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const focusAfterChange = useRef(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
@@ -133,9 +133,9 @@ export function ResultsTabs({
     setCanScrollRight(container.scrollLeft + container.clientWidth < container.scrollWidth - 1);
   }, []);
 
-  const revealTab = useCallback((tabId: string) => {
+  const revealActiveTab = useCallback(() => {
     const container = tabsContainerRef.current;
-    const item = tabRefs.current.get(tabId)?.parentElement;
+    const item = activeTabRef.current?.parentElement;
     if (!container || !item) return;
     const bounds = container.getBoundingClientRect();
     const tabBounds = item.getBoundingClientRect();
@@ -144,26 +144,31 @@ export function ResultsTabs({
     if (offset) container.scrollLeft += offset;
   }, []);
 
+  const updateLayout = useCallback(() => {
+    revealActiveTab();
+    updateScrollButtons();
+  }, [revealActiveTab, updateScrollButtons]);
+
+  useLayoutEffect(() => {
+    if (focusAfterChange.current) {
+      activeTabRef.current?.focus({ preventScroll: true });
+      focusAfterChange.current = false;
+    }
+    updateLayout();
+  }, [activeTabId, tabs, updateLayout]);
+
+  const hasTabs = tabs.length > 0;
   useLayoutEffect(() => {
     const container = tabsContainerRef.current;
     if (!container) return;
-    if (focusAfterClose.current && activeTabId) {
-      tabRefs.current.get(activeTabId)?.focus({ preventScroll: true });
-      focusAfterClose.current = false;
-    }
-    const update = () => {
-      if (activeTabId) revealTab(activeTabId);
-      updateScrollButtons();
-    };
-    update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(updateLayout);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [activeTabId, tabs, revealTab, updateScrollButtons]);
+  }, [hasTabs, updateLayout]);
 
   const closeTab = (tabId: string) => {
     // The reducer selects the next tab. Focus it once the new list is mounted.
-    focusAfterClose.current = tabs.length > 1;
+    focusAfterChange.current = tabs.length > 1;
     onTabClose(tabId);
     if (tabs.length === 1) onEditQuery();
   };
@@ -182,10 +187,10 @@ export function ResultsTabs({
       default: return;
     }
     event.preventDefault();
-    const nextTab = tabs[nextIndex];
-    tabRefs.current.get(nextTab.id)?.focus({ preventScroll: true });
-    revealTab(nextTab.id);
-    onTabSelect(nextTab.id);
+    const nextId = tabs[nextIndex].id;
+    if (nextId === activeTabId) return revealActiveTab();
+    focusAfterChange.current = true;
+    onTabSelect(nextId);
   };
 
   const scroll = (direction: 'left' | 'right') => {
@@ -209,7 +214,7 @@ export function ResultsTabs({
     </div>
   );
 
-  if (tabs.length === 0) {
+  if (!hasTabs) {
     return isLoading ? progress : (
       <div {...stylex.props(card.base, styles.empty)}>
         <Table2 aria-hidden="true" {...stylex.props(styles.emptyIcon)} />
@@ -240,9 +245,9 @@ export function ResultsTabs({
               <div key={tab.id} role="presentation" {...stylex.props(styles.item, selected && styles.itemSelected)}>
                 <button type="button" role="tab" id={`${id}-tab-${tab.id}`} aria-controls={`${id}-panel-${tab.id}`}
                   aria-selected={selected} aria-label={label} title={label} tabIndex={selected ? 0 : -1}
-                  ref={node => { if (node) tabRefs.current.set(tab.id, node); else tabRefs.current.delete(tab.id); }}
+                  ref={selected ? activeTabRef : null}
                   onClick={() => onTabSelect(tab.id)} onKeyDown={event => handleTabKeyDown(event, index)}
-                  onFocus={() => revealTab(tab.id)}
+                  onFocus={() => { if (selected && !focusAfterChange.current) revealActiveTab(); }}
                   {...stylex.props(styles.control, styles.tab, selected && styles.tabSelected, text.tabular, focus.ring, focus.inset)}>
                   <span>{title}</span>
                   {tab.error && <span {...stylex.props(styles.failed)}><AlertCircle {...stylex.props(styles.small)} aria-hidden="true" />Failed</span>}
