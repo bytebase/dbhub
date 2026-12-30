@@ -21,7 +21,9 @@ export function readToolInputs(query: URLSearchParams, parameters: Tool['paramet
     sql: query.get('sql') ?? '',
     params: Object.fromEntries(parameters.flatMap(({ name }) => {
       const value = query.get(name);
-      return value === null ? [] : [[name, value]];
+      // A single-line input silently drops CR/LF. Keep tokens separate so the
+      // displayed value, validation, SQL preview and submitted argument agree.
+      return value === null ? [] : [[name, value.replace(/\r\n?|\n/g, ' ')]];
     })),
     searchValues: {
       object_type: isSearchObjectType(objectType) ? objectType : defaults.object_type,

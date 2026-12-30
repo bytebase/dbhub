@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseParameterValues, parameterSpec } from '../tool-parameters';
 import { readToolInputs, toolQueryWriters } from '../tool-url';
 
 describe('Workbench tool URLs', () => {
@@ -10,6 +11,19 @@ describe('Workbench tool URLs', () => {
     const { params, sql } = readToolInputs(query, parameters);
     expect(params).toEqual({ city: 'New York', name: '' });
     expect(sql).toBe('SELECT 1');
+  });
+
+  it.each(['%0A', '%0D', '%0D%0A'])('keeps tokens separate in single-line parameters with %s', newline => {
+    const query = new URLSearchParams(`text=a${newline}b&n=1${newline}2&sql=SELECT%0A1`);
+    const parameters = [
+      { name: 'text', type: 'string', required: true, description: '' },
+      { name: 'n', type: 'integer', required: true, description: '' },
+    ];
+    const { params, sql } = readToolInputs(query, parameters);
+    expect(params).toEqual({ text: 'a b', n: '1 2' });
+    expect(parameterSpec('integer').validate!(String(params.n), true)).toBe('Enter a whole number.');
+    expect(parseParameterValues(parameters, params)).toEqual({ text: 'a b' });
+    expect(sql).toBe('SELECT\n1');
   });
 
   it.each(['execute_sql', 'explain_sql'] as const)('%s preserves SQL whitespace and drops blank SQL', kind => {
