@@ -8,7 +8,7 @@ import { bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
 function check(health?: HealthCheckResult) {
   const connector = health
     ? createMockConnector("postgres", "app", { getHealthCheck: async () => health })
-    : createMockConnector("sqlite", "app");
+    : createMockConnector("mysql", "app");
   const binding = bindTool(connector, { name: "health_check", source: "app" });
   return createHealthCheckToolHandler(binding)({}, null);
 }
@@ -58,9 +58,17 @@ describe("health_check", () => {
     });
   });
 
+  it.each(["sqlite", "duckdb"] as const)("skips connecting to %s for unsupported metrics", async type => {
+    const binding = bindTool(createMockConnector(type), { name: "health_check", source: "app" });
+    binding.manager.connect.mockRejectedValue(new Error("offline"));
+    const result = await createHealthCheckToolHandler(binding)({}, null);
+    expect(parseToolResponse(result).code).toBe("UNSUPPORTED");
+    expect(binding.manager.connect).not.toHaveBeenCalled();
+  });
+
   it("returns UNSUPPORTED for a connector without health metrics", async () => {
     const result = await check();
     expect(result.isError).toBe(true);
-    expect(parseToolResponse(result)).toMatchObject({ code: "UNSUPPORTED", error: expect.stringContaining("sqlite") });
+    expect(parseToolResponse(result)).toMatchObject({ code: "UNSUPPORTED", error: expect.stringContaining("mysql") });
   });
 });

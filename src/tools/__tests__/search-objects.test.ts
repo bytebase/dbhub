@@ -312,14 +312,18 @@ describe('search_objects', () => {
 
   describe('errors', () => {
     it.each(['schema', 'table', 'view', 'procedure', 'function'] as const)('rejects a table filter for %s', async (object_type) => {
-      const response = await handlerFor(db)({ object_type, schema: 'public', table: 'users' }, null);
+      const binding = bindTool(db, { name: 'search_objects', source: 'default' });
+      const response = await createSearchDatabaseObjectsToolHandler(binding)({ object_type, schema: 'public', table: 'users' }, null);
+      expect(binding.manager.connect).not.toHaveBeenCalled();
       expect(parseToolResponse(response)).toMatchObject({
         code: 'INVALID_TABLE_FILTER', error: expect.stringContaining("only applies to object_type 'column' or 'index'"),
       });
     });
 
     it('requires a schema for a table filter', async () => {
-      const response = await handlerFor(db)({ object_type: 'column', table: 'users' }, null);
+      const binding = bindTool(db, { name: 'search_objects', source: 'default' });
+      const response = await createSearchDatabaseObjectsToolHandler(binding)({ object_type: 'column', table: 'users' }, null);
+      expect(binding.manager.connect).not.toHaveBeenCalled();
       expect(parseToolResponse(response)).toMatchObject({
         code: 'SCHEMA_REQUIRED', error: expect.stringContaining("'table' parameter requires 'schema'"),
       });
