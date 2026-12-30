@@ -122,8 +122,12 @@ describe("Redis key namespaces", () => {
     });
     expect(await connector.getTables()).toEqual(["item:{id}"]);
     expect(lookups).toBe(0);
-    const count = () => connector.getTableRowCount("item:{id}");
-    await expect(count()).rejects.toThrow("unavailable");
+    const first = connector.beginSearch();
+    await expect(first.getTableRowCount!("item:{id}")).rejects.toThrow("unavailable");
+    await expect(first.getTableComment!("item:{id}")).rejects.toThrow("unavailable");
+    expect(lookups).toBe(1);
+    const next = connector.beginSearch();
+    const count = () => next.getTableRowCount!("item:{id}");
     expect(await Promise.all([count(), count()])).toEqual([size * 2, size * 2]);
     expect(await connector.getTableComment("item:{id}")).toContain("estimated from");
     expect(lookups).toBe(2);
