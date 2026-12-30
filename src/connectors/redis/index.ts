@@ -12,6 +12,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { SEARCH_SAMPLING } from "../search-sampling.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { hexBytes } from "../../utils/binary.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
@@ -143,7 +144,7 @@ export class RedisConnector implements CommandConnector {
     }
     this.target = redisTarget(dsn);
     if (config?.connectionTimeoutSeconds !== undefined) {
-      this.connectTimeoutMs = config.connectionTimeoutSeconds * 1000;
+      this.connectTimeoutMs = toTimeoutMs(config.connectionTimeoutSeconds);
     }
     await this.ready();
   }

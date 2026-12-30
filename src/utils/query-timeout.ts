@@ -1,10 +1,10 @@
+import { MAX_TIMER_MS, toTimeoutMs } from "./timeout.js";
+
 // Give the server time to cancel the statement before the client gives up.
 export const CLIENT_QUERY_TIMEOUT_GRACE_MS = 5_000;
 // A separate limit for the cancellation query, independent of query_timeout.
 export const CANCEL_QUERY_TIMEOUT_MS = 5_000;
 
-// Node clamps larger delays to 1 ms.
-const MAX_TIMER_MS = 2_147_483_647;
 export const MAX_QUERY_TIMEOUT_SECONDS = Math.floor(
   (MAX_TIMER_MS - CLIENT_QUERY_TIMEOUT_GRACE_MS) / 1000
 );
@@ -13,8 +13,7 @@ export const MAX_QUERY_TIMEOUT_SECONDS = Math.floor(
 export function queryTimeouts(seconds: number | undefined) {
   if (seconds === undefined) return undefined;
 
-  // Drivers take whole milliseconds. Rounding down to zero would disable the limit.
-  const serverMs = Math.ceil(seconds * 1000);
+  const serverMs = toTimeoutMs(seconds);
   const clientMs = serverMs + CLIENT_QUERY_TIMEOUT_GRACE_MS;
   if (!Number.isFinite(clientMs) || clientMs > MAX_TIMER_MS) {
     throw new RangeError(

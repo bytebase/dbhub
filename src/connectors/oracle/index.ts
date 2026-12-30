@@ -16,6 +16,7 @@ import type {
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -133,7 +134,7 @@ export function parseOracleDsn(dsn: string, config?: ConnectorConfig): OracleCon
     return {
       pool,
       ...(config?.queryTimeoutSeconds !== undefined && {
-        callTimeoutMs: config.queryTimeoutSeconds * 1000,
+        callTimeoutMs: toTimeoutMs(config.queryTimeoutSeconds),
       }),
     };
   } catch (error) {
@@ -163,7 +164,7 @@ async function withLoginTimeout(seconds: number | undefined, login: () => Promis
       // The driver needs an error event to skip its final write on a dead socket.
       timeout = Object.assign(new Error(`Oracle login timed out after ${seconds} s`), { code: "ETIMEDOUT" });
       for (const socket of sockets) socket.destroy(timeout);
-    }, seconds * 1000);
+    }, toTimeoutMs(seconds));
   };
 
   clientSockets.subscribe(capture);

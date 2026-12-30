@@ -1,5 +1,6 @@
 import { ClickHouseError, type ClickHouseClient } from "@clickhouse/client";
 import type { ConnectorConfig } from "../interface.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { APPLICATION_NAME } from "../../utils/app-identity.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
 import type { queryTimeouts } from "../../utils/query-timeout.js";
@@ -86,7 +87,7 @@ export async function detectProfile(
  * connection_timeout, reported the way a refused connection is.
  */
 async function probe(client: ClickHouseClient, connectionTimeoutSeconds: number) {
-  const signal = AbortSignal.timeout(connectionTimeoutSeconds * 1000);
+  const signal = AbortSignal.timeout(toTimeoutMs(connectionTimeoutSeconds));
   try {
     const resultSet = await client.query({
       query: "SELECT currentDatabase() AS database, toString(getSetting('readonly')) AS readonly",

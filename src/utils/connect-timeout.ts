@@ -1,3 +1,4 @@
+import { MAX_TIMER_MS, toTimeoutMs } from "./timeout.js";
 import type { Connector, ConnectorConfig } from "../connectors/interface.js";
 import { ClientQueryTimeoutError, withClientQueryDeadline } from "./query-timeout.js";
 import { closeQuietly } from "./resource-cleanup.js";
@@ -7,8 +8,6 @@ export const DEFAULT_CONNECTION_TIMEOUT_SECONDS = 30;
 export const CONNECT_DEADLINE_GRACE_MS = 2_000;
 const CLOSE_TIMEOUT_MS = 30_000;
 
-// Node clamps a larger delay to 1 ms. The config loader checks the limit in seconds.
-const MAX_TIMER_MS = 2_147_483_647;
 export const MAX_CONNECTION_TIMEOUT_SECONDS = Math.floor((MAX_TIMER_MS - CONNECT_DEADLINE_GRACE_MS) / 1000);
 
 /** A server that completed login can still stall on the first round trip. */
@@ -46,7 +45,7 @@ export async function connectWithinLimit(
   config: ConnectorConfig
 ): Promise<void> {
   const seconds = config.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
-  const limitMs = seconds * 1000 + CONNECT_DEADLINE_GRACE_MS;
+  const limitMs = toTimeoutMs(seconds) + CONNECT_DEADLINE_GRACE_MS;
   // Embedded databases can take arbitrarily long to open a file. Direct callers
   // can also supply a delay beyond the range accepted by the config loader.
   const embedded = connector.id === "sqlite" || connector.id === "duckdb";
