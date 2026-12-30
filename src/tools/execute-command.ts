@@ -16,17 +16,16 @@ export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinTool
     // Trace only the command name and target. Server errors can echo the whole request.
     const sql = engine?.describe(command, database ?? config.database) ?? tool.name;
     return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async ({ connect, sourceId }) => {
-      // Opening a lazy connection may run an init script. Reject unsupported inputs first.
+      // A denied command must not open a lazy connection.
       if (!engine) unsupported(sourceId, type);
       try {
         const cls = engine.classify(command);
-        const connector = await connect();
-        if (!isCommandConnector(connector)) unsupported(connector.sourceId, DATABASES[connector.id].name);
-
         if (isCommandReadOnly(engine, tool.readonly) && cls !== "read") {
           throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");
         }
 
+        const connector = await connect();
+        if (!isCommandConnector(connector)) unsupported(connector.sourceId, DATABASES[connector.id].name);
         const result = await connector.executeCommand(command, { maxRows: tool.max_rows, database });
         return {
           ...engine.payload(result),
