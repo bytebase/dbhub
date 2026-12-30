@@ -86,10 +86,9 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
 /**
  * MariaDB Connector Implementation
  */
-export class MariaDBConnector extends MySQLFamilyConnector {
+export class MariaDBConnector extends MySQLFamilyConnector<mariadb.Pool> {
   readonly id = "mariadb";
 
-  private pool: mariadb.Pool | null = null;
   // Client-side fallback deadline; the mariadb driver has no client-side
   // timer of its own (see query-timeout.ts).
   private clientQueryTimeoutMs?: number;
@@ -148,21 +147,8 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       );
       connected = true;
     } catch (err) {
-      // Tear down the pool if it was created before the failure, otherwise it
-      // strands sockets and keeps the event loop alive (see closeQuietly).
-      if (this.pool) {
-        const pool = this.pool;
-        this.pool = null;
-        await closeQuietly(() => pool.end());
-      }
+      await this.discardPool();
       throw err;
-    }
-  }
-
-  async disconnect(): Promise<void> {
-    if (this.pool) {
-      await this.pool.end();
-      this.pool = null;
     }
   }
 
@@ -173,20 +159,13 @@ export class MariaDBConnector extends MySQLFamilyConnector {
    * resolves to the rows themselves.
    */
   protected requireQuery(): MySQLFamilyQuery {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-    const pool = this.pool;
+    const pool = this.requirePool();
     return (sql, params) =>
       (params === undefined ? pool.query(sql) : pool.query(sql, params)) as Promise<any[]>;
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-
-    const conn = await this.pool.getConnection();
+    const conn = await this.requirePool().getConnection();
     const timeout = this.clientQueryTimeoutMs;
     const runQuery = (text: string) =>
       withClientQueryDeadline(

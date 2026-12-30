@@ -12,6 +12,7 @@ import { getMySQLFamilyHealthCheck } from "./mysql-family-health-check.js";
 import * as introspection from "./mysql-family-introspection.js";
 import type { MySQLFamilyQuery } from "./mysql-family-introspection.js";
 import { parseQueryResultSets, statementsOfResults } from "./mysql-family-results.js";
+import { closeQuietly } from "../utils/resource-cleanup.js";
 import { parseJsonColumn } from "../utils/json-numbers.js";
 import { requireMySQLLex } from "../utils/mysql-lex.js";
 import { readMySQLBatch, type MySQLBatch } from "../utils/mysql-batch.js";
@@ -96,14 +97,33 @@ function bindParameters(
  * each subclass, which supplies them through `requireQuery` and the `runQuery`
  * callback of `executeStatements`.
  */
-export abstract class MySQLFamilyConnector implements Connector {
+export abstract class MySQLFamilyConnector<Pool extends { end(): Promise<void> }> implements Connector {
+  protected pool: Pool | null = null;
   abstract id: OmniDialect;
 
   constructor(readonly sourceId = "default") {}
 
   abstract connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void>;
-  abstract disconnect(): Promise<void>;
   abstract executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult>;
+
+  protected requirePool(): Pool {
+    if (!this.pool) throw new Error("Not connected to database");
+    return this.pool;
+  }
+
+  // A failed probe must release its pool even if closing it also fails.
+  protected async discardPool(): Promise<void> {
+    const pool = this.pool;
+    this.pool = null;
+    if (pool) await closeQuietly(() => pool.end());
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.pool) {
+      await this.pool.end();
+      this.pool = null;
+    }
+  }
 
   /**
    * Row-array query adapter over the driver's pool, for the shared
@@ -160,7 +180,7 @@ export abstract class MySQLFamilyConnector implements Connector {
     binding?: ParameterBinding
   ): Promise<SQLResult> {
     const dialect = this.id;
-    let query: ReturnType<MySQLFamilyConnector["prepareStatements"]> | undefined;
+    let query: ReturnType<typeof this.prepareStatements> | undefined;
     let available = true;
     try {
       const batch = readMySQLBatch(sql, dialect);
