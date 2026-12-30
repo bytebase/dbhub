@@ -244,8 +244,6 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const [sqlExpanded, setSqlExpanded] = useState(Boolean(error));
   const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCell, setSelectedCell] = useState<{ column: string; row: number; value: unknown } | null>(null);
-  const { copy, copied, failed, reset } = useClipboard();
   const query = searchTerm.trim().toLowerCase();
 
   const { columns, rows } = useMemo(() => buildResultTable(result), [result]);
@@ -321,7 +319,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
   const minWidth = `calc(3.5rem + ${columns.reduce((sum, column) => sum + column.width, 0)}ch)`;
 
   return (
-    <Dialog onOpenChange={reset}>
+    <CellDialog>
       <div {...stylex.props(layout.stack, styles.root)}>
         <div {...stylex.props(styles.toolbar)}>
           <div {...stylex.props(styles.filter)}>
@@ -381,7 +379,7 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
                         <td key={cellIndex} {...stylex.props(styles.divided)}>
                           <DialogTrigger
                             render={<button type="button" />}
-                            onClick={() => setSelectedCell({ column: column.name, row: row.index + 1, value: cell })}
+                            payload={{ column: column.name, row: row.index + 1, value: cell }}
                             title={`View ${column.name}, row ${row.index + 1}`}
                             {...stylex.props(styles.cell, text.truncate, column.numeric && styles.cellNumeric, (cell === null || cell === '') && text.muted, focus.ring, focus.inset)}>
                             {cell === '' ? <span {...stylex.props(text.caption)}>Empty string</span> : highlightText(value, query)}
@@ -404,24 +402,55 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
         </div>
         <p id={hintId} {...stylex.props(text.caption, text.muted)}>Select a cell to view and copy its full value.</p>
       </div>
-      <DialogPopup showCloseButton={false} bottomStickOnMobile={false} sx={styles.dialog}>
-        <div {...stylex.props(styles.dialogHeader)}>
-          <div {...stylex.props(layout.stack, styles.dialogHeading)}>
-            <DialogTitle sx={styles.dialogTitle}>Cell value</DialogTitle>
-            <DialogDescription sx={[text.mono, text.anywhere, styles.dialogDescription]}>Row {selectedCell?.row} · {selectedCell?.column}</DialogDescription>
-          </div>
-          <DialogClose render={<Button variant="ghost" size="icon-xl" sx={styles.dialogClose} aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
-        </div>
-        <div tabIndex={0} role="region" aria-label="Full cell value" {...stylex.props(styles.dialogValue, focus.ring, focus.inset)}>
-          <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{selectedCell?.value === '' ? 'Empty string (0 characters)' : selectedCell && formatValue(selectedCell.value, true)}</pre>
-        </div>
-        <div {...stylex.props(styles.dialogFooter)}>
-          <span role="status" {...stylex.props(text.caption, text.muted)}>{copied ? 'Copied to clipboard' : failed ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
-          <Button variant="outline" sx={styles.action} onClick={() => selectedCell && copy(formatValue(selectedCell.value, true))}>
-            Copy value
-          </Button>
-        </div>
-      </DialogPopup>
+    </CellDialog>
+  );
+}
+
+interface Cell {
+  column: string;
+  row: number;
+  value: unknown;
+}
+
+function CellDialog({ children }: { children: React.ReactNode }) {
+  return (
+    <Dialog<Cell>>
+      {({ payload }) => (
+        <>
+          {children}
+          {payload && (
+            <DialogPopup showCloseButton={false} bottomStickOnMobile={false} sx={styles.dialog}>
+              <CellDetails {...payload} />
+            </DialogPopup>
+          )}
+        </>
+      )}
     </Dialog>
+  );
+}
+
+function CellDetails({ column, row, value }: Cell) {
+  const { copy, copied, failed } = useClipboard();
+  const content = useMemo(() => formatValue(value, true), [value]);
+
+  return (
+    <>
+      <div {...stylex.props(styles.dialogHeader)}>
+        <div {...stylex.props(layout.stack, styles.dialogHeading)}>
+          <DialogTitle sx={styles.dialogTitle}>Cell value</DialogTitle>
+          <DialogDescription sx={[text.mono, text.anywhere, styles.dialogDescription]}>Row {row} · {column}</DialogDescription>
+        </div>
+        <DialogClose render={<Button variant="ghost" size="icon-xl" sx={styles.dialogClose} aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
+      </div>
+      <div tabIndex={0} role="region" aria-label="Full cell value" {...stylex.props(styles.dialogValue, focus.ring, focus.inset)}>
+        <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{value === '' ? 'Empty string (0 characters)' : content}</pre>
+      </div>
+      <div {...stylex.props(styles.dialogFooter)}>
+        <span role="status" {...stylex.props(text.caption, text.muted)}>{copied ? 'Copied to clipboard' : failed ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
+        <Button variant="outline" sx={styles.action} onClick={() => copy(content)}>
+          Copy value
+        </Button>
+      </div>
+    </>
   );
 }
