@@ -6,6 +6,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RelationSummary,
   RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
@@ -35,6 +36,11 @@ import {
   isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import { buildPostgresSessionOptions } from "../../utils/session-settings.js";
+
+const VISIBLE_COLUMN_COUNT = `(
+  SELECT count(*)::int FROM information_schema.columns col
+  WHERE col.table_schema = n.nspname AND col.table_name = c.relname
+)`;
 
 // Match the visible overload using PostgreSQL's own specific_name builder.
 const ROUTINE_FIELDS = `r.external_language AS language,
@@ -261,7 +267,7 @@ export class PostgresConnector implements Connector {
     return rows.map((row) => row.schema_name);
   }
 
-  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+  private relationSql(kind: "tables" | "views" | "both") {
     // FOREIGN tables have discoverable columns too (#418).
     const types = {
       tables: "'BASE TABLE', 'FOREIGN'",
@@ -279,12 +285,15 @@ export class PostgresConnector implements Connector {
         AND c.relkind = 'm'
         AND has_any_column_privilege(c.oid, 'SELECT')`;
 
-    return this.catalogRows<RelationRow>(
-      `SELECT table_name AS "TABLE_NAME", table_type AS "TABLE_TYPE"
+    return `SELECT table_name AS "TABLE_NAME", table_type AS "TABLE_TYPE"
        FROM information_schema.tables
        WHERE table_schema = $1 AND table_type IN (${types[kind]})
-       ${materialized}
-       ORDER BY "TABLE_NAME"`,
+       ${materialized}`;
+  }
+
+  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+    return this.catalogRows<RelationRow>(
+      `${this.relationSql(kind)} ORDER BY "TABLE_NAME"`,
       [schema || this.defaultSchema]
     );
   }
@@ -295,6 +304,24 @@ export class PostgresConnector implements Connector {
 
   async getViews(schema?: string): Promise<string[]> {
     return (await this.listRelations("views", schema)).map((row) => row.TABLE_NAME);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
+    if (type === "table") return null;
+    const rows = await this.catalogRows<{ name: string; column_count: number; comment: string | null }>(
+      `SELECT c.relname AS name, pg_catalog.obj_description(c.oid) AS comment,
+              CASE WHEN c.relkind = 'm' THEN (
+                SELECT count(*)::int FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                  AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+              ) ELSE ${VISIBLE_COLUMN_COUNT} END AS column_count
+       FROM (${this.relationSql("views")}) v
+       JOIN pg_catalog.pg_namespace n ON n.nspname = $1
+       JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = v."TABLE_NAME"
+       ORDER BY v."TABLE_NAME"`,
+      [schema || this.defaultSchema]
+    );
+    return rows.map(({ name, column_count, comment }) => ({ name, column_count, ...(comment ? { comment } : {}) }));
   }
 
   async getTablesAndViews(schema?: string) {
@@ -398,10 +425,7 @@ export class PostgresConnector implements Connector {
     // Match getTableSchema's column grants. Materialized views are absent
     // from information_schema.columns, so leave those to the detail reader.
     const columnCount = level === "summary" ? `
-          CASE WHEN c.relkind <> 'm' THEN (
-            SELECT count(*)::int FROM information_schema.columns col
-            WHERE col.table_schema = n.nspname AND col.table_name = c.relname
-          ) END AS column_count,` : "";
+          CASE WHEN c.relkind <> 'm' THEN ${VISIBLE_COLUMN_COUNT} END AS column_count,` : "";
     const rows = await this.catalogRows<{ count: string | null; comment?: string | null; column_count?: number | null }>(
       `
         SELECT ${level !== "count" ? "pg_catalog.obj_description(c.oid) AS comment," : ""}${columnCount}
