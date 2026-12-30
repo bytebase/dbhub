@@ -159,10 +159,23 @@ describe("custom tool execution", () => {
     expect(executeSQL).not.toHaveBeenCalled();
   });
 
-  it("keeps a repeated parameter required if only the last position has a default", async () => {
-    const { run, executeSQL } = setup("postgres", "SELECT $1, $2", [id, second]);
-    expect((await run({})).error).toContain("Required parameter 'id' is missing");
+  it.each([[id, second], [first, id]])("checks every required position before connecting (%#)", async (a, b) => {
+    const { run, connect, executeSQL } = setup("postgres", "SELECT $1, $2", [a, b]);
+    expect((await run({})).error).toMatch(/^Parameter validation failed: id:/);
+    expect(connect).not.toHaveBeenCalled();
     expect(executeSQL).not.toHaveBeenCalled();
+  });
+
+  it("lists repeated inputs once and keeps the original SQL positions", () => {
+    const config = prepareConfig({
+      sources: [{ id: tool.source, type: "sqlite", database: ":memory:" }],
+      tools: [{ ...tool, statement: "SELECT ?, ?, ?", parameters: [id, second, note] }],
+    }, new ConnectorManager());
+    const schema = z.toJSONSchema(config.tools.definitions[0].config.inputSchema, { io: "input" });
+    expect(schema.required).toEqual(["id"]);
+    const [listed] = getToolsForSource(tool.source, config);
+    expect(listed.parameters.map(p => [p.name, p.required])).toEqual([["id", true], ["note", false]]);
+    expect(listed.placeholders?.map(p => p.parameter)).toEqual(["id", "id", "note"]);
   });
 
   it("refuses a bound parameter without a principal", async () => {

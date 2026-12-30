@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Config } from "../config/live.js";
 import { isSqlConnectorType } from "../connectors/interface.js";
-import { isRequiredParameter } from "../tools/custom-tool-parameters.js";
+import { customToolInputs } from "../tools/custom-tool-parameters.js";
 import type { ToolDefinition } from "../tools/index.js";
 import { isCustomToolConfig } from "../tools/builtin-tools.js";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
@@ -23,7 +23,7 @@ function builtinParameters(schema: z.ZodObject<any>): ToolParameter[] {
 }
 
 function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolParameter[] {
-  return (params ?? []).map((param) =>
+  return customToolInputs(params).map(({ param, required }) =>
     isBoundParameter(param)
       ? {
           name: param.name,
@@ -35,7 +35,7 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
       : {
           name: param.name,
           type: param.type,
-          required: isRequiredParameter(param),
+          required,
           description: param.description,
         }
   );
@@ -46,9 +46,9 @@ function customInputs(
   config: Config
 ): Pick<Tool, "parameters" | "statement" | "placeholders"> {
   const sourceType = config.sources.get(toolConfig.source)!.type;
-  const parameters = customParamsToToolParams(toolConfig.parameters);
+  const { parameters = [] } = toolConfig;
   return {
-    parameters,
+    parameters: customParamsToToolParams(parameters),
     statement: toolConfig.statement,
     placeholders: parameters.length && isSqlConnectorType(sourceType)
       ? findPlaceholders(toolConfig.statement, sourceType).map(({ start, end, index }) => ({
