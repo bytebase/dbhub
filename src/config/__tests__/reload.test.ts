@@ -622,7 +622,10 @@ describe("configuration reload", () => {
       const app = source("app", "db", "lazy = true");
       await startWith(app + tool("execute_sql", "app", "readonly = true"));
       next.holdConnect = true;
-      const waiting = call(liveToolHandler(manager, "app", "execute_sql"), { sql: "DELETE FROM t" });
+      const handler = liveToolHandler(manager, "app", "execute_sql");
+      expect(await call(handler, { sql: "DELETE FROM t" })).toMatchObject({ code: "READONLY_VIOLATION" });
+      expect(instances).toHaveLength(0);
+      const waiting = call(handler, { sql: "SELECT 1" });
       await vi.waitFor(() => expect(instances).toHaveLength(1));
 
       reloadTo(app + tool("execute_sql", "app", "readonly = false"));

@@ -66,14 +66,14 @@ export function toStatementsPayload(resultSets: SQLResultSet[]) {
  * The SQL dialect of the connector a SQL tool is running on. The loader keeps
  * SQL tools off document sources, so the refusal is a backstop.
  */
-export function requireSqlDialect(connector: Connector): SqlConnectorType {
-  if (!isSqlConnectorType(connector.id)) {
+export function requireSqlDialect(source: Source): SqlConnectorType {
+  if (!isSqlConnectorType(source.type)) {
     throw new ToolError(
-      `Source '${connector.sourceId}' is ${DATABASES[connector.id].name}, which does not run SQL. Use the execute_command tool.`,
+      `Source '${source.config.id}' is ${DATABASES[source.type].name}, which does not run SQL. Use the execute_command tool.`,
       "UNSUPPORTED"
     );
   }
-  return connector.id;
+  return source.type;
 }
 
 /** Failures diagnosed by the tool bypass driver error classification. */
@@ -186,6 +186,10 @@ export async function runToolRequest(
     }
     const connector = source.connection?.connector;
     if (!connector) throw new Error(`Source '${sourceId}' is not connected`);
+    // SQL policy and plan validation use the configured dialect before connecting.
+    if (isSqlConnectorType(source.type) && connector.id !== source.type) {
+      throw new ToolError(`Unexpected connector for source '${sourceId}'`, "CONFIG_CHANGED");
+    }
     // After handoff a lost connection may mean a write already took effect.
     stage = "running";
     return connector;
