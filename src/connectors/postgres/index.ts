@@ -127,7 +127,6 @@ export async function parsePostgresDsn(dsn: string, config?: ConnectorConfig): P
  */
 export class PostgresConnector implements Connector {
   readonly id = "postgres";
-  name = DATABASES[this.id].name;
 
   private pool: pg.Pool | null = null;
 

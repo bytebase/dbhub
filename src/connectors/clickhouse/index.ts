@@ -12,7 +12,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { DATABASES, getDefaultPortForType } from "../databases.js";
+import { getDefaultPortForType } from "../databases.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -165,7 +165,6 @@ export function splitKeyExpression(expression: string): string[] {
  */
 export class ClickHouseConnector implements Connector {
   readonly id = "clickhouse";
-  name = DATABASES[this.id].name;
 
   private connection?: { client: ClickHouseClient } | ClickHouseConnection;
   private defaultDatabase = "default";

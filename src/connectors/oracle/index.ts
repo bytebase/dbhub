@@ -190,7 +190,6 @@ async function withLoginTimeout(seconds: number | undefined, login: () => Promis
  */
 export class OracleConnector implements Connector {
   readonly id = "oracle";
-  name = DATABASES[this.id].name;
 
   private pool?: oracledb.Pool;
   private callTimeoutMs?: number;

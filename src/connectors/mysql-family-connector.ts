@@ -98,7 +98,6 @@ function bindParameters(
  */
 export abstract class MySQLFamilyConnector implements Connector {
   abstract id: OmniDialect;
-  abstract name: string;
 
   constructor(readonly sourceId = "default") {}
 

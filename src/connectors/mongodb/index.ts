@@ -128,7 +128,6 @@ export function createMongoClient(
 
 export class MongoDBConnector implements CommandConnector {
   readonly id = "mongodb";
-  name = DATABASES[this.id].name;
 
   private client: MongoClient | null = null;
   private defaultDatabase: string | undefined;

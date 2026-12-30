@@ -21,6 +21,14 @@ function setup(
 }
 
 describe('execute_sql', () => {
+  it('names the command database when refusing SQL', async () => {
+    const { execute, executeSQL } = setup('mongodb');
+    expect(await execute('SELECT 1')).toMatchObject({
+      success: false, code: 'UNSUPPORTED', error: expect.stringContaining("Source 'test_source' is MongoDB"),
+    });
+    expect(executeSQL).not.toHaveBeenCalled();
+  });
+
   it('forwards the batch unchanged and preserves statement order, truncation and messages', async () => {
     const { execute, executeSQL } = setup();
     const sql = 'SELECT * FROM users; SELECT * FROM roles;';

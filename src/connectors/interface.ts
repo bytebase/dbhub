@@ -218,9 +218,6 @@ export interface Connector {
   /** A unique identifier for the connector */
   readonly id: ConnectorType;
 
-  /** Human-readable name of the connector */
-  name: string;
-
   /** The configured source that owns this connection. */
   readonly sourceId: string;
 

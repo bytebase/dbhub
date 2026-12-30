@@ -126,7 +126,6 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
  */
 export class SQLServerConnector implements Connector {
   readonly id = "sqlserver";
-  name = DATABASES[this.id].name;
 
   private connection?: sql.ConnectionPool;
   private config?: sql.config;

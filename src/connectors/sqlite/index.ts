@@ -21,7 +21,6 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
@@ -122,7 +121,6 @@ type RowStatement = StatementSync & {
 
 export class SQLiteConnector implements Connector {
   readonly id = "sqlite";
-  name = DATABASES[this.id].name;
 
   private db: SqliteDatabase | null = null;
   private dbPath: string = ":memory:"; // Default to in-memory database

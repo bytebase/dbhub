@@ -9,7 +9,6 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
 import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
@@ -286,7 +285,6 @@ function isRefusedByServer(error: unknown): boolean {
  */
 export class MySQLConnector extends MySQLFamilyConnector {
   readonly id = "mysql";
-  name = DATABASES[this.id].name;
 
   private pool: mysql.Pool | null = null;
   // Real backend thread ids queried via SELECT CONNECTION_ID() once per new
