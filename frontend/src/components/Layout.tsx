@@ -55,7 +55,6 @@ const styles = stylex.create({
     touchAction: 'manipulation',
   },
   touch: { touchAction: 'manipulation' },
-  sheet: { width: 'min(24rem, 100%)' },
   sheetHeader: {
     display: 'flex',
     flexShrink: 0,
@@ -148,7 +147,7 @@ export default function Layout({ sources, isLoading, retrySources }: LayoutProps
           <SheetTrigger render={<Button variant="ghost" size="icon-xl" aria-label="Open navigation" sx={styles.menuButton} />}>
             <Menu aria-hidden="true" />
           </SheetTrigger>
-          <SheetPopup side="left" showCloseButton={false} sx={styles.sheet}>
+          <SheetPopup>
             <div {...stylex.props(styles.sheetHeader)}>
               <SheetTitle sx={styles.sheetTitle}>Navigation</SheetTitle>
               <SheetClose render={<Button variant="ghost" size="icon-xl" aria-label="Close navigation" sx={styles.touch} />}>
