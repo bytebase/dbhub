@@ -1,5 +1,5 @@
 import type { RelationSummary, RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
-import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "./introspection-utils.js";
+import { groupByTable, groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
@@ -112,21 +112,29 @@ export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, sche
   });
 }
 
-export function getTableSchema(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableColumn[]> {
+export function getColumns(query: MySQLFamilyQuery, schema: string, relations: readonly string[]) {
   return readCatalog("table schema", async () => {
-    const { schemaSql, params } = catalogScope(schema, tableName);
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const { schemaSql, params } = catalogScope(schema, ...relations);
     const rows = await query(
-      `SELECT COLUMN_NAME AS column_name, DATA_TYPE AS data_type,
+      `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, DATA_TYPE AS data_type,
               IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default,
               COLUMN_COMMENT AS description
        FROM INFORMATION_SCHEMA.COLUMNS
-       WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME = ?
-       ORDER BY ORDINAL_POSITION`,
+       WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${relations.map(() => "?").join(", ")})
+       ORDER BY TABLE_NAME, ORDINAL_POSITION`,
       params
     );
-
-    return rows.map((row) => ({ ...row, description: row.description || null }));
+    return groupByTable(
+      rows,
+      ({ table_name: _, ...column }): TableColumn => ({ ...column, description: column.description || null }),
+      relations
+    );
   });
+}
+
+export async function getTableSchema(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableColumn[]> {
+  return (await getColumns(query, schema ?? "", [tableName])).get(tableName) ?? [];
 }
 
 // VIEW is a catalog marker, but other text can explain why a view is invalid.

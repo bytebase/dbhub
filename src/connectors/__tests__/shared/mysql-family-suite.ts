@@ -266,6 +266,13 @@ export abstract class MySQLFamilyIntegrationTest<
           expect(names).toEqual(new Map([
             ['users', ['id', 'name', 'email', 'age']], ['adult_users', ['name']],
           ]));
+          // A group of relations shows what each shows alone, and leaves out one that is not there
+          const columns = await this.connector.getColumns!('testdb', ['users', 'missing', 'adult_users']);
+          expect([...columns.keys()].sort()).toEqual(['adult_users', 'users']);
+          for (const relation of ['users', 'adult_users']) {
+            expect(columns.get(relation), relation).toEqual(await this.connector.getTableSchema(relation, 'testdb'));
+          }
+          expect(columns.get('users')!.map(column => column.column_name)).toEqual(['id', 'name', 'email', 'age']);
           const tables = await this.connector.getRelationSummaries!('testdb', 'table');
           expect(tables?.map(row => row.name)).toEqual(await this.connector.getTables('testdb'));
           expect(tables).toContainEqual({ name: 'users', column_count: 4, comment: 'Application users' });

@@ -46,6 +46,34 @@ describe("MySQL and MariaDB catalog", () => {
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"), ["shop", "items", "x'y"]);
   });
 
+  it("reads column details for a bound batch, keyed by table in ordinal order", async () => {
+    const column = { data_type: "int", is_nullable: "NO", column_default: null };
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
+      { table_name: "items", column_name: "z", ...column, description: "" },
+      { table_name: "items", column_name: "a", ...column, description: "Note" },
+      { table_name: "orders", column_name: "id", ...column, description: "" },
+    ]);
+    expect(await catalog.getColumns(query, "shop", [])).toEqual(new Map());
+    expect(query).not.toHaveBeenCalled();
+    expect(await catalog.getColumns(query, "shop", ["items", "x'y", "orders"])).toEqual(new Map([
+      ["items", [{ column_name: "z", ...column, description: null }, { column_name: "a", ...column, description: "Note" }]],
+      ["orders", [{ column_name: "id", ...column, description: null }]],
+    ]));
+    expect(query).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"), ["shop", "items", "x'y", "orders"]
+    );
+  });
+
+  it("keys the columns of a single table filter by its spelling", async () => {
+    const row = { table_name: "items", column_name: "id", data_type: "int", is_nullable: "NO", column_default: null, description: "" };
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([row]);
+    expect([...(await catalog.getColumns(query, "", ["Items"])).keys()]).toEqual(["Items"]);
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining("TABLE_SCHEMA = DATABASE()"), ["Items"]);
+    expect(await catalog.getTableSchema(query, "Items")).toEqual([
+      { column_name: "id", data_type: "int", is_nullable: "NO", column_default: null, description: null },
+    ]);
+  });
+
   it("binds a batch of index lookups and keeps the spelling of a single table filter", async () => {
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([{ table_name: "items", name: "PRIMARY" }]);
     const tables = Array.from({ length: 100 }, (_, i) => `item'${i}`);
