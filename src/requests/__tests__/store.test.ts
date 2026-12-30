@@ -61,6 +61,15 @@ describe("RequestStore", () => {
       expect(store.getAll("unknown")).toEqual([]);
     });
 
+    it("keeps equal timestamps stable and orders milliseconds across midnight", () => {
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      store.add(createRequest({ id: "first", timestamp }));
+      store.add(createRequest({ id: "older", timestamp: "2025-12-31T23:59:59.999Z" }));
+      store.add(createRequest({ id: "second", timestamp }));
+      store.add(createRequest({ id: "newer", timestamp: "2026-01-01T00:00:00.001Z" }));
+      expect(store.getAll().map(r => r.id)).toEqual(["newer", "first", "second", "older"]);
+    });
+
     it("should return requests newest first, for every source or only the one asked for", () => {
       const now = Date.now();
       const at = (ageMs: number) => new Date(now - ageMs).toISOString();
