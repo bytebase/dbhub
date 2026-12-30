@@ -70,6 +70,15 @@ describe("registerTools", () => {
     expect(manager.config.tools.definitions.map((definition) => definition.name)).toContain("whoami");
   });
 
+  it("reuses the operator list without changing visibility for named callers", () => {
+    const { tools } = manager.config;
+    const visible = tools.operatorDefinitions;
+    expect(visible.map(({ name }) => name)).toEqual(register().names);
+    expect(register("alice").names).toContain("whoami");
+    expect(register().names).not.toContain("whoami");
+    expect(tools.operatorDefinitions).toBe(visible);
+  });
+
   // The built-ins are exposed as execute_sql_a and so on; a grant names them without the suffix.
   it.each([
     ["alice", ["search_objects_a", "whoami", "execute_sql_b"]],

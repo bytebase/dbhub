@@ -17,6 +17,7 @@ export class ToolRegistry {
   private readonly sourceTypes: ReadonlyMap<string, ConnectorType>;
   private readonly toolsBySource = new Map<string, Map<string, ToolConfig>>();
   private allDefinitions: readonly ToolDefinition[] = [];
+  private operatorTools: readonly ToolDefinition[] = [];
   private readonly definitionsBySource = new Map<string, ToolDefinition[]>();
   /**
    * Whether the configuration has one source, which is what decides if
@@ -122,6 +123,7 @@ export class ToolRegistry {
   /** Index the checked definitions once per configuration, preserving registration order. */
   setDefinitions(definitions: readonly ToolDefinition[]): void {
     this.allDefinitions = definitions;
+    this.operatorTools = definitions.filter(({ tool }) => !needsPrincipal(tool));
     this.definitionsBySource.clear();
     for (const definition of definitions) {
       const { sourceId } = definition;
@@ -137,6 +139,11 @@ export class ToolRegistry {
 
   get definitions(): readonly ToolDefinition[] {
     return this.allDefinitions;
+  }
+
+  /** Operators and stdio have no principal to supply bound parameters. */
+  get operatorDefinitions(): readonly ToolDefinition[] {
+    return this.operatorTools;
   }
 
   getDefinitionsForSource(sourceId: string): readonly ToolDefinition[] {

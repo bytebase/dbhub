@@ -9,7 +9,7 @@ import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomTool } from "./custom-tool-handler.js";
 import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
-import { builtinTools, isCustomToolConfig, needsPrincipal } from "./builtin-tools.js";
+import { builtinTools, isCustomToolConfig } from "./builtin-tools.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
 import { isGranted } from "../access/grants.js";
 
@@ -78,9 +78,9 @@ export function registerTools(
   config: Config,
   principal?: string
 ): RegisteredToolHandle[] {
-  const definitions = config.tools.definitions.filter(({ sourceId, tool }) =>
-    principal === undefined ? !needsPrincipal(tool) : isGranted(config.access, principal, sourceId, tool.name)
-  );
+  const definitions = principal === undefined
+    ? config.tools.operatorDefinitions
+    : config.tools.definitions.filter(({ sourceId, tool }) => isGranted(config.access, principal, sourceId, tool.name));
   return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
