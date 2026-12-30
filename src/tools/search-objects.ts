@@ -138,7 +138,7 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   try {
     // Some engines reject index lookups on views. Never count their rows either.
     // Fall back to individual lookups if only some catalog fields are readable.
-    const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full).catch(() => null) : null;
+    const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full) : null;
     const count = full ? undefined : metadata?.columnCount;
     const columns = count === undefined ? await connector.getTableSchema(name, schema) : [];
     const { indexes, rowCount, comment } = metadata ?? {

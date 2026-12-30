@@ -599,13 +599,15 @@ export class OracleConnector implements Connector {
   async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
     return this.readCatalog("getTableMetadata", `metadata for table ${tableName}`, async (query) => {
       const binds = this.tableBinds(tableName, schema);
-      const [row] = await query<{ NUM_ROWS: number | null; COMMENTS: string | null }>(
+      const rows = await query<{ NUM_ROWS: number | null; COMMENTS: string | null }>(
         `SELECT t.num_rows, c.comments
          FROM all_tables t
          LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name
          WHERE t.owner = :schema AND t.table_name = :table_name`,
         binds
-      );
+      ).catch(() => null);
+      if (!rows) return null;
+      const [row] = rows;
       return {
         rowCount: row?.NUM_ROWS == null ? null : Number(row.NUM_ROWS),
         comment: row?.COMMENTS || null,

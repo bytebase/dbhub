@@ -157,6 +157,14 @@ describe('OracleConnector session tags', () => {
     }
   });
 
+  it('allows field fallback only when the combined stats query fails', async () => {
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockRejectedValueOnce(new Error('stats denied'));
+    expect(await connector.getTableMetadata('items', 'sales', true)).toBeNull();
+    connection.execute.mockResolvedValueOnce({ rows: [] }).mockRejectedValueOnce(new Error('indexes denied'));
+    await expect(connector.getTableMetadata('items', 'sales', true)).rejects.toThrow('indexes denied');
+  });
+
   it('reads the routine type, arguments and source on one tagged session', async () => {
     const { connector, connection, pool } = await connectRecording();
     pool.getConnection.mockClear();

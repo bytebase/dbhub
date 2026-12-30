@@ -312,55 +312,63 @@ export class ClickHouseConnector implements Connector {
     return kind === "DEFAULT" ? expression : `${kind} ${expression}`.trim();
   }
 
-  getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    return this.readTableMetadata(tableName, schema, ["comment", "total_rows"], includeIndexes);
+  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
+    const fields = includeIndexes ? "comment, total_rows, primary_key, sorting_key" : "comment, total_rows";
+    const [table, skipping] = await Promise.all([
+      this.tableFields(tableName, schema, fields).catch(() => null),
+      includeIndexes ? this.skippingIndexes(tableName, schema) : [],
+    ]);
+    if (!table) return null;
+    return {
+      comment: table.comment,
+      rowCount: table.rowCount,
+      indexes: includeIndexes ? this.tableIndexes(table.primary_key, table.sorting_key, skipping) : [],
+    };
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    return (await this.readTableMetadata(tableName, schema, [], true)).indexes;
+    const [table, skipping] = await Promise.all([
+      this.tableFields(tableName, schema, "primary_key, sorting_key"),
+      this.skippingIndexes(tableName, schema),
+    ]);
+    return this.tableIndexes(table.primary_key, table.sorting_key, skipping);
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    return (await this.readTableMetadata(tableName, schema, ["comment"])).comment;
+    return (await this.tableFields(tableName, schema, "comment")).comment;
   }
 
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    return (await this.readTableMetadata(tableName, schema, ["total_rows"])).rowCount;
+    return (await this.tableFields(tableName, schema, "total_rows")).rowCount;
   }
 
-  private async readTableMetadata(
-    tableName: string,
-    schema: string | undefined,
-    fields: ("comment" | "total_rows")[],
-    includeIndexes = false
-  ) {
-    const params = { database: this.databaseOrDefault(schema), table: tableName };
-    const columns = includeIndexes ? [...fields, "primary_key", "sorting_key"] : fields;
-    const [tables, skipping] = await Promise.all([
-      this.catalog<{
-        comment?: string;
-        total_rows?: string | number | null;
-        primary_key?: string;
-        sorting_key?: string;
-      }>(
-        `SELECT ${columns.join(", ")} FROM system.tables
-         WHERE database = {database:String} AND name = {table:String}`,
-        params
-      ),
-      includeIndexes ? this.catalog<{ name: string; expr: string }>(
-        `SELECT name, expr FROM system.data_skipping_indices
-         WHERE database = {database:String} AND table = {table:String}
-         ORDER BY name`,
-        params
-      ) : [],
-    ]);
-    const table = tables[0];
+  private async tableFields(tableName: string, schema: string | undefined, fields: string) {
+    const [table] = await this.catalog<{
+      comment?: string;
+      total_rows?: string | number | null;
+      primary_key?: string;
+      sorting_key?: string;
+    }>(
+      `SELECT ${fields} FROM system.tables
+       WHERE database = {database:String} AND name = {table:String}`,
+      { database: this.databaseOrDefault(schema), table: tableName }
+    );
     return {
       comment: table?.comment || null,
       // Exact for MergeTree, NULL where the engine does not track a count.
       rowCount: table?.total_rows == null ? null : Number(table.total_rows),
-      indexes: includeIndexes ? this.tableIndexes(table?.primary_key, table?.sorting_key, skipping) : [],
+      primary_key: table?.primary_key,
+      sorting_key: table?.sorting_key,
     };
+  }
+
+  private skippingIndexes(tableName: string, schema?: string) {
+    return this.catalog<{ name: string; expr: string }>(
+      `SELECT name, expr FROM system.data_skipping_indices
+       WHERE database = {database:String} AND table = {table:String}
+       ORDER BY name`,
+      { database: this.databaseOrDefault(schema), table: tableName }
+    );
   }
 
   /**
