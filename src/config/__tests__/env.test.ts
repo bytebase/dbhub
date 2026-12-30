@@ -72,6 +72,11 @@ describe('Environment Configuration Tests', () => {
       }
     );
 
+    it.each(['0', '65536', '5432oops', '1.5'])('rejects DB_PORT=%s', DB_PORT => {
+      Object.assign(process.env, baseEnv, { DB_PORT });
+      expect(() => buildDSNFromEnvParams()).toThrow('Invalid value for DB_PORT');
+    });
+
     it('should use custom port when provided', () => {
       Object.assign(process.env, baseEnv, { DB_PORT: '9999' });
 
@@ -347,6 +352,7 @@ describe('Environment Configuration Tests', () => {
       ['ssh-user', { SSH_USER: 'user' }, ['--ssh-user', ''], 'user', env],
       ['ssh-password', { SSH_PASSWORD: '  secret  ' }, [], '  secret  ', env],
       ['port', { PORT: '9090' }, ['--port=0'], 0, cli],
+      ['ssh-port', { SSH_PORT: '65535' }, [], 65535, env],
       ['allowed-hosts', {}, [], [], 'default'],
       ['allowed-hosts', { DBHUB_ALLOWED_HOSTS: 'a, , b,' }, [], ['a', 'b'], env],
       ['allowed-hosts', { DBHUB_ALLOWED_HOSTS: 'a' }, ['--allowed-hosts=*'], ['*'], cli],
@@ -370,6 +376,19 @@ describe('Environment Configuration Tests', () => {
     ] as const)('resolves %s with %j and %j', (name, vars, argv, value, source) => {
       Object.assign(process.env, vars);
       expect(new CliOptions(argv).resolve(name)).toEqual({ value, source });
+    });
+
+    it.each([
+      ['port', 'PORT', '8080oops'],
+      ['port', 'PORT', '65536'],
+      ['port', 'PORT', ' '],
+      ['ssh-port', 'SSH_PORT', '0'],
+      ['ssh-port', 'SSH_PORT', '22.5'],
+      ['ssh-port', 'SSH_PORT', '22oops'],
+    ] as const)('rejects invalid %s values from flags and %s (%j)', (flag, variable, value) => {
+      process.env[variable] = value;
+      expect(() => new CliOptions([]).get(flag)).toThrow(`Invalid value for ${variable}`);
+      expect(() => new CliOptions([`--${flag}=${value}`]).get(flag)).toThrow(`Invalid value for --${flag}`);
     });
 
     describe.each(['host', 'allowed-hosts', 'auth-token', 'config'] as const)('--%s requires a value', name => {

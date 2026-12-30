@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { validPort } from "./port.js";
 import type { SourceConfig } from "../types/config.js";
 import { SQLSERVER_FIELDS, sqlServerOptions } from "../connectors/sqlserver/options.js";
 import { resolveAwsIam } from "../connectors/aws-iam.js";
@@ -48,6 +49,13 @@ function nonEmpty(value: unknown): boolean {
 
 export function resolveAndValidateSource(source: SourceConfig, configPath: string): void {
   const prefix = `Configuration file ${configPath}: source '${source.id}'`;
+  // Check explicit ports before filling display fields from the driver's DSN.
+  for (const field of ["port", "ssh_port"] as const) {
+    const port = source[field];
+    if (port !== undefined && !validPort(port)) {
+      throw new Error(`${prefix} has invalid ${field}. Must be an integer between 1 and 65535.`);
+    }
+  }
   const parsed = resolveSourceFields(source, configPath, prefix);
   if (source.description !== undefined && typeof source.description !== "string") {
     throw new Error(`${prefix} has invalid description. Must be a string.`);
@@ -113,10 +121,7 @@ function validateConnectionOptions(source: SourceConfig, prefix: string): void {
 }
 
 function validateSsh(source: SourceConfig, prefix: string): void {
-  const { ssh_port, ssh_agent, ssh_host_key_fingerprint: pin } = source;
-  if (ssh_port !== undefined && (typeof ssh_port !== "number" || ssh_port <= 0 || ssh_port > 65535)) {
-    throw new Error(`${prefix} has invalid ssh_port. Must be between 1 and 65535.`);
-  }
+  const { ssh_agent, ssh_host_key_fingerprint: pin } = source;
   if (ssh_agent !== undefined && !nonEmpty(ssh_agent)) {
     throw new Error(`${prefix} has invalid ssh_agent. Must be a path to an SSH agent socket.`);
   }

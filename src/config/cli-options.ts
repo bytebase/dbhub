@@ -1,3 +1,4 @@
+import { parsePort } from "./port.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 
@@ -63,7 +64,6 @@ function keepalive(value: string, label: string): number {
   return parsed;
 }
 
-const port = (value: string) => parseInt(value, 10);
 const text = (value: string) => value;
 const commaList = (value: string) => value.split(",").map(item => item.trim()).filter(Boolean);
 
@@ -87,7 +87,7 @@ const OPTIONS = {
   dsn: { env: "DSN", parse: text },
   id: { env: "ID", parse: text },
   transport: { env: "TRANSPORT", parse: transport, default: "stdio" },
-  port: { env: "PORT", parse: port, default: 8080 },
+  port: { env: "PORT", parse: (value, label) => parsePort(value, label, 0), default: 8080 },
   host: {
     env: "DBHUB_HOST", envValue: "trim", requiredValue: "127.0.0.1",
     parse: text, default: "0.0.0.0",
@@ -105,7 +105,7 @@ const OPTIONS = {
   },
 
   "ssh-host": { env: "SSH_HOST", parse: text },
-  "ssh-port": { env: "SSH_PORT", parse: port },
+  "ssh-port": { env: "SSH_PORT", parse: parsePort },
   "ssh-user": { env: "SSH_USER", parse: text },
   "ssh-password": { env: "SSH_PASSWORD", parse: text },
   "ssh-key": { env: "SSH_KEY", parse: expandHomeDir },

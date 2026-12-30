@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
+import { parsePort } from "./port.js";
 import { resolveSSHHost } from "./ssh.js";
 import { type CliOptions, rejectRemovedEnvVars } from "./cli-options.js";
 import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, isConnectorType } from "../connectors/databases.js";
@@ -58,7 +59,7 @@ export function buildDSNFromEnvParams(): { dsn: string; source: string } | null 
     throw new Error(`Unsupported DB_TYPE: ${DB_TYPE}. Supported types: ${supported.join(", ")}`);
   }
 
-  const port = DB_PORT || DATABASES[protocol].port;
+  const port = DB_PORT ? parsePort(DB_PORT, "DB_PORT") : DATABASES[protocol].port;
   const credentials = `${encodeURIComponent(DB_USER)}:${encodeURIComponent(DB_PASSWORD)}`;
   const dsn = `${protocol}://${credentials}@${bracketIPv6(DB_HOST)}:${port}/${encodeURIComponent(DB_NAME)}`;
   return { dsn, source };

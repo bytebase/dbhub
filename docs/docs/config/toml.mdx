@@ -1052,7 +1052,7 @@ default = 10
 | `dsn` | string | ✅* | Database connection string (*or the individual parameters below) |
 | `type` | string | ❌ | [Connector name](/docs/supported-databases#native-connectors) when using individual fields, such as `postgres` or `mysql` |
 | `host` | string | ❌ | Database host (with `type`) |
-| `port` | number | ❌ | Database port (default: the standard port for `type`) |
+| `port` | integer | ❌ | Database port from 1 to 65535 (default: the standard port for `type`) |
 | `database` | string | ❌ | Database name, Oracle service name, SQLite path, or DuckDB target (file path, `:memory:`, or a target such as `quack:host:9494`) |
 | `user` | string | ❌ | Database username |
 | `password` | string | ❌ | Database password (no URL encoding needed). May be omitted for ClickHouse, whose `default` user has none out of the box |
@@ -1080,7 +1080,7 @@ default = 10
 | `collation` | string | ❌ | MySQL/MariaDB: connection collation (`utf8mb4_0900_ai_ci`) |
 | `[sources.session]` | table | ❌ | MySQL/PostgreSQL: session settings applied to every new connection. ClickHouse: settings sent with every request |
 | `ssh_host` | string | ❌ | SSH server hostname |
-| `ssh_port` | number | ❌ | SSH server port (default: 22) |
+| `ssh_port` | integer | ❌ | SSH server port from 1 to 65535 (default: 22) |
 | `ssh_user` | string | ❌ | SSH username |
 | `ssh_password` | string | ❌ | SSH password |
 | `ssh_key` | string | ❌ | SSH private key path or base64-encoded key |

@@ -370,6 +370,16 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       expect(result.sources[0][field]).toBe(value);
     });
 
+    describe.each(['port', 'ssh_port'] as const)('%s', field => {
+      it.each([1, 65535])('accepts %s', value => {
+        expect(loadSource(`${field} = ${value}`).sources[0][field]).toBe(value);
+      });
+
+      it.each([-1, 0, 22.5, 65536, 'nan', 'inf', '"22"'])('rejects %s', value => {
+        expect(() => loadSource(`${field} = ${value}`)).toThrow(`invalid ${field}`);
+      });
+    });
+
     // Node clamps non-finite or overflowing timer delays to 1 ms.
     describe.each([
       ['connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
