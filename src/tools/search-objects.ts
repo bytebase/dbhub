@@ -220,9 +220,8 @@ async function searchColumnsAndIndexes(
   return results;
 }
 
-async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
-  const { object_type: type, detail_level: level, table } = search;
-  if (table && !search.schema) {
+function validateFilters({ object_type: type, schema, table }: SearchInput): void {
+  if (table && !schema) {
     throw new ToolError("The 'table' parameter requires 'schema' to be specified", "SCHEMA_REQUIRED");
   }
   if (table && type !== "column" && type !== "index") {
@@ -235,7 +234,10 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
   if (!SEARCH_OBJECT_TYPES.includes(type)) {
     throw new ToolError(`Unsupported object_type: ${type}`, "INVALID_OBJECT_TYPE");
   }
+}
 
+async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
+  const { object_type: type, detail_level: level } = search;
   const schemas = await resolveSchemas(connector, search.schema);
   const pattern = likePatternToRegex(search.pattern);
   // Probe one extra match to detect truncation, but only fetch details for the page.
@@ -310,6 +312,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         }),
       },
       async ({ connect }) => {
+        validateFilters(filters);
         const source = await connect();
         // One view for the whole search, where the engine's objects come from a sample
         const connector = source.beginSearch?.() ?? source;
