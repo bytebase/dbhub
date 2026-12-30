@@ -275,6 +275,9 @@ export interface Connector {
    */
   getViews(schema?: string): Promise<string[]>;
 
+  /** Discover both in one request when they share a catalog. */
+  getTablesAndViews?(schema?: string): Promise<{ tables: string[]; views: string[] }>;
+
   /**
    * Get schema information for a specific table
    * @param tableName The name of the table to get schema information for

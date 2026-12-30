@@ -228,6 +228,23 @@ describe('search_objects', () => {
   });
 
   describe('columns and indexes', () => {
+    it('lists MongoDB collections once per column search, with views last', async () => {
+      const { MongoDBConnector } = await import('../../connectors/mongodb/index.js');
+      const mongo = new MongoDBConnector();
+      const listCollections = vi.fn(() => ({ toArray: async () => [
+        { name: 'active', type: 'view' }, { name: 'users' }, { name: 'system.views' },
+        { name: 'events', type: 'timeseries' },
+      ] }));
+      Object.assign(mongo, { defaultDatabase: 'shop', client: { db: () => ({ listCollections }) } });
+      vi.spyOn(mongo, 'getTableSchema').mockResolvedValue([id]);
+      const run = handlerFor(mongo);
+      for (const count of [1, 2]) {
+        const { data } = parseToolResponse(await run({ object_type: 'column' }, null));
+        expect(data.results).toEqual(['events', 'users', 'active'].map(table => ({ name: 'id', table, schema: 'shop' })));
+        expect(listCollections).toHaveBeenCalledTimes(count);
+      }
+    });
+
     it('searches table columns before view columns', async () => {
       const data = await search({ object_type: 'column', pattern: '%id' });
       expect(data.results).toEqual([

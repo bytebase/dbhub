@@ -224,22 +224,26 @@ export class MongoDBConnector implements CommandConnector {
     return this.defaultDatabase ?? null;
   }
 
-  private async listCollections(schema: string | undefined): Promise<{ name: string; type?: string }[]> {
+  async getTablesAndViews(schema?: string) {
     const collections = await this.db(schema)
       .listCollections({}, { nameOnly: true, authorizedCollections: true, ...this.timeoutOptions })
       .toArray();
-    return collections
-      .filter(({ name }) => !name.startsWith("system."))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const tables: string[] = [];
+    const views: string[] = [];
+    for (const { name, type } of collections) {
+      if (!name.startsWith("system.")) (type === "view" ? views : tables).push(name);
+    }
+    const byName = (a: string, b: string) => a.localeCompare(b);
+    return { tables: tables.sort(byName), views: views.sort(byName) };
   }
 
   /** Collections, time-series collections included. */
   async getTables(schema?: string): Promise<string[]> {
-    return (await this.listCollections(schema)).filter(({ type }) => type !== "view").map(({ name }) => name);
+    return (await this.getTablesAndViews(schema)).tables;
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    return (await this.listCollections(schema)).filter(({ type }) => type === "view").map(({ name }) => name);
+    return (await this.getTablesAndViews(schema)).views;
   }
 
   /**
