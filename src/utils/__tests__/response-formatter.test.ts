@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createToolErrorResponse, createToolSuccessResponse } from "../response-formatter.js";
 
 describe("tool response JSON", () => {
+  it("keeps success and error payloads compact without stripping whitespace in strings", () => {
+    const rows = [{ text: "a  b\nc" }];
+    const success = createToolSuccessResponse({ rows });
+    const failure = createToolErrorResponse("bad  value");
+    expect(success.content[0].text).toBe(JSON.stringify({ success: true, data: { rows } }));
+    expect(failure.content[0].text).toBe(JSON.stringify({ success: false, error: "bad  value", code: "ERROR" }));
+  });
+
   it("preserves exact integers and distinguishes non-finite numbers from null", () => {
     const rows = [
       { id: 2033735037361704962n, count: 42n, name: "test", active: true },
