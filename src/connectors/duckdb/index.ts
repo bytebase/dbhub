@@ -46,7 +46,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { groupMemberNames, groupRelations } from "../introspection-utils.js";
+import { groupByTable, groupMemberNames, groupRelations } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -622,22 +622,32 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return this.readCatalog({ schema, name: tableName }, async (query) => {
-      const rows = await query(
-        `SELECT column_name, data_type, is_nullable, column_default, comment
+  async getColumns(schema: string, relations: readonly string[]) {
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    return this.serialize(async () => {
+      const rows = await this.query(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default, comment
          FROM duckdb_columns()
-         WHERE ${CATALOG_SCOPE} AND table_name = $2
-         ORDER BY column_index`
+         WHERE ${CATALOG_SCOPE} AND table_name IN (${relations.map((_, i) => `$${i + 2}`).join(", ")})
+         ORDER BY table_name, column_index`,
+        [schema || null, ...relations]
       );
-      return rows.map((row) => ({
-        column_name: String(row.column_name),
-        data_type: String(row.data_type),
-        is_nullable: row.is_nullable ? "YES" : "NO",
-        column_default: (row.column_default as string | null) ?? null,
-        description: (row.comment as string | null) || null,
-      }));
+      return groupByTable(
+        rows.map(row => ({ table_name: String(row.table_name), row })),
+        ({ row }): TableColumn => ({
+          column_name: String(row.column_name),
+          data_type: String(row.data_type),
+          is_nullable: row.is_nullable ? "YES" : "NO",
+          column_default: (row.column_default as string | null) ?? null,
+          description: (row.comment as string | null) || null,
+        }),
+        relations
+      );
     });
+  }
+
+  async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
+    return (await this.getColumns(schema ?? "", [tableName])).get(tableName) ?? [];
   }
 
   async getColumnNames(schema: string, tables: readonly string[]) {
