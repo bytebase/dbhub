@@ -72,6 +72,36 @@ describe("ToolRegistry", () => {
     });
   });
 
+  describe("caller parameter settings", () => {
+    function register(settings: Record<string, unknown>) {
+      const param = { name: "value", description: "Value", type: "integer", ...settings } as ParameterConfig;
+      return new ToolRegistry({ sources, tools: [{
+        name: "lookup", source: "db1", description: "Lookup", statement: "SELECT $1", parameters: [param],
+      }] });
+    }
+
+    it.each([
+      [{ default: "1" }, "default must match type 'integer'"],
+      [{ default: 1.5 }, "default must match type 'integer'"],
+      [{ type: "array", default: "a" }, "default must match type 'array'"],
+      [{ type: "float", default: NaN }, "default must match type 'float'"],
+      [{ allowed_values: [1, "2"] }, "allowed_values must contain only values of type 'integer'"],
+      [{ type: "string", allowed_values: [false] }, "allowed_values must contain only values of type 'string'"],
+      [{ allowed_values: false }, "allowed_values must be an array"],
+      [{ required: "false" }, "required must be a boolean"],
+    ] as const)("rejects %j", (settings, message) => {
+      expect(() => register(settings)).toThrow(`Tool 'lookup', parameter 'value': ${message}`);
+    });
+
+    it.each([
+      { default: 0, allowed_values: [0, 1] },
+      { type: "boolean", default: false, allowed_values: [false] },
+      { type: "array", default: ["a", 2], allowed_values: ["a", 2] },
+    ])("accepts %j", settings => {
+      expect(() => register(settings)).not.toThrow();
+    });
+  });
+
   it("checks an array default against allowed_values element by element", () => {
     const tool = (value: string[]) => ({
       name: "by_status",

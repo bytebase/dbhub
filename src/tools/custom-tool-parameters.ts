@@ -110,13 +110,25 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
     throw new Error(`${label} missing 'description' field`);
   }
 
+  if (param.required !== undefined && typeof param.required !== "boolean") {
+    throw new Error(`${label}: required must be a boolean`);
+  }
+  const schema = schemas[param.type];
+  if (param.default !== undefined && !schema.safeParse(param.default).success) {
+    throw new Error(`${label}: default must match type '${param.type}'`);
+  }
+
   const allowed = param.allowed_values;
-  if (!allowed) return;
+  if (allowed === undefined) return;
   if (!Array.isArray(allowed)) {
     throw new Error(`${label}: allowed_values must be an array`);
   }
   if (allowed.length === 0) {
     throw new Error(`${label}: allowed_values cannot be empty`);
+  }
+  // Array choices constrain individual elements, whose schema accepts any type.
+  if (param.type !== "array" && allowed.some(value => !schema.safeParse(value).success)) {
+    throw new Error(`${label}: allowed_values must contain only values of type '${param.type}'`);
   }
   if (param.default !== undefined && !isAllowed(param, param.default)) {
     throw new Error(`${label}: default value '${param.default}' is not in allowed_values: ${allowed.join(", ")}`);
