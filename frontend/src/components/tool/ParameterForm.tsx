@@ -81,7 +81,6 @@ function ParameterInput({ parameter, value, onChange }: {
             id={id}
             name={name}
             type={spec.inputType}
-            step="any"
             inputMode={spec.inputMode}
             required={required}
             value={Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? String(value) : value ?? ''}

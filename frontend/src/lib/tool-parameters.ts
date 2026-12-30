@@ -1,3 +1,4 @@
+import { parseNumericInput } from './numeric-input';
 import { ownValue } from './utils';
 import type { ToolParameter } from '../types/datasource';
 
@@ -5,7 +6,7 @@ type ParameterValue = string | number | boolean | string[] | undefined;
 export type ParameterValues = Record<string, ParameterValue>;
 
 interface ParameterSpec {
-  inputType: 'text' | 'number' | 'checkbox';
+  inputType: 'text' | 'checkbox';
   inputMode?: 'numeric' | 'decimal';
   hint?: string;
   parse: (value: ParameterValue, required: boolean) => ParameterValue;
@@ -21,28 +22,29 @@ const text: ParameterSpec = {
   parse: value => value === '' ? undefined : value,
 };
 
-const decimal: ParameterSpec = {
-  inputType: 'number',
-  inputMode: 'decimal',
-  parse: value => value === undefined || value === '' ? undefined : Number(value),
-};
+function numericSpec(integer: boolean): ParameterSpec {
+  return {
+    // A number input hides invalid URL values by replacing them with an empty string.
+    inputType: 'text',
+    inputMode: integer ? 'numeric' : 'decimal',
+    parse: value => typeof value === 'string' || typeof value === 'number'
+      ? parseNumericInput(String(value), integer) : undefined,
+    validate: value => {
+      if (value === '' || parseNumericInput(value, integer) !== undefined) return '';
+      if (!integer) return 'Enter a finite number.';
+      return Math.abs(Number(value)) > Number.MAX_SAFE_INTEGER
+        ? `Enter a whole number between ${Number.MIN_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}.`
+        : 'Enter a whole number.';
+    },
+  };
+}
 
+const decimal = numericSpec(false);
 const specs = new Map<string, ParameterSpec>([
   ['string', text],
   ['float', decimal],
   ['number', decimal],
-  ['integer', {
-    ...decimal,
-    inputMode: 'numeric',
-    // Keep rounded integers out of the SQL preview as well as the submitted arguments.
-    parse: value => value !== '' && Number.isSafeInteger(Number(value)) ? Number(value) : undefined,
-    validate: value => {
-      if (value === '') return '';
-      const number = Number(value);
-      if (!Number.isInteger(number)) return 'Enter a whole number.';
-      return Number.isSafeInteger(number) ? '' : `Enter a whole number between ${Number.MIN_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}.`;
-    },
-  }],
+  ['integer', numericSpec(true)],
   ['array', {
     inputType: 'text',
     hint: 'Separate values with commas.',

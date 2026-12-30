@@ -35,6 +35,7 @@ describe('Workbench object search', () => {
 
   it.each([
     ['0', false], ['1', true], ['1000', true], ['1001', false], ['1.5', false], ['abc', false],
+    ['1.0000000000000001', false], ['0x10', false], ['1e2', true], ['1e999', false],
   ] as const)('checks the limit %s', (limit, valid) => {
     const values = { ...DEFAULT_SEARCH_OBJECTS_VALUES, limit };
     expect(validateSearchObjects(values)).toEqual(valid ? {} : { limit: 'Enter a whole number between 1 and 1000.' });

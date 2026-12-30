@@ -1,3 +1,4 @@
+import { parseNumericInput } from './numeric-input';
 import {
   SEARCH_DEFAULTS,
   SEARCH_DETAIL_LEVELS,
@@ -79,8 +80,8 @@ export function validateSearchObjects(values: SearchObjectsValues): SearchObject
 
   const trimmedLimit = values.limit.trim();
   if (trimmedLimit !== '') {
-    const parsed = Number(trimmedLimit);
-    if (!Number.isInteger(parsed) || parsed < SEARCH_LIMIT.min || parsed > SEARCH_LIMIT.max) {
+    const parsed = parseNumericInput(trimmedLimit, true);
+    if (parsed === undefined || parsed < SEARCH_LIMIT.min || parsed > SEARCH_LIMIT.max) {
       errors.limit = `Enter a whole number between ${SEARCH_LIMIT.min} and ${SEARCH_LIMIT.max}.`;
     }
   }
@@ -90,13 +91,13 @@ export function validateSearchObjects(values: SearchObjectsValues): SearchObject
 
 export function buildSearchObjectsArgs(values: SearchObjectsValues) {
   const { schema, table } = getSearchFilters(values);
-  const limit = values.limit.trim();
+  const limit = parseNumericInput(values.limit.trim(), true);
   return {
     object_type: values.object_type,
     pattern: values.pattern.trim() || SEARCH_DEFAULTS.pattern,
     detail_level: values.detail_level,
     ...(schema && { schema }),
     ...(table && { table }),
-    ...(limit && { limit: Number(limit) }),
+    ...(limit !== undefined && { limit }),
   };
 }
