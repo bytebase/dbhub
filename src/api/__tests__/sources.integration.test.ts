@@ -133,7 +133,7 @@ describe('Data Sources API Integration Tests', () => {
       }
     );
 
-    it.each(['nonexistent_source', 'test@#$%'])('should return 404 for non-existent source %s', async (sourceId) => {
+    it.each(['nonexistent_source', 'test@#$%', 'east/west', 'east%2Fwest', 'a..b'])('should return 404 for non-existent source %s', async (sourceId) => {
       const response = await fetch(`${server.baseUrl}/api/sources/${encodeURIComponent(sourceId)}`);
 
       expect(response.status).toBe(404);

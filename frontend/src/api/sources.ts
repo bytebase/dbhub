@@ -1,5 +1,6 @@
 import type { DataSource } from '../types/datasource';
 import { ApiError } from './errors';
+import { sourceIdSegment } from '../lib/routes';
 import { getJson } from './get-json';
 
 export function fetchSources(): Promise<DataSource[]> {
@@ -8,12 +9,8 @@ export function fetchSources(): Promise<DataSource[]> {
 
 export function fetchSource(sourceId: string): Promise<DataSource> {
   return getJson('source', () => {
-    if (!sourceId || sourceId.trim() === '') {
-      throw new ApiError('Source ID cannot be empty', 400);
-    }
-    if (sourceId.includes('/') || sourceId.includes('..')) {
-      throw new ApiError('Invalid source ID format', 400);
-    }
-    return `sources/${encodeURIComponent(sourceId)}`;
+    const segment = sourceIdSegment(sourceId);
+    if (!segment) throw new ApiError(sourceId.trim() ? 'Invalid source ID format' : 'Source ID cannot be empty', 400);
+    return `sources/${segment}`;
   }, `Source not found: ${sourceId}`);
 }
