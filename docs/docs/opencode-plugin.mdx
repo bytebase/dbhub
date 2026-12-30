@@ -1,0 +1,60 @@
+---
+title: "OpenCode Plugin"
+description: "Install DBHub in OpenCode as a plugin — read-only MCP server plus setup and schema-exploration skills"
+---
+
+The OpenCode plugin is the native install path for [OpenCode](https://opencode.ai): one command registers the DBHub MCP server and adds two skills that teach OpenCode how to connect and how to explore schemas token-efficiently. Like the [MCP Bundle](/docs/mcpb) and the [Claude Code Plugin](/docs/claude-code-plugin), it is **read-only by design**.
+
+It is the same [`plugin/`](https://github.com/bytebase/dbhub/tree/main/plugin) directory the Claude Code and Codex plugins use, with `package.json`, `opencode.ts`, and `opencode-data.ts` alongside, and includes:
+
+- **MCP server** — runs `npx @bytebase/dbhub` (pinned to the plugin version) over stdio against a bundled read-only configuration.
+- **`dbhub-setup`** — helps you build the connection string, troubleshoot connection failures, and graduate to a multi-database TOML config when you outgrow the plugin.
+- **`dbhub-explore`** — teaches OpenCode the progressive-disclosure workflow for [`search_objects`](/docs/tools/search-objects) (`names` → `summary` → `full`), keeping schema exploration cheap on large databases.
+
+## Install
+
+Set your database connection string (DSN) in the environment OpenCode starts from — for example in `~/.zshrc`:
+
+```bash
+export DBHUB_DSN="postgres://user:password@localhost:5432/dbname"
+```
+
+OpenCode's background server keeps the environment it started with. If OpenCode is already running, restart the background server so it picks up the variable, then register the plugin:
+
+```bash
+opencode service restart
+opencode plugin add 'github:bytebase/dbhub#main::path:plugin'
+```
+
+Open OpenCode and run `/mcps` to confirm the `dbhub` server is connected. The plugin adds two skills: mention `@dbhub-setup` to build the connection string, or `@dbhub-explore` to learn the schema-exploration workflow.
+
+<Note>
+OpenCode has no install-time prompt for plugin settings, so the plugin forwards `DBHUB_DSN` from the environment its background server started with instead of storing the connection string anywhere. If the variable is unset, the server exits at startup with `references unset environment variable(s): DBHUB_DSN`. If you export it after OpenCode is already running, run `opencode service restart`; if the desktop app still doesn't inherit your shell environment, register DBHub directly as shown below.
+</Note>
+
+<Note>
+Requires OpenCode V2 and Node.js >= 22.5.0 on the machine running OpenCode — `npx` fetches the `@bytebase/dbhub` package on first launch, which can take up to a minute (the plugin allows 120 seconds). The machine connects **directly** to the database, so the database must be reachable from it (VPN or network allow-list).
+</Note>
+
+For development on the plugin itself, load the checkout directly from `opencode.jsonc` at the repo root instead:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./plugin"]
+}
+```
+
+## Read-only by design
+
+The plugin ships the same bundled read-only policy as the [MCP Bundle](/docs/mcpb#read-only-by-design): `readonly = true` and `max_rows = 1000` on `execute_sql`, plus engine-level read-only enforcement. Still, connect with a least-privilege, read-only database account — defense in depth beats configuration alone. See [Read-Only Mode](/docs/config/read-only-mode) for what the setting does and does not cover.
+
+## When to use the plugin vs. `opencode mcp add`
+
+The plugin covers the common case: one database, read-only, zero config files. For write access, multiple databases, SSH tunnels, or [custom tools](/docs/tools/custom-tools), register DBHub directly with your own [TOML configuration](/docs/config/toml):
+
+```bash
+opencode mcp add dbhub -- npx -y @bytebase/dbhub@latest --transport stdio --config /path/to/dbhub.toml
+```
+
+Remove the plugin afterwards (`opencode plugin remove 'github:bytebase/dbhub#main::path:plugin'`) to avoid two overlapping DBHub instances. See the [Installation guide](/docs/installation#opencode) for all OpenCode registration options.
