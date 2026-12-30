@@ -109,9 +109,11 @@ describe("prepareConfig", () => {
     expect(getToolLabelsForSource("app", config)).toEqual(["execute_sql", "find_row"]);
     expect(schema).not.toHaveBeenCalled();
     expect(sql).not.toHaveBeenCalled();
-    getToolsForSource("app", config);
+    const first = getToolsForSource("app", config);
     expect(schema).toHaveBeenCalled();
-    expect(sql).toHaveBeenCalled();
+    expect(sql).toHaveBeenCalledTimes(1);
+    expect(getToolsForSource("app", config)[1].placeholders).toBe(first[1].placeholders);
+    expect(sql).toHaveBeenCalledTimes(1);
   });
 
   it("names built-in tools by the source count of the configuration it is given", () => {
