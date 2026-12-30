@@ -8,7 +8,8 @@ import { SQLITE_MEMORY_PATH, parseSqliteDsnPath } from "../utils/sqlite-dsn.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
 import { DATABASES, isSqlConnectorType } from "../connectors/databases.js";
 import { buildDSNFromSource } from "./source-dsn.js";
-import { nonEmpty, resolveAndValidateSource } from "./source-validation.js";
+import { nonEmpty } from "./validation.js";
+import { resolveAndValidateSource } from "./source-validation.js";
 
 interface LoadedConfig {
   sources: SourceConfig[];

@@ -1,3 +1,4 @@
+import { nonEmpty } from "./validation.js";
 import fs from "node:fs";
 import { validPort } from "./port.js";
 import type { SourceConfig } from "../types/config.js";
@@ -42,10 +43,6 @@ function requireSupportedEngine<K extends keyof typeof OPTION_ENGINES>(
   const names = engines.map(type => DATABASES[type].name);
   const supported = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   throw new Error(`${prefix} has ${label} but it is only supported for ${supported} sources.`);
-}
-
-export function nonEmpty(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
 }
 
 export function resolveAndValidateSource(source: SourceConfig, configPath: string): void {
