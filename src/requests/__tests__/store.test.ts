@@ -6,6 +6,8 @@ function createRequest(overrides: Partial<Request> = {}): Request {
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     sourceId: "test_db",
+    sourceType: "postgres",
+    readonly: false,
     toolName: "execute_sql_test_db",
     sql: "SELECT 1",
     durationMs: 10,
@@ -57,6 +59,15 @@ describe("RequestStore", () => {
     it("should return empty array for unknown sourceId", () => {
       store.add(createRequest({ sourceId: "db1" }));
       expect(store.getAll("unknown")).toEqual([]);
+    });
+
+    it("keeps equal timestamps stable and orders milliseconds across midnight", () => {
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      store.add(createRequest({ id: "first", timestamp }));
+      store.add(createRequest({ id: "older", timestamp: "2025-12-31T23:59:59.999Z" }));
+      store.add(createRequest({ id: "second", timestamp }));
+      store.add(createRequest({ id: "newer", timestamp: "2026-01-01T00:00:00.001Z" }));
+      expect(store.getAll().map(r => r.id)).toEqual(["newer", "first", "second", "older"]);
     });
 
     it("should return requests newest first, for every source or only the one asked for", () => {

@@ -1,158 +1,82 @@
-/**
- * How long a source has to connect.
- *
- * `connection_timeout` is passed to each driver, which times the part of
- * connecting it knows about and fails with its own error. That is not the
- * same part on every driver: most stop their timer once the login is done, so
- * a server that accepts the login and then goes quiet could hold a connect
- * for good, and some have no limit at all unless one is set.
- *
- * So ConnectorManager also limits the whole connect (connectWithinLimit), the
- * same way for every engine. A tool call on a source waits for that source's
- * connect, and so does every other call on it: a connect that never ended
- * blocked them all.
- */
+import { MAX_TIMER_MS, toTimeoutMs } from "./timeout.js";
+import type { Connector, ConnectorConfig } from "../connectors/interface.js";
+import { ClientQueryTimeoutError, withClientQueryDeadline } from "./query-timeout.js";
+import { closeQuietly } from "./resource-cleanup.js";
 
-import type { Connector, ConnectorConfig, ConnectorType } from "../connectors/interface.js";
-
-/**
- * The limit for a source that sets no `connection_timeout`: the longest any
- * driver waits by its own default (MongoDB's server selection). A driver
- * whose own default is shorter still gives up at that.
- */
 export const DEFAULT_CONNECTION_TIMEOUT_SECONDS = 30;
-
-/**
- * How long after the limit the manager stops waiting. A driver's own timer
- * fires at the limit and says what it was waiting for, so it gets to answer
- * first.
- */
+// Let the driver's more specific error arrive before the manager gives up.
 export const CONNECT_DEADLINE_GRACE_MS = 2_000;
+const CLOSE_TIMEOUT_MS = 30_000;
 
-/** The longest delay a Node timer takes; a longer one fires at once. */
-const MAX_TIMER_MS = 2_147_483_647;
-
-/**
- * The largest `connection_timeout` (seconds) whose limit here still fits a
- * timer. Enforced when the config is loaded; connectWithinLimit covers a
- * ConnectorConfig that did not come through the loader.
- */
 export const MAX_CONNECTION_TIMEOUT_SECONDS = Math.floor((MAX_TIMER_MS - CONNECT_DEADLINE_GRACE_MS) / 1000);
 
-const CONNECT_DEADLINE_MARKER = Symbol("connectDeadline");
-
-/**
- * How long the manager waits for a connect with `connectionTimeoutSeconds`
- * configured (or not), in ms. Undefined when that is more than a timer holds
- * (setTimeout would fire after 1 ms): such a source is not limited here.
- */
-export function connectDeadlineMs(connectionTimeoutSeconds: number | undefined): number | undefined {
-  const seconds = connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
-  const ms = seconds * 1000 + CONNECT_DEADLINE_GRACE_MS;
-  return ms <= MAX_TIMER_MS ? ms : undefined;
-}
-
-/**
- * What a connect that ran out of time is rejected with. ETIMEDOUT: the source
- * did not answer in time, which a caller reports as it does any connect that
- * timed out.
- */
-export function connectDeadlineError(connectionTimeoutSeconds: number | undefined): Error {
-  const seconds = connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
-  const origin = connectionTimeoutSeconds === undefined ? "the default; set connection_timeout to change it" : "connection_timeout";
-  return Object.assign(new Error(`Did not finish connecting within ${seconds} s (${origin})`), {
-    code: "ETIMEDOUT",
-    [CONNECT_DEADLINE_MARKER]: true,
-  });
-}
-
-/** True for the error of connectDeadlineError. */
-export function isConnectDeadlineError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as Record<symbol, unknown>)[CONNECT_DEADLINE_MARKER] === true
+/** A server that completed login can still stall on the first round trip. */
+export function probeTimeoutError(timeoutMs: number, operation: "query" | "command" = "query"): Error {
+  return Object.assign(
+    new Error(`Connected, but the server did not answer the first ${operation} within ${timeoutMs}ms`),
+    { code: "ETIMEDOUT" }
   );
 }
 
-/**
- * Whether an engine's connect() is limited. Every engine has an entry, so a
- * new connector says which it is:
- *
- * - "limited": a server is on the other end, and it can go quiet.
- * - "never": an embedded engine. Opening a large file, or attaching a remote
- *   one, takes as long as it takes.
- */
-const CONNECT_LIMIT: Record<ConnectorType, "limited" | "never"> = {
-  postgres: "limited",
-  mysql: "limited",
-  mariadb: "limited",
-  sqlserver: "limited",
-  mongodb: "limited",
-  redis: "limited",
-  oracle: "limited",
-  clickhouse: "limited",
-  sqlite: "never",
-  duckdb: "never",
-};
+/** A timed-out checkout stays queued. Return any late connection to the pool. */
+export async function getConnectionWithin<T extends { release(): void | Promise<void> }>(
+  pending: Promise<T>,
+  timeoutMs: number | undefined,
+  timeoutError: (ms: number) => Error
+): Promise<T> {
+  if (timeoutMs === undefined) return pending;
+  try {
+    return await withClientQueryDeadline(pending, timeoutMs);
+  } catch (error) {
+    if (!(error instanceof ClientQueryTimeoutError)) throw error;
+    pending.then(
+      (late) => closeQuietly(() => late.release()),
+      () => {}
+    );
+    throw timeoutError(timeoutMs);
+  }
+}
 
-/** How long a replaced or discarded connector has to close. */
-const CLOSE_TIMEOUT_MS = 30_000;
-
-/**
- * `connector.connect()`, with a limit on the whole of it:
- * `config.connectionTimeoutSeconds` (30 s when unset) and a little more, so
- * that a driver timing its own part answers first, with what it was waiting
- * for. How ConnectorManager opens every connection.
- *
- * An init script takes as long as its statements take, so the limit ends
- * where the script begins: a connector whose connect() runs one on the server
- * (Oracle, ClickHouse) says so through `onInitScriptStart`. Reaching the
- * server, logging in and the connector's own setup come before that and stay
- * limited, script or not. An embedded engine is not limited at all (see
- * CONNECT_LIMIT).
- *
- * A connect that runs out of time cannot be stopped from here. Its connector
- * is closed at once, which ends whatever it has opened so far, and again if
- * the connect finishes after all, so nothing it opened is left behind.
- */
+/** Bound login and setup. Drivers can stop timing as soon as a socket opens. */
 export async function connectWithinLimit(
   connector: Connector,
   dsn: string,
   initScript: string | undefined,
   config: ConnectorConfig
 ): Promise<void> {
-  const limitMs = connectDeadlineMs(config.connectionTimeoutSeconds);
-  if (CONNECT_LIMIT[connector.id] === "never" || limitMs === undefined) {
+  const seconds = config.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS;
+  const limitMs = toTimeoutMs(seconds) + CONNECT_DEADLINE_GRACE_MS;
+  // Embedded databases can take arbitrarily long to open a file. Direct callers
+  // can also supply a delay beyond the range accepted by the config loader.
+  const embedded = connector.id === "sqlite" || connector.id === "duckdb";
+  if (embedded || !Number.isFinite(limitMs) || limitMs > MAX_TIMER_MS) {
     return connector.connect(dsn, initScript, config);
   }
 
-  let reportScriptStarted: () => void = () => {};
-  const scriptStarted = new Promise<void>((resolve) => (reportScriptStarted = resolve));
-  const connecting = connector.connect(dsn, initScript, {
-    ...config,
-    onInitScriptStart: reportScriptStarted,
+  let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const origin = config.connectionTimeoutSeconds === undefined
+        ? "the default; set connection_timeout to change it"
+        : "connection_timeout";
+      const error = new Error(`Did not finish connecting within ${seconds} s (${origin})`);
+      reject(Object.assign(error, { code: "ETIMEDOUT" }));
+      void disconnectWithinLimit(connector);
+    }, limitMs);
   });
 
-  let timer: NodeJS.Timeout | undefined;
-  const outOfTime = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(connectDeadlineError(config.connectionTimeoutSeconds)), limitMs);
-  });
   try {
-    await Promise.race([connecting, outOfTime, scriptStarted]);
-    clearTimeout(timer);
-    // Connected, or the script has started and has all the time it needs.
-    await connecting;
-  } catch (error) {
-    if (isConnectDeadlineError(error)) {
-      void disconnectWithinLimit(connector);
-      connecting.then(
-        () => disconnectWithinLimit(connector),
-        // It failed on its own in the end. The caller already has an answer.
-        () => {}
-      );
-    }
-    throw error;
+    const connecting = connector.connect(dsn, initScript, {
+      ...config,
+      // Only the script itself may run past the deadline.
+      onInitScriptStart: () => clearTimeout(timer),
+    }).then(() => {
+      // A driver may finish opening a pool after the first disconnect.
+      if (timedOut) void disconnectWithinLimit(connector);
+    });
+    await Promise.race([connecting, deadline]);
   } finally {
     clearTimeout(timer);
   }

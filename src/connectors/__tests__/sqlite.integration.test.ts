@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
-import { SQLiteConnector } from "../sqlite/index.js";
+import { SQLiteConnector, parseSqliteDsn } from "../sqlite/index.js";
 import { ConnectorManager } from "../manager.js";
+import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import {
   IntegrationTestBase,
   type TestContainer,
@@ -32,6 +33,15 @@ class SQLiteTestContainer implements TestContainer {
     }
   }
 }
+
+it("reports a disconnected SQLite database consistently", async () => {
+  const connector = new SQLiteConnector();
+  const message = "Not connected to SQLite database";
+  await expect(connector.getSchemas()).rejects.toThrow(message);
+  await expect(connector.getTableSchema("t")).rejects.toThrow(message);
+  await expect(connector.getStoredProcedures()).rejects.toThrow(message);
+  await expect(connector.executeSQL("SELECT 1", {})).rejects.toThrow(message);
+});
 
 class SQLiteIntegrationTest extends IntegrationTestBase<SQLiteTestContainer> {
   constructor() {
@@ -197,6 +207,35 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
+    it("should count the rows of a table in a database attached with an empty name", async () => {
+      const manager = new ConnectorManager();
+      await manager.start({
+        sources: [
+          {
+            id: "lite",
+            type: "sqlite",
+            dsn: "sqlite:///:memory:",
+            init_script:
+              "CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1); " +
+              "ATTACH DATABASE ':memory:' AS \"\"; " +
+              'CREATE TABLE "".users (id INTEGER); INSERT INTO "".users VALUES (1), (2)',
+          },
+        ],
+      });
+      try {
+        const response = await liveToolHandler(manager, "lite", "search_objects")(
+          { object_type: "table", pattern: "users", detail_level: "summary" },
+          null
+        );
+        expect(JSON.parse(response.content[0].text).data.results).toMatchObject([
+          { name: "users", schema: "main", row_count: 1 },
+          { name: "users", schema: "", row_count: 2 },
+        ]);
+      } finally {
+        await manager.disconnect();
+      }
+    });
+
     it("should include virtual and stored generated columns in table schemas", async () => {
       await sqliteTest.connector.executeSQL(
         `
@@ -325,6 +364,15 @@ describe("SQLite Connector Integration Tests", () => {
         ]);
 
         const mixed = await indexes("idx_mixed");
+        const reads = vi.spyOn(sqliteTest.connector as any, "queryAll");
+        try {
+          expect(await sqliteTest.connector.getTableIndexNames!("idx_mixed", "main")).toEqual(
+            mixed.map(index => index.index_name)
+          );
+          expect(reads).toHaveBeenCalledTimes(2); // index_list and table_info for the rowid alias
+        } finally {
+          reads.mockRestore();
+        }
         expect(mixed.map((index) => [index.index_name, index.is_primary]).sort()).toEqual([
           ["PRIMARY KEY", true],
           ["idx_mixed_name", false],
@@ -429,6 +477,111 @@ describe("SQLite Connector Integration Tests", () => {
         expect(columns.map((column) => column.column_name)).toEqual(["title", "content"]);
       } finally {
         await sqliteTest.connector.executeSQL("DROP TABLE schema_fts", {});
+      }
+    });
+
+    it("should leave the shadow tables of a virtual table out of the table list", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        ATTACH DATABASE ':memory:' AS Search;
+        CREATE TABLE search.notes_data (id INTEGER PRIMARY KEY);
+        CREATE VIRTUAL TABLE search.areas USING rtree(id, min_x, max_x);
+        CREATE VIRTUAL TABLE notes USING fts5(title, body);
+        CREATE TABLE notes_archive (id INTEGER PRIMARY KEY);
+        CREATE TABLE pragma_table_list (id INTEGER PRIMARY KEY);
+        `,
+        {}
+      );
+
+      try {
+        const tables = await sqliteTest.connector.getTables();
+        expect(tables).toContain("pragma_table_list");
+        expect(tables.filter((table) => table.startsWith("notes"))).toEqual(["notes", "notes_archive"]);
+        expect(await sqliteTest.connector.getTables("main")).toEqual(tables);
+        // An ordinary table that has the name of another database's shadow table
+        expect(await sqliteTest.connector.getTables("Search")).toEqual(["areas", "notes_data"]);
+        // SQLite does not tell the case of a database name apart
+        expect(await sqliteTest.connector.getTables("search")).toEqual(["areas", "notes_data"]);
+      } finally {
+        await sqliteTest.connector.executeSQL(
+          "DETACH DATABASE search; DROP TABLE pragma_table_list; DROP TABLE notes_archive; DROP TABLE notes",
+          {}
+        );
+      }
+    });
+
+    it("should list an ordinary table attached after a virtual table that could own it", async () => {
+      // SQLite labels Search.blog_notes_data as shadow here, although blog_notes is
+      // in main. The name of the R*Tree is only the start of blog_notes.
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-sqlite-shadow-"));
+      const attachedPath = path.join(workDir, "ordinary.db");
+      const attached = new SQLiteConnector();
+      const connector = new SQLiteConnector();
+      try {
+        await attached.connect(`sqlite:///${attachedPath}`);
+        await attached.executeSQL(
+          `
+          CREATE TABLE blog_notes_data (id INTEGER PRIMARY KEY);
+          CREATE VIRTUAL TABLE blog USING rtree(id, min_x, max_x);
+          CREATE VIRTUAL TABLE Blog_Areas USING rtree(id, min_x, max_x);
+          `,
+          {}
+        );
+        await attached.disconnect();
+
+        await connector.connect("sqlite:///:memory:");
+        await connector.executeSQL("CREATE VIRTUAL TABLE main.blog_notes USING fts5(title, body)", {});
+        await connector.executeSQL(`ATTACH DATABASE '${attachedPath}' AS Search`, {});
+        expect(await connector.getTables("Search")).toEqual(["Blog_Areas", "blog", "blog_notes_data"]);
+        expect(await connector.getTables("main")).toEqual(["blog_notes"]);
+      } finally {
+        await attached.disconnect();
+        await connector.disconnect();
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
+    it("should read only the attached database when its name is empty", async () => {
+      await sqliteTest.connector.executeSQL(
+        `
+        ATTACH DATABASE ':memory:' AS "";
+        CREATE TABLE "".users (code TEXT);
+        CREATE INDEX "".users_code ON users (code);
+        CREATE VIEW "".codes AS SELECT code FROM users;
+        CREATE VIRTUAL TABLE "".areas USING rtree(id, min_x, max_x);
+        `,
+        {}
+      );
+
+      try {
+        const { connector } = sqliteTest;
+        expect(await connector.getSchemas()).toContain("");
+        expect(await connector.getTables("")).toEqual(["areas", "users"]);
+        expect(await connector.getViews("")).toEqual(["codes"]);
+        expect(await connector.getTablesAndViews!("")).toEqual({ tables: ["areas", "users"], views: ["codes"] });
+        // main has a table named users too
+        expect((await connector.getTableSchema("users", "")).map((column) => column.column_name)).toEqual(["code"]);
+        expect((await connector.getTableIndexes("users", "")).map((index) => index.index_name)).toEqual(["users_code"]);
+      } finally {
+        await sqliteTest.connector.executeSQL('DETACH DATABASE ""', {});
+      }
+    });
+
+    it("should keep SQLite's order of the table names in a UTF-16 database", async () => {
+      const connector = new SQLiteConnector();
+      await connector.connect("sqlite:///:memory:");
+      try {
+        await connector.executeSQL(
+          `
+          PRAGMA encoding = 'UTF-16le';
+          CREATE TABLE a (id INTEGER);
+          CREATE TABLE 中 (id INTEGER);
+          `,
+          {}
+        );
+        expect(await connector.getTables()).toEqual(["中", "a"]);
+      } finally {
+        await connector.disconnect();
       }
     });
 
@@ -791,6 +944,22 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(true);
     });
 
+    it("reads change counters only for possible writes and shares them between consecutive writes", async () => {
+      const counters = vi.spyOn(sqliteTest.connector as any, "changeCounters");
+      try {
+        await execute("SELECT 1; SELECT 2");
+        expect(counters).not.toHaveBeenCalled();
+        const { resultSets } = await execute(
+          "CREATE TEMP TABLE bookkeeping(i); INSERT INTO bookkeeping VALUES (1); " +
+          "UPDATE bookkeeping SET i = 2; SELECT i FROM bookkeeping; DELETE FROM bookkeeping; DROP TABLE bookkeeping"
+        );
+        expect(resultSets.map(set => set.rowCount)).toEqual([0, 1, 1, 1, 1, 0]);
+        expect(counters).toHaveBeenCalledTimes(5);
+      } finally {
+        counters.mockRestore();
+      }
+    });
+
     describe("rowCount for DDL statements (bytebase/dbhub#568)", () => {
       // SQLite's changes() can still report the previous INSERT after DDL.
       const rowCounts = async (sql: string) => {
@@ -993,7 +1162,7 @@ describe("SQLite Connector Integration Tests", () => {
         const expected = path.join(workDir, relativePath);
         const connector = new SQLiteConnector();
 
-        expect((await connector.dsnParser.parse(dsn)).dbPath).toBe(expected);
+        expect(parseSqliteDsn(dsn)).toBe(expected);
 
         await connector.connect(dsn);
         try {
@@ -1114,9 +1283,8 @@ describe("SQLite Connector Integration Tests", () => {
     // platform. sqlite-dsn.test.ts covers the upper-case C: spellings.
     it.each(["c:/temp/test.db", "D:/path/to/db.db"])(
       "should parse the Windows drive letter path %s as written",
-      async (dbPath) => {
-        const parsed = await new SQLiteConnector().dsnParser.parse(`sqlite:///${dbPath}`);
-        expect(parsed.dbPath).toBe(dbPath);
+      (dbPath) => {
+        expect(parseSqliteDsn(`sqlite:///${dbPath}`)).toBe(dbPath);
       }
     );
   });

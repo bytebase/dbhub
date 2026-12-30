@@ -24,6 +24,28 @@ describe("ToolRegistry", () => {
     expect(registry.getEnabledToolConfigs("db1").map((t) => t.name)).toEqual(["execute_sql", tool.name]);
   });
 
+  it("preserves unchanged bindings by source and name when tools move on reload", () => {
+    const databases = [...sources, { id: "db2", type: "sqlite" as const }];
+    const first = { name: "execute_sql", source: "db1", readonly: true } as const;
+    const second = { name: "execute_sql", source: "db2" } as const;
+    const previous = new ToolRegistry({ sources: databases, tools: [first, second] });
+    const changed = { ...second, readonly: true };
+    const next = new ToolRegistry({
+      sources: databases,
+      tools: [changed, { name: "search_objects", source: "db1" }, { ...first }],
+    }, previous);
+
+    expect(next.getEnabledToolConfigs("db1").map((tool) => tool.name)).toEqual(["search_objects", "execute_sql"]);
+    expect(next.getToolConfig("db1", "execute_sql")).toBe(first);
+    expect(next.getToolConfig("db2", "execute_sql")).toBe(changed);
+    expect(next.getToolConfig("db2", "search_objects")).toBeUndefined();
+  });
+
+  it("rejects duplicate built-ins instead of overwriting the first configuration", () => {
+    const tool = { name: "execute_sql", source: "db1" } as const;
+    expect(() => new ToolRegistry({ sources, tools: [tool, { ...tool, readonly: true }] })).toThrow(/Duplicate tool/);
+  });
+
   describe("custom tool statements on a postgres source", () => {
     const customTool = (statement: string, parameters?: ParameterConfig[]) =>
       ({ name: "first_tags", source: "db1", description: "First tags of an item", statement, parameters });
@@ -47,6 +69,65 @@ describe("ToolRegistry", () => {
       expect(() => new ToolRegistry({ sources, tools })).toThrow(
         /Tool 'first_tags' validation failed: Invalid parameter syntax for postgres.*found colon style/
       );
+    });
+  });
+
+  describe("caller parameter settings", () => {
+    function register(settings: Record<string, unknown>) {
+      const param = { name: "value", description: "Value", type: "integer", ...settings } as ParameterConfig;
+      return new ToolRegistry({ sources, tools: [{
+        name: "lookup", source: "db1", description: "Lookup", statement: "SELECT $1", parameters: [param],
+      }] });
+    }
+
+    it.each(["name", "description"])("requires a non-blank string for %s", field => {
+      for (const value of [42, false, ["text"], "   "]) {
+        expect(() => register({ [field]: value })).toThrow(new RegExp(`Tool 'lookup'.*non-empty string.*'${field}'`));
+      }
+    });
+
+    it.each([
+      [{ default: "1" }, "default must match type 'integer'"],
+      [{ default: 1.5 }, "default must match type 'integer'"],
+      [{ type: "array", default: "a" }, "default must match type 'array'"],
+      [{ type: "float", default: NaN }, "default must match type 'float'"],
+      [{ allowed_values: [1, "2"] }, "allowed_values must contain only values of type 'integer'"],
+      [{ type: "string", allowed_values: [false] }, "allowed_values must contain only values of type 'string'"],
+      [{ allowed_values: false }, "allowed_values must be an array"],
+      [{ required: "false" }, "required must be a boolean"],
+    ] as const)("rejects %j", (settings, message) => {
+      expect(() => register(settings)).toThrow(`Tool 'lookup', parameter 'value': ${message}`);
+    });
+
+    it.each([
+      { default: 0, allowed_values: [0, 1] },
+      { type: "boolean", default: false, allowed_values: [false] },
+      { type: "array", default: ["a", 2], allowed_values: ["a", 2] },
+    ])("accepts %j", settings => {
+      expect(() => register(settings)).not.toThrow();
+    });
+  });
+
+  describe("repeated caller parameters", () => {
+    const id = { name: "id", type: "integer", description: "ID" } as const;
+    const register = (...parameters: ParameterConfig[]) => new ToolRegistry({ sources, tools: [{
+      name: "lookup", source: "db1", description: "Lookup", statement: "SELECT $1, $2", parameters,
+    }] });
+
+    it("allows reordered choices, different defaults and optional positions", () => {
+      expect(() => register(
+        { ...id, allowed_values: [1, 2], default: 1 },
+        { ...id, allowed_values: [2, 1, 2], default: 2, required: false },
+      )).not.toThrow();
+    });
+
+    it("rejects different types and differing or missing choices in either order", () => {
+      expect(() => register(id, { ...id, type: "string" })).toThrow(/parameter 'id'.*same type/);
+      const restricted = { ...id, allowed_values: [1, 2] };
+      for (const other of [id, { ...id, allowed_values: [2, 3] }]) {
+        expect(() => register(restricted, other)).toThrow(/parameter 'id'.*same allowed_values/);
+        expect(() => register(other, restricted)).toThrow(/parameter 'id'.*same allowed_values/);
+      }
     });
   });
 

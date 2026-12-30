@@ -1,7 +1,7 @@
-import type { SourceConfig } from "../types/config.js";
+import type { Source } from "../config/live.js";
+import { bracketIPv6, decodedQuery } from "./safe-url.js";
 import { getDefaultPortForType } from "../connectors/databases.js";
 import { parseConnectionInfoFromDSN } from "./dsn-obfuscate.js";
-import { redactDuckdbTarget } from "./duckdb-dsn.js";
 
 /**
  * Information about a source and its tools for display
@@ -30,40 +30,22 @@ const BOX = {
   bullet: "•",
 };
 
-/**
- * Parse host and database from source config
- */
-function parseHostAndDatabase(source: SourceConfig): { host: string; database: string } {
-  // If DSN is provided, use the proper DSN parser
-  if (source.dsn) {
-    const parsed = parseConnectionInfoFromDSN(source.dsn);
-    if (parsed) {
-      // For SQLite, there's no host - just show the database path
-      if (parsed.type === "sqlite") {
-        return { host: "", database: parsed.database || ":memory:" };
-      }
-      // For other databases, construct host:port string
-      if (!parsed.host) {
-        return { host: "", database: parsed.database || "" };
-      }
-      const port = parsed.port ?? getDefaultPortForType(parsed.type!);
-      const host = port ? `${parsed.host}:${port}` : parsed.host;
-      return { host, database: parsed.database || "" };
-    }
-    return { host: "unknown", database: "" };
+function parseHostAndDatabase({ dsn, type }: Source): { host: string; database: string } {
+  // The prepared DSN includes options supplied separately in TOML.
+  const info = parseConnectionInfoFromDSN(dsn);
+  if (!info) return { host: "unknown", database: "" };
+
+  const { host = "", database = "" } = info;
+  if (type === "sqlite") return { host: "", database: database || ":memory:" };
+  if (type === "duckdb") return { host: "", database };
+
+  // A seed list already labels each port. SRV records supply their own ports.
+  if (!host || (type === "mongodb" && (host.includes(",") || dsn.startsWith("mongodb+srv://")))) {
+    return { host, database };
   }
-
-  // Otherwise use individual connection params
-  const host = source.host
-    ? source.port
-      ? `${source.host}:${source.port}`
-      : source.host
-    : "";
-  // A DuckDB remote target can carry credentials of its own.
-  const database =
-    source.type === "duckdb" && source.database ? redactDuckdbTarget(source.database) : source.database || "";
-
-  return { host, database };
+  const sslmode = type === "clickhouse" ? decodedQuery(dsn).getAll("sslmode").at(-1) : undefined;
+  const port = info.port ?? getDefaultPortForType(type, sslmode);
+  return { host: port ? `${bracketIPv6(host)}:${port}` : host, database };
 }
 
 /**
@@ -92,6 +74,12 @@ export function formatHostDatabase(host: string, database: string): string {
     : database || "";
 }
 
+const COLUMNS: { minWidth: number; format: (source: SourceDisplayInfo) => string }[] = [
+  { minWidth: 20, format: ({ id, type }) => `${id} (${type})` },
+  { minWidth: 24, format: ({ host, database }) => formatHostDatabase(host, database) },
+  { minWidth: 10, format: ({ isDemo }) => (isDemo ? "DEMO" : "") },
+];
+
 /**
  * Generate the startup table showing sources and their tools
  */
@@ -100,75 +88,29 @@ export function generateStartupTable(sources: SourceDisplayInfo[]): string {
     return "";
   }
 
-  // Calculate column widths based on content
-  const idTypeWidth = Math.max(
-    20,
-    ...sources.map((s) => `${s.id} (${s.type})`.length)
+  const rows = sources.map((source) => COLUMNS.map((column) => column.format(source)));
+  const widths = COLUMNS.map(({ minWidth }, i) =>
+    Math.max(minWidth, ...rows.map((row) => row[i].length))
   );
-  const hostDbWidth = Math.max(
-    24,
-    ...sources.map((s) => formatHostDatabase(s.host, s.database).length)
-  );
-  const modeWidth = Math.max(
-    10,
-    ...sources.map((s) => {
-      const modes: string[] = [];
-      if (s.isDemo) modes.push("DEMO");
-      return modes.join(" ").length;
-    })
+  const headers = rows.map((row) =>
+    row.map((cell, i) => cell.padEnd(widths[i])).join(` ${BOX.vertical} `)
   );
 
-  // Total width: left border (1) + space + idTypeWidth + space + separator (1) + space + hostDbWidth + space + separator (1) + space + modeWidth + space + right border (1)
-  // = idTypeWidth + hostDbWidth + modeWidth + 10
-  const totalWidth = 2 + idTypeWidth + 3 + hostDbWidth + 3 + modeWidth + 2;
+  const contentWidth = headers[0].length;
+  const totalWidth = contentWidth + 4; // One border and one space on each side.
+  const separator = horizontalLine(totalWidth, BOX.leftT, BOX.rightT);
+  const lines = [horizontalLine(totalWidth, BOX.topLeft, BOX.topRight)];
 
-  const lines: string[] = [];
-
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i];
-    const isFirst = i === 0;
-    const isLast = i === sources.length - 1;
-
-    // Top border (only for first source)
-    if (isFirst) {
-      lines.push(horizontalLine(totalWidth, BOX.topLeft, BOX.topRight));
-    }
-
-    // Source header row
-    const idType = fitString(`${source.id} (${source.type})`, idTypeWidth);
-    const hostDb = fitString(
-      formatHostDatabase(source.host, source.database),
-      hostDbWidth
-    );
-
-    // Mode indicators
-    const modes: string[] = [];
-    if (source.isDemo) modes.push("DEMO");
-    const modeStr = fitString(modes.join(" "), modeWidth);
-
-    lines.push(
-      `${BOX.vertical} ${idType} ${BOX.vertical} ${hostDb} ${BOX.vertical} ${modeStr} ${BOX.vertical}`
-    );
-
-    // Separator after header
-    lines.push(horizontalLine(totalWidth, BOX.leftT, BOX.rightT));
-
-    // Tool rows
+  for (const [i, source] of sources.entries()) {
+    if (i > 0) lines.push(separator);
+    lines.push(`${BOX.vertical} ${headers[i]} ${BOX.vertical}`, separator);
     for (const tool of source.tools) {
-      const toolLine = `  ${BOX.bullet} ${tool}`;
-      lines.push(
-        `${BOX.vertical} ${fitString(toolLine, totalWidth - 4)} ${BOX.vertical}`
-      );
-    }
-
-    // Bottom border or separator
-    if (isLast) {
-      lines.push(horizontalLine(totalWidth, BOX.bottomLeft, BOX.bottomRight));
-    } else {
-      lines.push(horizontalLine(totalWidth, BOX.leftT, BOX.rightT));
+      const label = fitString(`  ${BOX.bullet} ${tool}`, contentWidth);
+      lines.push(`${BOX.vertical} ${label} ${BOX.vertical}`);
     }
   }
 
+  lines.push(horizontalLine(totalWidth, BOX.bottomLeft, BOX.bottomRight));
   return lines.join("\n");
 }
 
@@ -176,20 +118,21 @@ export function generateStartupTable(sources: SourceDisplayInfo[]): string {
  * Build SourceDisplayInfo from source configs and tool names
  */
 export function buildSourceDisplayInfo(
-  sourceConfigs: SourceConfig[],
+  sources: Iterable<Source>,
   getToolsForSource: (sourceId: string) => string[],
   isDemo: boolean
 ): SourceDisplayInfo[] {
-  return sourceConfigs.map((source) => {
+  return Array.from(sources, (source) => {
+    const { config: { id }, type } = source;
     const { host, database } = parseHostAndDatabase(source);
 
     return {
-      id: source.id,
-      type: source.type || "sqlite",
+      id,
+      type,
       host,
       database,
       isDemo,
-      tools: getToolsForSource(source.id),
+      tools: getToolsForSource(id),
     };
   });
 }

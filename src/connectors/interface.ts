@@ -1,6 +1,6 @@
 import type { SessionSettings } from "../utils/session-settings.js";
 
-import { DATABASES, connectorTypeForDSN, isCommandConnectorType, type ConnectorType, type CommandConnectorType } from "./databases.js";
+import { isCommandConnectorType, type ConnectorType, type CommandConnectorType } from "./databases.js";
 
 export {
   isSqlConnectorType,
@@ -82,6 +82,21 @@ export interface TableIndex {
   is_primary: boolean;
 }
 
+export interface RelationSummary {
+  name: string;
+  column_count: number;
+  /** For tables, omit to count only page matches individually. Null means the estimate is unknown. */
+  row_count?: number | null;
+  comment?: string;
+}
+
+export interface RoutineSummary {
+  name: string;
+  type: "procedure" | "function";
+  language: string;
+  return_type?: string;
+}
+
 export interface StoredProcedure {
   procedure_name: string;
   procedure_type: "procedure" | "function";
@@ -151,8 +166,12 @@ export interface ExecuteOptions {
  * Different databases may use different subset of these options
  */
 export interface ConnectorConfig {
+  /** Process-wide driver mode selected at startup. */
+  oracleThick?: boolean;
   /** Password resolved for each new physical connection (PostgreSQL). */
   password?: () => Promise<string>;
+  /** AWS IAM password for one MySQL or MariaDB pool. */
+  iamToken?: string;
   /**
    * Called by a connector whose connect() runs the init script on the server
    * (Oracle, ClickHouse), once it is connected and set up and just before the
@@ -210,34 +229,12 @@ export interface ConnectorConfig {
   sessionSettings?: SessionSettings;
 }
 
-/**
- * Connection string (DSN) parser interface
- * Each connector needs to implement its own DSN parser
- */
-export interface DSNParser {
-  /**
-   * Parse a connection string into connector-specific configuration
-   * @param dsn - Database connection string
-   * @param config - Optional database-specific configuration options
-   */
-  parse(dsn: string, config?: ConnectorConfig): Promise<any>;
-}
-
 export interface Connector {
   /** A unique identifier for the connector */
-  id: ConnectorType;
+  readonly id: ConnectorType;
 
-  /** Human-readable name of the connector */
-  name: string;
-
-  /** DSN parser for this connector */
-  dsnParser: DSNParser;
-
-  /** Get the source ID for this connector instance (set by ConnectorManager) */
-  getId(): string;
-
-  /** Create a new instance of this connector (for multi-source support). This method is required for all connectors. */
-  clone(): Connector;
+  /** The configured source that owns this connection. */
+  readonly sourceId: string;
 
   /** Connect to the database using DSN, with optional init script and database-specific configuration */
   connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void>;
@@ -257,6 +254,9 @@ export interface Connector {
    * @returns Promise with array of schema names
    */
   getSchemas(): Promise<string[]>;
+
+  /** Count visible tables for the requested schemas. An omitted schema has no tables. */
+  getTableCounts?(schemas: readonly string[]): Promise<ReadonlyMap<string, number>>;
 
   /**
    * Get the schema that searches should default to when no schema is specified.
@@ -293,6 +293,12 @@ export interface Connector {
    */
   getViews(schema?: string): Promise<string[]>;
 
+  /** List summary metadata in name order, or return null for an unsupported kind. */
+  getRelationSummaries?(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null>;
+
+  /** Discover both in one request when they share a catalog. */
+  getTablesAndViews?(schema?: string): Promise<{ tables: string[]; views: string[] }>;
+
   /**
    * Get schema information for a specific table
    * @param tableName The name of the table to get schema information for
@@ -311,6 +317,15 @@ export interface Connector {
    */
   getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]>;
 
+  /** Visible column names in ordinal order, keyed by table or view. */
+  getColumnNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
+
+  /** Names in catalog order for a batch of tables. Missing keys have no indexes. */
+  getIndexNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
+
+  /** List index names when fetching their key columns would take extra reads. */
+  getTableIndexNames?(tableName: string, schema?: string): Promise<string[]>;
+
   /**
    * Get stored procedures/functions in the database or in a specific schema
    * @param schema Optional schema name. If not provided, implementation should use the default schema
@@ -320,13 +335,28 @@ export interface Connector {
    */
   getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]>;
 
+  /** List summary metadata without fetching each routine's parameters and definition. */
+  getRoutineSummaries?(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]>;
+
   /**
    * Get details for a specific stored procedure/function
    * @param procedureName The name of the procedure/function to get details for
    * @param schema Optional schema name. If not provided, implementation should use the default schema
+   * @param routineType Distinguishes a function and a procedure sharing a name.
    * @returns Promise with stored procedure details
    */
-  getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure>;
+  getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure>;
+
+  /**
+   * Return null to retry optional catalog fields individually. A failed
+   * index lookup rejects because full details require those same indexes.
+   */
+  getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{
+    columnCount?: number;
+    rowCount: number | null;
+    comment: string | null;
+    indexes: TableIndex[];
+  } | null>;
 
   /**
    * Get estimated row count for a table using database statistics.
@@ -384,7 +414,7 @@ export interface ExecuteCommandOptions {
  * unchanged; executeSQL throws.
  */
 export interface CommandConnector extends Connector {
-  id: CommandConnectorType;
+  readonly id: CommandConnectorType;
 
   /**
    * Run one database command, in the form the engine's execute_command schema
@@ -397,34 +427,4 @@ export interface CommandConnector extends Connector {
 
 export function isCommandConnector(connector: Connector): connector is CommandConnector {
   return isCommandConnectorType(connector.id);
-}
-
-/**
- * Registry for available database connectors
- */
-export class ConnectorRegistry {
-  private static connectors: Map<ConnectorType, Connector> = new Map();
-
-  /**
-   * Register a new connector
-   */
-  static register(connector: Connector): void {
-    ConnectorRegistry.connectors.set(connector.id, connector);
-  }
-
-  static getConnectorForDSN(dsn: string): Connector | null {
-    const type = connectorTypeForDSN(dsn);
-    return type ? ConnectorRegistry.connectors.get(type) ?? null : null;
-  }
-
-  /**
-   * Get all available sample DSNs
-   */
-  static getAllSampleDSNs(): { [key in ConnectorType]?: string } {
-    const samples: { [key in ConnectorType]?: string } = {};
-    for (const id of ConnectorRegistry.connectors.keys()) {
-      samples[id] = DATABASES[id].sampleDSN;
-    }
-    return samples;
-  }
 }

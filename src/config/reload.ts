@@ -15,11 +15,8 @@ import { describeAccess } from "../access/grants.js";
  * `operatorTokens` are the server's own (`--auth-token`), which a restart is
  * needed to change: a principal's token in the file must not be one of them.
  */
-export function reloadConfig(connectorManager: ConnectorManager, operatorTokens: string[] = []): void {
-  const file = loadTomlConfig();
-  if (!file) {
-    throw new Error("the TOML configuration file could not be found");
-  }
+export function reloadConfig(connectorManager: ConnectorManager, configPath: string, operatorTokens: string[] = []): void {
+  const file = loadTomlConfig(configPath);
   connectorManager.reload({ ...file, operatorTokens });
 
   // Publishing reports the sources it replaced. An edit to the access

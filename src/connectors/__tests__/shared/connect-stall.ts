@@ -1,21 +1,9 @@
 import net from 'node:net';
-import { describe, it, expect } from 'vitest';
-import type { Connector, ConnectorType } from '../../interface.js';
+import { describe, it, expect, vi } from 'vitest';
+import type { Connector } from '../../interface.js';
 import { classifyConnectionError } from '../../../utils/error-classifier.js';
 import { CONNECT_DEADLINE_GRACE_MS, connectWithinLimit } from '../../../utils/connect-timeout.js';
 import { settle, waitFor } from './query-timeout-helpers.js';
-
-/**
- * The connect-stall contract: a server that stops answering while a source
- * connects must fail that connect at `connection_timeout`, as a source that
- * cannot be reached, and leave nothing behind: no rejection nothing holds, and
- * no connection still open to the server, which each retry would add to. A
- * tool call waits for its source's connect, so a connect that never ends holds
- * every call on it.
- *
- * Checked for every network engine by describeConnectStall, through
- * connectWithinLimit: how ConnectorManager opens every connection.
- */
 
 /** A server that accepts the connection and never sends a byte. */
 export const NEVER_SPEAKS = Symbol('never speaks');
@@ -202,75 +190,39 @@ export async function settleWatchingRejections<T>(
 }
 
 export interface ConnectStallConfig {
-  /** The source type, as the classifier takes it. */
-  type: ConnectorType;
-  /**
-   * Where to cut a connect off partway, as stallingProxy takes them: text
-   * the client sends in the clear (a statement the connector runs once
-   * logged in, an authentication method's name), or a count of client
-   * packets for a protocol that is binary or encrypted by then. One test
-   * each.
-   *
-   * Empty for an engine whose connect is a single request (ClickHouse over
-   * HTTP): a server that never answers it is the only stall there is.
-   */
+  /** Stop forwarding at this client message or after this many packets. */
   stallAt: Array<string | number>;
-  /**
-   * For an engine whose connect() runs an init script on the server: a
-   * statement to use as one. The limit on a connect ends where the script
-   * starts, so every stall above is run again with it: none reaches the
-   * script, and each must still fail in time.
-   */
+  /** Also exercise login with a script that should never be reached. */
   initScript?: string;
 }
 
 const CONNECTION_TIMEOUT_SECONDS = 1;
-/** connection_timeout, the manager's grace after it, and room for a loaded machine. */
-const CONNECT_ENDS_WITHIN_MS = CONNECTION_TIMEOUT_SECONDS * 1000 + CONNECT_DEADLINE_GRACE_MS + 1500;
 
-/**
- * The contract's tests for one engine, against the running server `dsn()`
- * names. Call inside the engine's describe, once the server is up.
- */
+/** Check the client's sockets before closing the test server or disconnecting. */
+export async function expectStalledConnect(
+  connector: Connector,
+  server: Pick<StallingProxy, 'dsn' | 'opened' | 'open'>,
+  initScript?: string
+) {
+  const opened = server.opened();
+  const { result, unhandled } = await settleWatchingRejections(() =>
+    connectWithinLimit(connector, server.dsn, initScript, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
+  );
+  expect(result.error).toBeDefined();
+  expect(result.elapsedMs).toBeLessThan(CONNECTION_TIMEOUT_SECONDS * 1000 + CONNECT_DEADLINE_GRACE_MS + 1500);
+  expect(classifyConnectionError(result.error, connector.id, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
+  expect(unhandled).toEqual([]);
+  expect(server.opened(), 'the driver must reach the server').toBeGreaterThan(opened);
+  expect(await clientClosedConnections(server), 'the failed connect left sockets open').toBe(true);
+}
+
 export function describeConnectStall(options: {
   config: ConnectStallConfig;
   dsn: () => string;
   createConnector: () => Connector;
 }): void {
   const { config, dsn, createConnector } = options;
-
-  // The proxy holds a stalled connection open, and is closed only after the
-  // check that the client closed it: closing the proxy first would end every
-  // connection the failed connect left behind, and hide it.
-  const connectThrough = async (proxy: StallingProxy, initScript?: string) => {
-    const connector = createConnector();
-    try {
-      const outcome = await settleWatchingRejections(() =>
-        connectWithinLimit(connector, proxy.dsn, initScript, {
-          connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS,
-        })
-      );
-      await clientClosedConnections(proxy);
-      return { ...outcome, opened: proxy.opened(), leftOpen: proxy.open() };
-    } finally {
-      proxy.close();
-      await connector.disconnect().catch(() => {});
-    }
-  };
-
-  const expectFailedInTime = (outcome: Awaited<ReturnType<typeof connectThrough>>): void => {
-    const { result, unhandled, opened, leftOpen } = outcome;
-    expect(result.error, 'the connect must fail').toBeDefined();
-    expect(result.elapsedMs).toBeLessThan(CONNECT_ENDS_WITHIN_MS);
-    expect(classifyConnectionError(result.error, config.type, 'stall')?.code).toBe('SOURCE_UNREACHABLE');
-    expect(unhandled).toEqual([]);
-    // Zero means the driver's sockets were not seen, and the next check checked nothing.
-    expect(opened, "the driver's sockets to the proxy").toBeGreaterThan(0);
-    expect(leftOpen, 'connections the failed connect left open').toBe(0);
-  };
-
   describe('a server that stops answering while connecting', () => {
-    // The proxy itself: a connect it does not stall goes through.
     it('connects through the proxy when nothing is stalled', async () => {
       const proxy = await stallingProxy(dsn(), Number.MAX_SAFE_INTEGER);
       const connector = createConnector();
@@ -283,84 +235,44 @@ export function describeConnectStall(options: {
       }
     }, 20_000);
 
-    it('fails the connect at connection_timeout when the server never speaks', async () => {
-      const proxy = await stallingProxy(dsn(), NEVER_SPEAKS);
-
-      const outcome = await connectThrough(proxy);
-
-      expect(proxy.stalled()).toBeGreaterThan(0);
-      expectFailedInTime(outcome);
-    }, 20_000);
-
-    const describePoint = (point: StallPoint): string =>
-      typeof point === 'symbol'
-        ? 'from the start'
-        : typeof point === 'string'
-          ? `at "${point}"`
-          : point === 0
-            ? "at the client's first packet"
-            : `after ${point} client packet(s)`;
-
-    it.each(config.stallAt.map((point) => [describePoint(point), point] as const))(
-      'fails the connect at connection_timeout when the server goes quiet %s',
-      async (_name, point) => {
+    const points: StallPoint[] = [NEVER_SPEAKS, ...config.stallAt];
+    const scripts = config.initScript === undefined ? [undefined] : [undefined, config.initScript];
+    for (const script of scripts) {
+      const suffix = script === undefined ? '' : ' before init_script';
+      it.each(points)(`times out${suffix} at stall point %s`, async (point) => {
         const proxy = await stallingProxy(dsn(), point);
-
-        const outcome = await connectThrough(proxy);
-
-        // Zero means the connect never reached that point: the test checked nothing.
-        expect(proxy.stalled()).toBeGreaterThan(0);
-        expectFailedInTime(outcome);
-      },
-      20_000
-    );
-
-    const { initScript } = config;
-    if (initScript !== undefined) {
-      // An init script takes as long as it takes, but only the script: a
-      // server that goes quiet before it starts holds every caller otherwise.
-      const points: StallPoint[] = [NEVER_SPEAKS, ...config.stallAt];
-      it.each(points.map((point) => [describePoint(point), point] as const))(
-        'fails the connect at connection_timeout with an init_script it never reaches, quiet %s',
-        async (_name, point) => {
-          const proxy = await stallingProxy(dsn(), point);
-
-          const outcome = await connectThrough(proxy, initScript);
-
-          expect(proxy.stalled()).toBeGreaterThan(0);
-          expectFailedInTime(outcome);
-        },
-        20_000
-      );
-
-      it('says when the init script starts, which is where the limit ends', async () => {
         const connector = createConnector();
-        const started: number[] = [];
         try {
-          await connector.connect(dsn(), initScript, { onInitScriptStart: () => started.push(Date.now()) });
+          await expectStalledConnect(connector, proxy, script);
+          expect(proxy.stalled()).toBeGreaterThan(0);
+        } finally {
+          proxy.close();
+          await connector.disconnect().catch(() => {});
+        }
+      }, 20_000);
+    }
 
-          expect(started).toHaveLength(1);
+    if (config.initScript !== undefined) {
+      it('signals the start of the init script once', async () => {
+        const connector = createConnector();
+        const onInitScriptStart = vi.fn();
+        try {
+          await connector.connect(dsn(), config.initScript, { onInitScriptStart });
+          expect(onInitScriptStart).toHaveBeenCalledTimes(1);
         } finally {
           await connector.disconnect().catch(() => {});
         }
       }, 20_000);
     }
 
-    // Each attempt must clean up after itself, or a source that is retried
-    // by every call piles connections up on the server.
     it('leaves no connection open after two failed attempts', async () => {
       const proxy = await stallingProxy(dsn(), config.stallAt.at(-1) ?? NEVER_SPEAKS);
       const connectors = [createConnector(), createConnector()];
       try {
         for (const connector of connectors) {
-          await settle(
-            connectWithinLimit(connector, proxy.dsn, undefined, { connectionTimeoutSeconds: CONNECTION_TIMEOUT_SECONDS })
-          );
+          await expectStalledConnect(connector, proxy);
         }
-        await clientClosedConnections(proxy);
-
-        expect(proxy.stalled()).toBeGreaterThan(0);
-        expect(proxy.open()).toBe(0);
+        expect(proxy.stalled()).toBeGreaterThanOrEqual(2);
       } finally {
         proxy.close();
         await Promise.all(connectors.map((connector) => connector.disconnect().catch(() => {})));

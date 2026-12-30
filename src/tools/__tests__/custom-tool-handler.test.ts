@@ -30,15 +30,33 @@ function setup(dialect: SqlConnectorType, statement: string, parameters?: Parame
   const binding = bindTool(connector, config, { grantedTo: ["alice"], claims: { employee_id: 42 } });
   const { handler } = createCustomTool(binding);
   async function run(args: unknown, extra: unknown = {}) {
-    const response = await handler(args, extra);
-    const payload = parseToolResponse(response);
-    expect(response.isError ?? false).toBe(!payload.success);
-    return payload;
+    return parseToolResponse(await handler(args, extra));
   }
   return { run, executeSQL, connect: binding.manager.connect };
 }
 
 describe("custom tool parameters", () => {
+  it.each(["constructor", "toString", "hasOwnProperty"])("binds only supplied %s values", async name => {
+    const parameters = [param(name, "string", { default: "fallback" })];
+    const schema = buildCustomToolInputSchema(parameters);
+    const published = z.toJSONSchema(schema, { io: "input" });
+    expect(published.properties?.[name]).toMatchObject({ type: "string", description: `${name} value` });
+    expect(published.required ?? []).not.toContain(name);
+    const { run, executeSQL } = setup("postgres", "SELECT $1", parameters);
+    expect((await run(schema.parse({}))).success).toBe(true);
+    expect((await run(schema.parse({ [name]: "given" }))).success).toBe(true);
+    expect(executeSQL.mock.calls.map(call => call[2])).toEqual([["fallback"], ["given"]]);
+    expect(schema.safeParse({ [name]: 123 }).success).toBe(false);
+    expect(buildCustomToolInputSchema([param(name, "string")]).safeParse({}).success).toBe(false);
+  });
+
+  it("rejects caller keys that MCP strips before the handler sees them", () => {
+    expect(() => prepareConfig({
+      sources: [{ id: tool.source, type: "sqlite", database: ":memory:" }],
+      tools: [{ ...tool, statement: "SELECT ?", parameters: [param("__proto__", "string")] }],
+    }, new ConnectorManager())).toThrow(/__proto__.*Rename the parameter/);
+  });
+
   it.each([
     ["string", ["hello"], [123]],
     ["integer", [123], [123.45, "123"]],
@@ -127,8 +145,9 @@ describe("custom tool execution", () => {
     ["postgres", "DELETE FROM users WHERE id = $1", "Only read-only SQL operations are allowed"],
     ["postgres", "SELECT * FORM users WHERE id = $1", "Its statement could not be parsed as PostgreSQL"],
   ] as const)("refuses %s template %j before dispatch", async (dialect, sql, reason) => {
-    const { run, executeSQL } = setup(dialect, sql, [id], true);
+    const { run, executeSQL, connect } = setup(dialect, sql, [id], true);
     const result = await run({ id: 7 });
+    expect(connect).not.toHaveBeenCalled();
     expect(result.code).toBe("READONLY_VIOLATION");
     expect(result.error).toContain("Tool 'get_user' cannot execute in readonly mode for source 'prod'");
     expect(result.error).toContain(reason);
@@ -162,10 +181,23 @@ describe("custom tool execution", () => {
     expect(executeSQL).not.toHaveBeenCalled();
   });
 
-  it("keeps a repeated parameter required if only the last position has a default", async () => {
-    const { run, executeSQL } = setup("postgres", "SELECT $1, $2", [id, second]);
-    expect((await run({})).error).toContain("Required parameter 'id' is missing");
+  it.each([[id, second], [first, id]])("checks every required position before connecting (%#)", async (a, b) => {
+    const { run, connect, executeSQL } = setup("postgres", "SELECT $1, $2", [a, b]);
+    expect((await run({})).error).toMatch(/^Parameter validation failed: id:/);
+    expect(connect).not.toHaveBeenCalled();
     expect(executeSQL).not.toHaveBeenCalled();
+  });
+
+  it("lists repeated inputs once and keeps the original SQL positions", () => {
+    const config = prepareConfig({
+      sources: [{ id: tool.source, type: "sqlite", database: ":memory:" }],
+      tools: [{ ...tool, statement: "SELECT ?, ?, ?", parameters: [id, second, note] }],
+    }, new ConnectorManager());
+    const schema = z.toJSONSchema(config.tools.definitions[0].config.inputSchema, { io: "input" });
+    expect(schema.required).toEqual(["id"]);
+    const [listed] = getToolsForSource(tool.source, config);
+    expect(listed.parameters.map(p => [p.name, p.required])).toEqual([["id", true], ["note", false]]);
+    expect(listed.placeholders?.map(p => p.parameter)).toEqual(["id", "id", "note"]);
   });
 
   it("refuses a bound parameter without a principal", async () => {
@@ -219,6 +251,27 @@ describe("SQLite parameter types", () => {
     const response = await handler({ zip: 60601, divisor: 5, enabled: true, disabled: false }, {});
     expect(parseToolResponse(response).data.statements[0].rows).toEqual([
       { zip: "60601", bucket: 3, ratio: 6.8, yes: 1, no: 0 },
+    ]);
+  });
+
+  it("binds arrays as JSON text for json_each(?)", async () => {
+    const handler = handlerFor({
+      ...tool,
+      statement:
+        "WITH courses(id, name) AS (SELECT 101, 'Data Structures' UNION ALL SELECT 102, 'Operating Systems' UNION ALL SELECT 103, 'Networks') " +
+        "SELECT id, name FROM courses WHERE id IN (SELECT value FROM json_each(?)) OR name IN (SELECT value FROM json_each(?))",
+      parameters: [param("ids", "array"), param("names", "array")],
+    });
+    const response = await handler({ ids: [101, 103], names: [] }, {});
+    expect(response.isError).not.toBe(true);
+    expect(parseToolResponse(response).data.statements[0].rows).toEqual([
+      { id: 101, name: "Data Structures" },
+      { id: 103, name: "Networks" },
+    ]);
+
+    const empty = await handler({ ids: [], names: ["Networks"] }, {});
+    expect(parseToolResponse(empty).data.statements[0].rows).toEqual([
+      { id: 103, name: "Networks" },
     ]);
   });
 

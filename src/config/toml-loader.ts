@@ -2,14 +2,13 @@ import fs from "fs";
 import path from "path";
 import toml from "@iarna/toml";
 import type { AccessConfig, SourceConfig, TomlConfig, UnvalidatedToolConfig } from "../types/config.js";
-import { parseCommandLineArgs, requireFlagValue } from "./env.js";
 import { validateAccessConfig } from "./access-config.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
-import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_MEMORY_PATH, parseSqliteDsnPath } from "../utils/sqlite-dsn.js";
 import { builtinTools, isBuiltinToolName, toolsAreReadOnly } from "../tools/builtin-tools.js";
 import { DATABASES, isSqlConnectorType } from "../connectors/databases.js";
 import { buildDSNFromSource } from "./source-dsn.js";
+import { nonEmpty, readSection } from "./validation.js";
 import { resolveAndValidateSource } from "./source-validation.js";
 
 interface LoadedConfig {
@@ -24,9 +23,10 @@ function configError(configPath: string, error: unknown): Error {
   return new Error(`Failed to load TOML configuration from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-export function loadTomlConfig(): LoadedConfig | null {
-  const configPath = resolveTomlConfigPath();
-  if (!configPath) return null;
+export function loadTomlConfig(configPath: string): LoadedConfig {
+  if (!fs.existsSync(configPath)) {
+    throw new Error(`Configuration file specified by --config flag not found: ${configPath}`);
+  }
   let text: string;
   try {
     text = fs.readFileSync(configPath, "utf-8");
@@ -50,6 +50,8 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
     }
 
     const { sources: rawSources, principals, ...rest } = config;
+    readSection(rawSources, "sources");
+    readSection(config.tools, "tools");
     const sources = rawSources.map((source, index) => {
       const name = typeof source?.id === "string" ? `'${source.id}'` : `#${index + 1}`;
       return interpolateEntry(source, `source ${name}`);
@@ -63,8 +65,8 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
     const byId = new Map<string, SourceConfig>();
     const duplicates: string[] = [];
     for (const source of sources) {
-      if (!source.id) {
-        throw new Error(`Configuration file ${configPath}: each source must have an 'id' field. Example: [[sources]]\nid = "my_db"`);
+      if (!nonEmpty(source.id)) {
+        throw new Error(`Configuration file ${configPath}: each source must have an 'id' field with a non-empty string. Example: [[sources]]\nid = "my_db"`);
       }
       if (byId.has(source.id)) duplicates.push(source.id);
       byId.set(source.id, source);
@@ -75,14 +77,14 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
       );
     }
     for (const source of sources) resolveAndValidateSource(source, configPath);
-    if (tools) validateToolsConfig(tools, byId, configPath);
+    const toolsBySource = validateToolsConfig(tools ?? [], byId, configPath);
     const access = validateAccessConfig({ groups, iam, principals: resolvedPrincipals }, sources);
 
     // Reconnecting in-memory SQLite loses data. DuckDB needs this marker even
     // in memory to restrict macros, and the reload comparison accounts for it.
     for (const source of sources) {
       const fileSqlite = source.type === "sqlite" && parseSqliteDsnPath(buildDSNFromSource(source)) !== SQLITE_MEMORY_PATH;
-      if ((fileSqlite || source.type === "duckdb") && toolsAreReadOnly(source.id, tools)) {
+      if ((fileSqlite || source.type === "duckdb") && toolsAreReadOnly(toolsBySource.get(source.id)?.values())) {
         source.tools_read_only = true;
       }
     }
@@ -108,28 +110,6 @@ function parseToml(fileContent: string): TomlConfig {
     }
     throw error;
   }
-}
-
-/**
- * Resolve the path to the TOML configuration file.
- *
- * TOML config is loaded only when --config names it. Keep it that way: TOML
- * selects the database outright and cannot be combined with a DSN, so
- * discovering a file implicitly (from the working directory, say) would let
- * DBHub silently connect somewhere the user never named, and make an
- * explicitly supplied DSN look ignored for no visible reason.
- */
-export function resolveTomlConfigPath(): string | null {
-  // A bare `--config`, or `--config=`, otherwise resolves to the sentinel
-  // "true" and surfaces as `not found: true`.
-  const configValue = requireFlagValue("config", parseCommandLineArgs(), "./dbhub.toml");
-
-  if (!configValue) return null;
-  const configPath = expandHomeDir(configValue);
-  if (!fs.existsSync(configPath)) {
-    throw new Error(`Configuration file specified by --config flag not found: ${configPath}`);
-  }
-  return configPath;
 }
 
 // Collect missing names during substitution. A value from the environment may
@@ -160,17 +140,17 @@ function validateToolsConfig(
   tools: UnvalidatedToolConfig[],
   sources: ReadonlyMap<string, SourceConfig>,
   configPath: string
-): void {
+) {
   const prefix = `Configuration file ${configPath}:`;
-  const toolSourcePairs = new Set<string>();
+  const bySource = new Map<string, Map<string, UnvalidatedToolConfig>>();
 
   for (const tool of tools) {
-    if (!tool.name) {
-      throw new Error(`${prefix} all tools must have a 'name' field`);
+    if (!nonEmpty(tool.name)) {
+      throw new Error(`${prefix} all tools must have a 'name' field with a non-empty string`);
     }
 
-    if (!tool.source) {
-      throw new Error(`${prefix} tool '${tool.name}' must have a 'source' field`);
+    if (!nonEmpty(tool.source)) {
+      throw new Error(`${prefix} tool '${tool.name}' must have a 'source' field with a non-empty string`);
     }
 
     if ((tool as { members?: unknown }).members !== undefined) {
@@ -180,11 +160,15 @@ function validateToolsConfig(
       );
     }
 
-    const pairKey = `${tool.name}:${tool.source}`;
-    if (toolSourcePairs.has(pairKey)) {
+    let group = bySource.get(tool.source);
+    if (!group) {
+      group = new Map();
+      bySource.set(tool.source, group);
+    }
+    if (group.has(tool.name)) {
       throw new Error(`${prefix} duplicate tool configuration found for '${tool.name}' on source '${tool.source}'`);
     }
-    toolSourcePairs.add(pairKey);
+    group.set(tool.name, tool);
 
     const source = sources.get(tool.source);
     if (!source) {
@@ -198,7 +182,7 @@ function validateToolsConfig(
     }
 
     if (isBuiltinToolName(tool.name)) {
-      if (tool.description || tool.statement || tool.parameters) {
+      if (tool.description !== undefined || tool.statement !== undefined || tool.parameters !== undefined) {
         throw new Error(`${prefix} built-in tool '${tool.name}' cannot have description, statement, or parameters fields`);
       }
 
@@ -208,18 +192,21 @@ function validateToolsConfig(
             "(these are only valid for the execute_sql and execute_command tools)"
         );
       }
-    } else if (!tool.description || !tool.statement) {
-      throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields`);
+    } else if (!nonEmpty(tool.description) || !nonEmpty(tool.statement)) {
+      throw new Error(`${prefix} custom tool '${tool.name}' must have 'description' and 'statement' fields with non-empty strings`);
     }
 
-    if (tool.max_rows !== undefined && (typeof tool.max_rows !== "number" || tool.max_rows <= 0)) {
-      throw new Error(`${prefix} tool '${tool.name}' has invalid max_rows. Must be a positive integer.`);
+    readSection(tool.parameters, "tools.parameters", `Tool '${tool.name}': `);
+
+    if (tool.max_rows !== undefined && (!Number.isSafeInteger(tool.max_rows) || tool.max_rows <= 0)) {
+      throw new Error(`${prefix} tool '${tool.name}' has invalid max_rows. Must be a positive integer up to ${Number.MAX_SAFE_INTEGER}.`);
     }
 
     if (tool.readonly !== undefined && typeof tool.readonly !== "boolean") {
       throw new Error(`${prefix} tool '${tool.name}' has invalid readonly. Must be a boolean (true or false).`);
     }
   }
+  return bySource;
 }
 
 /** Keep engine-specific guidance here. The tool definition decides compatibility. */

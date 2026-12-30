@@ -1,24 +1,72 @@
+import { nonEmpty } from "./validation.js";
 import fs from "node:fs";
+import { validPort } from "./port.js";
 import type { SourceConfig } from "../types/config.js";
-import { CONNECTOR_TYPES, DATABASES, isConnectorType, isCommandConnectorType, supportsAwsIam } from "../connectors/databases.js";
+import { SQLSERVER_FIELDS, sqlServerOptions } from "../connectors/sqlserver/options.js";
+import { resolveAwsIam } from "../connectors/aws-iam.js";
+import { CONNECTOR_TYPES, DATABASES, type ConnectorType, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
+import { MAX_KEEPALIVE_SECONDS, validKeepalive } from "../utils/ssh-keepalive.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
-import { supportsSessionSettings, validateSessionSettings } from "../utils/session-settings.js";
-import { parseRedisDsn } from "../utils/redis-dsn.js";
-import { CLIENT_CERT_SSL_MODES, ORACLE_WALLET_FIELDS, checkDsnConflicts, resolveSourceFields } from "./source-dsn.js";
+import { SESSION_SETTINGS_ENGINES, validateSessionSettings } from "../utils/session-settings.js";
+import { parseRedisDatabase, parseRedisDsn } from "../utils/redis-dsn.js";
+import { postgresCertificateError, SSL_FILES, SSL_MODES, supportedSslModes } from "../utils/dsn-ssl.js";
+import { ORACLE_WALLET_FIELDS, resolveOracleWallet } from "../connectors/oracle/wallet.js";
+import { checkDsnConflicts, resolveSourceFields, type SourceDsn } from "./source-dsn.js";
 
-function nonEmpty(value: unknown): boolean {
-  return typeof value === "string" && value.trim() !== "";
+// These validators also check options supplied through the DSN alone.
+const ENGINE_VALIDATORS = [
+  { type: "postgres", fields: SSL_FILES, validate: validatePostgresCertificates },
+  { type: "sqlserver", fields: SQLSERVER_FIELDS, validate: validateSqlServerOptions },
+  { type: "oracle", fields: ORACLE_WALLET_FIELDS, validate: validateOracleWallet },
+] as const;
+
+// Check each option immediately before its value so the first reported error stays stable.
+const OPTION_ENGINES = {
+  pool_max_connections: ["postgres", "mysql"],
+  search_path: ["postgres"],
+  timezone: ["mysql", "mariadb"],
+  charset: ["mysql", "mariadb"],
+  collation: ["mysql", "mariadb"],
+  session: SESSION_SETTINGS_ENGINES,
+} as const satisfies Partial<Record<keyof SourceConfig, readonly ConnectorType[]>>;
+
+function requireSupportedEngine<K extends keyof typeof OPTION_ENGINES>(
+  source: SourceConfig, field: K, prefix: string
+): (typeof OPTION_ENGINES)[K][number] {
+  const engines = OPTION_ENGINES[field];
+  const match = engines.find(type => type === source.type);
+  if (match) return match;
+  const label = field === "session" ? "[sources.session]" : `'${field}'`;
+  const names = engines.map(type => DATABASES[type].name);
+  const supported = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  throw new Error(`${prefix} has ${label} but it is only supported for ${supported} sources.`);
 }
 
 export function resolveAndValidateSource(source: SourceConfig, configPath: string): void {
   const prefix = `Configuration file ${configPath}: source '${source.id}'`;
-  const parsed = resolveSourceFields(source, configPath, prefix);
-  if (source.description !== undefined && typeof source.description !== "string") {
-    throw new Error(`${prefix} has invalid description. Must be a string.`);
+  // Validate text before expanding paths or parsing the DSN.
+  for (const field of [
+    "description", "dsn", "type", "host", "database", "user", "password", "init_script",
+    "ssh_host", "ssh_user", "ssh_password", "ssh_key", "ssh_passphrase", "ssh_proxy_jump",
+  ] as const) {
+    if (source[field] !== undefined && typeof source[field] !== "string") {
+      throw new Error(`${prefix} has invalid ${field}. Must be a string.`);
+    }
   }
+  if (source.lazy !== undefined && typeof source.lazy !== "boolean") {
+    throw new Error(`${prefix} has invalid lazy. Must be a boolean (true or false).`);
+  }
+  // Check explicit ports before filling display fields from the driver's DSN.
+  for (const field of ["port", "ssh_port"] as const) {
+    const port = source[field];
+    if (port !== undefined && !validPort(port)) {
+      throw new Error(`${prefix} has invalid ${field}. Must be an integer between 1 and 65535.`);
+    }
+  }
+  const parsed = resolveSourceFields(source, configPath, prefix);
 
   const hasConnectionParams =
     source.type &&
@@ -41,15 +89,13 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
     );
   }
 
-  validateAwsIam(source, prefix);
+  resolveAwsIam(source, prefix);
   validateConnectionOptions(source, prefix);
   validateSsh(source, prefix);
-  if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed?.query.has("sslmode") ?? false);
+  if (isCommandConnectorType(source.type)) validateCommandSource(source, prefix, parsed);
   validateSslMode(source, prefix);
   if (parsed) checkDsnConflicts(source, parsed, prefix);
-  validatePostgresCertificates(source, prefix);
-  validateSqlServerOptions(source, prefix);
-  validateOracleWallet(source, prefix);
+  validateEngineOptions(source, prefix, parsed?.query);
   validateSessionOptions(source, prefix);
 
   for (const field of ["readonly", "max_rows"] as const) {
@@ -60,25 +106,6 @@ export function resolveAndValidateSource(source: SourceConfig, configPath: strin
       );
     }
   }
-}
-
-function validateAwsIam(source: SourceConfig, prefix: string): void {
-  const { aws_iam_auth, aws_region, aws_profile } = source;
-  if (aws_iam_auth !== undefined && typeof aws_iam_auth !== "boolean") {
-    throw new Error(`${prefix} has invalid aws_iam_auth. Must be a boolean (true or false).`);
-  }
-  if (aws_region !== undefined && !nonEmpty(aws_region)) {
-    throw new Error(`${prefix} has invalid aws_region. Must be a non-empty string (e.g., "eu-west-1").`);
-  }
-  if (aws_profile !== undefined) {
-    if (!nonEmpty(aws_profile)) throw new Error(`${prefix} has invalid aws_profile. Must be a non-empty string.`);
-    if (!aws_iam_auth) throw new Error(`${prefix} aws_profile requires aws_iam_auth = true.`);
-  }
-  if (!aws_iam_auth) return;
-  if (!source.type || !supportsAwsIam(source.type)) {
-    throw new Error(`${prefix} has aws_iam_auth enabled, but this is only supported for postgres, mysql, and mariadb sources.`);
-  }
-  if (!aws_region) throw new Error(`${prefix} has aws_iam_auth enabled but aws_region is not specified.`);
 }
 
 function validateConnectionOptions(source: SourceConfig, prefix: string): void {
@@ -94,42 +121,41 @@ function validateConnectionOptions(source: SourceConfig, prefix: string): void {
   }
   const size = source.pool_max_connections;
   if (size === undefined) return;
-  if (source.type !== "postgres" && source.type !== "mysql") {
-    throw new Error(`${prefix} has 'pool_max_connections' but it is only supported for PostgreSQL and MySQL sources.`);
-  }
+  requireSupportedEngine(source, "pool_max_connections", prefix);
   if (!Number.isInteger(size) || size < 1 || size > 1000) {
     throw new Error(`${prefix} has invalid pool_max_connections. Must be an integer between 1 and 1000.`);
   }
 }
 
 function validateSsh(source: SourceConfig, prefix: string): void {
-  const { ssh_port, ssh_agent, ssh_host_key_fingerprint: pin } = source;
-  if (ssh_port !== undefined && (typeof ssh_port !== "number" || ssh_port <= 0 || ssh_port > 65535)) {
-    throw new Error(`${prefix} has invalid ssh_port. Must be between 1 and 65535.`);
+  for (const [field, max] of [
+    ["ssh_keepalive_interval", MAX_KEEPALIVE_SECONDS],
+    ["ssh_keepalive_count_max", Number.MAX_SAFE_INTEGER],
+  ] as const) {
+    const value = source[field];
+    if (value !== undefined && !validKeepalive(value, max)) {
+      throw new Error(`${prefix} has invalid ${field}. Must be an integer between 0 and ${max}.`);
+    }
   }
+  const { ssh_agent, ssh_host_key_fingerprint: pin } = source;
   if (ssh_agent !== undefined && !nonEmpty(ssh_agent)) {
     throw new Error(`${prefix} has invalid ssh_agent. Must be a path to an SSH agent socket.`);
-  }
-  if (pin === undefined) return;
-  const invalid = `${prefix} has invalid ssh_host_key_fingerprint.`;
-  if (typeof pin !== "string") {
-    throw new Error(`${invalid} Must be a string of one or more comma-separated SHA256 fingerprints.`);
   }
   try {
     parseHostKeyFingerprints(pin);
   } catch (error) {
-    throw new Error(`${invalid} ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${prefix} has invalid ssh_host_key_fingerprint. ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function validateCommandSource(source: SourceConfig, prefix: string, dsnHasSslmode: boolean): void {
+function validateCommandSource(source: SourceConfig, prefix: string, parsed?: SourceDsn): void {
   const redis = source.type === "redis";
   const { name } = DATABASES[source.type];
-  if (source.sslmode !== undefined || dsnHasSslmode) {
+  if (source.sslmode !== undefined || (!redis && parsed?.query.has("sslmode"))) {
     const tls = redis ? "a rediss:// DSN for TLS" : "the connection string's own TLS options (e.g. tls=true, tlsCAFile=...)";
     throw new Error(`${prefix} has sslmode but it is not a ${name} option. Remove it and use ${tls}.`);
   }
-  if (redis) validateRedisSource(source, prefix);
+  if (redis) validateRedisSource(source, prefix, parsed);
   if (source.init_script !== undefined) {
     throw new Error(`${prefix} has init_script but it is a SQL script and is not supported for ${name} sources.`);
   }
@@ -142,10 +168,10 @@ function validateCommandSource(source: SourceConfig, prefix: string, dsnHasSslmo
   }
 }
 
-function validateRedisSource(source: SourceConfig, prefix: string): void {
+function validateRedisSource(source: SourceConfig, prefix: string, parsed?: SourceDsn): void {
   if (source.dsn !== undefined) {
     try {
-      parseRedisDsn(source.dsn);
+      parseRedisDsn(source.dsn, parsed?.url);
     } catch (error) {
       throw new Error(`${prefix} has an invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -156,8 +182,8 @@ function validateRedisSource(source: SourceConfig, prefix: string): void {
         `Add the password (any text for a user created with nopass).`
     );
   }
-  if (source.database !== undefined && !/^\d+$/.test(String(source.database))) {
-    throw new Error(`${prefix} has database '${source.database}' but a Redis database is a number (e.g. "0").`);
+  if (source.database !== undefined && source.database !== parsed?.info?.database) {
+    parseRedisDatabase(source.database, `${prefix} has invalid database`);
   }
   if (source.query_timeout !== undefined) {
     // Redis has no per-command time limit and runs one command at a time, so
@@ -181,16 +207,13 @@ function validateSslMode(source: SourceConfig, prefix: string): void {
         "Remove the sslmode field for DuckDB sources; a remote target's transport follows its scheme (e.g. https://, quack:)."
     );
   }
-  const modes = ["disable", "require", "verify-ca", "verify-full"];
-  if (!modes.includes(sslmode)) {
-    throw new Error(`${prefix} has invalid sslmode '${sslmode}'. Valid values: ${modes.join(", ")}`);
+  if (!SSL_MODES.includes(sslmode)) {
+    throw new Error(`${prefix} has invalid sslmode '${sslmode}'. Valid values: ${SSL_MODES.join(", ")}`);
   }
-  if (sslmode === "disable" || sslmode === "require") return;
-  if (type === "postgres" || type === "mysql" || type === "mariadb") return;
-  const fullOnly = type === "sqlserver" || type === "oracle" || type === "clickhouse";
-  if (fullOnly && sslmode === "verify-full") return;
-  const supported = fullOnly ? "disable, require, verify-full" : "disable, require";
-  throw new Error(`${prefix} has sslmode '${sslmode}' which is not supported for ${type}. Valid values for ${type}: ${supported}`);
+  const supported = supportedSslModes(type);
+  if (!supported.includes(sslmode)) {
+    throw new Error(`${prefix} has sslmode '${sslmode}' which is not supported for ${type}. Valid values for ${type}: ${supported.join(", ")}`);
+  }
 }
 
 function validateReadableFile(prefix: string, field: string, filePath: string): void {
@@ -211,141 +234,52 @@ function validateReadableFile(prefix: string, field: string, filePath: string): 
   }
 }
 
+function validateEngineOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
+  for (const { type, fields, validate } of ENGINE_VALIDATORS) {
+    if (source.type === type) {
+      validate(source, prefix, query);
+      continue;
+    }
+    const field = fields.find(key => source[key] !== undefined);
+    if (!field) continue;
+    const option = field === "sslcert" || field === "sslkey" ? "sslcert/sslkey but they are" : `${field} but it is`;
+    throw new Error(`${prefix} has ${option} only supported for ${DATABASES[type].name}.`);
+  }
+}
+
 function validatePostgresCertificates(source: SourceConfig, prefix: string): void {
-  if (source.sslrootcert !== undefined) {
-    // Only the PostgreSQL connector consumes sslrootcert. Rejecting it
-    // elsewhere keeps a trust anchor from being silently ignored (Oracle
-    // verify-full validates against the system trust store / wallet).
-    if (source.type !== "postgres") {
-      throw new Error(`${prefix} has sslrootcert but it is only supported for PostgreSQL.`);
-    }
-    if (source.sslmode !== "verify-ca" && source.sslmode !== "verify-full") {
-      throw new Error(
-        `${prefix} has sslrootcert but sslmode is '${source.sslmode ?? "not set"}'. ` +
-          `sslrootcert requires sslmode 'verify-ca' or 'verify-full'`
-      );
-    }
-
-    validateReadableFile(prefix, "sslrootcert", source.sslrootcert);
-  }
-
-  if (source.sslcert !== undefined || source.sslkey !== undefined) {
-    // Only the PostgreSQL connector presents a client certificate.
-    if (source.type !== "postgres") {
-      throw new Error(`${prefix} has sslcert/sslkey but they are only supported for PostgreSQL.`);
-    }
-    // A TLS handshake needs both the certificate and its private key.
-    if (source.sslcert === undefined || source.sslkey === undefined) {
-      throw new Error(
-        `${prefix} has ${source.sslcert !== undefined ? "sslcert" : "sslkey"} ` +
-          `without ${source.sslcert !== undefined ? "sslkey" : "sslcert"}. ` +
-          `sslcert and sslkey must be set together for client certificate authentication`
-      );
-    }
-    // libpq sends the client certificate in every SSL mode, but node-postgres
-    // only negotiates TLS for these modes — on a plaintext connection the
-    // certificate would be silently ignored.
-    if (!CLIENT_CERT_SSL_MODES.includes(source.sslmode ?? "")) {
-      throw new Error(
-        `${prefix} has sslcert/sslkey but sslmode is '${source.sslmode ?? "not set"}'. ` +
-          `sslcert/sslkey require sslmode 'require', 'verify-ca' or 'verify-full'`
-      );
-    }
-    validateReadableFile(prefix, "sslcert", source.sslcert);
-    validateReadableFile(prefix, "sslkey", source.sslkey);
+  const error = postgresCertificateError(source.sslmode, source);
+  if (error) throw new Error(`${prefix}: ${error}`);
+  for (const field of SSL_FILES) {
+    const file = source[field];
+    if (file !== undefined) validateReadableFile(prefix, field, file);
   }
 }
 
-function validateSqlServerOptions(source: SourceConfig, prefix: string): void {
-  for (const key of ["authentication", "domain", "applicationIntent"] as const) {
-    if (source[key] !== undefined && source.type !== "sqlserver") {
-      throw new Error(`${prefix} has ${key} but it is only supported for SQL Server.`);
-    }
-  }
-  if (source.authentication !== undefined) {
-    const validAuthMethods = ["ntlm", "azure-active-directory-access-token", "entra-service-principal"];
-    if (!validAuthMethods.includes(source.authentication)) {
-      throw new Error(
-        `${prefix} has invalid authentication '${source.authentication}'. ` +
-          `Valid values: ${validAuthMethods.join(", ")}`
-      );
-    }
-
-    if (source.authentication === "ntlm" && !source.domain) {
-      throw new Error(`${prefix} uses NTLM authentication but 'domain' is not specified.`);
-    }
-  }
-
-  if (source.domain !== undefined) {
-    if (source.authentication === undefined) {
-      throw new Error(
-        `${prefix} has domain but authentication is not set. ` +
-          `Add authentication = "ntlm" to use Windows domain authentication.`
-      );
-    }
-    if (source.authentication !== "ntlm") {
-      throw new Error(
-        `${prefix} has domain but authentication is set to '${source.authentication}'. ` +
-          `Domain is only valid with authentication = "ntlm".`
-      );
-    }
-  }
-
-  if (source.applicationIntent !== undefined) {
-    if (
-      typeof source.applicationIntent !== "string" ||
-      !["readonly", "readwrite"].includes(source.applicationIntent.toLowerCase())
-    ) {
-      throw new Error(
-        `${prefix} has invalid applicationIntent '${source.applicationIntent}'. ` +
-          `Valid values: ReadOnly, ReadWrite`
-      );
-    }
+function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
+  try {
+    sqlServerOptions(query, source);
+  } catch (error) {
+    throw new Error(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function validateOracleWallet(source: SourceConfig, prefix: string): void {
-  const walletFields = ORACLE_WALLET_FIELDS.filter((field) => source[field] !== undefined);
-  if (!walletFields.length) return;
-  if (source.type !== "oracle") {
-    throw new Error(
-      `${prefix} has ${walletFields.join(", ")} but ` +
-        `${walletFields.length > 1 ? "they are" : "it is"} only supported for Oracle.`
-    );
+function validateOracleWallet(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
+  const { wallet } = resolveOracleWallet(source, query, prefix);
+  Object.assign(source, wallet);
+  const walletDir = wallet.wallet_location;
+  if (!walletDir) return;
+  try {
+    if (fs.statSync(walletDir).isDirectory()) return;
+  } catch {
+    // Missing and inaccessible directories get the same configuration error.
   }
-  for (const field of walletFields) {
-    if (!nonEmpty(source[field])) {
-      throw new Error(`${prefix} has invalid ${field}. Must be a non-empty string.`);
-    }
-  }
-  if (source.sslmode !== "require" && source.sslmode !== "verify-full") {
-    throw new Error(
-      `${prefix} has ${walletFields.join(", ")} but sslmode is ` +
-        `'${source.sslmode ?? "not set"}'. Oracle wallet/TLS options require sslmode 'require' or 'verify-full'`
-    );
-  }
-  if (source.wallet_password !== undefined && source.wallet_location === undefined) {
-    throw new Error(`${prefix} has wallet_password but no wallet_location.`);
-  }
-  if (source.wallet_location !== undefined) {
-    const walletDir = expandHomeDir(source.wallet_location);
-    let isDirectory = false;
-    try {
-      isDirectory = fs.statSync(walletDir).isDirectory();
-    } catch {
-      // reported below
-    }
-    if (!isDirectory) {
-      throw new Error(`${prefix} wallet_location is not an accessible directory: '${walletDir}'`);
-    }
-  }
+  throw new Error(`${prefix} wallet_location is not an accessible directory: '${walletDir}'`);
 }
 
 function validateSessionOptions(source: SourceConfig, prefix: string): void {
   if (source.search_path !== undefined) {
-    if (source.type !== "postgres") {
-      throw new Error(`${prefix} has 'search_path' but it is only supported for PostgreSQL sources.`);
-    }
+    requireSupportedEngine(source, "search_path", prefix);
     if (!nonEmpty(source.search_path)) {
       throw new Error(
         `${prefix} has invalid search_path. ` +
@@ -357,9 +291,7 @@ function validateSessionOptions(source: SourceConfig, prefix: string): void {
   for (const field of ["timezone", "charset", "collation"] as const) {
     const value = source[field];
     if (value === undefined) continue;
-    if (source.type !== "mysql" && source.type !== "mariadb") {
-      throw new Error(`${prefix} has '${field}' but it is only supported for MySQL and MariaDB sources.`);
-    }
+    requireSupportedEngine(source, field, prefix);
     const invalid = `${prefix} has invalid ${field} '${value}'.`;
     if (field === "timezone") {
       if (typeof value !== "string" || !/^(?:local|Z|[+-]\d\d:\d\d)$/.test(value)) {
@@ -373,10 +305,8 @@ function validateSessionOptions(source: SourceConfig, prefix: string): void {
   }
 
   if (source.session !== undefined) {
-    if (!supportsSessionSettings(source.type)) {
-      throw new Error(`${prefix} has [sources.session] but it is only supported for MySQL, PostgreSQL and ClickHouse sources.`);
-    }
-    const problem = validateSessionSettings(source.session, source.type);
+    const engine = requireSupportedEngine(source, "session", prefix);
+    const problem = validateSessionSettings(source.session, engine);
     if (problem !== undefined) {
       throw new Error(`${prefix} [sources.session] ${problem}`);
     }

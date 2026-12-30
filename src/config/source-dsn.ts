@@ -1,57 +1,20 @@
 import path from "node:path";
 import type { SourceConfig } from "../types/config.js";
 import { DATABASES, getDefaultPortForType, supportsAwsIam } from "../connectors/databases.js";
-import { parseConnectionInfoFromDSN, type ParsedConnectionInfo } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6 } from "../utils/safe-url.js";
+import { parseDsnDetails, type DsnDetails } from "../utils/dsn-obfuscate.js";
+import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
+import { ORACLE_WALLET_FIELDS } from "../connectors/oracle/wallet.js";
+import { SQLSERVER_FIELDS } from "../connectors/sqlserver/options.js";
+import { isEntraAuthentication } from "../connectors/sqlserver/auth.js";
+import { SafeURL, bracketIPv6, readDsnQuery } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
 import { SQLITE_DSN_PREFIX, buildSqliteDSN, normalizeSqliteDsn, resolveSqliteFilePath } from "../utils/sqlite-dsn.js";
 import {
   DUCKDB_DSN_PREFIX, DUCKDB_MEMORY_PATH, buildDuckdbDSN, isDuckdbRemoteTarget,
   normalizeDuckdbDsn, parseDuckdbDsn, redactDuckdbTarget,
 } from "../utils/duckdb-dsn.js";
-import { buildMongodbDSN, isMongodbDsn, parseMongodbDsn } from "../utils/mongodb-dsn.js";
+import { buildMongodbDSN } from "../utils/mongodb-dsn.js";
 import { buildRedisDSN, isRedisDsn } from "../utils/redis-dsn.js";
-
-const SQLSERVER_FIELDS = ["instanceName", "authentication", "domain", "applicationIntent"] as const;
-const SSL_FILES = ["sslrootcert", "sslcert", "sslkey"] as const;
-export const ORACLE_WALLET_FIELDS = ["wallet_location", "wallet_password", "ssl_server_cert_dn"] as const;
-export const CLIENT_CERT_SSL_MODES: readonly string[] = ["require", "verify-ca", "verify-full"];
-
-// SafeURL drops empty values and keeps the last occurrence. When comparing or
-// appending TOML fields we need to distinguish absent, empty and repeated keys.
-// Preserve literal '+' and '=' in credentials, including Oracle wallet passwords.
-function readDsnQuery(dsn: string): Map<string, string[]> {
-  const params = new Map<string, string[]>();
-  const start = dsn.indexOf("?");
-  if (start === -1) return params;
-
-  const query = dsn.slice(start + 1);
-  for (const pair of query.split("&")) {
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq === -1 ? pair : pair.slice(0, eq);
-    let value = eq === -1 ? "" : pair.slice(eq + 1);
-    try {
-      value = decodeURIComponent(value);
-    } catch {
-      // Keep a literal '%' just as it was written.
-    }
-    const values = params.get(key);
-    if (values) values.push(value);
-    else params.set(key, [value]);
-  }
-
-  // SQL Server decodes these two keys as well as their values, and accepts
-  // ADO.NET casing for ApplicationIntent.
-  if (dsn.startsWith("sqlserver://")) {
-    const decoded = new URLSearchParams(query);
-    const modes = decoded.getAll("sslmode");
-    if (modes.length) params.set("sslmode", modes);
-    const intents = [...decoded].filter(([key]) => key.toLowerCase() === "applicationintent");
-    if (intents.length) params.set("applicationIntent", intents.map(([, value]) => value));
-  }
-  return params;
-}
 
 // A backslash in a POSIX filename is literal. Drive-letter paths follow
 // Windows separator rules on every host.
@@ -83,12 +46,8 @@ function resolveFilePaths(source: SourceConfig, baseDir: string, prefix: string)
   }
 }
 
-// Keep parsed credentials local to validation, separate from the source's
-// display fields. An absent URL is normal for MongoDB seed lists.
-interface SourceDsn {
-  info: ParsedConnectionInfo | null;
+export interface SourceDsn extends DsnDetails {
   query: Map<string, string[]>;
-  url?: SafeURL;
 }
 
 /** Resolve paths and fill missing fields before checking engine-specific options. */
@@ -97,15 +56,19 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   delete source.ssh_key_discovered;
   delete source.tools_read_only;
   if (typeof source.ssh_agent === "string") source.ssh_agent = expandHomeDir(source.ssh_agent);
-  for (const field of ["ssh_key", ...SSL_FILES] as const) {
+  if (source.ssh_key) source.ssh_key = expandHomeDir(source.ssh_key);
+  for (const field of SSL_FILES) {
     const value = source[field];
-    if (value) source[field] = expandHomeDir(value);
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`${prefix} requires a non-empty path for ${field}.`);
+    source[field] = expandHomeDir(value);
   }
   resolveFilePaths(source, path.dirname(configPath), prefix);
   const { dsn } = source;
   if (!dsn) return;
 
-  const info = parseConnectionInfoFromDSN(dsn);
+  const details = parseDsnDetails(dsn);
+  const { info, url } = details;
   if (info) {
     if (!source.type && info.type) source.type = info.type;
     if (!source.host && info.host) source.host = info.host;
@@ -116,31 +79,15 @@ export function resolveSourceFields(source: SourceConfig, configPath: string, pr
   }
 
   const query = readDsnQuery(dsn);
-  // Even empty wallet options must reach validation, including on a lazy
-  // source whose host cannot be parsed yet.
-  if (source.type === "oracle") {
-    for (const key of ORACLE_WALLET_FIELDS) {
-      const value = query.get(key)?.[0];
-      if (value !== undefined) source[key] ??= value;
-    }
-  }
-  if (isMongodbDsn(dsn)) return { info, query };
-  let url: SafeURL;
-  try {
-    url = new SafeURL(dsn);
-  } catch {
-    // A lazy source may have an unparseable DSN. Its connector reports it on use.
-    return { info, query };
-  }
-  if (!isRedisDsn(dsn)) {
-    const sslmode = url.getSearchParam("sslmode");
+  if ((url || info?.type === "sqlite" || info?.type === "duckdb") && !isRedisDsn(dsn)) {
+    const sslmode = query.get("sslmode")?.at(-1);
     if (source.sslmode === undefined && sslmode) source.sslmode = sslmode as SourceConfig["sslmode"];
     for (const key of SSL_FILES) {
-      const value = url.getSearchParam(key);
+      const value = query.get(key)?.filter(Boolean).at(-1);
       if (!source[key] && value) source[key] = value;
     }
   }
-  return { info, query, url };
+  return { ...details, query };
 }
 
 function conflict(prefix: string, field: string, fieldValue: string, dsnValue: string): never {
@@ -175,8 +122,12 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
     if (source.host && info.host && source.host.toLowerCase() !== info.host.toLowerCase()) {
       conflict(prefix, "host", source.host, info.host);
     }
-    if (source.port !== undefined && info.port !== undefined && source.port !== info.port) {
-      conflict(prefix, "port", String(source.port), String(info.port));
+    if (source.port !== undefined && info.type) {
+      if (parsed.mongoMultipleEndpoints) {
+        throw new Error(`${prefix} has a 'port' field that is ignored for a MongoDB SRV or seed list DSN. Remove the port field.`);
+      }
+      const port = info.port ?? getDefaultPortForType(info.type, source.sslmode);
+      if (port !== undefined && source.port !== port) conflict(prefix, "port", String(source.port), String(port));
     }
     if (source.database && info.database && source.database !== info.database) {
       conflict(prefix, "database", source.database, info.database);
@@ -187,9 +138,16 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
           "The field is ignored at connection time — add the database to the DSN, or use individual connection parameters instead of a DSN."
       );
     }
+    // IAM builds a new endpoint with the configured user before connecting.
+    if (source.user && !info.user && !source.aws_iam_auth) {
+      throw new Error(
+        `${prefix} has a 'user' field but the DSN has no username. ` +
+          "The field is ignored at connection time — add the username to the DSN, or use individual connection parameters instead of a DSN."
+      );
+    }
     if (source.user && info.user && source.user !== info.user) conflict(prefix, "user", source.user, info.user);
   }
-  const password = mongodb && source.password ? parseMongodbDsn(source.dsn!).password : url?.password;
+  const password = mongodb ? parsed.mongoPassword : url?.password;
   if (source.password && source.password !== password) {
     throw new Error(password
       ? `${prefix} has a 'password' field that conflicts with the password in the DSN. Set the password in only one place.`
@@ -200,25 +158,15 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
 }
 
 function checkQueryFields(source: SourceConfig, query: Map<string, string[]>, prefix: string): void {
-  for (const key of ORACLE_WALLET_FIELDS) {
-    if ((query.get(key)?.length ?? 0) > 1) {
-      throw new Error(`${prefix} has ${key} more than once in the DSN. Set it once.`);
-    }
-  }
-  for (const key of ["sslmode", ...SSL_FILES, ...SQLSERVER_FIELDS, ...ORACLE_WALLET_FIELDS] as const) {
+  for (const key of ["sslmode", ...SSL_FILES, ...SQLSERVER_FIELDS] as const) {
     const value = source[key];
     const param = query.get(key)?.[0];
     if (!value || param === undefined || value === param) continue;
-    if (key === "wallet_password") {
-      throw new Error(
-        `${prefix} has conflicting wallet_password: the DSN and the wallet_password field differ. Set wallet_password in only one place.`
-      );
-    }
     if (key === "sslmode" && source.type === "sqlserver") {
       throw new Error("Conflicting SQL Server sslmode. Set sslmode in only one place, or make the two values match.");
     }
     if (key === "applicationIntent" && String(value).toLowerCase() === param.toLowerCase()) continue;
-    if (key === "wallet_location" || key === "sslrootcert" || key === "sslcert" || key === "sslkey") {
+    if (key === "sslrootcert" || key === "sslcert" || key === "sslkey") {
       const path = expandHomeDir(value);
       const dsnPath = expandHomeDir(param);
       if (path !== dsnPath) conflict(prefix, key, path, dsnPath);
@@ -288,15 +236,13 @@ export function buildDSNFromSource(source: SourceConfig): string {
     throw new Error(`${prefix} missing required connection parameters. Required: type, host, user, database`);
   }
   const passwordOptional =
-    source.authentication === "azure-active-directory-access-token" ||
-    source.authentication === "entra-service-principal" ||
+    (type === "sqlserver" && isEntraAuthentication(source.authentication)) ||
     (source.aws_iam_auth === true && supportsAwsIam(type)) ||
     type === "clickhouse";
   if (!passwordOptional && !source.password) {
     throw new Error(
       `${prefix} password is required. ` +
-        "(Password is optional for azure-active-directory-access-token or entra-service-principal authentication, " +
-        "when aws_iam_auth=true, or for ClickHouse)"
+        "(Password is optional for SQL Server with Microsoft Entra authentication, AWS IAM, or ClickHouse)"
     );
   }
   const port = source.port || getDefaultPortForType(type, source.sslmode);

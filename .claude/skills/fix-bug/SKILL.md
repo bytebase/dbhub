@@ -45,7 +45,7 @@ Use the issue details to identify which part of the codebase is affected. DBHub 
 | Connection failures | Connector implementations | `src/connectors/{db-type}/index.ts`, `src/connectors/manager.ts` |
 | SQL execution errors | Tool handlers | `src/tools/execute-sql.ts`, `src/utils/tool-handler-helpers.ts` |
 | Schema/table listing | Search tool | `src/tools/search-objects.ts` |
-| DSN parsing issues | Parser logic | `src/connectors/{db-type}/index.ts` (DSNParser), `src/utils/dsn-obfuscate.ts`, `src/utils/safe-url.ts` |
+| DSN parsing issues | Parser logic | `src/connectors/{db-type}/index.ts` (connector DSN functions), `src/utils/dsn-obfuscate.ts`, `src/utils/safe-url.ts` |
 | SSH tunnel problems | Tunnel utilities | `src/utils/ssh-tunnel.ts`, `src/utils/ssh-config-parser.ts` |
 | TOML config issues | Config loading | `src/config/toml-loader.ts`, `src/types/config.ts` |
 | Multi-database routing | Manager & tools | `src/connectors/manager.ts`, `src/utils/tool-handler-helpers.ts` |

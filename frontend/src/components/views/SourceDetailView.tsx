@@ -1,10 +1,8 @@
-import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { useParams, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import { useSourceParams } from '../../lib/routes';
 import { Lock } from 'lucide-react';
-import { fetchSource } from '../../api/sources';
-import { ApiError } from '../../api/errors';
-import type { DataSource } from '../../types/datasource';
+import { useSource } from '../../hooks/use-page-data';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { a11y, card, layout, text } from '../../styles';
@@ -99,32 +97,8 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export default function SourceDetailView() {
-  const { sourceId } = useParams<{ sourceId: string }>();
-  const [source, setSource] = useState<DataSource | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [error, setError] = useState<ApiError | null>(null);
-
-  useEffect(() => {
-    if (!sourceId) return;
-
-    let active = true;
-    setIsLoading(true);
-    setError(null);
-
-    fetchSource(sourceId)
-      .then((data) => {
-        if (!active) return;
-        setSource(data);
-        setIsLoading(false);
-      })
-      .catch((err: ApiError) => {
-        if (!active) return;
-        setError(err);
-        setIsLoading(false);
-      });
-    return () => { active = false; };
-  }, [sourceId, loadAttempt]);
+  const { sourceId } = useSourceParams();
+  const { data: source, isLoading, error, retry } = useSource(sourceId);
 
   if (!sourceId) {
     return <Navigate to="/" replace />;
@@ -134,7 +108,7 @@ export default function SourceDetailView() {
 
   if (error) {
     if (error.status === 404) return <Navigate to="/404" replace />;
-    return <PageLoadError title="Could not load this source" message={error.message} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
+    return <PageLoadError title="Could not load this source" message={error.message} onRetry={retry} />;
   }
 
   if (!source) {

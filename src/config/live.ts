@@ -1,4 +1,4 @@
-import type { Connector } from "../connectors/interface.js";
+import type { Connector, ConnectorType } from "../connectors/interface.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { SourceConfig } from "../types/config.js";
 import type { SSHTunnel } from "../utils/ssh-tunnel.js";
@@ -17,10 +17,16 @@ export interface Connection {
  */
 export interface Source {
   readonly config: Readonly<SourceConfig>;
+  /** Validated base DSN before per-connection IAM signing and SSH forwarding. */
+  readonly dsn: string;
+  /** The registry can infer the type even when a lazy source has an unparseable host. */
+  readonly type: ConnectorType;
   /** Present while the source is connected. */
   connection?: Connection;
   /** The connect under way, if any, shared by every caller waiting on it. */
   connecting?: Promise<void>;
+  /** Share concurrent signing requests only within this live source. */
+  pendingIamToken?: Promise<string>;
   /** The next AWS IAM token refresh (MySQL and MariaDB). */
   refreshTimer?: NodeJS.Timeout;
 }

@@ -1,44 +1,37 @@
 import https from "node:https";
-import {
-  createClient,
-  parseError,
-  ClickHouseError,
-  ClickHouseLogLevel,
-  type ClickHouseClient,
-  type ClickHouseSettings,
-} from "@clickhouse/client";
-import {
+import { createClient, ClickHouseError, ClickHouseLogLevel, type ClickHouseClient } from "@clickhouse/client";
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   DatabaseMessage,
   TableColumn,
   TableIndex,
+  RelationSummary,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { DATABASES, getDefaultPortForType } from "../databases.js";
+import { getDefaultPortForType } from "../databases.js";
+import { groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
-import { APPLICATION_NAME, getApplicationName } from "../../utils/app-identity.js";
-import { SafeURL, bracketIPv6, rawQueryParamValues } from "../../utils/safe-url.js";
+import { getApplicationName } from "../../utils/app-identity.js";
+import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
+import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, splitSQLStatements, stripCommentsAndStrings } from "../../utils/sql-parser.js";
-import { parseClickHouseJson } from "../../utils/json-numbers.js";
-import { objectRows } from "../../utils/result-columns.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
-import { ClientQueryTimeoutError, clientQueryTimeoutMs } from "../../utils/query-timeout.js";
-import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
-import { toClickHouseSettings } from "../../utils/session-settings.js";
+import { queryTimeouts } from "../../utils/query-timeout.js";
+import { detectProfile } from "./profile.js";
+import { readCatalog, runStatement, type ClickHouseConnection } from "./request.js";
+import { describeSummary } from "./response.js";
+
+export { describeSummary };
 
 /** `disable` is plain HTTP; `require` is HTTPS without certificate checks; `verify-full` checks chain and host name. */
 export type ClickHouseSslMode = "disable" | "require" | "verify-full";
-
-const SSL_MODES: readonly string[] = ["disable", "require", "verify-full"];
 
 /** What the DSN parser hands to the connector. */
 export interface ClickHouseConnectionConfig {
@@ -59,101 +52,47 @@ export interface ClickHouseConnectionConfig {
  * `sslmode` is `require` or `verify-full`. The user defaults to `default` and
  * the database to `default`, as on the server.
  */
-export class ClickHouseDSNParser implements DSNParser {
-  async parse(dsn: string, _config?: ConnectorConfig): Promise<ClickHouseConnectionConfig> {
-    assertDSNScheme(dsn, "clickhouse");
+export function parseClickHouseDsn(dsn: string): ClickHouseConnectionConfig {
+  assertDSNScheme(dsn, "clickhouse");
 
-    try {
-      const url = new SafeURL(dsn);
+  try {
+    const url = new SafeURL(dsn);
 
-      // Read from the raw query rather than SafeURL's parameters: SafeURL drops
-      // a parameter with no value, so `?sslmode=` would otherwise look like no
-      // sslmode at all and connect over plain HTTP. Every occurrence must be
-      // valid; the last one applies.
-      const sslmodes = rawQueryParamValues(dsn, "sslmode");
-      for (const mode of sslmodes) {
-        if (!SSL_MODES.includes(mode)) {
-          throw new Error(
-            `Unsupported sslmode '${mode}' for ClickHouse. Supported: ${SSL_MODES.join(", ")}`
-          );
-        }
-      }
-      const sslmode = (sslmodes.at(-1) ?? "disable") as ClickHouseSslMode;
-
-      const host = url.hostname;
-      if (!host) {
-        throw new Error("ClickHouse DSN must include a host");
-      }
-      const port = url.port
-        ? parseInt(url.port, 10)
-        : getDefaultPortForType("clickhouse", sslmode);
-      const scheme = sslmode === "disable" ? "http" : "https";
-
-      return {
-        // SafeURL hands back an IPv6 address without its brackets
-        url: `${scheme}://${bracketIPv6(host)}:${port}`,
-        username: url.username || "default",
-        password: url.password ?? "",
-        database: url.database || "default",
-        sslmode,
-      };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse ClickHouse DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
+    const sslmode = (readSslMode(dsn, "clickhouse") ?? "disable") as ClickHouseSslMode;
+    const host = url.hostname;
+    if (!host) {
+      throw new Error("ClickHouse DSN must include a host");
     }
+    const port = url.portNumber ?? getDefaultPortForType("clickhouse", sslmode);
+    const scheme = sslmode === "disable" ? "http" : "https";
+
+    return {
+      // SafeURL hands back an IPv6 address without its brackets
+      url: `${scheme}://${bracketIPv6(host)}:${port}`,
+      username: url.username || "default",
+      password: url.password ?? "",
+      database: url.database || "default",
+      sslmode,
+    };
+  } catch (error) {
+    throw new Error(
+      `Failed to parse ClickHouse DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
-
-/**
- * Row format every statement is read in: one JSON array per line, preceded by
- * a line of column names and a line of column types. Rows arrive positionally,
- * so two columns of the same name both survive (see result-columns.ts), and
- * line by line, so a `max_rows` cap can stop reading without parsing the rest.
- */
-const ROW_FORMAT = "JSONCompactEachRowWithNamesAndTypes";
-
-/**
- * Bytes of response the server holds back before it starts sending
- * (the HTTP interface's `buffer_size` parameter, which is not a setting and so
- * is accepted from read-only users too). A response that fits is sent only
- * once the statement has finished, which gives it two properties a streamed
- * response lacks: an error is reported as an HTTP error instead of being
- * appended to rows already sent, and the `X-ClickHouse-Summary` header holds
- * the final counters instead of the progress at the time of the first flush.
- */
-const RESPONSE_BUFFER_BYTES = 1024 * 1024;
 
 /**
  * Largest delay a Node timer honours. The client's own request timeout counts
  * socket inactivity, which neither bounds a query that keeps sending rows nor
  * tolerates one that computes for a while before its first row, so it is
- * switched off with this value and Deadline bounds elapsed time instead.
+ * switched off with this value and withDeadline bounds elapsed time instead.
  */
 const NO_REQUEST_TIMEOUT_MS = 2_147_483_647;
 
-/**
- * Setting that makes the server report an error raised after it has started
- * sending rows as one more row of the output format, a one-string array in
- * ROW_FORMAT, which a single-column result cannot tell from data. Sent as 0
- * wherever settings can be sent, so such an error arrives as text no row can
- * be mistaken for.
- */
-const EXCEPTION_IN_FORMAT_SETTING = "http_write_exception_in_output_format";
-
-/**
- * The errors by which a server says the user may not send `log_comment`, by
- * code (the client reports it as a string): 164 READONLY, for a user whose
- * profile forbids changing settings; 452 SETTING_CONSTRAINT_VIOLATION, where a
- * constraint pins the setting; 115 UNKNOWN_SETTING, from a server older than it.
- */
-const LOG_COMMENT_REFUSALS: ReadonlySet<string> = new Set(["164", "452", "115"]);
-
 /** Engines whose rows come from a stored SELECT rather than stored data. */
 const VIEW_ENGINES = "('View', 'MaterializedView', 'LiveView', 'WindowView')";
-
-/** Longest piece of an unreadable response quoted back in an error. */
-const MAX_ERROR_TEXT = 2000;
+const VIEW_FILTER = `engine IN ${VIEW_ENGINES}`;
+const TABLE_FILTER = `engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0`;
 
 /**
  * The `system.metrics` gauges that count client connections, one per protocol.
@@ -162,38 +101,6 @@ const MAX_ERROR_TEXT = 2000;
  */
 const CLIENT_CONNECTION_METRICS =
   "('TCPConnection', 'HTTPConnection', 'MySQLConnection', 'PostgreSQLConnection')";
-
-/**
- * Counters ClickHouse reports for a statement in the X-ClickHouse-Summary
- * response header. All values are decimal strings; newer servers add fields.
- */
-interface QuerySummary {
-  read_rows?: string;
-  read_bytes?: string;
-  written_rows?: string;
-  written_bytes?: string;
-  elapsed_ns?: string;
-}
-
-/** A type with its `Nullable(...)` and `LowCardinality(...)` wrappers removed. */
-function unwrapType(type: string): string {
-  const wrapped = /^(?:LowCardinality|Nullable)\((.*)\)$/s.exec(type);
-  return wrapped ? unwrapType(wrapped[1]) : type;
-}
-
-/** Whether a column of this type can hold arbitrary text, such as the text of an error. */
-function holdsFreeText(type: string): boolean {
-  return /^(?:String|FixedString|Enum|Variant|Dynamic|JSON|Object)/.test(unwrapType(type));
-}
-
-/** Whether a row is a single string that reads as a ClickHouse error message. */
-function isErrorMessageRow(values: unknown[]): values is [string] {
-  return (
-    values.length === 1 &&
-    typeof values[0] === "string" &&
-    parseError(values[0]) instanceof ClickHouseError
-  );
-}
 
 /**
  * Whether a statement carries a `SETTINGS` clause, at any depth. Matched on
@@ -205,50 +112,6 @@ export function hasSettingsClause(statement: string): boolean {
   return /\bsettings\b\s*(?:[a-z_][\w.]*\s*)?=/i.test(
     stripCommentsAndStrings(statement, "clickhouse")
   );
-}
-
-/**
- * An elapsed-time limit on one request, from sending it to reading the last
- * of its response. Passing the deadline aborts the request and, once the
- * response is being read, closes it.
- */
-class Deadline {
-  private readonly controller = new AbortController();
-  private timer?: NodeJS.Timeout;
-  private closeResponse?: () => void;
-  expired = false;
-
-  constructor(private readonly timeoutMs: number | undefined) {
-    if (timeoutMs !== undefined) {
-      this.timer = setTimeout(() => {
-        this.expired = true;
-        this.controller.abort();
-        this.closeResponse?.();
-      }, timeoutMs);
-    }
-  }
-
-  /** Signal for the request; undefined when there is no limit. */
-  get signal(): AbortSignal | undefined {
-    return this.timeoutMs === undefined ? undefined : this.controller.signal;
-  }
-
-  /** Register how to stop reading the response the request produced. */
-  whileReading(close: () => void): void {
-    this.closeResponse = close;
-    if (this.expired) {
-      close();
-    }
-  }
-
-  /** The error to report for `error`: the timeout, when that is what ended the request. */
-  explain(error: unknown): unknown {
-    return this.expired ? new ClientQueryTimeoutError(this.timeoutMs!) : error;
-  }
-
-  clear(): void {
-    clearTimeout(this.timer);
-  }
 }
 
 /**
@@ -284,78 +147,6 @@ export function splitKeyExpression(expression: string): string[] {
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
-/** Turn text ClickHouse sent where a row was expected into the error it describes. */
-function responseError(text: string): Error {
-  const shown = text.length > MAX_ERROR_TEXT ? `${text.slice(0, MAX_ERROR_TEXT)}...` : text;
-  const parsed = parseError(shown);
-  return parsed instanceof Error ? parsed : new Error(shown);
-}
-
-/**
- * Parse one line of a ROW_FORMAT response into its array of values, or
- * undefined when the line is not JSON. Such a line starts an error the server
- * appended after it had started sending rows, as text that runs to the end of
- * the response: `Code: N. DB::Exception: ...` on its own, or between
- * `__exception__` marker lines, depending on the server's version. An object
- * is `{"exception": "..."}`, the same error written in the output format.
- */
-function parseRowLine(text: string): unknown[] | undefined {
-  let value: unknown;
-  try {
-    value = parseClickHouseJson(text);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(value)) {
-    const exception = (value as { exception?: unknown } | null)?.exception;
-    throw responseError(typeof exception === "string" ? exception : text);
-  }
-  return value;
-}
-
-/** Parse the X-ClickHouse-Summary header, tolerating its absence or a malformed value. */
-function parseSummary(header: unknown): QuerySummary | undefined {
-  if (typeof header !== "string") {
-    return undefined;
-  }
-  try {
-    const parsed: unknown = JSON.parse(header);
-    return typeof parsed === "object" && parsed !== null ? (parsed as QuerySummary) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A summary counter as a number, 0 when absent or unreadable. */
-function counter(value: string | undefined): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-/**
- * One line describing what a statement cost the server, or undefined when it
- * neither read nor wrote rows (DDL, `SELECT 1`-style constants report nothing
- * worth a line).
- */
-export function describeSummary(summary: QuerySummary): string | undefined {
-  const parts: string[] = [];
-  const readRows = counter(summary.read_rows);
-  const writtenRows = counter(summary.written_rows);
-  if (readRows > 0) {
-    parts.push(`read ${readRows} rows (${counter(summary.read_bytes)} bytes)`);
-  }
-  if (writtenRows > 0) {
-    parts.push(`wrote ${writtenRows} rows (${counter(summary.written_bytes)} bytes)`);
-  }
-  if (parts.length === 0) {
-    return undefined;
-  }
-  const elapsedNs = counter(summary.elapsed_ns);
-  const elapsed = elapsedNs > 0 ? ` in ${(elapsedNs / 1e9).toFixed(3)}s` : "";
-  const text = parts.join(", ") + elapsed;
-  return text[0].toUpperCase() + text.slice(1);
-}
-
 /**
  * ClickHouse connector, built on the official client's HTTP interface
  * (pure JavaScript, no native code).
@@ -376,140 +167,43 @@ export function describeSummary(summary: QuerySummary): string | undefined {
  * connect time and leaves enforcement to the profile.
  */
 export class ClickHouseConnector implements Connector {
-  id: ConnectorType = "clickhouse";
-  name = DATABASES[this.id].name;
-  dsnParser = new ClickHouseDSNParser();
+  readonly id = "clickhouse";
 
-  private client?: ClickHouseClient;
-  /** Database named in the DSN, as the server resolved it at connect time */
+  private connection?: { client: ClickHouseClient } | ClickHouseConnection;
   private defaultDatabase = "default";
-  /** The connected user's own `readonly` setting: 0, 1 or 2 */
-  private userReadonly = 0;
-  /** Settings sent with every request, when the user may change settings */
-  private baseSettings: ClickHouseSettings = {};
-  /** Client-side limit on a request's elapsed time, when query_timeout is configured */
-  private clientDeadlineMs?: number;
-  /**
-   * Whether the server may report an error as a row of the result (see
-   * EXCEPTION_IN_FORMAT_SETTING). False wherever the connector could turn that
-   * off; it can stay true only for a user restricted to `readonly = 1`.
-   */
-  private errorsAsRows = false;
-  /**
-   * Whether statements carry their attribution tag as the `log_comment`
-   * setting. False for a user who may not send it: one restricted to
-   * `readonly = 1`, or to a profile that pins the setting.
-   */
-  private sendsLogComment = false;
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
 
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new ClickHouseConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
+    const parsed = parseClickHouseDsn(dsn);
+    const timeout = queryTimeouts(config?.queryTimeoutSeconds);
+
+    const client = createClient({
+      url: parsed.url,
+      username: parsed.username,
+      password: parsed.password,
+      database: parsed.database,
+      // Leads the User-Agent header: system.query_log.http_user_agent.
+      application: getApplicationName(),
+      request_timeout: NO_REQUEST_TIMEOUT_MS,
+      // Failures are thrown to the caller; the client's own logging of them
+      // would only repeat each one on stderr.
+      log: { level: ClickHouseLogLevel.OFF },
+      // `require` encrypts without verifying the certificate, which the
+      // client only allows through an agent of our own. `verify-full` is the
+      // client's default HTTPS behaviour: chain and host name are checked.
+      ...(parsed.sslmode === "require" && {
+        http_agent: new https.Agent({ keepAlive: true, rejectUnauthorized: false }),
+      }),
+    });
+
+    // The connection deadline can call disconnect() during any of the probes.
+    this.connection = { client };
     try {
-      const parsed = await this.dsnParser.parse(dsn, config);
-      const queryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? Math.ceil(config.queryTimeoutSeconds * 1000)
-          : undefined;
-      // The client-side deadline trails the server-side limit (see
-      // query-timeout.ts). It is the only limit for a user who cannot be sent
-      // max_execution_time.
-      this.clientDeadlineMs =
-        queryTimeoutMs !== undefined ? clientQueryTimeoutMs(queryTimeoutMs) : undefined;
-
-      this.client = createClient({
-        url: parsed.url,
-        username: parsed.username,
-        password: parsed.password,
-        database: parsed.database,
-        // Leads the User-Agent header: system.query_log.http_user_agent.
-        application: getApplicationName(),
-        request_timeout: NO_REQUEST_TIMEOUT_MS,
-        // Failures are thrown to the caller; the client's own logging of them
-        // would only repeat each one on stderr.
-        log: { level: ClickHouseLogLevel.OFF },
-        // `require` encrypts without verifying the certificate, which the
-        // client only allows through an agent of our own. `verify-full` is the
-        // client's default HTTPS behaviour: chain and host name are checked.
-        ...(parsed.sslmode === "require" && {
-          http_agent: new https.Agent({ keepAlive: true, rejectUnauthorized: false }),
-        }),
-      });
-
-      // Smoke test, sent without any setting: whether this user may change
-      // settings is one of the things it finds out.
-      // Always limited: the client's request timeout is off (queries have
-      // their own limits), so without one a server that never answered held
-      // the connect for good.
-      const probe = await this.probe(
-        config?.connectionTimeoutSeconds ?? DEFAULT_CONNECTION_TIMEOUT_SECONDS
-      );
-      this.defaultDatabase = probe.database || parsed.database;
-      this.userReadonly = probe.readonly;
-
-      const sessionSettings = config?.sessionSettings;
-      const hasSessionSettings =
-        sessionSettings !== undefined && Object.keys(sessionSettings).length > 0;
-      if (this.userReadonly === 1) {
-        // A readonly=1 user may not change any setting, so nothing below can be sent.
-        if (hasSessionSettings) {
-          throw new Error(
-            `ClickHouse user '${parsed.username}' is restricted to readonly = 1 and cannot change settings, ` +
-              `so [sources.session] cannot be applied. Set these in the user's settings profile on the server instead.`
-          );
-        }
-        if (queryTimeoutMs !== undefined) {
-          console.error(
-            `Source '${this.sourceId}': ClickHouse user '${parsed.username}' is restricted to readonly = 1, ` +
-              `so query_timeout cannot be sent as max_execution_time. It applies on the client only.`
-          );
-        }
-        this.baseSettings = {};
-        this.sendsLogComment = false;
-        this.errorsAsRows = await this.profileWritesErrorsAsRows();
-      } else {
-        this.baseSettings = {
-          // 64-bit integers as JSON numbers (keepLargeIntegers keeps the ones a
-          // double cannot hold as text) and decimals as strings, whatever the
-          // server's defaults, so results look the same on every version.
-          output_format_json_quote_64bit_integers: 0,
-          output_format_json_quote_decimals: 1,
-          // Stop a read-only query when its request is dropped: a max_rows cap
-          // that stops reading, or a client-side timeout.
-          cancel_http_readonly_queries_on_client_close: 1,
-          ...(queryTimeoutMs !== undefined && {
-            max_execution_time: Math.ceil(queryTimeoutMs / 1000),
-          }),
-          ...(sessionSettings !== undefined && toClickHouseSettings(sessionSettings)),
-          [EXCEPTION_IN_FORMAT_SETTING]: 0,
-        };
-        this.errorsAsRows = false;
-        // A setting the server does not know, or will not take from this user,
-        // would otherwise fail every statement. Fail the connection instead,
-        // with the server's error naming the setting.
-        try {
-          await this.catalog("SELECT 1");
-        } catch (error) {
-          // A server from before the setting existed never writes an error as
-          // a row, so there is nothing to turn off: go on without it.
-          if (!ClickHouseConnector.isUnknownSetting(error, EXCEPTION_IN_FORMAT_SETTING)) {
-            throw error;
-          }
-          delete this.baseSettings[EXCEPTION_IN_FORMAT_SETTING];
-          await this.catalog("SELECT 1");
-        }
-        // A log_comment in [sources.session] is sent as it is, in place of the tag.
-        this.sendsLogComment =
-          !("log_comment" in this.baseSettings) && (await this.acceptsLogComment());
-      }
+      const connection = await detectProfile(client, this.sourceId, parsed.username, timeout, config);
+      if (this.connection?.client !== client) throw new Error("ClickHouse disconnected during setup");
+      this.connection = connection;
+      this.defaultDatabase = connection.database || parsed.database;
 
       if (initScript) {
         // The server has answered every check: from here the time is the script's own.
@@ -517,154 +211,26 @@ export class ClickHouseConnector implements Connector {
         await this.executeSQL(initScript, {});
       }
     } catch (error) {
-      // Close the client if it was created before the failure, otherwise its
-      // keep-alive sockets outlive the failed attempt (see closeQuietly).
-      await closeQuietly(() => this.disconnect());
+      if (this.connection?.client === client) await closeQuietly(() => this.disconnect());
       throw error;
-    }
-  }
-
-  /**
-   * First round trip: proves the credentials work and reads the database the
-   * session landed in and the user's own `readonly` level. Bounded by
-   * connection_timeout, reported the way a refused connection is.
-   */
-  private async probe(
-    connectionTimeoutSeconds?: number
-  ): Promise<{ database: string; readonly: number }> {
-    const signal =
-      connectionTimeoutSeconds !== undefined
-        ? AbortSignal.timeout(connectionTimeoutSeconds * 1000)
-        : undefined;
-    try {
-      const resultSet = await this.requireClient().query({
-        query: "SELECT currentDatabase() AS database, toString(getSetting('readonly')) AS readonly",
-        format: "JSONEachRow",
-        abort_signal: signal,
-      });
-      const rows = await resultSet.json<{ database: string; readonly: string }>();
-      return { database: rows[0]?.database ?? "", readonly: Number(rows[0]?.readonly ?? 0) || 0 };
-    } catch (error) {
-      if (signal?.aborted) {
-        throw Object.assign(
-          new Error(`Timed out connecting to ClickHouse after ${connectionTimeoutSeconds}s`),
-          { code: "ETIMEDOUT", cause: error }
-        );
-      }
-      throw error;
-    }
-  }
-
-  /**
-   * Whether the server takes `log_comment` from this user. A settings
-   * constraint can pin it, and the refusal would otherwise fail every tagged
-   * statement, so it is asked once here and the tag dropped if the answer is no.
-   * Any other failure is a failed connection: an error that is not about the
-   * setting (memory, too many queries) must not turn tagging off until the
-   * next reconnect.
-   */
-  private async acceptsLogComment(): Promise<boolean> {
-    try {
-      await this.catalog("SELECT 1", {}, `application='${APPLICATION_NAME}'`);
-      return true;
-    } catch (error) {
-      if (!(error instanceof ClickHouseError && LOG_COMMENT_REFUSALS.has(error.code))) {
-        throw error;
-      }
-      console.error(
-        `Source '${this.sourceId}': ClickHouse refused the log_comment setting, ` +
-          `so statements will not be tagged with the tool that sent them: ${error.message}`
-      );
-      return false;
-    }
-  }
-
-  private static isUnknownSetting(error: unknown, setting: string): boolean {
-    return (
-      error instanceof ClickHouseError &&
-      error.type === "UNKNOWN_SETTING" &&
-      error.message.includes(setting)
-    );
-  }
-
-  /**
-   * For a user who cannot change settings: whether their profile has the
-   * server write errors as rows. Anything short of a clear "no" counts as
-   * yes, which only costs the extra scrutiny runStatement gives a last row.
-   */
-  private async profileWritesErrorsAsRows(): Promise<boolean> {
-    try {
-      const rows = await this.catalog<{ value: string }>(
-        "SELECT value FROM system.settings WHERE name = {name:String}",
-        { name: EXCEPTION_IN_FORMAT_SETTING }
-      );
-      // No such setting: a server from before it existed.
-      return rows.length > 0 && rows[0].value !== "0";
-    } catch {
-      return true;
     }
   }
 
   async disconnect(): Promise<void> {
-    if (this.client) {
-      const client = this.client;
-      this.client = undefined;
-      this.sendsLogComment = false;
-      await client.close();
-    }
+    const connection = this.connection;
+    this.connection = undefined;
+    await connection?.client.close();
   }
 
-  private requireClient(): ClickHouseClient {
-    if (!this.client) {
+  private requireConnection(): ClickHouseConnection {
+    if (!this.connection || !("baseSettings" in this.connection)) {
       throw new Error("Not connected to ClickHouse database");
     }
-    return this.client;
+    return this.connection;
   }
 
-  /**
-   * Settings for one request. `readonly = 1` is added for a read-only tool
-   * when the user is not read-only already: a readonly=2 user may not change
-   * `readonly` (and is read-only without it), and a readonly=1 user may not
-   * change anything, which is why baseSettings is empty for one.
-   *
-   * ClickHouse checks every setting of a request against the settings in
-   * force before the request, so `readonly = 1` and the settings sent beside
-   * it are accepted together.
-   *
-   * `logComment` is a statement's attribution tag (see utils/sql-comment.ts),
-   * which lands in `system.query_log.log_comment` and leaves the SQL as written.
-   */
-  private settingsFor(readonly: boolean | undefined, logComment?: string): ClickHouseSettings {
-    return {
-      ...(logComment !== undefined && { log_comment: logComment }),
-      ...this.baseSettings,
-      ...(readonly && this.userReadonly === 0 && { readonly: "1" }),
-      buffer_size: String(RESPONSE_BUFFER_BYTES),
-    };
-  }
-
-  /** Run a catalog query, read-only, and return its rows as objects. */
-  private async catalog<T>(
-    query: string,
-    params: Record<string, unknown> = {},
-    logComment?: string
-  ): Promise<T[]> {
-    const deadline = new Deadline(this.clientDeadlineMs);
-    try {
-      const resultSet = await this.requireClient().query({
-        query,
-        format: "JSONEachRow",
-        query_params: params,
-        clickhouse_settings: this.settingsFor(true, logComment),
-        abort_signal: deadline.signal,
-      });
-      deadline.whileReading(() => resultSet.close());
-      return await resultSet.json<T>();
-    } catch (error) {
-      throw deadline.explain(error);
-    } finally {
-      deadline.clear();
-    }
+  private async catalog<T>(query: string, params?: Record<string, unknown>): Promise<T[]> {
+    return readCatalog<T>(this.requireConnection(), query, params);
   }
 
   private databaseOrDefault(schema?: string): string {
@@ -686,26 +252,68 @@ export class ClickHouseConnector implements Connector {
     return this.defaultDatabase;
   }
 
-  async getTables(schema?: string): Promise<string[]> {
-    const rows = await this.catalog<{ name: string }>(
-      `SELECT name FROM system.tables
-       WHERE database = {database:String} AND engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0
+  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+    // Materialized views belong with views. Only tables exclude temporary objects.
+    const filter = {
+      tables: TABLE_FILTER,
+      views: VIEW_FILTER,
+      both: `(is_temporary = 0 OR engine IN ${VIEW_ENGINES})`,
+    }[kind];
+    return this.catalog<RelationRow>(
+      `SELECT name AS TABLE_NAME, if(engine IN ${VIEW_ENGINES}, 'VIEW', 'BASE TABLE') AS TABLE_TYPE
+       FROM system.tables
+       WHERE database = {database:String} AND ${filter}
        ORDER BY name`,
       { database: this.databaseOrDefault(schema) }
     );
-    return rows.map((row) => row.name);
+  }
+
+  async getTables(schema?: string): Promise<string[]> {
+    return (await this.listRelations("tables", schema)).map(row => row.TABLE_NAME);
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    // Materialized views are listed with the plain ones: both are defined by a
-    // SELECT, which is what a caller browsing views is after.
-    const rows = await this.catalog<{ name: string }>(
-      `SELECT name FROM system.tables
-       WHERE database = {database:String} AND engine IN ${VIEW_ENGINES}
-       ORDER BY name`,
+    return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    const table = type === "table";
+    const rows = await this.catalog<{
+      name: string;
+      column_count: number | string | null;
+      total_rows?: number | string | null;
+      comment: string;
+    }>(
+      `SELECT t.name AS name, ${table ? "t.total_rows AS total_rows," : ""} t.comment AS comment, c.column_count AS column_count
+       FROM system.tables AS t
+       LEFT JOIN (
+         SELECT table, count() AS column_count FROM system.columns
+         WHERE database = {database:String} GROUP BY table
+       ) AS c ON c.table = t.name
+       WHERE t.database = {database:String} AND ${table ? TABLE_FILTER : VIEW_FILTER}
+       ORDER BY t.name`,
       { database: this.databaseOrDefault(schema) }
     );
-    return rows.map((row) => row.name);
+    return rows.map((row) => ({
+      name: row.name,
+      column_count: Number(row.column_count ?? 0),
+      ...(table ? { row_count: row.total_rows == null ? null : Number(row.total_rows) } : {}),
+      ...(row.comment ? { comment: row.comment } : {}),
+    }));
+  }
+
+  async getTablesAndViews(schema?: string) {
+    return groupRelations(await this.listRelations("both", schema));
+  }
+
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    const rows = await this.catalog<{ table_name: string; name: string }>(
+      `SELECT table AS table_name, name FROM system.columns
+       WHERE database = {database:String} AND table IN {tables:Array(String)}
+       ORDER BY table, position`,
+      { database: this.databaseOrDefault(schema), tables }
+    );
+    return groupMemberNames(rows);
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
@@ -743,6 +351,88 @@ export class ClickHouseConnector implements Connector {
     return kind === "DEFAULT" ? expression : `${kind} ${expression}`.trim();
   }
 
+  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
+    const fields = includeIndexes ? "comment, total_rows, primary_key, sorting_key" : "comment, total_rows";
+    const [table, skipping] = await Promise.all([
+      this.tableFields(tableName, schema, fields).catch(() => null),
+      includeIndexes ? this.skippingIndexes(tableName, schema) : [],
+    ]);
+    if (!table) return null;
+    return {
+      comment: table.comment,
+      rowCount: table.rowCount,
+      indexes: includeIndexes ? this.tableIndexes(table.primary_key, table.sorting_key, skipping) : [],
+    };
+  }
+
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    const params = { database: this.databaseOrDefault(schema), tables };
+    const [keys, skipping] = await Promise.all([
+      this.catalog<{ name: string; primary_key: string; sorting_key: string }>(
+        `SELECT name, primary_key, sorting_key FROM system.tables
+         WHERE database = {database:String} AND name IN {tables:Array(String)}`,
+        params
+      ),
+      this.catalog<{ table_name: string; name: string }>(
+        `SELECT table AS table_name, name FROM system.data_skipping_indices
+         WHERE database = {database:String} AND table IN {tables:Array(String)}
+         ORDER BY table, name`,
+        params
+      ),
+    ]);
+    const names = groupMemberNames(skipping);
+    for (const { name, primary_key, sorting_key } of keys) {
+      const keyNames = this.tableIndexes(primary_key, sorting_key, []).map(index => index.index_name);
+      if (keyNames.length) names.set(name, keyNames.concat(names.get(name) ?? []));
+    }
+    return names;
+  }
+
+  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
+    const [table, skipping] = await Promise.all([
+      this.tableFields(tableName, schema, "primary_key, sorting_key"),
+      this.skippingIndexes(tableName, schema),
+    ]);
+    return this.tableIndexes(table.primary_key, table.sorting_key, skipping);
+  }
+
+  async getTableComment(tableName: string, schema?: string): Promise<string | null> {
+    return (await this.tableFields(tableName, schema, "comment")).comment;
+  }
+
+  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
+    return (await this.tableFields(tableName, schema, "total_rows")).rowCount;
+  }
+
+  private async tableFields(tableName: string, schema: string | undefined, fields: string) {
+    const [table] = await this.catalog<{
+      comment?: string;
+      total_rows?: string | number | null;
+      primary_key?: string;
+      sorting_key?: string;
+    }>(
+      `SELECT ${fields} FROM system.tables
+       WHERE database = {database:String} AND name = {table:String}`,
+      { database: this.databaseOrDefault(schema), table: tableName }
+    );
+    return {
+      comment: table?.comment || null,
+      // Exact for MergeTree, NULL where the engine does not track a count.
+      rowCount: table?.total_rows == null ? null : Number(table.total_rows),
+      primary_key: table?.primary_key,
+      sorting_key: table?.sorting_key,
+    };
+  }
+
+  private skippingIndexes(tableName: string, schema?: string) {
+    return this.catalog<{ name: string; expr: string }>(
+      `SELECT name, expr FROM system.data_skipping_indices
+       WHERE database = {database:String} AND table = {table:String}
+       ORDER BY name`,
+      { database: this.databaseOrDefault(schema), table: tableName }
+    );
+  }
+
   /**
    * ClickHouse has no unique indexes. What it has is reported in their place,
    * none of it marked unique:
@@ -751,71 +441,17 @@ export class ClickHouseConnector implements Connector {
    * - each data-skipping index, under its own name.
    * A "column" may be an expression such as `toDate(ts)`.
    */
-  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    const params = { database: this.databaseOrDefault(schema), table: tableName };
-    const [tables, skipping] = await Promise.all([
-      this.catalog<{ primary_key: string; sorting_key: string }>(
-        `SELECT primary_key, sorting_key FROM system.tables
-         WHERE database = {database:String} AND name = {table:String}`,
-        params
-      ),
-      this.catalog<{ name: string; expr: string }>(
-        `SELECT name, expr FROM system.data_skipping_indices
-         WHERE database = {database:String} AND table = {table:String}
-         ORDER BY name`,
-        params
-      ),
-    ]);
-
+  private tableIndexes(primary = "", sorting = "", skipping: { name: string; expr: string }[]): TableIndex[] {
     const indexes: TableIndex[] = [];
-    const primaryKey = splitKeyExpression(tables[0]?.primary_key ?? "");
-    const sortingKey = splitKeyExpression(tables[0]?.sorting_key ?? "");
-    if (primaryKey.length > 0) {
-      indexes.push({
-        index_name: "PRIMARY KEY",
-        column_names: primaryKey,
-        is_unique: false,
-        is_primary: true,
-      });
-    }
-    if (sortingKey.length > 0 && sortingKey.join(",") !== primaryKey.join(",")) {
-      indexes.push({
-        index_name: "ORDER BY",
-        column_names: sortingKey,
-        is_unique: false,
-        is_primary: false,
-      });
-    }
-    for (const index of skipping) {
-      indexes.push({
-        index_name: index.name,
-        column_names: splitKeyExpression(index.expr),
-        is_unique: false,
-        is_primary: false,
-      });
-    }
+    const add = (name: string, columns: string[], isPrimary = false) => {
+      indexes.push({ index_name: name, column_names: columns, is_unique: false, is_primary: isPrimary });
+    };
+    const primaryKey = splitKeyExpression(primary);
+    const sortingKey = splitKeyExpression(sorting);
+    if (primaryKey.length) add("PRIMARY KEY", primaryKey, true);
+    if (sortingKey.length && sortingKey.join(",") !== primaryKey.join(",")) add("ORDER BY", sortingKey);
+    for (const index of skipping) add(index.name, splitKeyExpression(index.expr));
     return indexes;
-  }
-
-  async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    const rows = await this.catalog<{ comment: string }>(
-      `SELECT comment FROM system.tables
-       WHERE database = {database:String} AND name = {table:String}`,
-      { database: this.databaseOrDefault(schema), table: tableName }
-    );
-    return rows[0]?.comment || null;
-  }
-
-  async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    // total_rows is exact for MergeTree tables and NULL where the engine does
-    // not track it (views, Distributed, most integration engines).
-    const rows = await this.catalog<{ total_rows: string | number | null }>(
-      `SELECT total_rows FROM system.tables
-       WHERE database = {database:String} AND name = {table:String}`,
-      { database: this.databaseOrDefault(schema), table: tableName }
-    );
-    const totalRows = rows[0]?.total_rows;
-    return totalRows === null || totalRows === undefined ? null : Number(totalRows);
   }
 
   /**
@@ -834,6 +470,11 @@ export class ClickHouseConnector implements Connector {
       `SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name`
     );
     return rows.map((row) => row.name);
+  }
+
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    const names = await this.getStoredProcedures(schema, type);
+    return names.map((name) => ({ name, type, language: "sql" }));
   }
 
   async getStoredProcedureDetail(procedureName: string, _schema?: string): Promise<StoredProcedure> {
@@ -981,13 +622,13 @@ export class ClickHouseConnector implements Connector {
    * ... placeholders (see parameter-mapper.ts).
    */
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    const client = this.requireClient();
+    const connection = this.requireConnection();
     const statements = dropCommentOnlyStatements(splitSQLStatements(sql, "clickhouse"), "clickhouse");
     // Under `readonly = 1` the server refuses a statement that changes
     // settings. A user whose own profile is `readonly = 2` cannot be sent that
     // setting and may change others, so the same refusal is made here: without
     // it a read-only statement could lift the limits [sources.session] sets.
-    if (options.readonly && this.userReadonly === 2 && statements.some(hasSettingsClause)) {
+    if (options.readonly && connection.userReadonly === 2 && statements.some(hasSettingsClause)) {
       throw new Error(
         "Read-only mode: a SETTINGS clause is not allowed, as it could override the limits configured for this source"
       );
@@ -1000,7 +641,7 @@ export class ClickHouseConnector implements Connector {
     const resultSets: SQLResultSet[] = [];
     const messages: DatabaseMessage[] = [];
     for (const [index, statement] of statements.entries()) {
-      const { resultSet, summary } = await this.runStatement(client, statement, options, queryParams);
+      const { resultSet, summary } = await runStatement(connection, statement, options, queryParams);
       resultSets.push(resultSet);
       const cost = summary && describeSummary(summary);
       if (cost) {
@@ -1011,161 +652,4 @@ export class ClickHouseConnector implements Connector {
     }
     return { resultSets, ...(messages.length > 0 && { messages }) };
   }
-
-  /**
-   * Run one statement and read its rows.
-   *
-   * The row cap is applied by reading: rows are taken off the response a line
-   * at a time, and once `maxRows` are held and one more arrives, the response
-   * is closed and the result marked truncated. The statement is sent exactly
-   * as written, with no LIMIT spliced in, so the cap is right for every form
-   * of query (LIMIT BY, WITH TIES, trailing SETTINGS, SHOW, DESCRIBE, ...).
-   *
-   * The returned summary is only present when it is known to be final: the
-   * whole response was read and it fit the server's buffer (see
-   * RESPONSE_BUFFER_BYTES).
-   */
-  private async runStatement(
-    client: ClickHouseClient,
-    statement: string,
-    options: ExecuteOptions,
-    queryParams: Record<string, unknown> | undefined
-  ): Promise<{ resultSet: SQLResultSet; summary?: QuerySummary }> {
-    const maxRows = options.maxRows;
-    let columnNames: string[] | undefined;
-    let columnTypes: string[] | undefined;
-    const rows: unknown[][] = [];
-    // Widened: it is set inside `accept`, which narrowing does not follow.
-    let truncated = false as boolean;
-    let bytes = 0;
-    let summary: QuerySummary | undefined;
-    // A row that reads as an error message, held back until the next line
-    // shows it was data or the end of the response shows it was the last.
-    let heldBack: [string] | undefined;
-    // Text of an error the server appended in place of further rows: every
-    // line from the first that is not a row to the end of the response.
-    let appendedError: string | undefined;
-
-    /** Take a row into the result; false once the cap says to stop reading. */
-    const accept = (values: unknown[]): boolean => {
-      if (maxRows && rows.length >= maxRows) {
-        truncated = true;
-        return false;
-      }
-      rows.push(values);
-      return true;
-    };
-
-    const deadline = new Deadline(this.clientDeadlineMs);
-    try {
-      const response = await client.query({
-        query: statement,
-        format: ROW_FORMAT,
-        query_params: queryParams,
-        clickhouse_settings: this.settingsFor(
-          options.readonly,
-          this.sendsLogComment ? options.sqlComment : undefined
-        ),
-        abort_signal: deadline.signal,
-      });
-      deadline.whileReading(() => response.close());
-      summary = parseSummary(response.response_headers["x-clickhouse-summary"]);
-      try {
-        reading: for await (const lines of response.stream()) {
-          for (const line of lines as Array<{ text: string }>) {
-            bytes += Buffer.byteLength(line.text) + 1;
-            const values = appendedError === undefined ? parseRowLine(line.text) : undefined;
-            if (values === undefined) {
-              // The message may be several lines in; it is read out of the
-              // whole once the response ends. Capped, as only its head is shown.
-              if ((appendedError?.length ?? 0) < MAX_ERROR_TEXT) {
-                appendedError = `${appendedError ?? ""}${line.text}\n`;
-              }
-              continue;
-            }
-            if (columnNames === undefined) {
-              columnNames = values.map(String);
-              continue;
-            }
-            if (columnTypes === undefined) {
-              columnTypes = values.map(String);
-              continue;
-            }
-            if (values.length !== columnNames.length) {
-              // Not a row of this result: an error written as a row is a
-              // single string, whatever the number of columns.
-              throw responseError(isErrorMessageRow(values) ? values[0] : line.text);
-            }
-            if (heldBack !== undefined) {
-              const wasData = heldBack;
-              heldBack = undefined;
-              if (!accept(wasData)) {
-                break reading;
-              }
-            }
-            if (this.errorsAsRows && isErrorMessageRow(values)) {
-              heldBack = values;
-            } else if (!accept(values)) {
-              break reading;
-            }
-          }
-        }
-      } catch (error) {
-        // A server may drop the connection once it has written its error:
-        // the error it wrote is the one to report, not the dropped connection.
-        if (appendedError === undefined || deadline.expired) {
-          throw error;
-        }
-      } finally {
-        // Releases the socket when reading stopped early; a no-op otherwise.
-        response.close();
-      }
-      if (appendedError !== undefined) {
-        throw responseError(appendedError.trim());
-      }
-      if (heldBack !== undefined && !truncated) {
-        // The response ended on a one-string row that reads as an error, from
-        // a server that writes errors as rows. It is the error when the column
-        // could not hold such text, or when the response had outgrown the
-        // server's buffer: an error raised before that point is sent as an
-        // HTTP error instead, so a row this early is data.
-        const isError =
-          !holdsFreeText(columnTypes?.[0] ?? "") || bytes >= RESPONSE_BUFFER_BYTES;
-        if (isError) {
-          throw responseError(heldBack[0]);
-        }
-        accept(heldBack);
-      }
-    } catch (error) {
-      throw deadline.explain(error);
-    } finally {
-      deadline.clear();
-    }
-
-    // Decimal columns always return text. Read-only users can receive bare
-    // numbers, and parseClickHouseJson already preserved the inexact ones.
-    columnTypes?.forEach((type, column) => {
-      if (unwrapType(type).startsWith("Decimal")) {
-        for (const row of rows) {
-          if (typeof row[column] === "number") {
-            row[column] = String(row[column]);
-          }
-        }
-      }
-    });
-
-    const summaryIsFinal = !truncated && bytes < RESPONSE_BUFFER_BYTES;
-    const resultSet: SQLResultSet = {
-      sql: statement,
-      rows: columnNames ? objectRows(columnNames, rows) : [],
-      // A statement with no result (INSERT ... SELECT, DDL) reports what it wrote.
-      rowCount: columnNames ? rows.length : counter(summary?.written_rows),
-      ...(truncated && { truncated: true }),
-    };
-    return { resultSet, ...(summaryIsFinal && summary && { summary }) };
-  }
 }
-
-// Create and register the connector
-const clickhouseConnector = new ClickHouseConnector();
-ConnectorRegistry.register(clickhouseConnector);

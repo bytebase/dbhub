@@ -1,69 +1,83 @@
-import { omni, type OmniDialect } from "./omni-runtime.js";
-import { hasConsistentSplit, splitSQLStatements, stripCommentsAndStrings } from "./sql-parser.js";
+import { splitMySQL, type OmniDialect } from "./omni-runtime.js";
+import { mysqlLex, quotingModes } from "./mysql-lex.js";
 
 interface BatchStatement {
   /** Original whitespace matters, especially after a line comment. */
   raw: string;
   text: string;
-  /** The scanner can split a routine body or find a boundary Omni missed. */
-  pieces: string[];
 }
 
 export interface MySQLBatch {
-  /** The pieces that hold SQL, in order. Never empty. */
   statements: BatchStatement[];
-  /** What follows the last statement: nothing, or its `;` and any whitespace after it */
   tail: string;
 }
 
 /**
- * The statements of a MySQL or MariaDB batch as Omni splits it, or undefined
- * when the text does not settle them and the batch has to be sent as written.
- *
- * Omni says where a statement starts and ends, and so that a body is one
- * statement. It reads the text in the default `sql_mode` only, so DBHub's
- * scanner still decides whether a server in another mode would cut the batch
- * elsewhere (hasConsistentSplit), and every boundary Omni reports has to be
- * one the scanner finds too. Text is added to a statement only at such a
- * boundary: anywhere else it could land inside a string or a comment.
- *
- * Pieces that hold no SQL are left out. The servers answer a comment after
- * the last `;` with an OK of its own, and reject one between two statements
- * as a syntax error.
- *
- * Throws OmniError when the parser cannot be used.
+ * Both drivers send one batch. Only rebuild it when every session mode
+ * agrees on the boundaries, even after a SET changes the quoting rules.
+ * An unsettled writable batch goes to the driver verbatim.
  */
 export function readMySQLBatch(sql: string, dialect: OmniDialect): MySQLBatch | undefined {
-  const segments = omni.split(dialect, sql);
+  const segments = splitMySQL(dialect, sql);
   if (!segments) return undefined;
-
-  const pieces = splitSQLStatements(sql, dialect);
-  if (!hasConsistentSplit(sql, pieces, dialect)) return undefined;
+  for (const mode of quotingModes(sql)) {
+    if (mode) {
+      const other = splitMySQL(dialect, sql, mode);
+      if (
+        !other ||
+        other.length !== segments.length ||
+        segments.some(
+          ({ start, end, empty }, i) =>
+            start !== other[i].start || end !== other[i].end || empty !== other[i].empty
+        )
+      )
+        return undefined;
+    }
+    if (sql.includes("/*!") || sql.includes("/*M!")) {
+      const reading = mysqlLex(sql, dialect, mode);
+      if (!reading || reading.unstable || !reading.complete) return undefined;
+    }
+  }
 
   const statements: BatchStatement[] = [];
-  let checked = 0;
   let end = 0;
   let lastStatementEnd = 0;
   for (const [i, segment] of segments.entries()) {
-    // Between two segments there is one `;` and nothing else. A `DELIMITER`
-    // line is in no segment: the servers do not know the word.
+    // DELIMITER directives are consumed by a client, never by the server.
     if (sql.slice(end, segment.start) !== (i === 0 ? "" : ";")) return undefined;
     end = segment.end;
-
-    const raw = sql.slice(segment.start, segment.end);
-    const found = splitSQLStatements(raw, dialect);
-    if (found.some((piece, j) => piece !== pieces[checked + j])) return undefined;
-    checked += found.length;
-
-    if (segment.empty) {
-      if (stripCommentsAndStrings(raw, dialect).trim()) return undefined;
-      continue;
+    if (!segment.empty) {
+      const raw = sql.slice(segment.start, segment.end);
+      statements.push({ raw, text: raw.trim() });
+      lastStatementEnd = end;
     }
-    statements.push({ raw, text: raw.trim(), pieces: found });
-    lastStatementEnd = end;
   }
-  if (checked !== pieces.length || statements.length === 0) return undefined;
-
+  if (!statements.length || !/^(?:;[ \t\r\n]*)?$/.test(sql.slice(end))) return undefined;
   const after = sql.slice(lastStatementEnd);
   return { statements, tail: /^(?:;[ \t\r\n]*)?$/.test(after) ? after : ";" };
+}
+
+/** Candidate source ranges for result attribution when the SQL ran verbatim. */
+export function mysqlResultReadings(sql: string, dialect: OmniDialect) {
+  return quotingModes(sql).map((mode) => {
+    const segments = splitMySQL(dialect, sql, mode);
+    if (!segments) return undefined;
+    const statements: string[] = [];
+    const firstTokens: string[] = [];
+    for (const { start, end, empty } of segments) {
+      const raw = sql.slice(start, end);
+      const text = raw.trim();
+      if (!text) continue;
+      statements.push(text);
+      // A comment-only statement gets an OK. For all others use the
+      // first token under the same quoting mode that split this range.
+      if (empty) firstTokens.push("");
+      else {
+        const reading = mysqlLex(raw, dialect, mode);
+        if (!reading?.first || reading.conditional) return undefined;
+        firstTokens.push(reading.first);
+      }
+    }
+    return { statements, firstTokens };
+  });
 }

@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex';
-import { useMemo, useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
+import { memo, useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
 import { AlertCircle, Table2, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { ResultsTable } from './ResultsTable';
+import { resultTabLabels } from '../../lib/result-tabs';
 import type { ResultTab } from './types';
 import { Spinner } from '../ui/spinner';
 import XIcon from '../icons/XIcon';
@@ -109,24 +110,7 @@ interface ResultsTabsProps {
   executedLabel?: string;
 }
 
-function formatTimestamp(date: Date): string {
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function formatTabLabel(tab: ResultTab): string {
-  const time = formatTimestamp(tab.timestamp);
-  if (tab.statementTotal && tab.statementTotal > 1) {
-    return `${time} · ${tab.statementIndex} of ${tab.statementTotal}`;
-  }
-  return time;
-}
-
-export function ResultsTabs({
+export const ResultsTabs = memo(function ResultsTabs({
   tabs,
   activeTabId,
   onTabSelect,
@@ -137,15 +121,10 @@ export function ResultsTabs({
 }: ResultsTabsProps) {
   const id = useId();
   const tabsContainerRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pendingFocus = useRef<string | null>(null);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const focusAfterChange = useRef(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-
-  const activeTab = useMemo(
-    () => tabs.find((tab) => tab.id === activeTabId),
-    [tabs, activeTabId]
-  );
 
   const updateScrollButtons = useCallback(() => {
     const container = tabsContainerRef.current;
@@ -154,9 +133,9 @@ export function ResultsTabs({
     setCanScrollRight(container.scrollLeft + container.clientWidth < container.scrollWidth - 1);
   }, []);
 
-  const revealTab = useCallback((tabId: string) => {
+  const revealActiveTab = useCallback(() => {
     const container = tabsContainerRef.current;
-    const item = tabRefs.current.get(tabId)?.parentElement;
+    const item = activeTabRef.current?.parentElement;
     if (!container || !item) return;
     const bounds = container.getBoundingClientRect();
     const tabBounds = item.getBoundingClientRect();
@@ -165,31 +144,33 @@ export function ResultsTabs({
     if (offset) container.scrollLeft += offset;
   }, []);
 
+  const updateLayout = useCallback(() => {
+    revealActiveTab();
+    updateScrollButtons();
+  }, [revealActiveTab, updateScrollButtons]);
+
+  useLayoutEffect(() => {
+    if (focusAfterChange.current) {
+      activeTabRef.current?.focus({ preventScroll: true });
+      focusAfterChange.current = false;
+    }
+    updateLayout();
+  }, [activeTabId, tabs, updateLayout]);
+
+  const hasTabs = tabs.length > 0;
   useLayoutEffect(() => {
     const container = tabsContainerRef.current;
     if (!container) return;
-    if (pendingFocus.current) {
-      tabRefs.current.get(pendingFocus.current)?.focus({ preventScroll: true });
-      pendingFocus.current = null;
-    }
-    const update = () => {
-      if (activeTabId) revealTab(activeTabId);
-      updateScrollButtons();
-    };
-    update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(updateLayout);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [activeTabId, tabs, revealTab, updateScrollButtons]);
+  }, [hasTabs, updateLayout]);
 
   const closeTab = (tabId: string) => {
-    const index = tabs.findIndex(tab => tab.id === tabId);
-    const remaining = tabs.filter(tab => tab.id !== tabId);
-    pendingFocus.current = tabId === activeTabId
-      ? remaining[Math.min(index, remaining.length - 1)]?.id ?? null
-      : activeTabId;
+    // The reducer selects the next tab. Focus it once the new list is mounted.
+    focusAfterChange.current = tabs.length > 1;
     onTabClose(tabId);
-    if (!remaining.length) onEditQuery();
+    if (tabs.length === 1) onEditQuery();
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -206,10 +187,10 @@ export function ResultsTabs({
       default: return;
     }
     event.preventDefault();
-    const nextTab = tabs[nextIndex];
-    tabRefs.current.get(nextTab.id)?.focus({ preventScroll: true });
-    revealTab(nextTab.id);
-    onTabSelect(nextTab.id);
+    const nextId = tabs[nextIndex].id;
+    if (nextId === activeTabId) return revealActiveTab();
+    focusAfterChange.current = true;
+    onTabSelect(nextId);
   };
 
   const scroll = (direction: 'left' | 'right') => {
@@ -233,7 +214,7 @@ export function ResultsTabs({
     </div>
   );
 
-  if (tabs.length === 0) {
+  if (!hasTabs) {
     return isLoading ? progress : (
       <div {...stylex.props(card.base, styles.empty)}>
         <Table2 aria-hidden="true" {...stylex.props(styles.emptyIcon)} />
@@ -259,16 +240,16 @@ export function ResultsTabs({
           onScroll={updateScrollButtons} {...stylex.props(styles.list)}>
           {tabs.map((tab, index) => {
             const selected = tab.id === activeTabId;
-            const label = `Result at ${formatTimestamp(tab.timestamp)}${tab.statementTotal && tab.statementTotal > 1 ? `, statement ${tab.statementIndex} of ${tab.statementTotal}` : ''}${tab.error ? ', failed' : ''}`;
+            const { title, label } = resultTabLabels(tab);
             return (
               <div key={tab.id} role="presentation" {...stylex.props(styles.item, selected && styles.itemSelected)}>
                 <button type="button" role="tab" id={`${id}-tab-${tab.id}`} aria-controls={`${id}-panel-${tab.id}`}
                   aria-selected={selected} aria-label={label} title={label} tabIndex={selected ? 0 : -1}
-                  ref={node => { if (node) tabRefs.current.set(tab.id, node); else tabRefs.current.delete(tab.id); }}
+                  ref={selected ? activeTabRef : null}
                   onClick={() => onTabSelect(tab.id)} onKeyDown={event => handleTabKeyDown(event, index)}
-                  onFocus={() => revealTab(tab.id)}
+                  onFocus={() => { if (selected && !focusAfterChange.current) revealActiveTab(); }}
                   {...stylex.props(styles.control, styles.tab, selected && styles.tabSelected, text.tabular, focus.ring, focus.inset)}>
-                  <span>{formatTabLabel(tab)}</span>
+                  <span>{title}</span>
                   {tab.error && <span {...stylex.props(styles.failed)}><AlertCircle {...stylex.props(styles.small)} aria-hidden="true" />Failed</span>}
                 </button>
                 <button type="button" tabIndex={selected ? 0 : -1} onClick={() => closeTab(tab.id)}
@@ -291,13 +272,13 @@ export function ResultsTabs({
         <div key={tab.id} role="tabpanel" id={`${id}-panel-${tab.id}`} aria-labelledby={`${id}-tab-${tab.id}`}
           hidden={tab.id !== activeTabId} tabIndex={0}
           {...stylex.props(styles.panel, focus.ring, focus.offset)}>
-          {tab.id === activeTabId && activeTab && (
-            <ResultsTable result={activeTab.result} error={activeTab.error} onEditQuery={onEditQuery}
-              executedSql={activeTab.executedSql} executionTimeMs={activeTab.executionTimeMs}
+          {tab.id === activeTabId && (
+            <ResultsTable result={tab.result} error={tab.error} onEditQuery={onEditQuery}
+              executedSql={tab.executedSql} executionTimeMs={tab.executionTimeMs}
               executedLabel={executedLabel} />
           )}
         </div>
       ))}
     </div>
   );
-}
+});

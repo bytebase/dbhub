@@ -1,3 +1,4 @@
+import { DATABASES } from "../connectors/databases.js";
 import { CommandInputError, isCommandConnector, isCommandConnectorType } from "../connectors/interface.js";
 import type { BuiltinToolConfig } from "../types/config.js";
 import { runToolRequest, ToolError, type ToolBinding, type ToolResponse } from "../utils/tool-handler-helpers.js";
@@ -8,24 +9,23 @@ function unsupported(id: string, type = "not configured"): never {
 }
 
 export function createExecuteCommandToolHandler(binding: ToolBinding<BuiltinToolConfig>) {
-  const { tool, source: { config } } = binding;
-  const engine = isCommandConnectorType(config.type) ? COMMAND_ENGINES[config.type] : undefined;
+  const { tool, source: { config, type } } = binding;
+  const engine = isCommandConnectorType(type) ? COMMAND_ENGINES[type] : undefined;
 
   return ({ command, database }: { command: Command; database?: string }, extra: unknown): Promise<ToolResponse> => {
     // Trace only the command name and target. Server errors can echo the whole request.
     const sql = engine?.describe(command, database ?? config.database) ?? tool.name;
-    return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async (connect, sourceId) => {
-      // Opening a lazy connection may run an init script. Reject unsupported inputs first.
-      if (!engine) unsupported(sourceId, config.type);
+    return runToolRequest({ binding, sql, extra, traceError: engine?.traceError }, async ({ connect, sourceId }) => {
+      // A denied command must not open a lazy connection.
+      if (!engine) unsupported(sourceId, type);
       try {
         const cls = engine.classify(command);
-        const connector = await connect();
-        if (!isCommandConnector(connector)) unsupported(connector.getId(), connector.name);
-
         if (isCommandReadOnly(engine, tool.readonly) && cls !== "read") {
           throw new ToolError(engine.denyMessage(command), "READONLY_VIOLATION");
         }
 
+        const connector = await connect();
+        if (!isCommandConnector(connector)) unsupported(connector.sourceId, DATABASES[connector.id].name);
         const result = await connector.executeCommand(command, { maxRows: tool.max_rows, database });
         return {
           ...engine.payload(result),

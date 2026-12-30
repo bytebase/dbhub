@@ -319,7 +319,20 @@ describe("DuckDB Connector Integration Tests", () => {
         `CREATE TABLE k(id INT PRIMARY KEY, email VARCHAR UNIQUE, "two words" INT);
          CREATE INDEX ix_expr ON k(lower(email), "two words")`
       );
-      const indexes = await c.getTableIndexes("k");
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      let indexes;
+      try {
+        indexes = await c.getTableIndexes("k");
+        expect(query).toHaveBeenCalledOnce();
+      } finally {
+        query.mockRestore();
+      }
+      await c.executeSQL("CREATE TABLE other (id INT UNIQUE); CREATE TABLE omitted (id INT UNIQUE)", {});
+      expect(await c.getIndexNames("main", ["k", "other"])).toEqual(new Map([
+        ["k", indexes.map(index => index.index_name)],
+        ["other", ["other_id_key"]],
+      ]));
       expect(indexes).toEqual([
         { index_name: "k_id_pkey", column_names: ["id"], is_unique: true, is_primary: true },
         { index_name: "k_email_key", column_names: ["email"], is_unique: true, is_primary: false },
@@ -331,9 +344,24 @@ describe("DuckDB Connector Integration Tests", () => {
       const c = await open("duckdb:///:memory:", "CREATE MACRO add1(a) AS a + 1; CREATE MACRO two_rows() AS TABLE SELECT 1 UNION ALL SELECT 2");
       expect(await c.getStoredProcedures(undefined, "function")).toEqual(["add1", "two_rows"]);
       expect(await c.getStoredProcedures(undefined, "procedure")).toEqual([]);
+      expect(await c.getRoutineSummaries("main", "procedure")).toEqual([]);
+      expect(await c.getRoutineSummaries("main", "function")).toEqual([
+        { name: "add1", type: "function", language: "sql" },
+        { name: "two_rows", type: "function", language: "sql", return_type: "TABLE" },
+      ]);
       const detail = await c.getStoredProcedureDetail("add1");
       expect(detail).toMatchObject({ procedure_type: "function", parameter_list: "a", definition: "(a + 1)" });
       expect((await c.getStoredProcedureDetail("two_rows")).return_type).toBe("TABLE");
+    });
+
+    it("counts only tables in the selected schemas of the current database", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE SCHEMA "a'b"; CREATE TABLE "a'b".one(i INT); CREATE TABLE "a'b".two(i INT);
+        CREATE VIEW "a'b".v AS SELECT 1; CREATE TABLE other(i INT);
+        ATTACH ':memory:' AS aux; CREATE TABLE aux.extra(i INT)
+      `);
+      expect(await c.getTableCounts(["a'b"])).toEqual(new Map([["a'b", 2]]));
+      expect(await c.getTableCounts(["main", "a'b"])).toEqual(new Map([["main", 1], ["a'b", 2]]));
     });
 
     it("lists schemas of the current database and scopes tables to them", async () => {
@@ -341,6 +369,123 @@ describe("DuckDB Connector Integration Tests", () => {
       expect(await c.getSchemas()).toEqual(["main", "s2"]);
       expect(await c.getTables()).toEqual(["top_t"]);
       expect(await c.getTables("s2")).toEqual(["inner_t"]);
+    });
+
+    it.each([
+      ["an explicit schema", "app", "main"],
+      ["the current schema", undefined, "app"],
+      ["an empty schema", "", "app"],
+    ] as const)("uses %s for catalog lookups", async (_label, schema, current) => {
+      const c = await open(
+        "duckdb:///:memory:",
+        `CREATE SCHEMA app;
+         CREATE TABLE app.items(code INTEGER PRIMARY KEY);
+         INSERT INTO app.items VALUES (1), (2);
+         COMMENT ON TABLE app.items IS 'Stock';
+         CREATE VIEW app.stock AS SELECT * FROM app.items;
+         CREATE MACRO app.twice(n) AS n * 2;
+         SET schema = '${current}'`
+      );
+
+      expect(await c.getTables(schema)).toEqual(["items"]);
+      expect(await c.getViews(schema)).toEqual(["stock"]);
+      expect(await c.getTablesAndViews(schema)).toEqual({ tables: ["items"], views: ["stock"] });
+      expect((await c.getTableSchema("items", schema)).map((col) => col.column_name)).toEqual(["code"]);
+      expect(await c.getTableIndexes("items", schema)).toMatchObject([{ column_names: ["code"], is_primary: true }]);
+      expect(await c.getTableComment("items", schema)).toBe("Stock");
+      expect(await c.getTableRowCount("items", schema)).toBe(2);
+      expect(await c.getStoredProcedures(schema)).toEqual(["twice"]);
+      expect(await c.getStoredProcedureDetail("twice", schema)).toMatchObject({ parameter_list: "n" });
+    });
+
+    it("resolves the current schema in the table lookup itself", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE items(id INT)");
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getTables()).toEqual(["items"]);
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        query.mockRestore();
+      }
+    });
+
+    it("lists tables and views in name order with one catalog query", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE z(id INT); CREATE TABLE b(id INT);
+        CREATE VIEW c AS SELECT * FROM z; CREATE VIEW a AS SELECT * FROM b
+      `);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        expect(await c.getTablesAndViews()).toEqual({ tables: ["b", "z"], views: ["a", "c"] });
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        query.mockRestore();
+      }
+    });
+
+    it("reads an estimate and comment together and adds indexes only for full details", async () => {
+      const c = await open("duckdb:///:memory:", `
+        CREATE TABLE items(id INTEGER PRIMARY KEY, copy INTEGER GENERATED ALWAYS AS (id));
+        COMMENT ON TABLE items IS 'Stock';
+        CREATE VIEW inventory AS SELECT * FROM items;
+        COMMENT ON VIEW inventory IS 'Inventory'
+      `);
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      try {
+        const summary = await c.getTableMetadata("items", "main", false);
+        expect(summary).toEqual({ columnCount: 2, rowCount: 0, comment: "Stock", indexes: [] });
+        expect(query).toHaveBeenCalledTimes(1);
+        expect(query.mock.calls[0][0]).not.toContain("duckdb_views");
+        query.mockClear();
+        expect(await c.getRelationSummaries("main", "table")).toEqual([
+          { name: "items", column_count: 2, row_count: 0, comment: "Stock" },
+        ]);
+        expect(await c.getRelationSummaries("main", "view")).toEqual([
+          { name: "inventory", column_count: 2, comment: "Inventory" },
+        ]);
+        expect(query).toHaveBeenCalledTimes(2);
+        expect(await c.getTableMetadata("items", "main", true)).toEqual({
+          ...summary, indexes: await c.getTableIndexes("items"),
+        });
+        expect(await c.getTableMetadata("missing", "main", false)).toEqual({ rowCount: null, comment: null, indexes: [] });
+        expect(await c.getTableComment("inventory")).toBe("Inventory");
+      } finally {
+        query.mockRestore();
+      }
+    });
+
+    it("queues schema resolution and both index reads together with SQL calls", async () => {
+      const c = await open(
+        "duckdb:///:memory:",
+        `CREATE TABLE items(id INT PRIMARY KEY, amount INT);
+         CREATE INDEX by_amount ON items(amount);
+         CREATE SCHEMA app;
+         CREATE TABLE app.items(code INT PRIMARY KEY, price INT);
+         CREATE INDEX by_price ON app.items(price)`
+      );
+
+      const [before, , app, , after] = await Promise.all([
+        c.getTableIndexes("items"),
+        c.executeSQL("DROP INDEX by_amount; SET schema = 'app'", {}),
+        c.getTableIndexes("items"),
+        c.executeSQL("SET schema = 'main'", {}),
+        c.getTableIndexes("items"),
+      ]);
+      expect(before.map((index) => index.column_names)).toEqual([["id"], ["amount"]]);
+      expect(app.map((index) => index.column_names)).toEqual([["code"], ["price"]]);
+      expect(after.map((index) => index.column_names)).toEqual([["id"]]);
+    });
+
+    it("masks a failed macro lookup and continues the queue", async () => {
+      const c = await open("duckdb:///:memory:", "CREATE TABLE items(id INT)");
+      const missing = c.getStoredProcedureDetail("https://user:s3cret@h/missing");
+      const tables = c.getTables();
+      await expect(missing).rejects.toThrow(/Macro .* not found/);
+      await expect(missing).rejects.not.toThrow(/s3cret/);
+      expect(await tables).toEqual(["items"]);
     });
 
     it("returns the comment of a view", async () => {

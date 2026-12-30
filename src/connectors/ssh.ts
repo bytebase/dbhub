@@ -1,8 +1,9 @@
+import { resolveSSHHost } from "../config/ssh.js";
 import type { SourceConfig } from "../types/config.js";
 import type { SSHTunnelConfig } from "../types/ssh.js";
 import { TUNNEL_ERROR_MARKER } from "../utils/error-classifier.js";
-import { SafeURL, rawQueryParamValues } from "../utils/safe-url.js";
-import { getDefaultSSHConfigPath, looksLikeSSHAlias, parseSSHConfig, resolveJumpHosts } from "../utils/ssh-config-parser.js";
+import { SafeURL, decodedQuery } from "../utils/safe-url.js";
+import { getDefaultSSHConfigPath, resolveJumpHosts } from "../utils/ssh-config-parser.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { SSHTunnel } from "../utils/ssh-tunnel.js";
 import { DATABASES, connectorTypeForDSN, getDefaultPortForType } from "./databases.js";
@@ -19,8 +20,8 @@ function tunnelTarget(id: string, dsn: string) {
 
   // SafeURL accepts the same raw password characters as the direct connection.
   const url = new SafeURL(dsn);
-  const sslmode = type === "clickhouse" ? rawQueryParamValues(dsn, "sslmode").at(-1) : undefined;
-  const targetPort = parseInt(url.port, 10) || (type && getDefaultPortForType(type, sslmode)) || 0;
+  const sslmode = type === "clickhouse" ? decodedQuery(dsn).getAll("sslmode").at(-1) : undefined;
+  const targetPort = url.portNumber ?? (type && getDefaultPortForType(type, sslmode)) ?? 0;
   return { targetHost: url.hostname, targetPort };
 }
 
@@ -30,47 +31,25 @@ export async function openSourceTunnel(source: SourceConfig, dsn: string) {
   if (!ssh_host) return;
 
   const target = tunnelTarget(id, dsn);
-  const path = getDefaultSSHConfigPath();
-  let alias: SSHTunnelConfig | null = null;
-  if (looksLikeSSHAlias(ssh_host)) {
-    console.error(`  Resolving SSH config for host '${ssh_host}' from: ${path}`);
-    alias = parseSSHConfig(ssh_host, path);
-  }
-
-  const username = source.ssh_user || alias?.username;
-  if (!username) {
-    throw new Error(
-      `Source '${id}': SSH tunnel requires ssh_user (or a matching Host entry in ~/.ssh/config with User)`
-    );
-  }
-
+  const login = resolveSSHHost(ssh_host, source, id);
   const config: SSHTunnelConfig = {
-    host: alias?.host || ssh_host,
-    port: source.ssh_port || alias?.port || 22,
-    username,
+    host: login.ssh_host,
+    port: login.ssh_port || 22,
+    username: login.ssh_user,
     password: source.ssh_password,
-    privateKey: source.ssh_key || alias?.privateKey,
-    privateKeyDiscovered: source.ssh_key ? source.ssh_key_discovered : alias?.privateKeyDiscovered,
+    privateKey: login.ssh_key,
+    privateKeyDiscovered: login.ssh_key_discovered,
     passphrase: source.ssh_passphrase,
     agent: source.ssh_agent,
-    proxyJump: source.ssh_proxy_jump || alias?.proxyJump,
+    proxyJump: login.ssh_proxy_jump,
     keepaliveInterval: source.ssh_keepalive_interval,
     keepaliveCountMax: source.ssh_keepalive_count_max,
-    hostKeyFingerprints: source.ssh_host_key_fingerprint === undefined
-      ? undefined
-      : parseHostKeyFingerprints(source.ssh_host_key_fingerprint),
+    hostKeyFingerprints: parseHostKeyFingerprints(source.ssh_host_key_fingerprint),
   };
-  if (!config.password && !config.privateKey && !config.agent && !process.env.SSH_AUTH_SOCK) {
-    throw new Error(
-      `Source '${id}': SSH tunnel requires either ssh_password or ssh_key (or a matching Host entry in ~/.ssh/config with IdentityFile, or an SSH agent via ssh_agent or SSH_AUTH_SOCK)`
-    );
-  }
-
   const tunnel = new SSHTunnel();
   try {
-    if (config.proxyJump) config.resolvedJumpHosts = resolveJumpHosts(config.proxyJump, path);
+    if (config.proxyJump) config.resolvedJumpHosts = resolveJumpHosts(config.proxyJump, getDefaultSSHConfigPath());
     const { localPort } = await tunnel.establish(config, target);
-    console.error(`  SSH tunnel established through localhost:${localPort}`);
     return { tunnel, localPort };
   } catch (error) {
     // Classify jump-host resolution failures just like tunnel failures.

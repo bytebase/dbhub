@@ -14,13 +14,7 @@ import {
 } from '../clickhouse/index.js';
 import type { ConnectorConfig } from '../interface.js';
 import { setApplicationVersion } from '../../utils/app-identity.js';
-
-// The client-side deadline normally trails query_timeout by several seconds
-// (see query-timeout.ts); shortened so the timeout test does not wait for it.
-vi.mock('../../utils/query-timeout.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/query-timeout.js')>()),
-  clientQueryTimeoutMs: () => 200,
-}));
+import * as timeouts from '../../utils/query-timeout.js';
 
 /** One request as the fake server saw it. */
 interface SeenRequest {
@@ -149,6 +143,21 @@ describe('ClickHouseConnector', () => {
       expect(await connector.getDefaultSchema()).toBe('analytics');
     });
 
+    it('can disconnect during the settings check and connect again', async () => {
+      fake.respond = () => ({ endless: true, body: '{"n":1}\n' });
+      const pending = connect();
+      await vi.waitFor(() => expect(fake.requests[1]?.body).toBe('SELECT 1'));
+      const failed = expect(pending).rejects.toThrow();
+      await connector.disconnect();
+      await failed;
+      await expect(connector.getTables()).rejects.toThrow('Not connected');
+
+      fake.respond = () => ({});
+      await connect();
+      await connector.executeSQL('SELECT 2', {});
+      expect(fake.statements[0].body).toBe('SELECT 2');
+    });
+
     it('checks the settings it will send before reporting the connection as up', async () => {
       fake.respond = ({ params }) =>
         params.has('no_such_setting')
@@ -221,6 +230,11 @@ describe('ClickHouseConnector', () => {
       }
     });
 
+    it('accepts a fractional connection timeout that converts to 1000.9999999999999 ms', async () => {
+      await connect({ connectionTimeoutSeconds: 1.001 });
+      expect(fake.connectRequests).toBeGreaterThan(0);
+    });
+
     it('gives up after connection_timeout with a timeout code', async () => {
       const server = http.createServer(() => {
         // never answers
@@ -254,15 +268,6 @@ describe('ClickHouseConnector', () => {
       expect(request.params.get('cancel_http_readonly_queries_on_client_close')).toBe('1');
       expect(request.params.get('http_write_exception_in_output_format')).toBe('0');
       expect(request.params.get('buffer_size')).toBe('1048576');
-    });
-
-    it('sets readonly = 1 for a read-only tool only', async () => {
-      await connect();
-      await connector.executeSQL('SELECT 1', { readonly: true });
-      await connector.executeSQL('INSERT INTO t VALUES (1)', {});
-
-      expect(fake.statements[0].params.get('readonly')).toBe('1');
-      expect(fake.statements[1].params.has('readonly')).toBe(false);
     });
 
     it('sends query_timeout as max_execution_time and [sources.session] as settings', async () => {
@@ -350,29 +355,40 @@ describe('ClickHouseConnector', () => {
     });
   });
 
-  describe('a user whose own profile is read-only', () => {
-    it('sends no setting at all for a readonly = 1 user', async () => {
+  describe('requests by user profile', () => {
+    it.each([
+      // profile, enforced readonly, session limit, automatic tag
+      ['0', '1', '1000', 'test-tag'],
+      ['1', null, null, null],
+      ['2', null, '1000', 'test-tag'],
+    ] as const)('respects readonly = %s for tools and catalog queries', async (profile, enforced, limit, tag) => {
+      fake.readonly = profile;
+      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await connect({ sessionSettings: limit ? { max_rows_to_read: 1000 } : {} });
+      await connector.executeSQL('SELECT 1', { readonly: true, sqlComment: 'test-tag' });
+      await connector.executeSQL('SELECT 2', { sqlComment: 'test-tag' });
+      await connector.getTables();
+
+      const params = fake.statements.map(request => request.params);
+      expect(params.map(p => p.get('readonly'))).toEqual([enforced, null, enforced]);
+      expect(params.map(p => p.get('max_rows_to_read'))).toEqual([limit, limit, limit]);
+      expect(params.map(p => p.get('log_comment'))).toEqual([tag, tag, null]);
+      expect(fake.requests.slice(0, fake.connectRequests).filter(r => r.params.has('log_comment')))
+        .toHaveLength(tag ? 1 : 0);
+      expect(note).not.toHaveBeenCalled();
+    });
+
+    it('keeps query_timeout client-side for a readonly = 1 user', async () => {
       fake.readonly = '1';
       const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
       await connect({ queryTimeoutSeconds: 30 });
       await connector.executeSQL('SELECT 1', { readonly: true });
 
-      // At connect time: the probe, and a look at one profile setting. Neither sends a setting.
+      // Only HTTP parameters are allowed, even on the profile check.
       expect(fake.connectRequests).toBe(2);
-      expect([...fake.requests[1].params.keys()].sort()).toEqual([
-        'buffer_size',
-        'database',
-        'default_format',
-        'param_name',
-        'query_id',
-      ]);
-      // What is left are parameters of the HTTP interface, which are not settings.
-      expect([...fake.statements[0].params.keys()].sort()).toEqual([
-        'buffer_size',
-        'database',
-        'default_format',
-        'query_id',
-      ]);
+      const http = ['buffer_size', 'database', 'default_format', 'query_id'];
+      expect([...fake.requests[1].params.keys()].sort()).toEqual([...http, 'param_name'].sort());
+      expect([...fake.statements[0].params.keys()].sort()).toEqual(http);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('query_timeout cannot be sent'));
     });
 
@@ -383,14 +399,16 @@ describe('ClickHouseConnector', () => {
       );
     });
 
-    it('sends settings but leaves readonly alone for a readonly = 2 user', async () => {
-      fake.readonly = '2';
+    it('replaces profile settings and tagging on reconnect', async () => {
       await connect({ sessionSettings: { max_rows_to_read: 1000 } });
-      await connector.executeSQL('SELECT 1', { readonly: true });
+      await connector.disconnect();
+      fake.readonly = '1';
+      await connect();
+      await connector.executeSQL('SELECT 1', { readonly: true, sqlComment: 'test-tag' });
 
-      const { params } = fake.statements[0];
-      expect(params.get('max_rows_to_read')).toBe('1000');
-      expect(params.has('readonly')).toBe(false);
+      expect([...fake.statements[0].params.keys()].sort()).toEqual([
+        'buffer_size', 'database', 'default_format', 'query_id',
+      ]);
     });
   });
 
@@ -431,12 +449,6 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[2].params.get('readonly')).toBe('1');
     });
 
-    it('does not tag catalog queries', async () => {
-      await connect();
-      await connector.getTables();
-      expect(fake.statements[0].params.has('log_comment')).toBe(false);
-    });
-
     it('asks once at connect whether the user may send log_comment', async () => {
       await connect({ sessionSettings: { max_rows_to_read: 1000 } });
 
@@ -447,8 +459,12 @@ describe('ClickHouseConnector', () => {
       expect(asked[0].params.get('max_rows_to_read')).toBe('1000');
     });
 
-    it('goes untagged, with one note, when the server refuses log_comment', async () => {
-      fake.respond = refuseLogComment;
+    it.each([
+      [400, 'Code: 452. DB::Exception: Setting log_comment should not be changed. (SETTING_CONSTRAINT_VIOLATION)', /should not be changed/],
+      [500, "Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
+      [500, 'Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
+    ] as const)('goes untagged with one note when the server returns %i and %s', async (status, body, reason) => {
+      fake.respond = ({ params }) => (params.has('log_comment') ? { status, body } : {});
       const note = vi.spyOn(console, 'error').mockImplementation(() => {});
       await connect();
       await connector.executeSQL('SELECT 1; SELECT 2', { sqlComment });
@@ -457,20 +473,7 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements).toHaveLength(3);
       expect(fake.statements.some(({ params }) => params.has('log_comment'))).toBe(false);
       expect(note).toHaveBeenCalledTimes(1);
-      expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged.*should not be changed/));
-    });
-
-    it.each([
-      ["Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)", /readonly mode/],
-      ['Code: 115. DB::Exception: Unknown setting log_comment. (UNKNOWN_SETTING)', /Unknown setting/],
-    ])('goes untagged when the server refuses log_comment with %j', async (body, reason) => {
-      fake.respond = ({ params }) => (params.has('log_comment') ? { status: 500, body } : {});
-      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment });
-
-      expect(fake.statements[0].params.has('log_comment')).toBe(false);
-      expect(note).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith(expect.stringMatching(/refused the log_comment setting.*not be tagged/));
       expect(note).toHaveBeenCalledWith(expect.stringMatching(reason));
     });
 
@@ -507,29 +510,6 @@ describe('ClickHouseConnector', () => {
       const sent = fake.requests.map(({ params }) => params.get('log_comment')).filter((value) => value !== null);
       expect([...new Set(sent)]).toEqual(['nightly-report']);
       expect(fake.statements[0].params.get('log_comment')).toBe('nightly-report');
-    });
-
-    it('sends no tag for a readonly = 1 user, who may not change any setting', async () => {
-      fake.readonly = '1';
-      fake.respond = ({ params }) =>
-        params.has('log_comment')
-          ? { status: 500, body: "Code: 164. DB::Exception: Cannot modify 'log_comment' setting in readonly mode. (READONLY)" }
-          : {};
-      const note = vi.spyOn(console, 'error').mockImplementation(() => {});
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
-
-      expect(fake.requests.some(({ params }) => params.has('log_comment'))).toBe(false);
-      expect(note).not.toHaveBeenCalled();
-    });
-
-    it('tags for a readonly = 2 user, who may change settings other than readonly', async () => {
-      fake.readonly = '2';
-      await connect();
-      await connector.executeSQL('SELECT 1', { sqlComment, readonly: true });
-
-      expect(fake.statements[0].params.get('log_comment')).toBe(sqlComment);
-      expect(fake.statements[0].params.has('readonly')).toBe(false);
     });
 
     it('asks again after a reconnect', async () => {
@@ -908,12 +888,14 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements.map((request) => request.body)).toEqual(['SELECT 1 AS n', 'boom']);
     });
 
-    it('times out a response that keeps sending rows past the deadline', async () => {
+    it.each([
+      ['waiting for headers', { delayMs: 3000 }],
+      ['streaming rows', { body: result(['n'], ['UInt8'], [[1]]), endless: true }],
+    ] as const)('times out while %s and accepts the next query', async (_phase, slow) => {
+      // Keep the real HTTP requests but shorten the client deadline.
+      vi.spyOn(timeouts, 'queryTimeouts').mockReturnValue({ serverMs: 1000, clientMs: 200 });
       await connect({ queryTimeoutSeconds: 1 });
-      fake.respond = ({ body }) =>
-        body.includes('slow')
-          ? { body: result(['n'], ['UInt8'], [[1]]), endless: true }
-          : { body: result(['n'], ['UInt8'], [[1]]) };
+      fake.respond = ({ body }) => body.includes('slow') ? slow : { body: result(['n'], ['UInt8'], [[1]]) };
 
       const started = Date.now();
       await expect(connector.executeSQL('SELECT n FROM slow', {})).rejects.toMatchObject({
@@ -923,32 +905,6 @@ describe('ClickHouseConnector', () => {
 
       const after = await connector.executeSQL('SELECT 1 AS n', {});
       expect(after.resultSets[0].rows.map((row) => row.n)).toEqual([1]);
-    });
-
-    it('reports the client-side request timeout as a query timeout', async () => {
-      const slow = http.createServer((req, res) => {
-        req.resume();
-        req.on('end', () => {
-          if (req.url?.includes('JSONEachRow')) {
-            res.writeHead(200, { 'X-ClickHouse-Format': 'JSONEachRow' });
-            res.end('{"database":"default","readonly":"0"}\n');
-          }
-          // any other statement never answers
-        });
-      });
-      await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve));
-      const { port } = slow.address() as AddressInfo;
-      try {
-        await connector.connect(`clickhouse://reader:x@127.0.0.1:${port}/default`, undefined, {
-          queryTimeoutSeconds: 1,
-        });
-        await expect(connector.executeSQL('SELECT sleep(3)', {})).rejects.toMatchObject({
-          code: 'DBHUB_CLIENT_QUERY_TIMEOUT',
-        });
-      } finally {
-        slow.closeAllConnections();
-        await new Promise((resolve) => slow.close(resolve));
-      }
     });
   });
 
@@ -964,7 +920,7 @@ describe('ClickHouseConnector', () => {
 
     it('runs catalog queries read-only, binding names as parameters', async () => {
       await connect();
-      catalog({ 'system.tables': [{ name: 'events' }] });
+      catalog({ 'system.tables': [{ TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' }] });
 
       expect(await connector.getTables("o'dd")).toEqual(['events']);
 
@@ -976,7 +932,7 @@ describe('ClickHouseConnector', () => {
 
     it('lists tables and views from the DSN database by default', async () => {
       await connect();
-      catalog({ 'system.tables': [{ name: 'events' }] });
+      catalog({ 'system.tables': [{ TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' }] });
 
       await connector.getTables();
       await connector.getViews();
@@ -984,6 +940,57 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[0].params.get('param_database')).toBe('analytics');
       expect(fake.statements[0].body).toMatch(/engine NOT IN \('View', 'MaterializedView'/);
       expect(fake.statements[1].body).toMatch(/engine IN \('View', 'MaterializedView'/);
+    });
+
+    it('reads only column names in one request for a batch of tables', async () => {
+      await connect();
+      const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
+      catalog({ 'system.columns': tables.map(table_name => ({ table_name, name: 'id' })) });
+      const names = await connector.getColumnNames('logs', tables);
+      expect(names.size).toBe(100);
+      expect(names.get('t99')).toEqual(['id']);
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_tables')).toContain('t99');
+      expect(fake.statements[0].body).not.toMatch(/default_expression|comment|type/);
+    });
+
+    it('reads counts and comments together in one table summary request', async () => {
+      await connect();
+      catalog({ 'system.tables': [
+        { name: 'events', column_count: '3', total_rows: '0', comment: 'Details' },
+        { name: 'other', column_count: '1', total_rows: null, comment: '' },
+      ] });
+      expect(await connector.getRelationSummaries('logs', 'table')).toEqual([
+        { name: 'events', column_count: 3, row_count: 0, comment: 'Details' },
+        { name: 'other', column_count: 1, row_count: null },
+      ]);
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_database')).toBe('logs');
+      expect(fake.statements[0].body).toContain('FROM system.columns');
+    });
+
+    it('summarizes views without requesting row counts', async () => {
+      await connect();
+      catalog({ 'system.tables': [{ name: 'recent', column_count: '3', comment: 'Latest events' }] });
+      expect(await connector.getRelationSummaries('logs', 'view')).toEqual([
+        { name: 'recent', column_count: 3, comment: 'Latest events' },
+      ]);
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].body).not.toContain('total_rows');
+      expect(fake.statements[0].body).toContain('MaterializedView');
+    });
+
+    it('discovers tables and views together in one request', async () => {
+      await connect();
+      catalog({ 'system.tables': [
+        { TABLE_NAME: 'a_view', TABLE_TYPE: 'VIEW' },
+        { TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' },
+        { TABLE_NAME: 'summary', TABLE_TYPE: 'VIEW' },
+      ] });
+      expect(await connector.getTablesAndViews('logs')).toEqual({ tables: ['events'], views: ['a_view', 'summary'] });
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_database')).toBe('logs');
+      expect(fake.statements[0].body).toContain('is_temporary = 0 OR engine IN');
     });
 
     it('maps columns: nullability from the type, computed defaults with their keyword', async () => {
@@ -1005,6 +1012,20 @@ describe('ClickHouseConnector', () => {
         { column_name: 'day', data_type: 'Date', is_nullable: 'NO', column_default: 'MATERIALIZED toDate(ts)', description: null },
         { column_name: 'arr', data_type: 'Array(Nullable(String))', is_nullable: 'NO', column_default: "ALIAS splitByChar(',', note)", description: null },
       ]);
+    });
+
+    it('batches primary, sorting and skipping index names in two requests', async () => {
+      await connect();
+      const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
+      catalog({
+        'system.tables': tables.map(name => ({ name, primary_key: 'id', sorting_key: 'id' })),
+        'system.data_skipping_indices': [{ table_name: 't2', name: 'idx_url' }],
+      });
+      const names = await connector.getIndexNames('logs', tables);
+      expect(names.size).toBe(100);
+      expect(names.get('t2')).toEqual(['PRIMARY KEY', 'idx_url']);
+      expect(fake.statements).toHaveLength(2);
+      for (const { params } of fake.statements) expect(params.get('param_tables')).toContain('t99');
     });
 
     it('reports the primary key, a longer sorting key and skipping indexes, none unique', async () => {
@@ -1030,6 +1051,36 @@ describe('ClickHouseConnector', () => {
 
       catalog({ 'system.tables': [{ primary_key: '', sorting_key: '' }] });
       expect(await connector.getTableIndexes('log')).toEqual([]);
+    });
+
+    it.each([false, true])('reads table metadata from one system.tables row (indexes %s)', async full => {
+      await connect();
+      catalog({
+        'system.tables': [{ comment: 'Raw events', total_rows: '0', primary_key: 'id', sorting_key: 'id' }],
+        'system.data_skipping_indices': [{ name: 'idx_url', expr: 'lower(url)' }],
+      });
+      const metadata = await connector.getTableMetadata('events', 'logs', full);
+      expect(metadata).toMatchObject({ comment: 'Raw events', rowCount: 0 });
+      expect(metadata?.indexes.map(index => index.index_name)).toEqual(full ? ['PRIMARY KEY', 'idx_url'] : []);
+      const queries = fake.statements.filter(({ body }) => body.includes('system.tables'));
+      expect(queries).toHaveLength(1);
+      expect(queries[0].body).toContain(full
+        ? 'SELECT comment, total_rows, primary_key, sorting_key FROM system.tables'
+        : 'SELECT comment, total_rows FROM system.tables');
+      expect(fake.statements).toHaveLength(full ? 2 : 1);
+      for (const { params } of fake.statements) {
+        expect(params.get('param_database')).toBe('logs');
+        expect(params.get('param_table')).toBe('events');
+      }
+    });
+
+    it('only falls back for a failed combined table read', async () => {
+      await connect();
+      const denied = { status: 500, body: 'Code: 497. DB::Exception: access denied' };
+      fake.respond = ({ body }) => body.includes('system.tables') ? denied : { body: '' };
+      expect(await connector.getTableMetadata('events', 'logs', true)).toBeNull();
+      fake.respond = () => denied;
+      await expect(connector.getTableMetadata('events', 'logs', true)).rejects.toThrow(/access denied/);
     });
 
     it('reads row counts and comments, with null where the engine tracks none', async () => {

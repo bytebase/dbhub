@@ -1,14 +1,12 @@
-import { Connector, ConnectorRegistry, ConnectorConfig } from "./interface.js";
+import type { Connector, ConnectorConfig } from "./interface.js";
 import { openSourceTunnel, closeSourceTunnel } from "./ssh.js";
 import type { ConfigInput, SourceConfig } from "../types/config.js";
-import { buildDSNFromSource } from "../config/source-dsn.js";
-import { getDefaultPortForType, supportsAwsIam } from "./databases.js";
+import { connectionAuth, type ConnectionAuth } from "./aws-iam.js";
 import { obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
-import { SafeURL, bracketIPv6, replaceDSNHostPort } from "../utils/safe-url.js";
-import { generateRdsAuthToken } from "../utils/aws-rds-signer.js";
+import { replaceDSNHostPort } from "../utils/safe-url.js";
 import { errorLine } from "../utils/error-text.js";
 import { connectWithinLimit, disconnectWithinLimit } from "../utils/connect-timeout.js";
-import { getMissingDriverHint } from "../utils/module-loader.js";
+import { createConnector, getMissingDriverHint } from "../utils/module-loader.js";
 import { prepareConfig } from "../config/prepare.js";
 import type { Config, Connection, Source } from "../config/live.js";
 
@@ -50,13 +48,12 @@ export class ConnectorManager {
   private live?: Config;
   /** Stdio replaces its registered tools on publication. HTTP has no hook. */
   onPublish?: (config: Config) => void;
-  // A socket timeout does not cancel a credential helper. Share its in-flight
-  // attempt across retries of the same config, but never across changed profiles.
-  private pendingIamTokens = new WeakMap<SourceConfig, Promise<string>>();
   // The last close or connect queued for each source id. It orders them across
   // replacements of the source, so it is keyed by id and outlives the objects:
   // a new connection opens after the one it replaces has closed.
   private queues = new Map<string, Promise<void>>();
+
+  constructor(private readonly oracleThick?: boolean) {}
 
   /** Preparation and in-flight calls also need to handle an idle manager. */
   get configIfLive(): Config | undefined {
@@ -89,8 +86,7 @@ export class ConnectorManager {
 
     for (const source of unconnected) {
       if (source.config.lazy) {
-        const dsn = buildDSNFromSource(source.config);
-        console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(dsn)} (lazy, will connect on first use)`);
+        console.error(`  - ${source.config.id}: ${obfuscateDSNPassword(source.dsn)} (lazy, will connect on first use)`);
       } else {
         try {
           await this.connect(source);
@@ -209,9 +205,11 @@ export class ConnectorManager {
     // A second reload can replace a source while it waits in the queue.
     if (!this.isLiveSource(source)) throw detachedSourceError(id);
 
+    let auth: ConnectionAuth;
     let connection: Connection;
     try {
-      connection = await this.openConnection(source.config);
+      auth = await connectionAuth(source);
+      connection = await this.openConnection(source.config, auth);
     } catch (error) {
       if (this.isLiveSource(source)) {
         console.error(`Source '${id}' failed to connect: ${errorLine(error)}`);
@@ -225,29 +223,33 @@ export class ConnectorManager {
       throw detachedSourceError(id);
     }
     source.connection = connection;
-    this.scheduleIamRefresh(source);
+    // Only pools opened with a fixed token need a timer. A successful
+    // replacement schedules its own next refresh here.
+    if (auth.iamToken !== undefined) {
+      source.refreshTimer = setTimeout(() => {
+        source.refreshTimer = undefined;
+        void this.enqueue(id, () => this.refreshIamPool(source));
+      }, AWS_IAM_TOKEN_REFRESH_MS);
+      source.refreshTimer.unref?.();
+    }
   }
 
-  private async openConnection(source: SourceConfig): Promise<Connection> {
+  private async openConnection(source: SourceConfig, { dsn, ...auth }: ConnectionAuth): Promise<Connection> {
     const { id } = source;
-    // IAM signs the original database endpoint, even when the driver uses SSH.
-    const auth = await this.connectionAuth(source);
-    const { dsn } = auth;
     console.error(`  - ${id}: ${obfuscateDSNPassword(dsn)}`);
     const ssh = await openSourceTunnel(source, dsn);
     try {
       const endpoint = ssh ? replaceDSNHostPort(dsn, "127.0.0.1", ssh.localPort) : dsn;
-      const prototype = ConnectorRegistry.getConnectorForDSN(endpoint);
-      if (!prototype) {
+      const connector = await createConnector(endpoint, id);
+      if (!connector) {
         const hint = getMissingDriverHint(endpoint);
         throw new Error(
           `Source '${id}': No connector found for DSN: ${obfuscateDSNPassword(endpoint)}` + (hint ? `. ${hint}` : "")
         );
       }
 
-      const connector = Object.assign(prototype.clone(), { sourceId: id });
       const config: ConnectorConfig = {
-        password: auth.password,
+        ...auth,
         connectionTimeoutSeconds: source.connection_timeout,
         queryTimeoutSeconds: connector.id === "sqlite" ? undefined : source.query_timeout,
         poolMaxConnections: source.pool_max_connections,
@@ -257,6 +259,7 @@ export class ConnectorManager {
         collation: source.collation || undefined,
         sessionSettings: source.session,
       };
+      if (connector.id === "oracle") config.oracleThick = this.oracleThick;
       // Read-only is per tool. Only lock down a file if no tool can write to it.
       if (source.tools_read_only) {
         config.requireExistingFile = true;
@@ -317,20 +320,7 @@ export class ConnectorManager {
     return Array.from(this.sources.values(), (source) => source.config);
   }
 
-  // PostgreSQL authenticates on demand. For MySQL/MariaDB each successful
-  // connect (including a refresh) schedules exactly one rotation.
-  private scheduleIamRefresh(source: Source): void {
-    const { config } = source;
-    if (!config.aws_iam_auth || config.type === "postgres") return;
-
-    source.refreshTimer = setTimeout(() => {
-      source.refreshTimer = undefined;
-      void this.enqueue(config.id, () => this.refreshIamSourceConnection(source));
-    }, AWS_IAM_TOKEN_REFRESH_MS);
-    source.refreshTimer.unref?.();
-  }
-
-  private async refreshIamSourceConnection(source: Source): Promise<void> {
+  private async refreshIamPool(source: Source): Promise<void> {
     const { id } = source.config;
     const existing = source.connection;
     if (!existing || !this.isLiveSource(source)) return;
@@ -347,61 +337,5 @@ export class ConnectorManager {
       console.error(`AWS IAM token refresh: source '${id}' has no connection now, and reconnects on its next call.`);
     }
     void closeConnection(id, existing);
-  }
-
-  private async connectionAuth(source: SourceConfig): Promise<{ dsn: string; password?: ConnectorConfig["password"] }> {
-    const dsn = buildDSNFromSource(source);
-    if (!source.aws_iam_auth) return { dsn };
-
-    if (!supportsAwsIam(source.type)) {
-      throw new Error(`Source '${source.id}': aws_iam_auth is only supported for postgres, mysql, and mariadb`);
-    }
-    const region = source.aws_region;
-    if (!region) {
-      throw new Error(
-        `Source '${source.id}': aws_region is required when aws_iam_auth is enabled`
-      );
-    }
-
-    const parsed = new SafeURL(dsn);
-    const hostname = parsed.hostname;
-    const username = source.user || parsed.username;
-    const port = parsed.port ? parseInt(parsed.port, 10) : getDefaultPortForType(source.type);
-
-    if (!hostname || !username || !port) {
-      throw new Error(
-        `Source '${source.id}': unable to resolve host, username, or port for AWS IAM authentication`
-      );
-    }
-
-    // Share concurrent authentication attempts, never retain a failed promise or
-    // cache a token's lifetime ourselves. The AWS provider owns credential refresh.
-    const password = () => {
-      let pending = this.pendingIamTokens.get(source);
-      if (!pending) {
-        pending = generateRdsAuthToken({
-          hostname, port, username, region, profile: source.aws_profile,
-        }).finally(() => { this.pendingIamTokens.delete(source); });
-        this.pendingIamTokens.set(source, pending);
-      }
-      return pending;
-    };
-    const onDemand = source.type === "postgres";
-    const token = onDemand ? "" : await password();
-
-    const queryParams = parsed.searchParams;
-    const currentSslMode = queryParams.get("sslmode");
-    if (currentSslMode !== "verify-ca" && currentSslMode !== "verify-full") {
-      queryParams.set("sslmode", "require");
-    }
-
-    const credentials = `${encodeURIComponent(username)}:${encodeURIComponent(token)}`;
-    const query = Array.from(queryParams, ([key, value]) =>
-      `${encodeURIComponent(key)}=${encodeURIComponent(value)}`
-    ).join("&");
-    return {
-      dsn: `${parsed.protocol}//${credentials}@${bracketIPv6(hostname)}:${port}${parsed.pathname || "/"}?${query}`,
-      password: onDemand ? password : undefined,
-    };
   }
 }

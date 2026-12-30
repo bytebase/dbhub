@@ -67,6 +67,9 @@ export function quoteIdentifier(identifier: string, dbType: SqlConnectorType): s
 /**
  * Quote a qualified identifier (schema.table or database.table)
  *
+ * The empty string is a schema in SQLite, which accepts `ATTACH ... AS ""`.
+ * Without its prefix the table would be looked up in the other databases first.
+ *
  * @param tableName - The table name
  * @param schemaName - Optional schema/database name
  * @param dbType - The database type
@@ -78,6 +81,10 @@ export function quoteQualifiedIdentifier(
   dbType: SqlConnectorType
 ): string {
   const quotedTable = quoteIdentifier(tableName, dbType);
+
+  if (schemaName === "" && dbType === "sqlite") {
+    return `"".${quotedTable}`;
+  }
 
   if (schemaName) {
     const quotedSchema = quoteIdentifier(schemaName, dbType);

@@ -1,21 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { cacheFromReads, connectionMetrics } from "../../connectors/health-check-utils.js";
 import type { HealthCheckResult } from "../../connectors/interface.js";
 import { getMySQLFamilyHealthCheck } from "../../connectors/mysql-family-health-check.js";
 import { createHealthCheckToolHandler } from "../health-check.js";
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from "./helpers.js";
+import { bindTool, createMockConnector, parseToolResponse } from "./helpers.js";
 
-function check(health?: HealthCheckResult, name?: string) {
+function check(health?: HealthCheckResult) {
   const connector = health
     ? createMockConnector("postgres", "app", { getHealthCheck: async () => health })
-    : createMockConnector("sqlite", "app");
-  const binding = bindTool(connector, { name: "health_check", source: "app" }, { name });
+    : createMockConnector("mysql", "app");
+  const binding = bindTool(connector, { name: "health_check", source: "app" });
   return createHealthCheckToolHandler(binding)({}, null);
 }
 
 describe("health_check", () => {
-  afterEach(() => vi.restoreAllMocks());
-
   it("reports numeric counts, zero aborted transactions and nullable durations", async () => {
     const connections = connectionMetrics({
       total: "10", active: 2n, idle: "7", idle_in_transaction: "1", idle_in_transaction_aborted: "0",
@@ -60,11 +58,17 @@ describe("health_check", () => {
     });
   });
 
+  it.each(["sqlite", "duckdb"] as const)("skips connecting to %s for unsupported metrics", async type => {
+    const binding = bindTool(createMockConnector(type), { name: "health_check", source: "app" });
+    binding.manager.connect.mockRejectedValue(new Error("offline"));
+    const result = await createHealthCheckToolHandler(binding)({}, null);
+    expect(parseToolResponse(result).code).toBe("UNSUPPORTED");
+    expect(binding.manager.connect).not.toHaveBeenCalled();
+  });
+
   it("returns UNSUPPORTED for a connector without health metrics", async () => {
     const result = await check();
     expect(result.isError).toBe(true);
-    expect(parseToolResponse(result)).toMatchObject({ code: "UNSUPPORTED", error: expect.stringContaining("sqlite") });
+    expect(parseToolResponse(result)).toMatchObject({ code: "UNSUPPORTED", error: expect.stringContaining("mysql") });
   });
-
-  describeRequestTracking("health_check", (name) => check({}, name));
 });

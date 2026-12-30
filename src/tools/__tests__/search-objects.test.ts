@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
+import { requestStore } from '../../requests/index.js';
 import type { Connector, TableColumn, TableIndex } from '../../connectors/interface.js';
 import { createSearchDatabaseObjectsToolHandler, searchDatabaseObjectsInputSchema, type SearchInput } from '../search-objects.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
 
 const id: TableColumn = {
   column_name: 'id', data_type: 'INTEGER', is_nullable: 'NO', column_default: null, description: null,
@@ -22,8 +23,8 @@ const indexes = [
   { name: 'users_email_idx', columns: ['email'], included_columns: ['id'], unique: true, primary: false },
 ];
 
-function handlerFor(connector: Connector, source = 'default', name?: string) {
-  return createSearchDatabaseObjectsToolHandler(bindTool(connector, { name: 'search_objects', source }, { name }));
+function handlerFor(connector: Connector, source = 'default') {
+  return createSearchDatabaseObjectsToolHandler(bindTool(connector, { name: 'search_objects', source }));
 }
 
 describe('search_objects', () => {
@@ -43,14 +44,28 @@ describe('search_objects', () => {
     db.getStoredProcedures.mockResolvedValue(['get_user', 'get_users_by_email', 'delete_user']);
   });
 
-  afterEach(() => vi.restoreAllMocks());
-
   async function search(args: SearchInput) {
     const response = await handlerFor(db)(args, null);
     const payload = parseToolResponse(response);
     expect(payload.success, payload.error).toBe(true);
     return payload.data;
   }
+
+  it('records the exposed name, filters and effective limit for each search', async () => {
+    const binding = bindTool(db, { name: 'search_objects', source: 'default' }, { name: 'search_objects_app' });
+    const run = createSearchDatabaseObjectsToolHandler(binding);
+    const trace = vi.spyOn(requestStore, 'add');
+    try {
+      for (const limit of [1, 50, undefined]) {
+        await run({ object_type: 'column', schema: 'public', table: 'users', limit }, null);
+      }
+      expect(trace.mock.calls.map(([entry]) => entry.sql)).toEqual([1, 50, 100].map(limit =>
+        `search_objects_app(object_type=column, pattern=%, detail_level=names, schema=public, table=users, limit=${limit})`
+      ));
+    } finally {
+      trace.mockRestore();
+    }
+  });
 
   describe('schema selection', () => {
     it.each(searchDatabaseObjectsInputSchema.shape.object_type.options)(
@@ -99,6 +114,21 @@ describe('search_objects', () => {
     );
   });
 
+  describe('input schema', () => {
+    it('requires an object type and defaults the optional search fields', () => {
+      expect(searchDatabaseObjectsInputSchema.safeParse({}).success).toBe(false);
+      expect(searchDatabaseObjectsInputSchema.parse({ object_type: 'index' })).toEqual({
+        object_type: 'index', pattern: '%', detail_level: 'names', limit: 100,
+      });
+    });
+
+    it.each([
+      [0, false], [1, true], [1000, true], [1001, false], [1.5, false],
+    ] as const)('checks the limit %s', (limit, valid) => {
+      expect(searchDatabaseObjectsInputSchema.safeParse({ object_type: 'table', limit }).success).toBe(valid);
+    });
+  });
+
   describe('limits', () => {
     it.each([[2, true], [3, false]] as const)('reports truncation at limit %i only if another match exists', async (limit, truncated) => {
       db.getSchemas.mockResolvedValue(['public', 'other', 'private', 'prod']);
@@ -117,6 +147,55 @@ describe('search_objects', () => {
       expect(db.getTables.mock.calls).toEqual([['a'], ['b'], ['c']]);
     });
 
+    it.each(['summary', 'full'] as const)('batches schema counts for the filtered %s page', async detail_level => {
+      db.getSchemas.mockResolvedValue(['other', 'public', 'private', 'prod']);
+      db.getTableCounts = vi.fn().mockResolvedValue(new Map([['public', 3]]));
+      const data = await search({ object_type: 'schema', pattern: 'p%', detail_level, limit: 2 });
+      expect(data.truncated).toBe(true);
+      expect(data.results).toEqual([{ name: 'public', table_count: 3 }, { name: 'private', table_count: 0 }]);
+      expect(db.getTableCounts).toHaveBeenCalledExactlyOnceWith(['public', 'private']);
+      expect(db.getTables).not.toHaveBeenCalled();
+    });
+
+    it('skips schema counts for names and retries individually on catalog errors', async () => {
+      db.getTableCounts = vi.fn().mockRejectedValue(new Error('denied'));
+      await search({ object_type: 'schema' });
+      await search({ object_type: 'schema', pattern: 'missing', detail_level: 'summary' });
+      expect(db.getTableCounts).not.toHaveBeenCalled();
+      const data = await search({ object_type: 'schema', detail_level: 'summary' });
+      expect(data.results).toEqual([{ name: 'public', table_count: 2 }]);
+      expect(db.getTables).toHaveBeenCalledExactlyOnceWith('public');
+    });
+
+    it('counts tables only for schemas on the page', async () => {
+      db.getSchemas.mockResolvedValue(['public', 'private']);
+      const data = await search({ object_type: 'schema', detail_level: 'summary', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ name: 'public', table_count: 2 }] });
+      expect(db.getTables.mock.calls).toEqual([['public']]);
+    });
+
+    it('does not sample Redis fields for a namespace beyond the limit', async () => {
+      db = vi.mocked(createMockConnector('redis'));
+      db.getSchemas.mockResolvedValue(['0']);
+      db.getTables.mockResolvedValue(['cache', 'users']);
+      db.getTableIndexes.mockResolvedValue([]);
+      db.getTableSchema.mockResolvedValueOnce([]).mockRejectedValue(new Error('HSCAN denied'));
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ name: 'cache', columns: [] }] });
+      expect(db.getTableSchema.mock.calls).toEqual([['cache', '0']]);
+    });
+
+    it('does not fetch routine details for the extra match in the next schema', async () => {
+      db.getSchemas.mockResolvedValue(['a', 'b']);
+      db.getStoredProcedures.mockResolvedValue(['get_user']);
+      db.getStoredProcedureDetail.mockResolvedValue({
+        procedure_name: 'get_user', procedure_type: 'function', language: 'sql', parameter_list: '',
+      });
+      const data = await search({ object_type: 'function', detail_level: 'summary', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ schema: 'a', name: 'get_user' }] });
+      expect(db.getStoredProcedureDetail.mock.calls).toEqual([['get_user', 'a', 'function']]);
+    });
+
     it('stops before reading later tables once the page and probe are filled', async () => {
       const data = await search({ object_type: 'column', limit: 1 });
       expect(data).toMatchObject({ count: 1, truncated: true, results: [{ name: 'id', table: 'users' }] });
@@ -125,6 +204,40 @@ describe('search_objects', () => {
   });
 
   describe('table and view details', () => {
+    it.each(['table', 'view'] as const)('filters and pages bulk %s summaries', async object_type => {
+      db.getRelationSummaries = vi.fn().mockResolvedValue(['a', 'sales', 'stock'].map(name => ({ name, column_count: 2 })));
+      db.executeSQL.mockResolvedValue({ resultSets: [{ rows: [{ count: 7 }], rowCount: 1 }] });
+      const data = await search({ object_type, detail_level: 'summary', pattern: 's%', limit: 1 });
+      expect(data.results).toEqual([{
+        name: 'sales', schema: 'public', column_count: 2, ...(object_type === 'table' ? { row_count: 7 } : {}),
+      }]);
+      expect(db.executeSQL).toHaveBeenCalledTimes(object_type === 'table' ? 1 : 0);
+      expect(data.truncated).toBe(true);
+      expect(db.getRelationSummaries).toHaveBeenCalledExactlyOnceWith('public', object_type);
+      expect(db.getTables).not.toHaveBeenCalled();
+      expect(db.getViews).not.toHaveBeenCalled();
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it('keeps unknown and zero estimates without counting rows', async () => {
+      db.getRelationSummaries = vi.fn().mockResolvedValue([
+        { name: 'unknown', column_count: 1, row_count: null },
+        { name: 'empty', column_count: 1, row_count: 0 },
+      ]);
+      const data = await search({ object_type: 'table', detail_level: 'summary' });
+      expect(data.results).toMatchObject([{ row_count: null }, { row_count: 0 }]);
+      expect(db.executeSQL).not.toHaveBeenCalled();
+    });
+
+    it.each(['names', 'summary', 'full'] as const)('only tries bulk relation reads for summaries (%s)', async detail_level => {
+      db.getRelationSummaries = vi.fn().mockRejectedValue(new Error('denied'));
+      const data = await search({ object_type: 'view', detail_level });
+      expect(data.results[0]).toMatchObject({ name: 'active_users' });
+      expect(db.getRelationSummaries).toHaveBeenCalledTimes(detail_level === 'summary' ? 1 : 0);
+      expect(db.getViews).toHaveBeenCalledOnce();
+      expect(db.getTableSchema).toHaveBeenCalledTimes(detail_level === 'names' ? 0 : 1);
+    });
+
     it.each([
       ['table', 'users', 'summary'], ['table', 'users', 'full'],
       ['view', 'active_users', 'summary'], ['view', 'active_users', 'full'],
@@ -145,6 +258,50 @@ describe('search_objects', () => {
         expect(db.executeSQL).not.toHaveBeenCalled();
       }
       expect(db.getTableIndexes).toHaveBeenCalledTimes(table && detail_level === 'full' ? 1 : 0);
+    });
+
+    it.each(['summary', 'full'] as const)('uses combined metadata for %s tables only', async detail_level => {
+      const full = detail_level === 'full';
+      db.getTableMetadata = vi.fn().mockResolvedValue({ rowCount: null, comment: 'Users', indexes: [primary] });
+      db.getTableComment = vi.fn().mockResolvedValue('View');
+      const data = await search({ object_type: 'table', detail_level, limit: 1 });
+      expect(data.results).toEqual([{
+        name: 'users', schema: 'public', column_count: 2, row_count: null, comment: 'Users',
+        ...(full ? { columns, indexes: [indexes[0]] } : {}),
+      }]);
+      expect(db.getTableComment).not.toHaveBeenCalled();
+      await search({ object_type: 'view', detail_level });
+      expect(db.getTableMetadata).toHaveBeenCalledExactlyOnceWith('users', 'public', full);
+      expect(db.getTableComment).toHaveBeenCalledWith('active_users', 'public');
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      expect(db.executeSQL).not.toHaveBeenCalled();
+    });
+
+    it('skips the column lookup only when the summary includes a native count', async () => {
+      db.getTableMetadata = vi.fn().mockResolvedValue({ columnCount: 3, rowCount: 50, comment: null, indexes: [] });
+      const args = { object_type: 'table', pattern: 'users' } as const;
+      const summary = await search({ ...args, detail_level: 'summary' });
+      expect(summary.results[0]).toMatchObject({ column_count: 3, row_count: 50 });
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+      const full = await search({ ...args, detail_level: 'full' });
+      expect(full.results[0]).toMatchObject({ column_count: 2, columns });
+      expect(db.getTableSchema).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a failed index lookup without retrying the same read', async () => {
+      db.getTableMetadata = vi.fn().mockRejectedValue(new Error('indexes denied'));
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data.results).toEqual([{ name: 'users', schema: 'public', error: 'Unable to fetch full details: indexes denied' }]);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it('keeps readable fields when the combined metadata lookup fails', async () => {
+      db.getTableMetadata = vi.fn().mockResolvedValue(null);
+      db.getTableComment = vi.fn().mockRejectedValue(new Error('access denied'));
+      db.getTableRowCount = vi.fn().mockResolvedValue(12);
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data.results).toEqual([{ name: 'users', schema: 'public', column_count: 2, row_count: 12, columns, indexes }]);
     });
 
     it.each([42, null])('keeps the native row estimate %s without falling back to COUNT(*)', async (row_count) => {
@@ -169,6 +326,23 @@ describe('search_objects', () => {
   });
 
   describe('columns and indexes', () => {
+    it('lists MongoDB collections once per column search, with views last', async () => {
+      const { MongoDBConnector } = await import('../../connectors/mongodb/index.js');
+      const mongo = new MongoDBConnector();
+      const listCollections = vi.fn(() => ({ toArray: async () => [
+        { name: 'active', type: 'view' }, { name: 'users' }, { name: 'system.views' },
+        { name: 'events', type: 'timeseries' },
+      ] }));
+      Object.assign(mongo, { defaultDatabase: 'shop', client: { db: () => ({ listCollections }) } });
+      vi.spyOn(mongo, 'getTableSchema').mockResolvedValue([id]);
+      const run = handlerFor(mongo);
+      for (const count of [1, 2]) {
+        const { data } = parseToolResponse(await run({ object_type: 'column' }, null));
+        expect(data.results).toEqual(['events', 'users', 'active'].map(table => ({ name: 'id', table, schema: 'shop' })));
+        expect(listCollections).toHaveBeenCalledTimes(count);
+      }
+    });
+
     it('searches table columns before view columns', async () => {
       const data = await search({ object_type: 'column', pattern: '%id' });
       expect(data.results).toEqual([
@@ -185,6 +359,51 @@ describe('search_objects', () => {
       db.getTableSchema.mockRejectedValueOnce(new Error('denied'));
       const data = await search({ object_type: 'column', pattern: 'user\\_id' });
       expect(data.results).toEqual([{ name: 'user_id', table: 'orders', schema: 'public' }]);
+    });
+
+    it('reads column names in table then view order and leaves detailed reads alone', async () => {
+      db.getColumnNames = vi.fn().mockResolvedValue(new Map([
+        ['active_users', ['id']], ['users', ['z', 'id']],
+      ]));
+      const data = await search({ object_type: 'column' });
+      expect(data.results.map((row: { name: string }) => row.name)).toEqual(['z', 'id', 'id']);
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+      await search({ object_type: 'column', detail_level: 'full' });
+      expect(db.getColumnNames).toHaveBeenCalledExactlyOnceWith('public', ['users', 'orders', 'active_users']);
+      expect(db.getTableSchema).toHaveBeenCalledTimes(3);
+    });
+
+    it('batches names in discovery order and stops after the truncation probe', async () => {
+      const tables = Array.from({ length: 201 }, (_, i) => 't' + i);
+      db.getTables.mockResolvedValue(tables);
+      db.getIndexNames = vi.fn().mockResolvedValueOnce(new Map([['t1', ['idx_b']], ['t0', ['skip', 'idx_a']]]))
+        .mockResolvedValueOnce(new Map([['t100', ['idx_c']]]));
+      const data = await search({ object_type: 'index', pattern: 'idx%', limit: 2 });
+      expect(data.results.map((row: { name: string }) => row.name)).toEqual(['idx_a', 'idx_b']);
+      expect(data.truncated).toBe(true);
+      expect(vi.mocked(db.getIndexNames).mock.calls).toEqual([['public', tables.slice(0, 100)], ['public', tables.slice(100, 200)]]);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+    });
+
+    it('falls back per table after a failed batch and skips batching for details', async () => {
+      db.getIndexNames = vi.fn().mockRejectedValue(new Error('denied'));
+      db.getTableIndexes.mockRejectedValueOnce(new Error('denied'));
+      const data = await search({ object_type: 'index' });
+      expect(data.results).toEqual([{ name: 'orders_pkey', table: 'orders', schema: 'public' }]);
+      await search({ object_type: 'index', detail_level: 'summary' });
+      expect(db.getIndexNames).toHaveBeenCalledOnce();
+    });
+
+    it('uses index names only for names searches', async () => {
+      db.getTableIndexNames = vi.fn().mockResolvedValue(['a', 'idx_a', 'idx_b']);
+      const args = { object_type: 'index', schema: 'public', table: 'users' } as const;
+      const data = await search({ ...args, pattern: 'idx%', limit: 1 });
+      expect(data.results).toEqual([{ name: 'idx_a', table: 'users', schema: 'public' }]);
+      expect(data.truncated).toBe(true);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      await search({ ...args, detail_level: 'summary' });
+      expect(db.getTableIndexNames).toHaveBeenCalledExactlyOnceWith('users', 'public');
+      expect(db.getTableIndexes).toHaveBeenCalledExactlyOnceWith('users', 'public');
     });
 
     it('searches indexes across tables only', async () => {
@@ -213,6 +432,18 @@ describe('search_objects', () => {
   });
 
   describe('routines', () => {
+    it('filters and paginates catalog summaries without fetching details', async () => {
+      db.getRoutineSummaries = vi.fn().mockResolvedValue(['a', 'get_one', 'get_two'].map(name => ({
+        name, type: 'function', language: 'sql', return_type: 'int',
+      })));
+      const data = await search({ object_type: 'function', detail_level: 'summary', pattern: 'get%', limit: 1 });
+      expect(data.truncated).toBe(true);
+      expect(data.results).toEqual([{ schema: 'public', name: 'get_one', type: 'function', language: 'sql', return_type: 'int' }]);
+      expect(db.getRoutineSummaries).toHaveBeenCalledExactlyOnceWith('public', 'function');
+      expect(db.getStoredProcedures).not.toHaveBeenCalled();
+      expect(db.getStoredProcedureDetail).not.toHaveBeenCalled();
+    });
+
     it.each(['procedure', 'function'] as const)('filters by %s and pattern without fetching details', async (object_type) => {
       const data = await search({ object_type, pattern: 'get%' });
       expect(data.results).toEqual([{ name: 'get_user', schema: 'public' }, { name: 'get_users_by_email', schema: 'public' }]);
@@ -221,12 +452,14 @@ describe('search_objects', () => {
     });
 
     it.each(['summary', 'full'] as const)('returns %s function details', async (detail_level) => {
+      db.getRoutineSummaries = vi.fn().mockRejectedValue(new Error('denied'));
       db.getStoredProcedures.mockResolvedValue(['calc_total']);
       db.getStoredProcedureDetail.mockResolvedValue({
         procedure_name: 'calc_total', procedure_type: 'function', language: 'plpgsql',
         parameter_list: 'order_id INTEGER', return_type: 'NUMERIC', definition: 'BEGIN RETURN 42; END;',
       });
       const data = await search({ object_type: 'function', detail_level });
+      expect(db.getRoutineSummaries).toHaveBeenCalledTimes(detail_level === 'summary' ? 1 : 0);
       expect(data.results).toEqual([{
         name: 'calc_total', schema: 'public', type: 'function', language: 'plpgsql', return_type: 'NUMERIC',
         ...(detail_level === 'full' ? { parameters: 'order_id INTEGER', definition: 'BEGIN RETURN 42; END;' } : {}),
@@ -236,14 +469,18 @@ describe('search_objects', () => {
 
   describe('errors', () => {
     it.each(['schema', 'table', 'view', 'procedure', 'function'] as const)('rejects a table filter for %s', async (object_type) => {
-      const response = await handlerFor(db)({ object_type, schema: 'public', table: 'users' }, null);
+      const binding = bindTool(db, { name: 'search_objects', source: 'default' });
+      const response = await createSearchDatabaseObjectsToolHandler(binding)({ object_type, schema: 'public', table: 'users' }, null);
+      expect(binding.manager.connect).not.toHaveBeenCalled();
       expect(parseToolResponse(response)).toMatchObject({
         code: 'INVALID_TABLE_FILTER', error: expect.stringContaining("only applies to object_type 'column' or 'index'"),
       });
     });
 
     it('requires a schema for a table filter', async () => {
-      const response = await handlerFor(db)({ object_type: 'column', table: 'users' }, null);
+      const binding = bindTool(db, { name: 'search_objects', source: 'default' });
+      const response = await createSearchDatabaseObjectsToolHandler(binding)({ object_type: 'column', table: 'users' }, null);
+      expect(binding.manager.connect).not.toHaveBeenCalled();
       expect(parseToolResponse(response)).toMatchObject({
         code: 'SCHEMA_REQUIRED', error: expect.stringContaining("'table' parameter requires 'schema'"),
       });
@@ -261,14 +498,20 @@ describe('search_objects', () => {
     });
 
     it('reports a failed Redis sample for tables but still lists no indexes', async () => {
-      const run = handlerFor(createMockConnector('redis', 'default', {
+      const redis = createMockConnector('redis', 'default', {
         getSchemas: vi.fn().mockResolvedValue(['0']),
         getTables: vi.fn().mockRejectedValue(new Error('SCAN denied')),
-      }));
+      });
+      const run = handlerFor(redis);
       const tables = parseToolResponse(await run({ object_type: 'table' }, null));
       const indexes = parseToolResponse(await run({ object_type: 'index' }, null));
       expect(tables).toMatchObject({ success: false, error: expect.stringContaining('SCAN denied') });
       expect(indexes).toMatchObject({ success: true, data: { results: [] } });
+      await run({ object_type: 'index', schema: '0', table: 'users' }, null);
+      expect(redis.getTables).toHaveBeenCalledTimes(1);
+      expect(redis.getTableIndexes).not.toHaveBeenCalled();
+      const unknown = await run({ object_type: 'index', schema: 'unknown' }, null);
+      expect(parseToolResponse(unknown).code).toBe('SCHEMA_NOT_FOUND');
     });
 
     it('propagates a login failure during schema selection', async () => {
@@ -278,6 +521,16 @@ describe('search_objects', () => {
       expect(response.isError).toBe(true);
       expect(parseToolResponse(response)).toMatchObject({ code: 'AUTH_FAILED', details: { source_id: 'mssql' } });
     });
+  });
+
+  it.each([
+    ['%', ['x\ny', 'x🚀y', 'x🚀🚀y']],
+    ['x_y', ['x\ny', 'x🚀y']],
+    ['x__y', ['x🚀🚀y']],
+  ] as const)('matches line breaks and Unicode characters with %j', async (pattern, expected) => {
+    db.getTables.mockResolvedValue(['x\ny', 'x🚀y', 'x🚀🚀y']);
+    const data = await search({ object_type: 'table', pattern });
+    expect(data.results.map((row: { name: string }) => row.name)).toEqual(expected);
   });
 
   it.each([
@@ -293,6 +546,4 @@ describe('search_objects', () => {
     const data = await search({ object_type: 'table', pattern });
     expect(data.results.map((row: { name: string }) => row.name)).toEqual(expected);
   });
-
-  describeRequestTracking('search_objects', (name) => handlerFor(db, 'default', name)({ object_type: 'schema' }, null));
 });

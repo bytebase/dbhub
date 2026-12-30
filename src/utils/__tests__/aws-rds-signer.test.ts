@@ -1,68 +1,71 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { generateRdsAuthToken } from '../aws-rds-signer.js';
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { generateRdsAuthToken } from "../aws-rds-signer.js";
 
-const signerMocks = vi.hoisted(() => ({
-  constructor: vi.fn(),
-  getAuthToken: vi.fn(),
-}));
-const credentialProviderMocks = vi.hoisted(() => ({
-  fromIni: vi.fn(),
-  fromNodeProviderChain: vi.fn(),
-}));
+// Real AWS SDK against isolated, fake credential files; no network access.
+let dir: string;
+let credentials: string;
 
-vi.mock('@aws-sdk/rds-signer', () => {
-  class MockSigner {
-    constructor(config: unknown) {
-      signerMocks.constructor(config);
-    }
-
-    getAuthToken() {
-      return signerMocks.getAuthToken();
-    }
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "dbhub-aws-"));
+  credentials = join(dir, "credentials");
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith("AWS_")) vi.stubEnv(name, undefined);
   }
-
-  return { Signer: MockSigner };
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+  vi.stubEnv("AWS_CONFIG_FILE", join(dir, "config"));
+  vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", credentials);
 });
 
-vi.mock('@aws-sdk/credential-providers', () => ({
-  fromIni: credentialProviderMocks.fromIni,
-  fromNodeProviderChain: credentialProviderMocks.fromNodeProviderChain,
-}));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(dir, { recursive: true, force: true });
+});
 
-describe('generateRdsAuthToken', () => {
-  const target = {
-    hostname: 'mydb.abc123.us-east-1.rds.amazonaws.com',
-    port: 5432,
-    username: 'db_user',
-    region: 'us-east-1',
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    signerMocks.getAuthToken.mockResolvedValue('iam-token');
+async function accessKeyFor(profile?: string): Promise<string> {
+  const token = await generateRdsAuthToken({
+    hostname: "offline.invalid", port: 5432, username: "test", region: "us-east-1", profile,
   });
+  const url = new URL(`https://${token}`);
+  expect(url.host).toBe("offline.invalid:5432");
+  expect(url.searchParams.get("DBUser")).toBe("test");
+  const [accessKey, , region] = url.searchParams.get("X-Amz-Credential")!.split("/");
+  expect(region).toBe("us-east-1");
+  return accessKey;
+}
 
-  it('should resolve an explicit profile without credential fallback', async () => {
-    const profileCredentials = vi.fn();
-    credentialProviderMocks.fromIni.mockReturnValue(profileCredentials);
+it.each([undefined, "production"])("re-reads rotated credentials for profile %s", async profile => {
+  await writeFile(join(dir, "config"), "");
+  for (const key of ["FILEKEY1", "FILEKEY2"]) {
+    await writeFile(credentials, `[${profile ?? "default"}]\naws_access_key_id = ${key}\naws_secret_access_key = fake\n`);
+    expect(await accessKeyFor(profile)).toBe(key);
+  }
+});
 
-    await generateRdsAuthToken({ ...target, profile: 'ngqa' });
+it("uses the default chain only when no profile was requested", async () => {
+  vi.stubEnv("AWS_ACCESS_KEY_ID", "ENVKEY");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "fake");
+  await writeFile(join(dir, "config"), "");
+  await writeFile(credentials, "[production]\naws_access_key_id = FILEKEY\naws_secret_access_key = fake\n");
 
-    expect(credentialProviderMocks.fromIni).toHaveBeenCalledWith({ profile: 'ngqa', ignoreCache: true });
-    expect(credentialProviderMocks.fromNodeProviderChain).not.toHaveBeenCalled();
-    expect(signerMocks.constructor).toHaveBeenCalledWith({ ...target, credentials: profileCredentials });
-  });
+  expect(await accessKeyFor()).toBe("ENVKEY");
+  expect(await accessKeyFor("production")).toBe("FILEKEY");
+  await expect(accessKeyFor("missing")).rejects.toThrow();
+});
 
-  it('should use the default provider chain with the file cache disabled when no profile is set', async () => {
-    const chainCredentials = vi.fn();
-    credentialProviderMocks.fromNodeProviderChain.mockReturnValue(chainCredentials);
+it("retries a credential_process that failed until login completed", async () => {
+  const helper = join(dir, "helper.cjs");
+  const marker = join(dir, "logged-in");
+  await writeFile(helper, `
+    if (!require("node:fs").existsSync(${JSON.stringify(marker)})) { console.error("Login required"); process.exit(1); }
+    console.log(JSON.stringify({ Version: 1, AccessKeyId: "PROCESSKEY", SecretAccessKey: "fake" }));
+  `);
+  await writeFile(join(dir, "config"), `[profile process]\ncredential_process = "${process.execPath}" "${helper}"\n`);
+  await writeFile(credentials, "");
 
-    const token = await generateRdsAuthToken(target);
-
-    expect(credentialProviderMocks.fromNodeProviderChain).toHaveBeenCalledWith({ ignoreCache: true });
-    expect(credentialProviderMocks.fromIni).not.toHaveBeenCalled();
-    expect(signerMocks.constructor).toHaveBeenCalledWith({ ...target, credentials: chainCredentials });
-    expect(signerMocks.getAuthToken).toHaveBeenCalledTimes(1);
-    expect(token).toBe('iam-token');
-  });
+  await expect(accessKeyFor("process")).rejects.toThrow(/Login required/);
+  await writeFile(marker, "");
+  expect(await accessKeyFor("process")).toBe("PROCESSKEY");
 });

@@ -48,43 +48,49 @@ export function traceSafeErrorMessage(error: unknown): string {
   return typeof code === "number" || typeof code === "string" ? `${label} (code ${code})` : label;
 }
 
-/**
- * Every command DBHub classifies. A command that is not here is `unknown`,
- * which read-only mode denies. mongodb-command-policy.test.ts has a row per
- * entry, typed so that adding one here without a row fails typecheck.
- */
-export const MONGODB_COMMAND_CLASSES = {
-  find: "read",
-  aggregate: "read",
-  count: "read",
-  distinct: "read",
-  listCollections: "read",
-  listIndexes: "read",
-  listDatabases: "read",
-  // Takes the class of the command it wraps; see classifyCommand.
-  explain: "read",
-  insert: "dml",
-  update: "dml",
-  delete: "dml",
-  findAndModify: "dml",
-  create: "ddl",
-  drop: "ddl",
-  dropDatabase: "ddl",
-  createIndexes: "ddl",
-  dropIndexes: "ddl",
-  collMod: "ddl",
-  renameCollection: "ddl",
-} as const satisfies Record<string, StatementClass>;
+interface MongoCommandSpec {
+  readonly kind: StatementClass;
+  readonly cursor?: true;
+  /** What the reply's `n` counts when only some writes succeed. */
+  readonly countLabel?: "inserted" | "matched" | "deleted";
+}
 
-export type KnownMongodbCommand = keyof typeof MONGODB_COMMAND_CLASSES;
+// Every entry has an independent case in mongodb-command-policy.test.ts.
+const COMMANDS = {
+  find: { kind: "read", cursor: true },
+  aggregate: { kind: "read", cursor: true },
+  count: { kind: "read" },
+  distinct: { kind: "read" },
+  listCollections: { kind: "read", cursor: true },
+  listIndexes: { kind: "read", cursor: true },
+  listDatabases: { kind: "read" },
+  // Advertised as a read, but takes the class of the command it wraps.
+  explain: { kind: "read" },
 
-/** The commands a read-only tool runs, for its refusal message. */
-export const MONGODB_READ_COMMANDS: readonly string[] = Object.entries(MONGODB_COMMAND_CLASSES)
-  .filter(([, cls]) => cls === "read")
-  .map(([name]) => name);
+  insert: { kind: "dml", countLabel: "inserted" },
+  update: { kind: "dml", countLabel: "matched" },
+  delete: { kind: "dml", countLabel: "deleted" },
+  findAndModify: { kind: "dml" },
 
-/** Cursor commands: their reply is a cursor to read, not a document. */
-const CURSOR_COMMANDS: ReadonlySet<string> = new Set(["find", "aggregate", "listCollections", "listIndexes"]);
+  create: { kind: "ddl" },
+  drop: { kind: "ddl" },
+  dropDatabase: { kind: "ddl" },
+  createIndexes: { kind: "ddl" },
+  dropIndexes: { kind: "ddl" },
+  collMod: { kind: "ddl" },
+  renameCollection: { kind: "ddl" },
+} satisfies Record<string, MongoCommandSpec>;
+
+export type KnownMongodbCommand = keyof typeof COMMANDS;
+
+// Look up arbitrary command names without inheriting Object.prototype keys.
+export const MONGODB_COMMANDS: ReadonlyMap<string, MongoCommandSpec> = new Map(
+  Object.entries(COMMANDS)
+);
+const READ_NAMES = [...MONGODB_COMMANDS]
+  .filter(([, spec]) => spec.kind === "read")
+  .map(([name]) => name)
+  .join(", ");
 
 // Stages that write. The server accepts them only as the last top-level
 // stage, but a key at any depth counts: scanning everything costs nothing and
@@ -126,14 +132,13 @@ export function commandName(command: Record<string, unknown>): string {
   return name;
 }
 
-/** Whether the command's reply is a cursor (see CURSOR_COMMANDS). */
 export function isCursorCommand(command: Record<string, unknown>): boolean {
   const name = commandName(command);
   // An aggregate with `explain` set replies with the plan as a document.
   if (name === "aggregate" && command.explain !== undefined && command.explain !== false) {
     return false;
   }
-  return CURSOR_COMMANDS.has(name);
+  return MONGODB_COMMANDS.get(name)?.cursor === true;
 }
 
 /** Validate and classify in one pass, including keys inside an explain or nested pipeline. */
@@ -158,9 +163,8 @@ export function classifyCommand(command: Record<string, unknown>): StatementClas
 
   // An explain takes the class of the wrapped command. A missing or nested explain is unknown.
   const target = inner ? commandName(inner) : name;
-  let cls: StatementClass = target !== "explain" && Object.prototype.hasOwnProperty.call(MONGODB_COMMAND_CLASSES, target)
-    ? MONGODB_COMMAND_CLASSES[target as KnownMongodbCommand]
-    : "unknown";
+  let cls: StatementClass =
+    target === "explain" ? "unknown" : (MONGODB_COMMANDS.get(target)?.kind ?? "unknown");
   for (const key of allKeys(command)) {
     if (key === "$changeStream") {
       throw new CommandInputError(
@@ -181,10 +185,10 @@ export function classifyCommand(command: Record<string, unknown>): StatementClas
 
 /** A read command can also be refused for what it carries. */
 export function mongodbDenyMessage(command: Record<string, unknown>): string {
-  const reason = MONGODB_READ_COMMANDS.includes(commandName(command))
+  const reason = MONGODB_COMMANDS.get(commandName(command))?.kind === "read"
     ? " They may not write ($out, $merge), run server-side JavaScript ($where, $function, $accumulator), or explain a command that is not on the list."
     : "";
-  return `Read-only mode is enabled. Only these commands are allowed: ${MONGODB_READ_COMMANDS.join(", ")}.${reason}`;
+  return `Read-only mode is enabled. Only these commands are allowed: ${READ_NAMES}.${reason}`;
 }
 
 const MAX_TRACE_NAME_LENGTH = 120;

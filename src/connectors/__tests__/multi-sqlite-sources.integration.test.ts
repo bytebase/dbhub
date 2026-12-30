@@ -2,9 +2,6 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { setupManagerWithFixture, FIXTURES } from '../../__fixtures__/helpers.js';
 import type { ConnectorManager } from '../manager.js';
 
-// Import SQLite connector to ensure it's registered
-import '../sqlite/index.js';
-
 describe('Multiple SQLite Sources Integration Test (Issue #115)', () => {
   let manager: ConnectorManager;
 
@@ -48,6 +45,7 @@ describe('Multiple SQLite Sources Integration Test (Issue #115)', () => {
   it('registers all configured source IDs', async () => {
     const sourceIds = manager.getSourceIds();
     expect(sourceIds).toEqual(['database_a', 'database_b', 'database_c']);
+    for (const id of sourceIds) expect(manager.getConnector(id).sourceId).toBe(id);
   });
 
   it('should not overwrite connections when connecting to multiple SQLite databases', async () => {

@@ -9,7 +9,7 @@ import { Button } from './ui/button';
 import { Sheet, SheetTrigger, SheetPopup, SheetTitle, SheetClose } from './ui/sheet';
 import { useIsMobile } from '../hooks/use-mobile';
 import type { DataSource } from '../types/datasource';
-import { focus } from '../styles';
+import { focus, text } from '../styles';
 import { colors, media, radius, size } from '../tokens.stylex';
 
 const styles = stylex.create({
@@ -55,7 +55,6 @@ const styles = stylex.create({
     touchAction: 'manipulation',
   },
   touch: { touchAction: 'manipulation' },
-  sheet: { width: 'min(24rem, 100%)' },
   sheetHeader: {
     display: 'flex',
     flexShrink: 0,
@@ -86,6 +85,15 @@ const styles = stylex.create({
     borderInlineEndWidth: size.hairline,
   },
   panes: { display: 'flex', flex: '1 1 0%', minHeight: 0 },
+  sourceError: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.75rem',
+    padding: '0.75rem',
+    borderBottomWidth: size.hairline,
+    backgroundColor: colors.sidebar,
+  },
   main: {
     flex: '1 1 0%',
     minWidth: 0,
@@ -98,9 +106,10 @@ const styles = stylex.create({
 interface LayoutProps {
   sources: DataSource[];
   isLoading: boolean;
+  retrySources?: () => void;
 }
 
-export default function Layout({ sources, isLoading }: LayoutProps) {
+export default function Layout({ sources, isLoading, retrySources }: LayoutProps) {
   const location = useLocation();
   const showSidebar = location.pathname.startsWith('/source/');
   const [navigationOpen, setNavigationOpen] = useState(false);
@@ -138,7 +147,7 @@ export default function Layout({ sources, isLoading }: LayoutProps) {
           <SheetTrigger render={<Button variant="ghost" size="icon-xl" aria-label="Open navigation" sx={styles.menuButton} />}>
             <Menu aria-hidden="true" />
           </SheetTrigger>
-          <SheetPopup side="left" showCloseButton={false} sx={styles.sheet}>
+          <SheetPopup>
             <div {...stylex.props(styles.sheetHeader)}>
               <SheetTitle sx={styles.sheetTitle}>Navigation</SheetTitle>
               <SheetClose render={<Button variant="ghost" size="icon-xl" aria-label="Close navigation" sx={styles.touch} />}>
@@ -165,6 +174,12 @@ export default function Layout({ sources, isLoading }: LayoutProps) {
           </div>
         </div>
         <main id="main-content" tabIndex={-1} {...stylex.props(styles.main, focus.ring, focus.inset)} aria-label="Main content">
+          {retrySources && location.pathname !== '/' && (
+            <div role="alert" {...stylex.props(styles.sourceError, text.sm)}>
+              Could not load the source list.
+              <Button variant="outline" onClick={retrySources}>Retry sources</Button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

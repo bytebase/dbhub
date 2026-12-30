@@ -1,3 +1,4 @@
+import { entryLabel, isTable, readSection, type Table } from "./validation.js";
 import type { AccessConfig, SourceConfig } from "../types/config.js";
 
 /**
@@ -28,30 +29,6 @@ export const CLAIM_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const PRINCIPAL_FIELDS = ["id", "token", "description", "claims"];
 const GROUP_FIELDS = ["id", "members"];
 const IAM_FIELDS = ["source", "tools", "members"];
-
-type Table = Record<string, unknown>;
-
-const isTable = (value: unknown): value is Table =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-/** `[[iam]] entry 2`: the section and the entry's place in it. */
-const entryLabel = (section: string, index: number): string => `[[${section}]] entry ${index + 1}`;
-
-/** The entries of a section, each checked to be a table. An absent section has none. */
-function readSection(value: unknown, section: string): Table[] {
-  if (value === undefined) {
-    return [];
-  }
-  if (!Array.isArray(value)) {
-    throw new Error(`'${section}' must be an array of tables. Write each entry under a [[${section}]] header.`);
-  }
-  value.forEach((entry, index) => {
-    if (!isTable(entry)) {
-      throw new Error(`${entryLabel(section, index)} must be a table.`);
-    }
-  });
-  return value as Table[];
-}
 
 function rejectUnknownFields(entry: Table, allowed: string[], label: string): void {
   for (const key of Object.keys(entry)) {

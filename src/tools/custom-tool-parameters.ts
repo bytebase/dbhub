@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { nonEmpty } from "../config/validation.js";
 import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
 import {
   isBoundParameter,
@@ -16,8 +18,19 @@ const schemas: Record<CallerParameterConfig["type"], z.ZodType> = {
 };
 const validTypes = Object.keys(schemas);
 
-export function isRequiredParameter(param: CallerParameterConfig): boolean {
-  return param.required !== false && param.default === undefined;
+/** One input per caller name, in first-use order. Bound positions can refer to different claims. */
+export function customToolInputs(parameters: ParameterConfig[] = []) {
+  const inputs = new Map<string | number, { param: ParameterConfig; required: boolean }>();
+  for (const [index, param] of parameters.entries()) {
+    if (isBoundParameter(param)) {
+      inputs.set(index, { param, required: false });
+      continue;
+    }
+    // Positions share a type and choices, but each needs a value or its own default.
+    const required = param.required !== false && param.default === undefined;
+    inputs.set(param.name, { param, required: required || inputs.get(param.name)?.required === true });
+  }
+  return [...inputs.values()];
 }
 
 // The same allowed_values apply to defaults and arguments, element by element for arrays.
@@ -46,10 +59,16 @@ function fieldSchema(param: CallerParameterConfig): z.ZodType {
 /** A bound parameter is neither advertised nor accepted as caller input. */
 export function buildCustomToolInputSchema(parameters: ParameterConfig[] = []) {
   const shape: Record<string, z.ZodType> = {};
-  for (const param of parameters) {
+  for (const { param, required } of customToolInputs(parameters)) {
     if (isBoundParameter(param)) continue;
     const field = fieldSchema(param).describe(param.description);
-    shape[param.name] = isRequiredParameter(param) ? field : field.optional();
+    // Zod reads inherited functions for missing keys such as "constructor".
+    // Treat them as absent without changing the advertised parameter type.
+    const inherited = Object.getOwnPropertyDescriptor(Object.prototype, param.name)?.value;
+    const input = required ? field : field.optional();
+    shape[param.name] = !required && inherited !== undefined
+      ? z.preprocess(value => value === inherited ? undefined : value, input).optional()
+      : input;
   }
   return parameters.some(isBoundParameter) ? z.strictObject(shape) : z.object(shape);
 }
@@ -91,8 +110,8 @@ function validateBoundParameter(param: BoundParameterConfig, label: string): voi
 }
 
 function validateParameter(toolName: string, param: ParameterConfig): void {
-  if (!param.name?.trim()) {
-    throw new Error(`Tool '${toolName}' has parameter missing 'name' field`);
+  if (!nonEmpty(param.name)) {
+    throw new Error(`Tool '${toolName}' requires a non-empty string for each parameter's 'name' field`);
   }
   const label = `Tool '${toolName}', parameter '${param.name}'`;
   rejectUnknownParameterFields(param, label);
@@ -106,17 +125,33 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
     validateBoundParameter(param, label);
     return;
   }
-  if (!param.description?.trim()) {
-    throw new Error(`${label} missing 'description' field`);
+  // MCP strips this key from the arguments before tool validation.
+  if (param.name === "__proto__") {
+    throw new Error(`${label}: MCP cannot carry '__proto__' as an argument. Rename the parameter.`);
+  }
+  if (!nonEmpty(param.description)) {
+    throw new Error(`${label} requires a non-empty string for 'description'`);
+  }
+
+  if (param.required !== undefined && typeof param.required !== "boolean") {
+    throw new Error(`${label}: required must be a boolean`);
+  }
+  const schema = schemas[param.type];
+  if (param.default !== undefined && !schema.safeParse(param.default).success) {
+    throw new Error(`${label}: default must match type '${param.type}'`);
   }
 
   const allowed = param.allowed_values;
-  if (!allowed) return;
+  if (allowed === undefined) return;
   if (!Array.isArray(allowed)) {
     throw new Error(`${label}: allowed_values must be an array`);
   }
   if (allowed.length === 0) {
     throw new Error(`${label}: allowed_values cannot be empty`);
+  }
+  // Array choices constrain individual elements, whose schema accepts any type.
+  if (param.type !== "array" && allowed.some(value => !schema.safeParse(value).success)) {
+    throw new Error(`${label}: allowed_values must contain only values of type '${param.type}'`);
   }
   if (param.default !== undefined && !isAllowed(param, param.default)) {
     throw new Error(`${label}: default value '${param.default}' is not in allowed_values: ${allowed.join(", ")}`);
@@ -124,15 +159,29 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
 }
 
 export function validateCustomParameters(toolName: string, parameters: ParameterConfig[] = []): void {
-  // Repeated names are allowed, but caller input must never shadow a bound parameter.
-  const boundNames = new Set(parameters.filter(isBoundParameter).map((param) => param.name));
+  const seen = new Map<string, ParameterConfig>();
   for (const param of parameters) {
     validateParameter(toolName, param);
-    if (!isBoundParameter(param) && boundNames.has(param.name)) {
+    const previous = seen.get(param.name);
+    if (!previous) {
+      seen.set(param.name, param);
+      continue;
+    }
+
+    const label = `Tool '${toolName}', parameter '${param.name}'`;
+    if (isBoundParameter(previous) || isBoundParameter(param)) {
+      if (isBoundParameter(previous) && isBoundParameter(param)) continue;
       throw new Error(
-        `Tool '${toolName}', parameter '${param.name}': a parameter the caller supplies ` +
+        `${label}: a parameter the caller supplies ` +
           `cannot share its name with one that has 'from'. Rename one of them.`
       );
+    }
+    // One caller value is sent to every position. Choices are sets, regardless of order.
+    if (previous.type !== param.type) {
+      throw new Error(`${label}: repeated inputs must have the same type.`);
+    }
+    if (!isDeepStrictEqual(new Set(previous.allowed_values), new Set(param.allowed_values))) {
+      throw new Error(`${label}: repeated inputs must have the same allowed_values.`);
     }
   }
 }

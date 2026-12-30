@@ -18,12 +18,9 @@
 import { MongoClient, MongoServerError, type Db, type Document } from "mongodb";
 import {
   CommandInputError,
-  ConnectorRegistry,
   type CommandResult,
-  type Connector,
   type ConnectorConfig,
   type CommandConnector,
-  type DSNParser,
   type ExecuteCommandOptions,
   type HealthCheckResult,
   type SQLResult,
@@ -32,12 +29,15 @@ import {
   type TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { SEARCH_SAMPLING } from "../search-sampling.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-import { DEFAULT_CONNECTION_TIMEOUT_SECONDS } from "../../utils/connect-timeout.js";
+import { DEFAULT_CONNECTION_TIMEOUT_SECONDS, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
 import {
   commandName,
   isCursorCommand,
+  MONGODB_COMMANDS,
   MongoWriteError,
 } from "../../utils/mongodb-command-policy.js";
 import { isMongodbDsn, parseMongodbDsn, type ParsedMongodbDsn } from "../../utils/mongodb-dsn.js";
@@ -51,7 +51,7 @@ import {
 } from "./health-check.js";
 
 /** Documents sampled per collection or view to infer its fields. */
-export const FIELD_SAMPLE_SIZE = 100;
+export const FIELD_SAMPLE_SIZE = SEARCH_SAMPLING.mongodb.documentsPerCollection;
 
 /**
  * Time limit of one field sample, or `query_timeout` when that is shorter.
@@ -71,27 +71,25 @@ const REPLY_ENVELOPE_FIELDS = ["ok", "$clusterTime", "operationTime", "electionI
 // with `s` fails the whole read.
 const COMMAND_BSON_OPTIONS = { useBigInt64: true, bsonRegExp: true } as const;
 
-class MongoDBDSNParser implements DSNParser {
-  async parse(dsn: string): Promise<ParsedMongodbDsn> {
-    if (!isMongodbDsn(dsn)) {
-      throw new Error(`Invalid MongoDB DSN. Expected format: ${DATABASES.mongodb.sampleDSN}`);
-    }
-    let parsed: ParsedMongodbDsn;
-    try {
-      parsed = parseMongodbDsn(dsn);
-    } catch (error) {
-      throw new Error(`Invalid MongoDB DSN: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    // DBHub's sslmode is not a MongoDB option. Passing it on would have the
-    // driver reject it by a message that does not say what to use instead.
-    const hasSslmode = parsed.query.split("&").some((pair) => pair.split("=")[0].toLowerCase() === "sslmode");
-    if (hasSslmode) {
-      throw new Error(
-        "Invalid MongoDB DSN: sslmode is not a MongoDB option. Use the connection string's own TLS options (tls=true, tlsCAFile=...)."
-      );
-    }
-    return parsed;
+function mongodbTarget(dsn: string): ParsedMongodbDsn {
+  if (!isMongodbDsn(dsn)) {
+    throw new Error(`Invalid MongoDB DSN. Expected format: ${DATABASES.mongodb.sampleDSN}`);
   }
+  let parsed: ParsedMongodbDsn;
+  try {
+    parsed = parseMongodbDsn(dsn);
+  } catch (error) {
+    throw new Error(`Invalid MongoDB DSN: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  // DBHub's sslmode is not a MongoDB option. Passing it on would have the
+  // driver reject it by a message that does not say what to use instead.
+  const hasSslmode = parsed.query.split("&").some((pair) => pair.split("=")[0].toLowerCase() === "sslmode");
+  if (hasSslmode) {
+    throw new Error(
+      "Invalid MongoDB DSN: sslmode is not a MongoDB option. Use the connection string's own TLS options (tls=true, tlsCAFile=...)."
+    );
+  }
+  return parsed;
 }
 
 /**
@@ -130,32 +128,21 @@ export function createMongoClient(
 }
 
 export class MongoDBConnector implements CommandConnector {
-  id = "mongodb" as const;
-  name = DATABASES[this.id].name;
-  dsnParser = new MongoDBDSNParser();
+  readonly id = "mongodb";
 
   private client: MongoClient | null = null;
   private defaultDatabase: string | undefined;
   private queryTimeoutMs: number | undefined;
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new MongoDBConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     if (initScript) {
       throw new Error("init_script is a SQL script and is not supported for MongoDB sources.");
     }
-    const parsed = await this.dsnParser.parse(dsn);
-    const timeoutMs =
-      config?.connectionTimeoutSeconds !== undefined ? config.connectionTimeoutSeconds * 1000 : undefined;
-    const defaultTimeoutMs = DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
+    const parsed = mongodbTarget(dsn);
+    const timeoutMs = toTimeoutMs(config?.connectionTimeoutSeconds);
+    const defaultTimeoutMs = toTimeoutMs(DEFAULT_CONNECTION_TIMEOUT_SECONDS);
 
     const client = createMongoClient(dsn, timeoutMs, defaultTimeoutMs);
     // The driver times server selection and each socket's connect, and puts
@@ -172,21 +159,13 @@ export class MongoDBConnector implements CommandConnector {
     } catch (error) {
       // Closing the client ends the connection the ping is waiting on.
       await client.close().catch(() => undefined);
-      if (isClientSideTimeout(error)) {
-        // ETIMEDOUT: the deployment is there and is not answering, which a
-        // caller reports as it does a connect that timed out.
-        throw Object.assign(
-          new Error(`Connected, but the server did not answer the first command within ${pingTimeoutMs}ms`),
-          { code: "ETIMEDOUT" }
-        );
-      }
+      if (isClientSideTimeout(error)) throw probeTimeoutError(pingTimeoutMs, "command");
       throw error;
     }
 
     this.client = client;
     this.defaultDatabase = parsed.database;
-    this.queryTimeoutMs =
-      config?.queryTimeoutSeconds !== undefined ? Math.ceil(config.queryTimeoutSeconds * 1000) : undefined;
+    this.queryTimeoutMs = toTimeoutMs(config?.queryTimeoutSeconds);
   }
 
   async disconnect(): Promise<void> {
@@ -245,22 +224,26 @@ export class MongoDBConnector implements CommandConnector {
     return this.defaultDatabase ?? null;
   }
 
-  private async listCollections(schema: string | undefined): Promise<{ name: string; type?: string }[]> {
+  async getTablesAndViews(schema?: string) {
     const collections = await this.db(schema)
       .listCollections({}, { nameOnly: true, authorizedCollections: true, ...this.timeoutOptions })
       .toArray();
-    return collections
-      .filter(({ name }) => !name.startsWith("system."))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const tables: string[] = [];
+    const views: string[] = [];
+    for (const { name, type } of collections) {
+      if (!name.startsWith("system.")) (type === "view" ? views : tables).push(name);
+    }
+    const byName = (a: string, b: string) => a.localeCompare(b);
+    return { tables: tables.sort(byName), views: views.sort(byName) };
   }
 
   /** Collections, time-series collections included. */
   async getTables(schema?: string): Promise<string[]> {
-    return (await this.listCollections(schema)).filter(({ type }) => type !== "view").map(({ name }) => name);
+    return (await this.getTablesAndViews(schema)).tables;
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    return (await this.listCollections(schema)).filter(({ type }) => type === "view").map(({ name }) => name);
+    return (await this.getTablesAndViews(schema)).views;
   }
 
   /**
@@ -336,10 +319,7 @@ export class MongoDBConnector implements CommandConnector {
     return healthFromServerStatus(status);
   }
 
-  /**
-   * The command as it is sent: wrappers decoded, `maxTimeMS` bounded by the
-   * source's query_timeout, and `cursor` filled in on an aggregate.
-   */
+  /** Decode wrappers and bound `maxTimeMS` by the source's query_timeout. */
   private prepareCommand(command: Record<string, unknown>): Record<string, unknown> {
     const prepared = decodeCommand(command);
     if (this.queryTimeoutMs !== undefined) {
@@ -353,10 +333,6 @@ export class MongoDBConnector implements CommandConnector {
       }
     }
     assertAcknowledged(prepared);
-    // The server rejects an aggregate without `cursor`, except with `explain`.
-    if (commandName(prepared) === "aggregate" && isCursorCommand(prepared) && prepared.cursor === undefined) {
-      prepared.cursor = {};
-    }
     return prepared;
   }
 
@@ -365,6 +341,10 @@ export class MongoDBConnector implements CommandConnector {
     const prepared = this.prepareCommand(command);
 
     if (isCursorCommand(prepared)) {
+      // Only a cursor-returning aggregate requires this option.
+      if (commandName(prepared) === "aggregate" && prepared.cursor === undefined) {
+        prepared.cursor = {};
+      }
       return this.readCursor(db, prepared, options.maxRows);
     }
 
@@ -420,15 +400,8 @@ function assertAcknowledged(command: Record<string, unknown>): void {
   }
 }
 
-/** What `n` counts in each write command's reply. */
-const WRITE_COUNT_LABELS: Record<string, string> = {
-  insert: "inserted",
-  update: "matched",
-  delete: "deleted",
-};
-
 function describeAppliedWrites(name: string, reply: Document): string {
-  const label = WRITE_COUNT_LABELS[name];
+  const label = MONGODB_COMMANDS.get(name)?.countLabel;
   const count = typeof reply.n === "bigint" ? Number(reply.n) : reply.n;
   if (label === undefined || typeof count !== "number") {
     return "";
@@ -440,7 +413,7 @@ function describeAppliedWrites(name: string, reply: Document): string {
   // each upsert, which matched nothing and inserted a document. nModified
   // says how many matched documents changed.
   const upserted = Array.isArray(reply.upserted) ? (reply.upserted as { index?: number }[]) : [];
-  const parts = [`${count - upserted.length} matched`];
+  const parts = [`${count - upserted.length} ${label}`];
   if (typeof reply.nModified === "number" || typeof reply.nModified === "bigint") {
     parts.push(`${reply.nModified} modified`);
   }
@@ -481,6 +454,3 @@ function assertWriteSucceeded(command: Record<string, unknown>, reply: Document)
     );
   }
 }
-
-const mongodbConnector = new MongoDBConnector();
-ConnectorRegistry.register(mongodbConnector);

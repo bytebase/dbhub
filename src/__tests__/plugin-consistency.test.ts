@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync, execSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -116,18 +118,6 @@ describe("Codex plugin consistency", () => {
     expect(logo.equals(fs.readFileSync(path.join(repoRoot, "mcpb/icon.png")))).toBe(true);
   });
 
-  it("version hook stages every file sync-version rewrites", () => {
-    // `pnpm version` only commits what the hook `git add`s; a synced file
-    // missing here would be left out of the release commit and tag.
-    const staged = pkg.scripts.version.split("git add ")[1].split(" ");
-    const synced = fs
-      .readFileSync(path.join(repoRoot, "scripts/sync-version.mjs"), "utf-8")
-      .match(/"(?:plugin\/[^"]+|server)\.json"/g)!
-      .map((quoted) => quoted.slice(1, -1));
-    expect(synced).toContain("plugin/mcp.codex.json");
-    expect([...staged].sort()).toEqual([...new Set(synced)].sort());
-  });
-
   it("Codex and Claude Code marketplaces list the same plugin", () => {
     const codex = readJson(".agents/plugins/marketplace.json");
     const claude = readJson(".claude-plugin/marketplace.json");
@@ -135,5 +125,44 @@ describe("Codex plugin consistency", () => {
     expect(codex.plugins.map((p: any) => [p.name, p.source.path])).toEqual(
       claude.plugins.map((p: any) => [p.name, p.source])
     );
+  });
+});
+
+describe("release version sync", () => {
+  const manifests = ["plugin/.claude-plugin/plugin.json", "plugin/.codex-plugin/plugin.json"];
+  const servers = ["plugin/.mcp.json", "plugin/mcp.codex.json"];
+  const targets = [...manifests, ...servers, "server.json"];
+
+  it.each(["sync-version", "version"])("runs %s in an isolated checkout", (script) => {
+    const cwd = fs.mkdtempSync(path.join(tmpdir(), "dbhub-version-"));
+    const version = "9.8.7-beta.1";
+    // A parent git hook may point at the caller's index. Keep Git inside the fixture.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const read = (file: string) => JSON.parse(fs.readFileSync(path.join(cwd, file), "utf8"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd, env });
+      for (const file of [...targets, "scripts/sync-version.mjs", "mcpb/manifest.json"]) {
+        const copy = path.join(cwd, file);
+        fs.mkdirSync(path.dirname(copy), { recursive: true });
+        fs.copyFileSync(path.join(repoRoot, file), copy);
+      }
+      const { scripts } = readJson("package.json");
+      fs.writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ name: "dbhub", version, scripts }));
+      execSync(scripts[script], { cwd, env });
+
+      for (const file of manifests) expect(read(file).version).toBe(version);
+      for (const file of servers) expect(read(file).mcpServers.dbhub.args).toContain(`@bytebase/dbhub@${version}`);
+      const server = read("server.json");
+      expect(server.version).toBe(version);
+      expect(server.packages).toContainEqual(expect.objectContaining({ identifier: "@bytebase/dbhub", version }));
+      expect(read("mcpb/manifest.json")).toEqual(readJson("mcpb/manifest.json"));
+
+      const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd, env, encoding: "utf8" });
+      expect(staged.trim().split("\n").filter(Boolean)).toEqual(script === "version" ? [...targets].sort() : []);
+      // Any staged files must include the new version.
+      execFileSync("git", ["diff", "--exit-code"], { cwd, env });
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });

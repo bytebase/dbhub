@@ -1,25 +1,25 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { SSH_FINGERPRINTS } from '../../__fixtures__/ssh-keys.js';
 import { loadTomlConfig, parseTomlConfig } from '../toml-loader.js';
 import { buildDSNFromSource } from '../source-dsn.js';
 import type { SourceConfig } from '../../types/config.js';
 import { sourceConfigEquals } from '../prepare.js';
-import { SQLiteConnector } from '../../connectors/sqlite/index.js';
+import { CONNECTOR_TYPES, DATABASES, type ConnectorType } from '../../connectors/databases.js';
+import { parseSqliteDsn } from '../../connectors/sqlite/index.js';
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from '../../utils/connect-timeout.js';
 import { MAX_QUERY_TIMEOUT_SECONDS } from '../../utils/query-timeout.js';
-import { SQLServerConnector } from '../../connectors/sqlserver/index.js';
+import { parseSqlServerDsn } from '../../connectors/sqlserver/index.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
 describe('TOML Configuration Tests', () => {
-  const originalArgv = process.argv;
   let tempDir: string;
   beforeAll(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbhub-test-'));
   });
   afterEach(() => {
     vi.unstubAllEnvs();
-    process.argv = originalArgv;
   });
   afterAll(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -52,22 +52,8 @@ ${extra}
   const loadSource = (extra: string, type = 'postgres') =>
     loadToml(sourceToml(type, extra));
 
-  // DSN-based sources used by the per-field validation tables
-  const DSN_BY_TYPE: Record<string, string> = {
-    postgres: 'postgres://user:pass@localhost:5432/testdb',
-    mysql: 'mysql://user:pass@localhost:3306/testdb',
-    mariadb: 'mariadb://user:pass@localhost:3306/testdb',
-    clickhouse: 'clickhouse://user:pass@localhost:8123/testdb',
-  };
-
-  // A single DSN-only source of the given type followed by `extra`.
-  const loadDsnSource = (type: string, extra: string) =>
-    loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "${DSN_BY_TYPE[type]}"
-${extra}
-`);
+  const loadDsnSource = (type: ConnectorType, extra: string) =>
+    loadToml(`[[sources]]\nid = "test_db"\ndsn = "${DATABASES[type].sampleDSN}"\n${extra}`);
 
   describe('loadTomlConfig', () => {
     it('should load valid TOML config from dbhub.toml', () => {
@@ -116,14 +102,13 @@ dsn = "sqlite:///path/to/database.db"
       });
     });
 
-    // Exercise --config and file I/O with a config outside the working directory.
+    // Exercise file I/O with a config outside the working directory.
     const loadFromConfDir = (connection: string): { confDir: string; source: SourceConfig } => {
       const confDir = path.join(tempDir, 'conf');
       fs.mkdirSync(confDir, { recursive: true });
       const configPath = path.join(confDir, 'dbhub.toml');
       fs.writeFileSync(configPath, `\n[[sources]]\nid = "rel"\n${connection}\n`);
-      process.argv = ['node', 'test', '--config', configPath];
-      return { confDir, source: loadTomlConfig()!.sources[0] };
+      return { confDir, source: loadTomlConfig(configPath).sources[0] };
     };
 
     it('should resolve a relative sqlite database against the config file directory', () => {
@@ -136,17 +121,16 @@ dsn = "sqlite:///path/to/database.db"
       ['sqlite:///./data/app.db'],
       ['sqlite://./data/app.db'],
       ['sqlite://data/app.db'],
-    ])('should resolve the relative path in dsn = "%s" against the config file directory', async (dsn) => {
+    ])('should resolve the relative path in dsn = "%s" against the config file directory', (dsn) => {
       const { confDir, source } = loadFromConfDir(`dsn = "${dsn}"`);
       const expected = path.join(confDir, 'data', 'app.db');
 
       expect(source.database).toBe(expected);
       // What matters is the file the connector ends up opening
-      const { dbPath } = await new SQLiteConnector().dsnParser.parse(buildDSNFromSource(source));
-      expect(dbPath).toBe(expected);
+      expect(parseSqliteDsn(buildDSNFromSource(source))).toBe(expected);
     });
 
-    it('should expand ~ in a sqlite dsn', async () => {
+    it('should expand ~ in a sqlite dsn', () => {
       const source = loadToml(`
 [[sources]]
 id = "home"
@@ -155,8 +139,7 @@ dsn = "sqlite:///~/databases/local.db"
       const expected = path.join(os.homedir(), 'databases', 'local.db');
 
       expect(source.database).toBe(expected);
-      const { dbPath } = await new SQLiteConnector().dsnParser.parse(buildDSNFromSource(source));
-      expect(dbPath).toBe(expected);
+      expect(parseSqliteDsn(buildDSNFromSource(source))).toBe(expected);
     });
 
     it('should reject a sqlite dsn that names no file', () => {
@@ -263,6 +246,22 @@ dsn = "sqlite://"
       const load = (connection: string, tools: string): SourceConfig =>
         loadToml(`\n[[sources]]\nid = "db"\n${connection}\n\n${tools}\n`)!.sources[0];
 
+      it('groups the same tool name independently for each source', () => {
+        const config = loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///./shop.db"
+[[sources]]
+id = "other"
+dsn = "sqlite:///./other.db"
+${readOnlyTool}
+[[tools]]
+name = "execute_sql"
+source = "other"
+`);
+        expect(config.sources.map(source => source.tools_read_only)).toEqual([true, undefined]);
+      });
+
       it('should mark a SQLite source whose tools are all read-only', () => {
         const source = load('dsn = "sqlite:///./shop.db"', `${readOnlyTool}\n\n[[tools]]\nname = "search_objects"\nsource = "db"`);
 
@@ -307,48 +306,9 @@ database = "${database}"
     });
 
     it.each([
-      ['bare flag', ['node', 'test', '--config']],
-      ['empty value', ['node', 'test', '--config=']],
-    ])('should reject --config with no value (%s)', (_label, argv) => {
-      // Without this, parseCommandLineArgs() resolves the flag to the sentinel
-      // "true" and the failure surfaces as `not found: true`.
-      process.argv = argv;
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-        throw new Error(`process.exit: ${code}`);
-      }) as never);
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      try {
-        expect(() => loadTomlConfig()).toThrow('process.exit: 1');
-        expect(errorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('--config requires a value')
-        );
-      } finally {
-        exitSpy.mockRestore();
-        errorSpy.mockRestore();
-      }
-    });
-
-    it('should ignore a dbhub.toml in the current directory', () => {
-      // Only --config selects a config file, so running from a directory that
-      // happens to contain one must not repoint DBHub at that database.
-      fs.writeFileSync(path.join(tempDir, 'dbhub.toml'), `
-[[sources]]
-id = "ambient_db"
-dsn = "postgres://user:pass@localhost:5432/ambient"
-`);
-      process.argv = ['node', 'test'];
-
-      const cwd = process.cwd();
-      try {
-        process.chdir(tempDir);
-        expect(loadTomlConfig()).toBeNull();
-      } finally {
-        process.chdir(cwd);
-      }
-    });
-
-    it.each([
+      ['a non-table source', 'sources = [false]', '[[sources]] entry 1 must be a table'],
+      ['a single tools table', '[[sources]]\nid = "db"\ndsn = "sqlite:///:memory:"\n[tools]', "'tools' must be an array of tables"],
+      ['a non-table tool', 'tools = [1]\n[[sources]]\nid = "db"\ndsn = "sqlite:///:memory:"', '[[tools]] entry 1 must be a table'],
       ['a missing sources array', '[server]\nport = 8080', 'must contain a [[sources]] array'],
       ['an empty sources array', 'sources = []', 'sources array cannot be empty'],
       [
@@ -363,6 +323,36 @@ dsn = "postgres://user:pass@localhost:5432/ambient"
       ['an invalid database type', '[[sources]]\nid = "invalid"\ntype = "db2"\nhost = "localhost"', "invalid type 'db2'"],
     ])('should throw error for %s', (_label, toml, message) => {
       expect(() => loadToml(toml)).toThrow(message);
+    });
+
+    it.each(['1', 'false', '"   "'])('rejects invalid source ID %s', id => {
+      expect(() => loadToml(`[[sources]]\nid = ${id}\ndsn = "sqlite:///:memory:"`)).toThrow(/'id' field.*non-empty string/);
+    });
+
+    it.each(['""', '1', '{ name = "p" }', '[false]', '[2024-01-01T00:00:00Z]'])('rejects malformed parameters = %s', value => {
+      expect(() => loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///:memory:"
+[[tools]]
+source = "db"
+name = "lookup"
+description = "Look up a row"
+statement = "SELECT 1"
+parameters = ${value}
+`)).toThrow(/Tool 'lookup': .*tools\.parameters.*must be/);
+    });
+
+    it.each(['"false"', '0', '1', '[]'])('rejects non-boolean lazy = %s', value => {
+      expect(() => loadSource(`lazy = ${value}`)).toThrow('invalid lazy');
+    });
+
+    it.each([true, false])('preserves lazy = %s', value => {
+      expect(loadSource(`lazy = ${value}`).sources[0].lazy).toBe(value);
+    });
+
+    it.each(['dsn', 'database', 'ssh_key', 'password', 'init_script'])('checks %s before resolving the source', field => {
+      expect(() => loadToml(`[[sources]]\nid = "db"\ntype = "sqlite"\n${field} = 17`)).toThrow(`invalid ${field}`);
     });
 
     it('should accept oracle sources and default the port to 1521', () => {
@@ -398,189 +388,181 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       expect(result?.sources[0].ssh_key_discovered).toBeUndefined();
     });
 
-    it('should accept comma-separated ssh_host_key_fingerprint values and keep them as given', () => {
-      const fingerprints =
-        'SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo, SHA256:uHtki2pkZT4d2BuULczrQG9tX+r2jFENlykATFpBKFY';
-      const result = loadToml(`
-[[sources]]
-id = "remote_db"
-dsn = "postgres://user:pass@10.0.0.5:5432/db"
-ssh_host = "bastion.example.com"
-ssh_user = "ubuntu"
-ssh_password = "secret"
-ssh_host_key_fingerprint = "${fingerprints}"
-`);
+    const ssh = 'ssh_host = "bastion.example.com"\nssh_user = "ubuntu"\n';
 
+    describe.each(['ssh_keepalive_interval', 'ssh_keepalive_count_max'] as const)('%s', field => {
+      it.each([0, 5])('accepts %s', value => {
+        expect(loadSource(`${field} = ${value}`).sources[0][field]).toBe(value);
+      });
+
+      it.each([-1, 1.5, 'inf', 'nan', '"2"'])('rejects %s', value => {
+        expect(() => loadSource(`${field} = ${value}`)).toThrow(`invalid ${field}`);
+      });
+    });
+
+    it('bounds SSH keepalive intervals by the Node timer limit', () => {
+      expect(loadSource('ssh_keepalive_interval = 2147483').sources[0].ssh_keepalive_interval).toBe(2147483);
+      expect(() => loadSource('ssh_keepalive_interval = 2147484')).toThrow('invalid ssh_keepalive_interval');
+    });
+
+    it('preserves the original SSH fingerprint list after validation', () => {
+      const fingerprints = SSH_FINGERPRINTS.join('=, ');
+      const result = loadSource(`${ssh}ssh_password = "secret"\nssh_host_key_fingerprint = "${fingerprints}"`);
       expect(result?.sources[0].ssh_host_key_fingerprint).toBe(fingerprints);
     });
 
     it('should throw error for non-existent config file specified by --config', () => {
-      process.argv = ['node', 'test', '--config', '/nonexistent/path/config.toml'];
 
-      expect(() => loadTomlConfig()).toThrow('Configuration file specified by --config flag not found');
+      expect(() => loadTomlConfig('/nonexistent/path/config.toml')).toThrow('Configuration file specified by --config flag not found');
     });
 
-    describe('optional source fields', () => {
-      it.each([
-        ['connection_timeout = 60', 'postgres', 'connection_timeout', 60],
-        // The largest value whose connect limit a timer holds (see the rejected rows below)
-        [`connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS}`, 'postgres', 'connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
-        ['description = "Production read replica for analytics"', 'postgres', 'description', 'Production read replica for analytics'],
-        ['query_timeout = 120', 'postgres', 'query_timeout', 120],
-        // The largest value the timer range allows (see the rejected rows below)
-        [`query_timeout = ${MAX_QUERY_TIMEOUT_SECONDS}`, 'postgres', 'query_timeout', MAX_QUERY_TIMEOUT_SECONDS],
-        ['pool_max_connections = 5', 'postgres', 'pool_max_connections', 5],
-        ['pool_max_connections = 5', 'mysql', 'pool_max_connections', 5],
-        ['search_path = "myschema,public"', 'postgres', 'search_path', 'myschema,public'],
-        ['timezone = "+09:00"', 'mysql', 'timezone', '+09:00'],
-        ['timezone = "Z"', 'mariadb', 'timezone', 'Z'],
-        ['charset = "utf8mb4"', 'mysql', 'charset', 'utf8mb4'],
-        ['collation = "utf8mb4_0900_ai_ci"', 'mysql', 'collation', 'utf8mb4_0900_ai_ci'],
-        ['collation = "utf8mb4_unicode_ci"', 'mariadb', 'collation', 'utf8mb4_unicode_ci'],
-      ])('should accept %s for %s and echo it back', (line, type, field, expected) => {
-        const result = loadDsnSource(type, line);
+    it.each([
+      ['description', 'postgres', 'Production read replica for analytics'],
+      ['connection_timeout', 'postgres', 60],
+      ['query_timeout', 'postgres', 120],
+      ['pool_max_connections', 'postgres', 5],
+      ['pool_max_connections', 'mysql', 5],
+      ['search_path', 'postgres', 'myschema,public'],
+      ['timezone', 'mysql', '+09:00'],
+      ['timezone', 'mariadb', 'Z'],
+      ['charset', 'mysql', 'utf8mb4'],
+      ['charset', 'mariadb', 'utf8mb4'],
+      ['collation', 'mysql', 'utf8mb4_0900_ai_ci'],
+      ['collation', 'mariadb', 'utf8mb4_unicode_ci'],
+    ] as const)('preserves %s for %s', (field, type, value) => {
+      const result = loadDsnSource(type, `${field} = ${JSON.stringify(value)}`);
+      expect(result.sources[0][field]).toBe(value);
+    });
 
-        expect(result?.sources[0][field as keyof SourceConfig]).toBe(expected);
+    describe.each(['port', 'ssh_port'] as const)('%s', field => {
+      it.each([1, 65535])('accepts %s', value => {
+        expect(loadSource(`${field} = ${value}`).sources[0][field]).toBe(value);
+      });
+
+      it.each([-1, 0, 22.5, 65536, 'nan', 'inf', '"22"'])('rejects %s', value => {
+        expect(() => loadSource(`${field} = ${value}`)).toThrow(`invalid ${field}`);
       });
     });
 
-    describe('type-restricted fields', () => {
-      // Each row trips the `source.type !== ...` guard for one field. The type
-      // is populated from the DSN before validation, so DSN-only sources hit
-      // the same guard and need no separate rows.
-      it.each([
-        ['sslmode', 'sqlite', 'sslmode = "require"', 'SQLite does not support SSL'],
-        ['sslrootcert', 'oracle', 'sslmode = "verify-full"\nsslrootcert = "/etc/ssl/ca.pem"', 'sslrootcert but it is only supported for PostgreSQL'],
-        ['sslcert/sslkey', 'mysql', 'sslmode = "require"\nsslcert = "/etc/ssl/client.crt"\nsslkey = "/etc/ssl/client.key"', 'sslcert/sslkey but they are only supported for PostgreSQL'],
-        ['authentication', 'postgres', 'authentication = "ntlm"', 'authentication but it is only supported for SQL Server'],
-        ['domain', 'postgres', 'domain = "MYDOMAIN"', 'domain but it is only supported for SQL Server'],
-        ['applicationIntent', 'mysql', 'applicationIntent = "ReadOnly"', 'applicationIntent but it is only supported for SQL Server'],
-        ['aws_iam_auth', 'sqlserver', 'aws_iam_auth = true\naws_region = "eu-west-1"', 'only supported for postgres, mysql, and mariadb'],
-        ['pool_max_connections', 'mariadb', 'pool_max_connections = 5', "'pool_max_connections' but it is only supported for PostgreSQL and MySQL"],
-        ['search_path', 'mysql', 'search_path = "myschema"', "'search_path' but it is only supported for PostgreSQL"],
-        ['timezone', 'postgres', 'timezone = "+09:00"', "'timezone' but it is only supported for MySQL and MariaDB"],
-        ['charset', 'postgres', 'charset = "utf8mb4"', "'charset' but it is only supported for MySQL and MariaDB"],
-        ['collation', 'postgres', 'collation = "utf8mb4_0900_ai_ci"', "'collation' but it is only supported for MySQL and MariaDB"],
-        ['wallet_location', 'postgres', 'sslmode = "require"\nwallet_location = "/opt/wallet"', 'wallet_location but it is only supported for Oracle'],
-        ['ssl_server_cert_dn', 'sqlserver', 'sslmode = "require"\nssl_server_cert_dn = "CN=db"', 'ssl_server_cert_dn but it is only supported for Oracle'],
-      ])('should reject %s for a %s source', (_field, type, extra, message) => {
-        expect(() => loadSource(extra, type)).toThrow(message);
+    // Node clamps non-finite or overflowing timer delays to 1 ms.
+    describe.each([
+      ['connection_timeout', MAX_CONNECTION_TIMEOUT_SECONDS],
+      ['query_timeout', MAX_QUERY_TIMEOUT_SECONDS],
+    ] as const)('%s', (field, max) => {
+      it('accepts the largest delay a timer can hold', () => {
+        expect(loadDsnSource('postgres', `${field} = ${max}`).sources[0][field]).toBe(max);
       });
+
+      it.each([-1, 0, 'inf', 'nan', max + 1])('rejects %s', value => {
+        expect(() => loadDsnSource('postgres', `${field} = ${value}`)).toThrow(`invalid ${field}`);
+      });
+    });
+
+    // Exercise each restriction in isolation, including options that need
+    // companion fields on their own engine (covered by the suites below).
+    describe.each<[string, ConnectorType[], string]>([
+      ['pool_max_connections = 5', ['postgres', 'mysql'], "'pool_max_connections' but it is only supported for PostgreSQL and MySQL"],
+      ['sslrootcert = "ca.pem"', ['postgres'], 'sslrootcert but it is only supported for PostgreSQL'],
+      ['sslcert = "client.crt"', ['postgres'], 'sslcert/sslkey but they are only supported for PostgreSQL'],
+      ['sslkey = "client.key"', ['postgres'], 'sslcert/sslkey but they are only supported for PostgreSQL'],
+      ['authentication = "ntlm"', ['sqlserver'], 'authentication but it is only supported for SQL Server'],
+      ['domain = "CORP"', ['sqlserver'], 'domain but it is only supported for SQL Server'],
+      ['instanceName = "PROD"', ['sqlserver'], 'instanceName but it is only supported for SQL Server'],
+      ['applicationIntent = "ReadOnly"', ['sqlserver'], 'applicationIntent but it is only supported for SQL Server'],
+      ['wallet_location = "/opt/wallet"', ['oracle'], 'wallet_location but it is only supported for Oracle'],
+      ['wallet_password = "secret"', ['oracle'], 'wallet_password but it is only supported for Oracle'],
+      ['ssl_server_cert_dn = "CN=db"', ['oracle'], 'ssl_server_cert_dn but it is only supported for Oracle'],
+      ['search_path = "public"', ['postgres'], "'search_path' but it is only supported for PostgreSQL"],
+      ['timezone = "Z"', ['mysql', 'mariadb'], "'timezone' but it is only supported for MySQL and MariaDB"],
+      ['charset = "utf8mb4"', ['mysql', 'mariadb'], "'charset' but it is only supported for MySQL and MariaDB"],
+      ['collation = "utf8mb4_bin"', ['mysql', 'mariadb'], "'collation' but it is only supported for MySQL and MariaDB"],
+      ['[sources.session]\nx = 1', ['mysql', 'postgres', 'clickhouse'], '[sources.session] but it is only supported for MySQL, PostgreSQL and ClickHouse'],
+      ['aws_iam_auth = true\naws_region = "eu-west-1"', ['postgres', 'mysql', 'mariadb'], 'only supported for postgres, mysql, and mariadb'],
+    ])('%s', (fields, supported, message) => {
+      it.each(CONNECTOR_TYPES.filter(type => !supported.includes(type)))('is rejected for %s', type => {
+        expect(() => loadDsnSource(type, fields)).toThrow(message);
+      });
+    });
+
+    it('rejects sslmode for SQLite', () => {
+      expect(() => loadSource('sslmode = "require"', 'sqlite')).toThrow('SQLite does not support SSL');
     });
 
     describe('Oracle wallet options', () => {
-      // wallet_location only has to be an existing directory, so the temporary
-      // directory stands in for a wallet.
-      it('should accept a wallet directory and pass the options to the DSN', () => {
-        const source = loadSource(
-          `sslmode = "require"\nwallet_location = '${tempDir}'\nwallet_password = "w@llet"\nssl_server_cert_dn = "CN=adb.example.com"`,
-          'oracle'
-        )!.sources[0];
-        const dsn = buildDSNFromSource(source);
+      const base = 'oracle://app:pw@db/svc?';
+      const load = (query: string, fields = '') =>
+        loadToml(`[[sources]]\nid = "adb"\ndsn = "${base}${query}"\n${fields}`)!.sources[0];
 
-        expect(dsn).toContain(`wallet_location=${encodeURIComponent(tempDir)}`);
-        expect(dsn).toContain('wallet_password=w%40llet');
-        expect(dsn).toContain('ssl_server_cert_dn=CN%3Dadb.example.com');
-      });
-
-      it.each([
-        ['sslmode not set', 'ssl_server_cert_dn = "CN=db"', "sslmode is 'not set'. Oracle wallet/TLS options require sslmode 'require' or 'verify-full'"],
-        ['sslmode disable', 'sslmode = "disable"\nssl_server_cert_dn = "CN=db"', "sslmode is 'disable'"],
-        ['wallet_password alone', 'sslmode = "require"\nwallet_password = "x"', 'has wallet_password but no wallet_location'],
-        ['missing wallet directory', 'sslmode = "require"\nwallet_location = "/nonexistent/dbhub-wallet"', 'wallet_location is not an accessible directory'],
-        ['empty value', 'sslmode = "require"\nssl_server_cert_dn = " "', 'has invalid ssl_server_cert_dn'],
-      ])('should reject %s', (_case, extra, message) => {
-        expect(() => loadSource(extra, 'oracle')).toThrow(message);
-      });
-
-      it('should complete wallet_location from the DSN with a wallet_password field', () => {
-        const source = loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}"
-wallet_password = "w@llet"
-`)!.sources[0];
-        expect(source.wallet_location).toBe(tempDir);
-        expect(source.wallet_password).toBe('w@llet');
-
-        const dsn = buildDSNFromSource(source);
-        expect(dsn).toContain(`wallet_location=${encodeURIComponent(tempDir)}`);
-        expect(dsn).toContain('wallet_password=w%40llet');
-        expect(dsn.match(/wallet_location=/g)).toHaveLength(1);
-      });
-
-      it.each([
-        ['missing wallet directory', 'sslmode=require&wallet_location=%2Fnonexistent%2Fdbhub-wallet', 'wallet_location is not an accessible directory'],
-        ['wallet_password alone', 'sslmode=require&wallet_password=x', 'has wallet_password but no wallet_location'],
-        ['sslmode disable', 'sslmode=disable&ssl_server_cert_dn=CN%3Ddb', "sslmode is 'disable'"],
-        // Present but empty is rejected like an empty field, not ignored
-        ['empty value', 'sslmode=require&ssl_server_cert_dn=', 'has invalid ssl_server_cert_dn'],
-        ['duplicate parameter', 'sslmode=require&wallet_location=%2Fmissing&wallet_location=%2Ftmp', 'has wallet_location more than once in the DSN'],
-      ])('should validate wallet options given only in the DSN (%s)', (_case, query, message) => {
-        expect(() => loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?${query}"
-`)).toThrow(message);
-      });
-
-      it('preserves literal plus and equals signs in a DSN wallet password', () => {
-        const dsn = `oracle://app:pw@db/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=a+b==`;
-        const [source] = loadToml(`[[sources]]\nid = "adb"\ndsn = "${dsn}"`).sources;
-        expect(source.wallet_password).toBe('a+b==');
-        expect(buildDSNFromSource(source)).toBe(dsn);
-      });
-
-      it('should reject a wallet_password that conflicts with the DSN without echoing either value', () => {
-        let error: Error | undefined;
-        try {
-          loadToml(`
-[[sources]]
-id = "adb"
-dsn = "oracle://app:pass@adb.example.com:1522/svc?sslmode=require&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=dsnSecret"
-wallet_password = "fieldSecret"
-`);
-        } catch (e) {
-          error = e as Error;
+      it('builds the same wallet query from fields and a partially configured DSN', () => {
+        const fields = 'wallet_password = "p&w"\nssl_server_cert_dn = "CN=adb"';
+        const query = `sslmode=require&wallet_location=${encodeURIComponent(tempDir)}`;
+        const source = loadSource(`sslmode = "require"\nwallet_location = '${tempDir}'\n${fields}`, 'oracle')!.sources[0];
+        const mixed = load(query, fields);
+        for (const config of [source, mixed]) {
+          expect(config).toMatchObject({ wallet_location: tempDir, wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' });
+          expect(buildDSNFromSource(config).split('?')[1]).toBe(`${query}&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb`);
         }
-        expect(error?.message).toContain('conflicting wallet_password');
-        expect(error?.message).not.toContain('dsnSecret');
-        expect(error?.message).not.toContain('fieldSecret');
+      });
+
+      it.each([
+        ['ssl_server_cert_dn = "CN=db"', 'ssl_server_cert_dn=CN=db', "sslmode is 'not set'"],
+        ['sslmode = "disable"\nssl_server_cert_dn = "CN=db"', 'sslmode=disable&ssl_server_cert_dn=CN=db', "sslmode is 'disable'"],
+        ['sslmode = "require"\nwallet_password = "x"', 'sslmode=require&wallet_password=x', 'wallet_password but no wallet_location'],
+        ['sslmode = "require"\nwallet_location = "/nonexistent/dbhub-wallet"', 'sslmode=require&wallet_location=%2Fnonexistent%2Fdbhub-wallet', 'not an accessible directory'],
+        ['sslmode = "require"\nssl_server_cert_dn = " "', 'sslmode=require&ssl_server_cert_dn=', 'invalid ssl_server_cert_dn'],
+      ])('rejects invalid fields and equivalent DSN options (%s)', (fields, query, message) => {
+        expect(() => loadSource(fields, 'oracle')).toThrow(message);
+        expect(() => load(query)).toThrow(message);
+      });
+
+      it.each([
+        ['a+b==', 'a+b=='],
+        ['50%25%20off%', '50% off%'],
+      ])('preserves the raw DSN and resolves a matching wallet password (%s)', (raw, password) => {
+        const query = `sslmode=verify-full&wallet_location=${encodeURIComponent(tempDir)}&wallet_password=${raw}`;
+        expect(load(query).wallet_password).toBe(password);
+        expect(buildDSNFromSource(load(query, `wallet_password = "${password}"`))).toBe(base + query);
+      });
+
+      it('compares expanded wallet paths without rewriting the DSN', () => {
+        const query = 'sslmode=require&wallet_location=~%2F';
+        const source = load(query, `wallet_location = '${os.homedir()}'`);
+        expect(buildDSNFromSource(source)).toBe(base + query);
+      });
+
+      it('rejects conflicting passwords without echoing either value', () => {
+        const conflict = () => load('sslmode=require&wallet_location=%2Fw&wallet_password=dsnSecret', 'wallet_password = "fieldSecret"');
+        expect(conflict).toThrow('conflicting wallet_password');
+        expect(conflict).not.toThrow(/dsnSecret|fieldSecret/);
+      });
+
+      it.each([
+        ['wallet_location=%2Fa&wallet_location=%2Fb', 'lazy = true', 'wallet_location more than once'],
+        ['wallet_location=%2Fa', 'wallet_location = true', 'invalid wallet_location'],
+        ['wallet_location=%2Fa', 'wallet_location = "/b"', 'conflicting wallet_location'],
+        ['ssl_server_cert_dn=CN=a', 'ssl_server_cert_dn = "CN=b"', 'conflicting ssl_server_cert_dn'],
+      ])('checks mixed wallet settings (%s, %s)', (query, fields, message) => {
+        expect(() => load('sslmode=require&' + query, fields)).toThrow(message);
       });
     });
 
-    describe('invalid field values', () => {
-      const ssh = 'ssh_host = "bastion.example.com"\nssh_user = "ubuntu"\n';
+    it.each([-1, 0, 1.5, '"5"', 1001])('rejects pool_max_connections = %s', value => {
+      expect(() => loadDsnSource('postgres', `pool_max_connections = ${value}`)).toThrow('invalid pool_max_connections');
+    });
 
+    describe('invalid field values', () => {
       // Empty and non-string values are the two sides of the
       // `typeof !== "string" || trim() === ""` checks, so both stay.
       it.each([
-        ['negative connection_timeout', 'postgres', 'connection_timeout = -30', 'invalid connection_timeout'],
-        ['zero connection_timeout', 'postgres', 'connection_timeout = 0', 'invalid connection_timeout'],
-        // A timer takes such a delay as 1ms: every connect would fail at once.
-        ['infinite connection_timeout', 'postgres', 'connection_timeout = inf', 'invalid connection_timeout'],
-        ['NaN connection_timeout', 'postgres', 'connection_timeout = nan', 'invalid connection_timeout'],
-        ['connection_timeout beyond the timer range', 'postgres', `connection_timeout = ${MAX_CONNECTION_TIMEOUT_SECONDS + 1}`, 'invalid connection_timeout'],
-        ['negative query_timeout', 'postgres', 'query_timeout = -60', 'invalid query_timeout'],
-        ['zero query_timeout', 'postgres', 'query_timeout = 0', 'invalid query_timeout'],
-        // Node's setTimeout clamps delays above 2^31-1 ms (and non-finite ones)
-        // to 1ms, which would turn the client-side fallback into an immediate
-        // timeout on every query.
-        ['infinite query_timeout', 'postgres', 'query_timeout = inf', 'invalid query_timeout'],
-        ['NaN query_timeout', 'postgres', 'query_timeout = nan', 'invalid query_timeout'],
-        ['query_timeout beyond the timer range', 'postgres', `query_timeout = ${MAX_QUERY_TIMEOUT_SECONDS + 1}`, 'invalid query_timeout'],
-        ['zero pool_max_connections', 'postgres', 'pool_max_connections = 0', 'invalid pool_max_connections'],
-        ['negative pool_max_connections', 'postgres', 'pool_max_connections = -1', 'invalid pool_max_connections'],
-        ['fractional pool_max_connections', 'postgres', 'pool_max_connections = 1.5', 'invalid pool_max_connections'],
-        ['string pool_max_connections', 'postgres', 'pool_max_connections = "5"', 'invalid pool_max_connections'],
-        ['pool_max_connections above the limit', 'postgres', 'pool_max_connections = 1001', 'invalid pool_max_connections'],
         ['empty ssh_agent', 'postgres', `${ssh}ssh_agent = ""`, 'invalid ssh_agent'],
         ['non-string ssh_agent', 'postgres', `${ssh}ssh_agent = 123`, 'invalid ssh_agent'],
         // An unusable pin must stop startup instead of leaving the tunnel unverified
         ['empty ssh_host_key_fingerprint', 'postgres', `${ssh}ssh_host_key_fingerprint = ""`, 'invalid ssh_host_key_fingerprint'],
-        ['non-string ssh_host_key_fingerprint (TOML array)', 'postgres', `${ssh}ssh_host_key_fingerprint = ["SHA256:DT88oTIJ4H9FTFTEGBrizZlwHO/JGJ6tDC9MV8hftIo"]`, 'invalid ssh_host_key_fingerprint'],
+        ['non-string ssh_host_key_fingerprint (TOML array)', 'postgres', `${ssh}ssh_host_key_fingerprint = ["${SSH_FINGERPRINTS[0]}"]`, 'invalid ssh_host_key_fingerprint'],
         ['MD5 ssh_host_key_fingerprint', 'postgres', `${ssh}ssh_host_key_fingerprint = "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48"`, 'Invalid SSH host key fingerprint'],
         ['out-of-range ssh_port', 'postgres', `${ssh}ssh_key = "~/.ssh/id_rsa"\nssh_port = 99999`, 'invalid ssh_port'],
+        ['non-boolean aws_iam_auth', 'postgres', 'aws_iam_auth = "true"', 'invalid aws_iam_auth'],
+        ['blank aws_region', 'postgres', 'aws_iam_auth = true\naws_region = "  "', 'invalid aws_region'],
         ['non-string aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = 42', 'invalid aws_profile'],
         ['blank aws_profile', 'postgres', 'aws_iam_auth = true\naws_region = "us-east-1"\naws_profile = "   "', 'invalid aws_profile'],
         ['aws_profile without aws_iam_auth', 'postgres', 'aws_profile = "development"', 'aws_profile requires aws_iam_auth = true'],
@@ -594,7 +576,7 @@ wallet_password = "fieldSecret"
         ['non-string charset (TOML array)', 'mysql', 'charset = ["utf8mb4"]', 'invalid charset'],
         ['empty collation', 'mysql', 'collation = ""', 'invalid collation'],
         ['non-string collation (TOML array)', 'mysql', 'collation = ["utf8mb4_0900_ai_ci"]', 'invalid collation'],
-      ])('should reject %s', (_label, type, extra, message) => {
+      ] as const)('should reject %s', (_label, type, extra, message) => {
         expect(() => loadDsnSource(type, extra)).toThrow(message);
       });
     });
@@ -610,14 +592,13 @@ wallet_password = "fieldSecret"
         ['mysql', 'max_heap_table_size = 9223372036854775807', { max_heap_table_size: 9223372036854775807n }],
         ['postgres', 'lock_timeout = "5s"\n"pg_stat_statements.track" = "all"\njit = false', { lock_timeout: '5s', 'pg_stat_statements.track': 'all', jit: false }],
         ['clickhouse', 'max_rows_to_read = 1000000000\nmax_memory_usage = "10G"\nuse_uncompressed_cache = false', { max_rows_to_read: 1000000000, max_memory_usage: '10G', use_uncompressed_cache: false }],
-      ])('should accept a %s session table and echo it back', (type, body, expected) => {
+      ] as const)('should accept a %s session table and echo it back', (type, body, expected) => {
         const result = loadDsnSource(type, sessionToml(body));
 
         expect(result?.sources[0].session).toEqual(expected);
       });
 
       it.each([
-        ['for a MariaDB source', 'mariadb', 'lock_wait_timeout = 5', 'only supported for MySQL, PostgreSQL and ClickHouse'],
         ['a non-table value', 'mysql', { inline: 'session = 5' }, 'must be a table'],
         ['a datetime in place of the table', 'postgres', { inline: 'session = 2024-01-01T00:00:00Z' }, 'must be a table'],
         ['a local date in place of the table', 'mysql', { inline: 'session = 1979-05-27' }, 'must be a table'],
@@ -637,12 +618,31 @@ wallet_password = "fieldSecret"
         ['a date value', 'postgres', 'datestyle = 1979-05-27', "invalid value for 'datestyle'"],
         ['a backslash in a MySQL string', 'mysql', 'sql_mode = "A\\\\B"', 'must not contain backslashes'],
         ['a NUL in a PostgreSQL string', 'postgres', 'application_name = "a\\u0000b"', 'must not contain NUL'],
-      ])('should reject %s', (_label, type, body, message) => {
+      ] as const)('should reject %s', (_label, type, body, message) => {
         expect(() => loadDsnSource(type, sessionToml(body))).toThrow(message);
       });
     });
 
     describe('DSN/field conflicts', () => {
+      it.each([
+        ['postgres://u:p@db/shop', 5432],
+        ['postgres://u:p@db:5555/shop', 5555],
+        ['clickhouse://db/shop?sslmode=require', 8443],
+        ['clickhouse://db/shop', 8123],
+        ['redis://cache/0', 6379],
+        ['mongodb://db/shop', 27017],
+      ] as const)('checks the effective port of %s', (dsn, port) => {
+        const load = (value: number) => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nport = ${value}`);
+        expect(load(port).sources[0].port).toBe(port);
+        expect(() => load(port + 1)).toThrow('conflicting port');
+      });
+
+      it.each(['mongodb+srv://cluster.example.com/shop', 'mongodb://a,b/shop'])(
+        'rejects a standalone port for %s', dsn => {
+          expect(() => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nport = 27017`)).toThrow('SRV or seed list');
+        }
+      );
+
       // A DSN already encodes the connection identity; setting a field to a
       // different value is silently ignored at connection time, so it must error.
       it.each([
@@ -669,6 +669,26 @@ wallet_password = "fieldSecret"
 id = "test_db"
 ${body}
 `)).toThrow(message);
+      });
+
+      it.each([
+        'postgres://db/shop', 'clickhouse://db/shop', 'redis://cache/0',
+        'redis://:secret@cache/0', 'mongodb://a,b/shop', 'sqlserver://db/shop',
+      ])('rejects a user field ignored by %s', dsn => {
+        expect(() => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nuser = "alice"`))
+          .toThrow('the DSN has no username');
+      });
+
+      it('allows IAM to supply a username absent from the DSN', () => {
+        const [source] = loadToml(`
+[[sources]]
+id = "db"
+dsn = "postgres://db/shop"
+user = "alice"
+aws_iam_auth = true
+aws_region = "us-east-1"
+`).sources;
+        expect(source.user).toBe('alice');
       });
 
       it('should accept identity fields that match the DSN, comparing the host case-insensitively', () => {
@@ -726,7 +746,7 @@ sslmode = "verify-full"
 `);
         const builtDSN = buildDSNFromSource(result!.sources[0]);
         expect(builtDSN).toBe(dsn);
-        const config = await new SQLServerConnector().dsnParser.parse(builtDSN);
+        const config = await parseSqlServerDsn(builtDSN);
         expect(config.options?.encrypt).toBe(true);
         expect(config.options?.trustServerCertificate).toBe(false);
       });
@@ -756,7 +776,7 @@ sslmode = "verify-full"
           const builtDSN = buildDSNFromSource(result!.sources[0]);
           expect(result?.sources[0].sslmode).toBe('verify-full');
           expect(builtDSN).toBe(dsn);
-          await expect(new SQLServerConnector().dsnParser.parse(builtDSN)).rejects.toMatchObject({
+          await expect(parseSqlServerDsn(builtDSN)).rejects.toMatchObject({
             message: 'Failed to parse SQL Server DSN: Invalid sslmode. Specify exactly one value: disable, require, verify-full',
           });
         }
@@ -816,198 +836,131 @@ ${sslmodeLine}
           `sslmode '${sslmode}' which is not supported for ${type}`
         );
       });
-
-      it.each([
-        ['"require"', 'sslmode = "require"'],
-        ['not set', ''],
-      ])('should reject sslrootcert when sslmode is %s', (_label, sslmodeLine) => {
-        const certPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(certPath, 'cert-content');
-
-        expect(() => loadSource(`${sslmodeLine}\nsslrootcert = '${certPath}'`)).toThrow(
-          "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"
-        );
-      });
-
-      it('should accept sslrootcert with sslmode = "verify-ca" when file exists', () => {
-        const certPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(certPath, 'cert-content');
-        const result = loadSource(`sslmode = "verify-ca"\nsslrootcert = '${certPath}'`);
-
-        expect(result?.sources[0].sslmode).toBe('verify-ca');
-        expect(result?.sources[0].sslrootcert).toBe(certPath);
-      });
-
-      it('should reject sslrootcert when file does not exist', () => {
-        expect(() => loadSource('sslmode = "verify-ca"\nsslrootcert = "/nonexistent/ca.pem"')).toThrow(
-          "sslrootcert file not found or not accessible: '/nonexistent/ca.pem'"
-        );
-      });
     });
 
-    describe('client certificate (sslcert/sslkey) validation', () => {
-      let certPath: string;
-      let keyPath: string;
-
+    describe('PostgreSQL certificate files', () => {
       beforeEach(() => {
-        certPath = path.join(tempDir, 'client.crt');
-        keyPath = path.join(tempDir, 'client.key');
-        fs.writeFileSync(certPath, 'cert-content');
-        fs.writeFileSync(keyPath, 'key-content');
+        vi.stubEnv('HOME', tempDir);
+        vi.stubEnv('USERPROFILE', tempDir);
+        for (const name of ['ca.pem', 'client.crt', 'client.key']) {
+          fs.writeFileSync(path.join(tempDir, name), name);
+        }
       });
 
-      it.each(['require', 'verify-ca', 'verify-full'])(
-        'should accept sslcert + sslkey with sslmode = "%s"',
-        (sslmode) => {
-          const result = loadSource(`sslmode = "${sslmode}"\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`);
+      const pair = 'sslcert = "~/client.crt"\nsslkey = "~/client.key"';
+      const ca = 'sslrootcert = "~/ca.pem"';
 
-          expect(result?.sources[0].sslcert).toBe(certPath);
-          expect(result?.sources[0].sslkey).toBe(keyPath);
-          expect(buildDSNFromSource(result!.sources[0])).toBe(
-            `postgres://user:pass@localhost:5432/testdb?sslmode=${sslmode}` +
-              `&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}`
-          );
+      it.each([
+        ['require', pair, ['sslcert', 'sslkey']],
+        ['verify-ca', ca, ['sslrootcert']],
+        ['verify-ca', pair, ['sslcert', 'sslkey']],
+        ['verify-full', pair, ['sslcert', 'sslkey']],
+        ['verify-full', `${ca}\n${pair}`, ['sslrootcert', 'sslcert', 'sslkey']],
+      ] as const)('expands paths and builds the DSN for %s with %s', (mode, fields, expected) => {
+        const source = loadSource(`sslmode = "${mode}"\n${fields}`)!.sources[0];
+        const query = new URL(buildDSNFromSource(source)).searchParams;
+        const paths = { sslrootcert: 'ca.pem', sslcert: 'client.crt', sslkey: 'client.key' };
+        expect([...query.keys()]).toEqual(['sslmode', ...expected]);
+        expect(query.get('sslmode')).toBe(mode);
+        for (const key of expected) {
+          expect(source[key]).toBe(path.join(tempDir, paths[key]));
+          expect(query.get(key)).toBe(source[key]);
         }
-      );
-
-      it('should accept sslcert + sslkey together with sslrootcert', () => {
-        const caPath = path.join(tempDir, 'ca.pem');
-        fs.writeFileSync(caPath, 'ca-content');
-        const result = loadSource(
-          `sslmode = "verify-full"\nsslrootcert = '${caPath}'\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`
-        );
-
-        expect(buildDSNFromSource(result!.sources[0])).toBe(
-          `postgres://user:pass@localhost:5432/testdb?sslmode=verify-full` +
-            `&sslrootcert=${encodeURIComponent(caPath)}` +
-            `&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}`
-        );
       });
 
-      // expandHomeDir binds os.homedir at import time, so a spy cannot redirect
-      // it; write the fixtures under the real home directory instead.
-      const withHomeCerts = (fn: (relDir: string, homeCert: string, homeKey: string) => void): void => {
-        const relDir = `.dbhub-test-${process.pid}-${Date.now()}`;
-        const absDir = path.join(os.homedir(), relDir);
-        fs.mkdirSync(absDir, { recursive: true });
-        try {
-          fs.writeFileSync(path.join(absDir, 'client.crt'), 'cert');
-          fs.writeFileSync(path.join(absDir, 'client.key'), 'key');
-          fn(relDir, path.join(absDir, 'client.crt'), path.join(absDir, 'client.key'));
-        } finally {
-          fs.rmSync(absDir, { recursive: true, force: true });
-        }
-      };
-
-      it('should expand ~ in sslcert and sslkey', () => {
-        withHomeCerts((relDir, homeCert, homeKey) => {
-          const result = loadSource(`sslmode = "require"\nsslcert = "~/${relDir}/client.crt"\nsslkey = "~/${relDir}/client.key"`);
-
-          expect(result?.sources[0].sslcert).toBe(homeCert);
-          expect(result?.sources[0].sslkey).toBe(homeKey);
-        });
+      it.each(['', pair])('accepts matching paths from an encoded DSN with fields %j', fields => {
+        const sslcert = path.join(tempDir, 'client.crt');
+        const sslkey = path.join(tempDir, 'client.key');
+        const dsn = `postgres://u:p@db/test?%73slmode=require&sslcert=${encodeURIComponent(sslcert)}&sslkey=${encodeURIComponent(sslkey)}`;
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\n${fields}`)!.sources[0];
+        expect(source).toMatchObject({ sslmode: 'require', sslcert, sslkey });
+        expect(buildDSNFromSource(source)).toBe(dsn);
       });
 
       it.each([
-        ['sslcert', 'sslkey'],
-        ['sslkey', 'sslcert'],
-      ])('should reject %s without %s', (present, missing) => {
-        const file = present === 'sslcert' ? certPath : keyPath;
-        expect(() => loadSource(`sslmode = "require"\n${present} = '${file}'`)).toThrow(
-          `has ${present} without ${missing}`
-        );
-      });
-
-      it.each([
-        ['"disable"', 'sslmode = "disable"', "sslmode is 'disable'. sslcert/sslkey require sslmode 'require', 'verify-ca' or 'verify-full'"],
-        ['not set', '', "sslmode is 'not set'"],
-      ])('should reject sslcert/sslkey when sslmode is %s', (_label, sslmodeLine, message) => {
-        expect(() => loadSource(`${sslmodeLine}\nsslcert = '${certPath}'\nsslkey = '${keyPath}'`)).toThrow(
-          `sslcert/sslkey but ${message}`
-        );
-      });
-
-      it('should reject sslkey when the file does not exist', () => {
-        expect(() => loadSource(`sslmode = "require"\nsslcert = '${certPath}'\nsslkey = "/nonexistent/client.key"`)).toThrow(
-          "sslkey file not found or not accessible: '/nonexistent/client.key'"
-        );
-      });
-
-      it('should reject sslcert when the path is a directory', () => {
-        expect(() => loadSource(`sslmode = "require"\nsslcert = '${tempDir}'\nsslkey = '${keyPath}'`)).toThrow(
-          `sslcert path is not a regular file: '${tempDir}'`
-        );
-      });
-
-      it('should populate sslcert and sslkey fields from DSN query parameters', () => {
-        const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=${encodeURIComponent(certPath)}&sslkey=${encodeURIComponent(keyPath)}"
-`);
-
-        expect(result?.sources[0].sslcert).toBe(certPath);
-        expect(result?.sources[0].sslkey).toBe(keyPath);
-      });
-
-      it('should accept a sslkey field that matches the DSN after ~ expansion', () => {
-        withHomeCerts((relDir, homeCert, homeKey) => {
-          const result = loadToml(`
-[[sources]]
-id = "test_db"
-dsn = "postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=${encodeURIComponent(homeCert)}&sslkey=${encodeURIComponent(homeKey)}"
-sslcert = "~/${relDir}/client.crt"
-sslkey = "~/${relDir}/client.key"
-`);
-
-          expect(result?.sources[0].sslkey).toBe(homeKey);
-        });
+        ['sslmode = "verify-full"\nsslrootcert = 123', 'non-empty path for sslrootcert'],
+        ['sslmode = "require"\nsslcert = "~/client.crt"\nsslkey = ""', 'non-empty path for sslkey'],
+        [ca, "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"],
+        [`sslmode = "require"\n${ca}`, "sslrootcert requires sslmode 'verify-ca' or 'verify-full'"],
+        [pair, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'not set')"],
+        [`sslmode = "disable"\n${pair}`, "sslcert/sslkey require sslmode to be one of require, verify-ca, verify-full (got 'disable')"],
+        ['sslmode = "require"\nsslcert = "~/client.crt"', 'sslcert without sslkey'],
+        ['sslmode = "require"\nsslkey = "~/client.key"', 'sslkey without sslcert'],
+        ['sslmode = "verify-ca"\nsslrootcert = "~/missing"', 'sslrootcert file not found or not accessible'],
+        ['sslmode = "require"\nsslcert = "~/client.crt"\nsslkey = "~/missing"', 'sslkey file not found or not accessible'],
+        ['sslmode = "require"\nsslcert = "~/"\nsslkey = "~/client.key"', 'sslcert path is not a regular file'],
+      ])('rejects invalid certificate settings (%s)', (fields, error) => {
+        expect(() => loadSource(fields)).toThrow(error);
       });
     });
 
     describe('SQL Server authentication validation', () => {
       it.each([
-        ['connection parameters', 'type = "sqlserver"\nhost = "localhost"\ndatabase = "testdb"\nuser = "user"\npassword = "pass"'],
-        ['a SQL Server DSN (no explicit type)', 'dsn = "sqlserver://user:pass@localhost:1433/testdb"'],
-      ])('should accept authentication = "ntlm" with domain alongside %s', (_label, connection) => {
-        const result = loadToml(`
-[[sources]]
-id = "test_db"
-${connection}
-authentication = "ntlm"
-domain = "MYDOMAIN"
-`);
-
-        expect(result?.sources[0].authentication).toBe('ntlm');
-        expect(result?.sources[0].domain).toBe('MYDOMAIN');
+        ['authentication = "ntlm"\ndomain = "CORP"', ''],
+        ['authentication = "ntlm"', '?domain=CORP'],
+        ['domain = "CORP"', '?authentication=ntlm'],
+      ])('accepts NTLM and domain across TOML and DSN (%s)', (fields, query) => {
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "sqlserver://user:pass@host/db${query}"\n${fields}`)!.sources[0];
+        const params = new URL(buildDSNFromSource(source)).searchParams;
+        expect(params.getAll('authentication')).toEqual(['ntlm']);
+        expect(params.getAll('domain')).toEqual(['CORP']);
       });
 
-      it.each([
-        ['azure-active-directory-access-token', 'myserver.database.windows.net', 'admin@tenant.onmicrosoft.com'],
-        ['entra-service-principal', 'myserver.datawarehouse.fabric.microsoft.com', '00000000-0000-0000-0000-000000000000'],
-      ])('accepts %s without a password', (authentication, host, user) => {
+      it.each(['azure-active-directory-access-token', 'entra-service-principal'])('builds a passwordless DSN for %s', method => {
         const source = loadToml(`
 [[sources]]
-id = "test_db"
+id = "db"
 type = "sqlserver"
-host = "${host}"
+host = "db.example.com"
 database = "testdb"
-user = "${user}"
-authentication = "${authentication}"
+user = "admin@example.com"
+authentication = "${method}"
+sslmode = "require"
 `)!.sources[0];
-        expect(source.authentication).toBe(authentication);
         expect(source.password).toBeUndefined();
+        expect(buildDSNFromSource(source)).toBe(
+          `sqlserver://admin%40example.com:@db.example.com:1433/testdb?authentication=${method}&sslmode=require`
+        );
       });
 
       it.each([
-        ['an unknown authentication value', 'authentication = "invalid"', "invalid authentication 'invalid'"],
-        ['NTLM authentication without domain', 'authentication = "ntlm"', "'domain' is not specified"],
-        ['domain without authentication', 'domain = "MYDOMAIN"', 'authentication is not set'],
-        ['domain with non-ntlm authentication', 'authentication = "azure-active-directory-access-token"\ndomain = "MYDOMAIN"', 'Domain is only valid with authentication = "ntlm"'],
-        ['an unknown applicationIntent value', 'applicationIntent = "Secondary"', "invalid applicationIntent 'Secondary'"],
-        ['a non-string applicationIntent', 'applicationIntent = true', "invalid applicationIntent 'true'"],
-      ])('should reject %s', (_label, extra, message) => {
-        expect(() => loadSource(extra, 'sqlserver')).toThrow(message);
+        ['authentication = "invalid"', 'Invalid authentication'],
+        ['authentication = "ntlm"', "NTLM authentication requires 'domain'"],
+        ['domain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
+        ['authentication = "azure-active-directory-access-token"\ndomain = "MYDOMAIN"', "requires 'authentication=ntlm'"],
+        ['instanceName = 123', 'Invalid instanceName'],
+        ['instanceName = "  "', 'Invalid instanceName'],
+        ['applicationIntent = "Secondary"', "invalid applicationIntent 'Secondary'"],
+        ['applicationIntent = true', "invalid applicationIntent 'true'"],
+      ])('rejects invalid SQL Server settings (%s)', (fields, message) => {
+        expect(() => loadSource(fields, 'sqlserver')).toThrow(message);
+      });
+
+      it.each([
+        ['authentication=unknown', 'Invalid authentication'],
+        ['authentication=ntlm&%61uthentication=entra-service-principal', 'Specify authentication only once'],
+        ['authentication=entra-service-principal&domain=CORP', "requires 'authentication=ntlm'"],
+        ['applicationIntent=Secondary', 'Invalid applicationIntent'],
+        ['applicationIntent=', 'Invalid applicationIntent'],
+        ['applicationIntent=ReadOnly&ApplicationIntent=ReadOnly', 'Invalid applicationIntent'],
+      ])('validates SQL Server DSN options in lazy sources (%s)', (query, message) => {
+        expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "sqlserver://user@host/db?${query}"`)).toThrow(message);
+      });
+
+      it.each(['instanceName=', 'instanceName=%20', 'instanceName=EAST&instanceName=WEST', 'instanceName=EAST&%49nstanceName=WEST'])(
+        'rejects ambiguous or empty instances before connecting (%s)', async query => {
+          const dsn = `sqlserver://user@host/db?${query}`;
+          const field = query.includes('EAST') ? '\ninstanceName = "EAST"' : '';
+          expect(() => loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "${dsn}"${field}`)).toThrow(/instanceName/);
+          await expect(parseSqlServerDsn(dsn)).rejects.toThrow(/instanceName/);
+        }
+      );
+
+      it('passes the validated instance to the driver once', async () => {
+        const dsn = 'sqlserver://user@host/db?InstanceName=E%41ST';
+        const source = loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\ninstanceName = "EAST"`)!.sources[0];
+        expect(buildDSNFromSource(source)).toBe(dsn);
+        expect((await parseSqlServerDsn(dsn)).options?.instanceName).toBe('EAST');
       });
 
       it.each(['ReadOnly', 'readwrite'])('should accept applicationIntent = "%s"', (intent) => {
@@ -1026,32 +979,22 @@ applicationIntent = "ReadOnly"
       });
     });
 
-    describe('AWS IAM auth validation', () => {
-      it('should accept aws_iam_auth for MySQL without password', () => {
-        const result = loadToml(`
+    it.each(['postgres', 'mysql', 'mariadb'])('allows passwordless IAM for %s', type => {
+      const result = loadToml(`
 [[sources]]
-id = "mysql_iam"
-type = "mysql"
-host = "mydb.abc123.eu-west-1.rds.amazonaws.com"
+id = "iam"
+type = "${type}"
+host = "db.example.com"
 database = "mydb"
 user = "dbuser@example.com"
 aws_iam_auth = true
 aws_region = "eu-west-1"
 aws_profile = "development"
 `);
-
-        expect(result?.sources[0]).toMatchObject({
-          id: 'mysql_iam',
-          type: 'mysql',
-          host: 'mydb.abc123.eu-west-1.rds.amazonaws.com',
-          database: 'mydb',
-          user: 'dbuser@example.com',
-          aws_iam_auth: true,
-          aws_region: 'eu-west-1',
-          aws_profile: 'development',
-        });
-        expect(result?.sources[0].password).toBeUndefined();
-      });
+      const source = result!.sources[0];
+      expect(source).toMatchObject({ type, aws_iam_auth: true, aws_region: 'eu-west-1', aws_profile: 'development' });
+      expect(source.password).toBeUndefined();
+      expect(buildDSNFromSource(source)).toContain('dbuser%40example.com:@db.example.com');
     });
   });
 
@@ -1087,15 +1030,6 @@ aws_profile = "development"
       ['sqlserver', '?sslmode=require', { applicationIntent: 'ReadOnly' }, '?sslmode=require&applicationIntent=ReadOnly'],
       ['sqlserver', '?ApplicationIntent=ReadOnly', { applicationIntent: 'ReadOnly' }, '?ApplicationIntent=ReadOnly'],
       [
-        'oracle', '',
-        { sslmode: 'require', wallet_location: '/opt/wallet', wallet_password: 'p&w', ssl_server_cert_dn: 'CN=adb' },
-        '?sslmode=require&wallet_location=%2Fopt%2Fwallet&wallet_password=p%26w&ssl_server_cert_dn=CN%3Dadb',
-      ],
-      [
-        'oracle', '?sslmode=require&wallet_location=%2Fw',
-        { sslmode: 'require', wallet_location: '/w' }, '?sslmode=require&wallet_location=%2Fw',
-      ],
-      [
         'postgres', '', { sslmode: 'verify-ca', sslrootcert: '/etc/ssl/ca bundle.pem' },
         '?sslmode=verify-ca&sslrootcert=%2Fetc%2Fssl%2Fca%20bundle.pem',
       ],
@@ -1118,12 +1052,6 @@ aws_profile = "development"
     // DSNs built from connection parameters. Default ports per database type
     // are covered by the sslmode table above and the Oracle test.
     it.each<[string, Omit<SourceConfig, 'id'>, string]>([
-      [
-        // No password - Azure AD access token auth doesn't require it
-        'build SQL Server DSN with Azure AD authentication (no password required)',
-        { type: 'sqlserver', host: 'myserver.database.windows.net', port: 1433, database: 'mydb', user: 'admin@tenant.onmicrosoft.com', authentication: 'azure-active-directory-access-token', sslmode: 'require' },
-        'sqlserver://admin%40tenant.onmicrosoft.com:@myserver.database.windows.net:1433/mydb?authentication=azure-active-directory-access-token&sslmode=require',
-      ],
       [
         'build SQL Server DSN with all parameters',
         { type: 'sqlserver', host: 'sqlserver.corp.local', port: 1433, database: 'appdb', user: 'jsmith', password: 'secret', instanceName: 'PROD', authentication: 'ntlm', domain: 'CORP', applicationIntent: 'ReadOnly', sslmode: 'require' },
@@ -1161,7 +1089,7 @@ aws_profile = "development"
         'missing required connection parameters',
       ],
       [
-        'password is missing for non-Azure-AD auth',
+        'password is missing for ordinary PostgreSQL authentication',
         { type: 'postgres', host: 'localhost', database: 'testdb', user: 'user' },
         'password is required',
       ],
@@ -1214,11 +1142,10 @@ aws_profile = "development"
     // The DSN is only an intermediate encoding; what matters is the path the
     // connector ends up opening. Asserting the DSN string on its own let an
     // encoding that rewrote absolute paths into relative ones pass unnoticed.
-    describe('SQLite path round-trip through SQLiteDSNParser', () => {
-      const roundTrip = async (database: string): Promise<string> => {
+    describe('SQLite path round-trip through parseSqliteDsn', () => {
+      const roundTrip = (database: string): string => {
         const dsn = buildDSNFromSource({ id: 'test', type: 'sqlite', database });
-        const { dbPath } = await new SQLiteConnector().dsnParser.parse(dsn);
-        return dbPath;
+        return parseSqliteDsn(dsn);
       };
 
       it.each([
@@ -1226,8 +1153,8 @@ aws_profile = "development"
         ['a Windows drive-letter path', 'C:/Data/app/data.db'],
         ['a path containing spaces', '/var/lib/my app/data.db'],
         ['the :memory: sentinel', ':memory:'],
-      ])('preserves %s', async (_label, database) => {
-        await expect(roundTrip(database)).resolves.toBe(database);
+      ])('preserves %s', (_label, database) => {
+        expect(roundTrip(database)).toBe(database);
       });
     });
   });
@@ -1289,7 +1216,7 @@ database = "~/databases/local.db"
       // Verify third source (SQLite). Separators are normalised to forward
       // slashes. On Windows path.join yields backslashes, and
       // `sqlite:///C:\Users\...` does not match the drive-letter branch of
-      // SQLiteDSNParser, so the expanded path came back out as `/C:\Users\...`
+      // parseSqliteDsn, so the expanded path came back out as `/C:\Users\...`
       // and could never be opened.
       expect(result?.sources[2]).toMatchObject({
         id: 'local_sqlite',
@@ -1350,14 +1277,41 @@ required = true
       }]);
     });
 
+    it.each([1, Number.MAX_SAFE_INTEGER])('accepts max_rows = %s', (limit) => {
+      expect(loadTool('execute_sql', `max_rows = ${limit}`)).toMatchObject([{ max_rows: limit }]);
+    });
+
     it.each([
       ['test_tool', 'readonly = "yes"', 'invalid readonly'],
       ['test_tool', 'max_rows = -50', 'invalid max_rows'],
       ['test_tool', 'max_rows = 0', 'invalid max_rows'],
+      ['test_tool', 'max_rows = 1.5', 'invalid max_rows'],
       ['execute_sql', 'max_rows = -100', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = nan', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = inf', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = 9007199254740992.0', 'invalid max_rows'],
+      ['execute_sql', 'max_rows = "10"', 'invalid max_rows'],
     ])('rejects %s with %s', (name, field, message) => {
       const fields = name === 'test_tool' ? `${customFields}\n${field}` : field;
       expect(() => loadTool(name, fields)).toThrow(message);
+    });
+
+    it.each([
+      ['123', '"db"', '"SELECT 1"', "'name' field"],
+      ['"find"', '123', '"SELECT 1"', "'source' field"],
+      ['"find"', '"db"', '123', "'statement' fields"],
+      ['"find"', '"db"', '"   "', "'statement' fields"],
+    ])('checks tool name %s, source %s and statement %s', (name, source, statement, message) => {
+      expect(() => loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///:memory:"
+[[tools]]
+name = ${name}
+source = ${source}
+description = "Find rows"
+statement = ${statement}
+`)).toThrow(message);
     });
 
     // A description is read as text when the tools are built; a number there
@@ -1385,7 +1339,7 @@ ${toolField || 'description = "A tool"'}
         expect(loadTool(name)).toEqual([{ name, source: 'test_db' }]);
       });
 
-      it.each(['description = "custom"', 'statement = "SELECT 1"', 'parameters = []'])(
+      it.each(['description = "custom"', 'statement = "SELECT 1"', 'statement = false', 'parameters = []'])(
         'rejects %s', (field) => {
           expect(() => loadTool(name, field)).toThrow(
             `built-in tool '${name}' cannot have description, statement, or parameters fields`

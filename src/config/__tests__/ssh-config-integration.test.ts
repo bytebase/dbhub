@@ -1,168 +1,110 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CliOptions } from '../cli-options.js';
 import { resolveSSHConfig } from '../env.js';
-import { join } from 'path';
-import { parseSSHConfig } from '../../utils/ssh-config-parser.js';
 
-// Only the ~/.ssh/config lookup is replaced; the alias heuristic
-// (looksLikeSSHAlias) and the default config path are the real ones.
-vi.mock('../../utils/ssh-config-parser.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/ssh-config-parser.js')>()),
-  parseSSHConfig: vi.fn(),
-}));
+const home = mkdtempSync(join(tmpdir(), 'dbhub-ssh-cli-'));
+const ssh = join(home, '.ssh');
+mkdirSync(ssh);
+writeFileSync(join(ssh, 'key'), 'fixture');
+writeFileSync(join(ssh, 'config'), `
+Host bastion
+  HostName bastion.example.com
+  User ubuntu
+  Port 2222
+  IdentityFile ~/.ssh/key
+  ProxyJump gateway
+Host direct.example.com
+  HostName ignored.example.com
+  User ignored
+`);
 
-describe('SSH Config Integration', () => {
-  const originalArgs = process.argv;
+const direct = ['--ssh-host=direct.example.com', '--ssh-user=myuser'];
 
-  // What ~/.ssh/config holds for the alias `mybastion`
-  const bastion = {
-    host: 'bastion.example.com',
-    username: 'ubuntu',
-    port: 2222,
-    privateKey: '/home/user/.ssh/id_rsa',
-  };
+function resolve(...flags: string[]) {
+  return resolveSSHConfig(new CliOptions(flags));
+}
 
-  // Values exported in the developer's shell must not leak into a test, nor
-  // one test's values into the next.
-  const clearSSHEnv = (): void => {
-    for (const name of ['SSH_HOST', 'SSH_USER', 'SSH_PORT', 'SSH_KEY', 'SSH_PASSWORD', 'SSH_AUTH_SOCK', 'SSH_HOST_KEY_FINGERPRINT']) {
-      delete process.env[name];
-    }
-  };
+beforeEach(() => {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('SSH_')) vi.stubEnv(name, undefined);
+  }
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+});
 
-  beforeEach(() => {
-    clearSSHEnv();
-    // Unless a test says otherwise, `mybastion` is the only alias in the config
-    vi.mocked(parseSSHConfig).mockReset();
-    vi.mocked(parseSSHConfig).mockImplementation((hostAlias: string) =>
-      hostAlias === 'mybastion' ? { ...bastion } : null
-    );
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+describe('SSH config and command-line overrides', () => {
+  it('retains the discovered key until an explicit environment or CLI key overrides it', () => {
+    vi.stubEnv('SSH_HOST', 'bastion');
+    vi.stubEnv('SSH_KEY', '');
+    vi.stubEnv('SSH_PASSPHRASE', '');
+    expect(resolve()).toMatchObject({
+      ssh_host: 'bastion.example.com', ssh_user: 'ubuntu', ssh_port: 2222, ssh_proxy_jump: 'gateway',
+      ssh_key: realpathSync(join(ssh, 'key')), ssh_key_discovered: true, ssh_passphrase: undefined,
+    });
+
+    vi.stubEnv('SSH_USER', 'env-user');
+    vi.stubEnv('SSH_PORT', '3333');
+    vi.stubEnv('SSH_KEY', '~/env-key');
+    vi.stubEnv('SSH_PASSPHRASE', 'env-passphrase');
+    vi.stubEnv('SSH_PROXY_JUMP', 'env-jump');
+    vi.stubEnv('SSH_KEEPALIVE_INTERVAL', '15');
+    expect(resolve()).toMatchObject({
+      ssh_user: 'env-user', ssh_port: 3333, ssh_key: join(home, 'env-key'), ssh_passphrase: 'env-passphrase',
+      ssh_key_discovered: false, ssh_proxy_jump: 'env-jump', ssh_keepalive_interval: 15,
+    });
+    expect(resolve('--ssh-host=bastion', '--ssh-user=cli', '--ssh-port=22', '--ssh-key=~/key',
+      '--ssh-passphrase=cli-passphrase', '--ssh-proxy-jump=none', '--ssh-keepalive-interval=0',
+      '--ssh-keepalive-count-max=4')).toMatchObject({
+      ssh_host: 'bastion.example.com', ssh_user: 'cli', ssh_port: 22,
+      ssh_key: join(home, 'key'), ssh_passphrase: 'cli-passphrase', ssh_key_discovered: false,
+      ssh_proxy_jump: 'none', ssh_keepalive_interval: 0, ssh_keepalive_count_max: 4,
+    });
   });
 
-  afterEach(() => {
-    process.argv = originalArgs;
-    clearSSHEnv();
+  it('skips alias lookup for a direct hostname', () => {
+    expect(resolve(...direct, '--ssh-password=mypass')).toMatchObject({
+      ssh_host: 'direct.example.com', ssh_user: 'myuser', ssh_password: 'mypass',
+    });
   });
 
   it.each([
-    ['--ssh-host', ['--ssh-host=mybastion'], {}],
-    ['SSH_HOST', [], { SSH_HOST: 'mybastion' }],
-  ])('should resolve SSH config from a host alias given via %s', (_label, argv, env) => {
-    process.argv = ['node', 'index.js', ...argv];
-    Object.assign(process.env, env);
-
-    const result = resolveSSHConfig();
-
-    expect(result?.config).toMatchObject(bastion);
-    expect(result?.source).toContain('SSH config for host \'mybastion\'');
+    [['--ssh-host=unknown-host'], 'requires at least --ssh-host and --ssh-user'],
+    [direct, 'requires either --ssh-password or --ssh-key'],
+    [['--ssh-host=bastion', '--ssh-keepalive-interval=2147484'], 'Invalid value for ssh-keepalive-interval'],
+    [['--ssh-host=bastion', '--ssh-keepalive-interval=-1'], 'Invalid value for ssh-keepalive-interval'],
+  ] as const)('rejects incomplete or invalid options %j', (args, message) => {
+    expect(() => resolve(...args)).toThrow(message);
   });
 
-  it('should allow command line to override SSH config values', () => {
-    process.argv = ['node', 'index.js', '--ssh-host=mybastion', '--ssh-user=override-user'];
-
-    const result = resolveSSHConfig();
-
-    // Command line overrides config
-    expect(result?.config).toMatchObject({ ...bastion, username: 'override-user' });
+  it('names the environment variable for an invalid keepalive count', () => {
+    vi.stubEnv('SSH_KEEPALIVE_COUNT_MAX', '1.5');
+    expect(() => resolve('--ssh-host=bastion')).toThrow('Invalid value for SSH_KEEPALIVE_COUNT_MAX');
   });
 
-  it('should not use SSH config for direct hostnames', () => {
-    process.argv = ['node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser', '--ssh-password=mypass'];
-
-    const result = resolveSSHConfig();
-
-    expect(result?.config).toMatchObject({
-      host: 'direct.example.com',
-      username: 'myuser',
-      password: 'mypass'
-    });
-    expect(result?.source).not.toContain('SSH config');
-    expect(parseSSHConfig).not.toHaveBeenCalled();
+  it('accepts an ambient agent and expands an explicit socket path', () => {
+    vi.stubEnv('SSH_AUTH_SOCK', '/tmp/agent.sock');
+    const config = resolve(...direct);
+    expect(config?.ssh_user).toBe('myuser');
+    expect(config?.ssh_password).toBeUndefined();
+    expect(config?.ssh_key).toBeUndefined();
+    vi.stubEnv('SSH_AUTH_SOCK', undefined);
+    const explicit = resolve(...direct, '--ssh-agent=~/agent.sock');
+    expect(explicit?.ssh_agent).toBe(join(home, 'agent.sock'));
   });
 
-  it('should require SSH user when only host is provided', () => {
-    // An alias that ~/.ssh/config does not define
-    process.argv = ['node', 'index.js', '--ssh-host=unknown-host'];
-
-    expect(() => resolveSSHConfig()).toThrow('SSH tunnel configuration requires at least --ssh-host and --ssh-user');
-  });
-
-  it('should require an auth method when no password, key, or agent is available', () => {
-    process.argv = ['node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser'];
-
-    expect(() => resolveSSHConfig()).toThrow(
-      'SSH tunnel configuration requires either --ssh-password or --ssh-key (or an SSH agent via --ssh-agent or SSH_AUTH_SOCK) for authentication'
-    );
-  });
-
-  it('should accept an SSH agent as the only auth method', () => {
-    process.env.SSH_AUTH_SOCK = '/tmp/agent.sock';
-    process.argv = ['node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser'];
-
-    const result = resolveSSHConfig();
-
-    expect(result?.config).toMatchObject({ host: 'direct.example.com', username: 'myuser' });
-    expect(result?.config.password).toBeUndefined();
-    expect(result?.config.privateKey).toBeUndefined();
-  });
-
-  it('should accept --ssh-agent as the only auth method', () => {
-    process.argv = [
-      'node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser', '--ssh-agent=~/agent.sock'
-    ];
-
-    const result = resolveSSHConfig();
-
-    expect(result?.config.agent).toBe(join(process.env.HOME || '', 'agent.sock'));
-    expect(result?.source).toContain('ssh-agent from command line');
-  });
-
-  it('should exit when --ssh-agent is given without a value', () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit: ${code}`);
-    }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    try {
-      process.argv = ['node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser', '--ssh-agent'];
-
-      expect(() => resolveSSHConfig()).toThrow('process.exit: 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--ssh-agent requires a value'));
-    } finally {
-      exitSpy.mockRestore();
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('should exit when --ssh-host-key-fingerprint is given without a value', () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit: ${code}`);
-    }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    try {
-      process.argv = [
-        'node', 'index.js', '--ssh-host=direct.example.com', '--ssh-user=myuser', '--ssh-password=mypass',
-        '--ssh-host-key-fingerprint'
-      ];
-
-      expect(() => resolveSSHConfig()).toThrow('process.exit: 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--ssh-host-key-fingerprint requires a value'));
-    } finally {
-      exitSpy.mockRestore();
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('should treat --ssh-key as explicit even when the host resolves from SSH config', () => {
-    vi.mocked(parseSSHConfig).mockReturnValue({ ...bastion, privateKeyDiscovered: true });
-
-    process.argv = ['node', 'index.js', '--ssh-host=mybastion'];
-    expect(resolveSSHConfig()?.config.privateKeyDiscovered).toBe(true);
-
-    process.argv = ['node', 'index.js', '--ssh-host=mybastion', '--ssh-key=/explicit/key'];
-    expect(resolveSSHConfig()?.config).toMatchObject({
-      privateKey: '/explicit/key',
-      privateKeyDiscovered: false
-    });
+  it.each(['--ssh-agent', '--ssh-host-key-fingerprint'])('requires a value for %s', flag => {
+    vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`process.exit: ${code}`); });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => resolve(...direct, '--ssh-password=mypass', flag)).toThrow('process.exit: 1');
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(`${flag} requires a value`));
   });
 });

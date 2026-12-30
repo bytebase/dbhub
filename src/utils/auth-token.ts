@@ -24,8 +24,7 @@ const BEARER_PREFIX = "Bearer ";
  * Bearer token auth for the HTTP transport (issue #66): "anyone with the
  * server URL can access the database." Authentication is on when an operator
  * token is configured or the live configuration has access rules; configuring
- * either is itself the opt-in (see `resolveAuthTokens()` in
- * `src/config/env.ts`), so there is no separate "--require-auth" flag to
+ * either is itself the opt-in, so there is no separate "--require-auth" flag to
  * forget to set. With it on and no credential left to present, as after a
  * reload that removed the last principal, every request is refused.
  *

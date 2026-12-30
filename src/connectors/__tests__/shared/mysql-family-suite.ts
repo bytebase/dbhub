@@ -17,22 +17,6 @@ export interface MySQLFamilyTraits {
   ssl?: { requireFailure?: RegExp };
   /** A utf8mb4 collation the server has that is not the driver's default for the charset. */
   collation: string;
-  /** How `query_timeout` shows up on this server and in this driver. */
-  queryTimeout: {
-    /** The session variable holding the server-side limit. */
-    sessionVariable: string;
-    /** Its value for a one-second limit (MySQL counts milliseconds, MariaDB seconds). */
-    oneSecond: number;
-    /** The error code of the client-side fallback. */
-    clientTimeoutCode: string;
-    /**
-     * Run the client-side fallback on a pool of one. Only where the connector
-     * has `pool_max_connections` (MySQL): its kill has to reuse the slot of
-     * the connection it replaces. MariaDB has no such option (the TOML loader
-     * rejects it there) and its driver kills over a connection of its own.
-     */
-    poolOfOne?: boolean;
-  };
 }
 
 /**
@@ -262,6 +246,12 @@ export abstract class MySQLFamilyIntegrationTest<
         );
         try {
           expect(await this.connector.getTableComment!('adult_users', 'testdb')).toBeNull();
+          const views = await this.connector.getRelationSummaries!('testdb', 'view');
+          expect(views?.map(row => row.name)).toEqual(await this.connector.getViews('testdb'));
+          expect(views).toContainEqual({ name: 'adult_users', column_count: 1 });
+          const tables = await this.connector.getRelationSummaries!('testdb', 'table');
+          expect(tables?.map(row => row.name)).toEqual(await this.connector.getTables('testdb'));
+          expect(tables).toContainEqual({ name: 'users', column_count: 4, comment: 'Application users' });
         } finally {
           await this.connector.executeSQL('DROP VIEW adult_users', {});
         }
@@ -292,6 +282,14 @@ export abstract class MySQLFamilyIntegrationTest<
           {}
         );
         try {
+          for (const type of ['function', 'procedure'] as const) {
+            const summaries = await this.connector.getRoutineSummaries!('testdb', type);
+            const routine = await this.connector.getStoredProcedureDetail('net_price', 'testdb', type);
+            expect(routine.procedure_type).toBe(type);
+            expect(summaries.find(row => row.name === 'net_price')).toEqual({
+              name: 'net_price', language: 'sql', type, return_type: routine.return_type,
+            });
+          }
           const detail = await this.connector.getStoredProcedureDetail('net_price', 'testdb');
           expect(detail.parameter_list).toBe(
             detail.procedure_type === 'procedure' ? 'order_id IN int, total OUT int' : 'gross IN int'
@@ -369,6 +367,74 @@ export abstract class MySQLFamilyIntegrationTest<
         const seen: string = result.resultSets[1].rows[0].q;
         expect(seen.startsWith(SELF)).toBe(true);
         expect(seen.endsWith(`\n/*${sqlComment}*/`)).toBe(true);
+      });
+
+      it('binds only parameter markers outside strings and comments', async () => {
+        const result = await this.connector.executeSQL(
+          "SELECT '?' AS label, /* ? */ ? AS n",
+          { maxRows: 1, sqlComment },
+          [7]
+        );
+        expect(result.resultSets[0].rows[0]).toEqual({ label: '?', n: 7 });
+      });
+
+      it('keeps parameter order in batches with literal and commented question marks', async () => {
+        const value = "O'Brien?\\path";
+        const result = await this.connector.executeSQL(
+          "SELECT '?' AS label, ? AS a; SELECT /* ? */ ? AS b -- ok?",
+          { sqlComment },
+          [value, 2]
+        );
+        expect(result.resultSets.map((set) => set.rows)).toEqual([
+          [{ label: '?', a: value }],
+          [{ b: 2 }],
+        ]);
+      });
+
+      it('binds markers adjacent to comments without asking the driver to scan again', async () => {
+        for (const comment of ['/* ? */', '# ?\n', '-- ?\n', '--\x7f ?\n']) {
+          const sql = 'SELECT ?' + comment + ' AS a, ? AS b';
+          const result = await this.connector.executeSQL(sql, { sqlComment, maxRows: 2 }, [11, 22]);
+          expect(result.resultSets[0].rows).toEqual([{ a: 11, b: 22 }]);
+          expect(result.resultSets[0].sql).toBe(sql.trim());
+        }
+      });
+
+      it('caps only the outer count in tagged batches with duplicate columns', async () => {
+        const first = "SELECT '😀?' AS label";
+        const second = 'SELECT ? AS a, ? AS a LIMIT ? OFFSET ?';
+        const third = SELF + ' LIMIT ?, ?';
+        const values = [11, 22, 33, 0, 0, 44];
+        const { resultSets } = await this.connector.executeSQL(
+          [first, second, third].join(';  '), { maxRows: 2, sqlComment }, values
+        );
+        expect(resultSets.map((set) => set.sql)).toEqual([first, second, third]);
+        expect(resultSets[1].rows).toEqual([{ a: 11, a_1: 22 }]);
+        expect(resultSets[2].rows[0].q).toContain('LIMIT 0, 3');
+        expect(values).toEqual([11, 22, 33, 0, 0, 44]);
+      });
+
+      it('caps a bound LIMIT on the server and preserves smaller counts', async () => {
+        const sql = 'SELECT id FROM users ORDER BY id LIMIT ? -- how many?';
+        const small = await this.connector.executeSQL(sql, { maxRows: 2, sqlComment }, [1]);
+        expect(small.resultSets[0].rows).toHaveLength(1);
+        expect(small.resultSets[0].truncated).toBeUndefined();
+
+        const large = await this.connector.executeSQL(sql, { maxRows: 1, sqlComment }, [10000000]);
+        expect(large.resultSets[0].rows).toHaveLength(1);
+        expect(large.resultSets[0].truncated).toBe(true);
+        expect(large.resultSets[0].sql).toBe(sql);
+
+        const seen = await this.connector.executeSQL(SELF + ' LIMIT ?', { maxRows: 2 }, [10000000]);
+        expect(seen.resultSets[0].rows[0].q).toBe(SELF + ' LIMIT 3');
+      });
+
+      it('allows default-mode double quoted literals on read-only calls', async () => {
+        for (const sql of ['SHOW TABLES LIKE "use%"', 'SELECT GROUP_CONCAT(name SEPARATOR ",") FROM users']) {
+          expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
+          const result = await this.connector.executeSQL(sql, { readonly: true });
+          expect(result.resultSets[0].rows).toHaveLength(1);
+        }
       });
 
       it('works with bound parameters and a trailing line comment', async () => {
@@ -457,7 +523,7 @@ export abstract class MySQLFamilyIntegrationTest<
         try {
           const response = await runToolRequest(
             { binding: bindTool(this.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
-            (_connect, _sourceId, attribution) => this.connector.executeSQL(sql, { ...attribution })
+            ({ attribution }) => this.connector.executeSQL(sql, attribution)
           );
 
           expect(response.isError).toBe(true);
@@ -659,9 +725,7 @@ export abstract class MySQLFamilyIntegrationTest<
         }
       });
 
-      // Omni ends a body at a column named `end` (bytebase/omni#2437), and reads
-      // the body's next statement as one of the batch. A LIMIT added to it was stored, and the
-      // routine returned that many rows from then on.
+      // A LIMIT inserted inside a routine would become part of its stored definition.
       it('adds no row limit to a routine whose body names a column `end`', async () => {
         const define = `CREATE PROCEDURE batch_end_probe() BEGIN SELECT 1 AS end; SELECT n FROM ${THREE} ORDER BY n; END`;
         await this.connector.executeSQL('DROP PROCEDURE IF EXISTS batch_end_probe', {});
@@ -706,12 +770,12 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[0].truncated).toBe(true);
       });
 
-      // Omni reads a scalar IF() inside CASE as the start of a body
-      // (bytebase/omni#2438), and the two statements as one piece. A read-only tool still runs them.
-      it('runs two reads that Omni takes for one piece, read-only', async () => {
+      // Regression for bytebase/omni#2438.
+      it('keeps the read following CASE with a scalar IF separate', async () => {
         const sql = `SELECT CASE WHEN 1 THEN IF(1,2,3) ELSE 4 END AS a; SELECT n FROM ${THREE} ORDER BY n`;
         expect(classifySQL(sql, this.connector.id as 'mysql' | 'mariadb')).toBe('read');
         const result = await this.connector.executeSQL(sql, { maxRows: 2, readonly: true, sqlComment });
+        expect(result.resultSets.map((set) => set.sql)).toEqual(sql.split('; '));
         expect(result.resultSets.map((set) => set.rows)).toEqual([[{ a: 2 }], [{ n: 1 }, { n: 2 }]]);
         expect(result.resultSets[1].truncated).toBe(true);
       });
@@ -745,15 +809,14 @@ export abstract class MySQLFamilyIntegrationTest<
         expect(result.resultSets[2].rows).toEqual([{ z: 9 }]);
       });
 
-      // bytebase/omni#2431: Omni reads the alias `begin` as the start of a
-      // body and the batch as one statement. The server runs two, so the rows
-      // are capped here and the results go unnamed.
-      it('still caps the rows of a batch whose statements Omni does not tell apart', async () => {
+      // Regression for bytebase/omni#2431.
+      it('caps and attributes each statement after an alias named begin', async () => {
         const result = await this.connector.executeSQL(
           `SELECT n AS begin, 2 AS b FROM ${THREE} ORDER BY n; SELECT 9 AS z`,
           { maxRows: 2 }
         );
         expect(result.resultSets).toHaveLength(2);
+        expect(result.resultSets[1].sql).toBe('SELECT 9 AS z');
         expect(result.resultSets[0].rows).toEqual([{ begin: 1, b: 2 }, { begin: 2, b: 2 }]);
         expect(result.resultSets[0].truncated).toBe(true);
         expect(result.resultSets[1].rows).toEqual([{ z: 9 }]);
@@ -849,43 +912,66 @@ export abstract class MySQLFamilyIntegrationTest<
       });
     });
 
-    describe('query_timeout: client-side fallback', () => {
-      const { sessionVariable, oneSecond, clientTimeoutCode, poolOfOne } = traits.queryTimeout;
+    describe('query_timeout', () => {
+      const limitVariable = (connector: Connector) =>
+        connector.id === 'mysql' ? 'max_execution_time' : 'max_statement_time';
 
-      it('should fall back to the client-side timeout and kill the statement when the server limit is cleared', async () => {
+      async function checkLimit(connector: Connector) {
+        const result = await connector.executeSQL(
+          `SELECT @@session.${limitVariable(connector)} AS server_limit`,
+          { readonly: true }
+        );
+        expect(Number(result.resultSets[0].rows[0].server_limit)).toBe(connector.id === 'mysql' ? 1000 : 1);
+      }
+
+      it('lets the server stop a read and keeps the pool usable', async () => {
+        await this.withConnector({ queryTimeoutSeconds: 1 }, async (connector) => {
+          await checkLimit(connector);
+          const mysql = connector.id === 'mysql';
+          const sql = mysql
+            ? 'SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c'
+            : 'SELECT SLEEP(30) AS slept';
+          const result = await settle(connector.executeSQL(sql, { readonly: true }));
+
+          // MariaDB can also signal interruption by returning 1 from SLEEP.
+          if (mysql || result.error) {
+            expect(result.error?.errno).toBe(mysql ? 3024 : 1969);
+          } else {
+            expect(Number(result.value?.resultSets[0].rows[0].slept)).toBe(1);
+          }
+          expect(result.elapsedMs).toBeLessThan(CLIENT_QUERY_TIMEOUT_GRACE_MS);
+          await checkLimit(connector);
+        });
+      }, 20_000);
+
+      it('kills the statement and restores the limit when the session limit is cleared', async () => {
         const probe = 'dbhub_client_timeout_probe';
-        const pool = poolOfOne ? { poolMaxConnections: 1 } : {};
+        const mysql = this.connector.id === 'mysql';
+        // MySQL needs the discarded connection's slot for KILL QUERY.
+        const pool = mysql ? { poolMaxConnections: 1 } : {};
         await this.withConnector({ queryTimeoutSeconds: 1, ...pool }, (connector) =>
           this.withConnector(undefined, async (observer) => {
-            const runningProbeCount = async (): Promise<number> => {
+            // The batch clears the session limit first, so only the client-side
+            // fallback is left to bound the SELECT.
+            const result = await settle(
+              connector.executeSQL(
+                `SET SESSION ${limitVariable(connector)} = 0; SELECT SLEEP(30), '${probe}'`,
+                {}
+              )
+            );
+
+            expect(result.error?.code).toBe(mysql ? 'PROTOCOL_SEQUENCE_TIMEOUT' : 'DBHUB_CLIENT_QUERY_TIMEOUT');
+            expect(result.elapsedMs).toBeGreaterThanOrEqual(1000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 100);
+            expect(result.elapsedMs).toBeLessThan(10_000);
+            expect(await waitFor(async () => {
               const result = await observer.executeSQL(
                 `SELECT COUNT(*) AS count FROM information_schema.processlist
                  WHERE info LIKE '%${probe}%' AND info NOT LIKE '%processlist%'`,
                 {}
               );
-              return Number(result.resultSets[0].rows[0].count);
-            };
-
-            // The batch clears the session limit first, so only the client-side
-            // fallback is left to bound the SELECT.
-            const result = await settle(
-              connector.executeSQL(
-                `SET SESSION ${sessionVariable} = 0; SELECT SLEEP(30), '${probe}'`,
-                {}
-              )
-            );
-
-            expect(result.error?.code).toBe(clientTimeoutCode);
-            expect(result.elapsedMs).toBeGreaterThanOrEqual(1000 + CLIENT_QUERY_TIMEOUT_GRACE_MS - 100);
-            expect(result.elapsedMs).toBeLessThan(10_000);
-            expect(await waitFor(async () => (await runningProbeCount()) === 0, 2_000)).toBe(true);
-
-            // The abandoned connection was discarded; a fresh one carries the limit again.
-            const after = await connector.executeSQL(
-              `SELECT @@session.${sessionVariable} AS server_limit`,
-              { readonly: true }
-            );
-            expect(Number(after.resultSets[0].rows[0].server_limit)).toBe(oneSecond);
+              return Number(result.resultSets[0].rows[0].count) === 0;
+            }, 2_000)).toBe(true);
+            await checkLimit(connector);
           })
         );
       }, 30_000);

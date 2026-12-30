@@ -1,19 +1,6 @@
-/**
- * Represents a tracked MCP tool request
- */
-export interface Request {
-  id: string;
-  timestamp: string;
-  sourceId: string;
-  toolName: string;
-  sql: string;
-  durationMs: number;
-  client: string;
-  /** ID of the named principal that made the call. Absent for every other caller. */
-  principal?: string;
-  success: boolean;
-  error?: string;
-}
+import type { components } from "../api/openapi.js";
+
+export type Request = components["schemas"]["Request"];
 
 /**
  * In-memory store for tracking requests per source
@@ -41,15 +28,14 @@ export class RequestStore {
    * Returns newest first
    */
   getAll(sourceId?: string): Request[] {
-    let requests: Request[];
-    if (sourceId) {
-      requests = [...(this.store.get(sourceId) ?? [])];
-    } else {
-      requests = Array.from(this.store.values()).flat();
-    }
-    return requests.sort(
-      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-    );
+    const requests = sourceId
+      ? [...(this.store.get(sourceId) ?? [])]
+      : Array.from(this.store.values()).flat();
+    // The tracker writes UTC timestamps with toISOString(), so text order is chronological.
+    return requests.sort((a, b) => {
+      if (a.timestamp === b.timestamp) return 0;
+      return a.timestamp > b.timestamp ? -1 : 1;
+    });
   }
 
   /**

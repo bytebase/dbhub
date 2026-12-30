@@ -4,10 +4,9 @@ import {
   isMongodbDsn,
   mongodbDsnDatabase,
   mongodbHostLabel,
-  obfuscateMongodbDsn,
   parseMongodbDsn,
 } from "../mongodb-dsn.js";
-import { obfuscateDSNPassword, parseConnectionInfoFromDSN, REDACTED_DSN } from "../dsn-obfuscate.js";
+import { parseConnectionInfoFromDSN } from "../dsn-obfuscate.js";
 
 describe("MongoDB connection strings", () => {
   it("recognizes both schemes and nothing else", () => {
@@ -57,45 +56,14 @@ describe("MongoDB connection strings", () => {
     expect(() => parseMongodbDsn("mongodb://u:pa/ss@host/db")).toThrow(/percent-encode/);
   });
 
-  describe("redaction", () => {
-    it.each([
-      ["mongodb://reader:hunter2@db.example.com:27017/shop", "mongodb://reader:*******@db.example.com:27017/shop"],
-      [
-        "mongodb://u:averylongpassword@a:27017,b:27017/shop?replicaSet=rs0",
-        "mongodb://u:********@a:27017,b:27017/shop?replicaSet=rs0",
-      ],
-      ["mongodb+srv://u:p%40ss@cluster0.example.net/shop", "mongodb+srv://u:****@cluster0.example.net/shop"],
-      ["mongodb://localhost:27017/shop", "mongodb://localhost:27017/shop"],
-      ["mongodb://localhost:27017", "mongodb://localhost:27017"],
-      ["mongodb://u:p@localhost/?tls=true", "mongodb://u:*@localhost/?tls=true"],
-      [
-        "mongodb://u:p@h/db?tlsCertificateKeyFilePassword=hunter2&tls=true",
-        "mongodb://u:*@h/db?tlsCertificateKeyFilePassword=*******&tls=true",
-      ],
-      [
-        "mongodb://key:secret@h/db?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:tok123",
-        "mongodb://key:******@h/db?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:********",
-      ],
-    ])("%s", (dsn, expected) => {
-      expect(obfuscateMongodbDsn(dsn)).toBe(expected);
-      expect(obfuscateDSNPassword(dsn)).toBe(expected);
-    });
+  it.each(["0", "65536", "1e3", "0x20", "1.5", "22oops", ""])("rejects port %j on any seed", port => {
+    for (const host of ["db", "[::1]"]) {
+      expect(() => parseMongodbDsn(`mongodb://a:27017,${host}:${port}/shop`)).toThrow(/port/);
+    }
+  });
 
-    it.each([
-      ["an unencoded /", "mongodb://u:pa/ss@host/db"],
-      // The ? ends the authority early, and the rest of the password reads as options
-      ["an unencoded ?", "mongodb://u:pa?ss@host/db"],
-      ["an unencoded ? in a seed list", "mongodb://u:pa?ss@a:27017,b:27017/db?replicaSet=rs0"],
-      ["an unencoded ? and no user", "mongodb://:pa?ss@host/db"],
-    ])("fails closed on a password with %s", (_label, dsn) => {
-      expect(obfuscateDSNPassword(dsn)).toBe(REDACTED_DSN);
-      expect(() => obfuscateMongodbDsn(dsn)).toThrow();
-    });
-
-    it("still shows a string whose options hold an encoded @", () => {
-      const dsn = "mongodb://u:p@host/db?appName=team%40example";
-      expect(obfuscateDSNPassword(dsn)).toBe("mongodb://u:*@host/db?appName=team%40example");
-    });
+  it("accepts both port boundaries in a seed list", () => {
+    expect(parseMongodbDsn("mongodb://a:1,[::1]:65535/shop").hosts.map(h => h.port)).toEqual([1, 65535]);
   });
 
   it("gives the startup table and API a host, port, database and user", () => {

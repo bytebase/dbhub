@@ -11,11 +11,8 @@ import fs from "fs";
 import path from "path";
 import type { DatabaseSync as SqliteDatabase, StatementSync } from "node:sqlite";
 import { suppressSqliteExperimentalWarning } from "./suppress-experimental-warning.js";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
@@ -24,7 +21,6 @@ import {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { quoteIdentifier } from "../../utils/identifier-quoter.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { flagTruncation, limitRows } from "../../utils/sql-row-limiter.js";
@@ -44,23 +40,20 @@ import {
  * - sqlite:///:memory: (in-memory database)
  *
  * The full set of accepted forms is documented in utils/sqlite-dsn.ts. The
- * returned dbPath is always absolute (or `:memory:`), so it names the file that
+ * returned path is always absolute (or `:memory:`), so it names the file that
  * is actually opened.
  *
  * Note: SQLite is a local file-based database and does not support connection timeouts.
- * The config parameter is accepted for interface compliance but ignored.
  */
-class SQLiteDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<{ dbPath: string }> {
-    assertDSNScheme(dsn, "sqlite");
+export function parseSqliteDsn(dsn: string): string {
+  assertDSNScheme(dsn, "sqlite");
 
-    try {
-      return { dbPath: resolveSqliteDsnPath(dsn) };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse SQLite DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+  try {
+    return resolveSqliteDsnPath(dsn);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse SQLite DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -94,10 +87,8 @@ function openFailure(dbPath: string, error?: unknown, missingFileNote = ""): Err
  * DROP, ALTER, PRAGMA, ...) rules them out. Which statement a WITH leads to is
  * left to the engine's change counters (see executeSQL).
  */
-function canChangeRows(statement: string): boolean {
-  return /^(?:insert|update|delete|replace|with)\b/i.test(
-    stripCommentsAndStrings(statement, "sqlite").trimStart()
-  );
+function canChangeRows(stripped: string): boolean {
+  return /^(?:insert|update|delete|replace|with)\b/.test(stripped);
 }
 
 interface SQLiteTableInfo {
@@ -108,8 +99,9 @@ interface SQLiteTableInfo {
   pk: number;
 }
 
-interface SQLiteTableNameRow {
+interface SQLiteTableListRow {
   name: string;
+  type: "table" | "view" | "shadow" | "virtual";
 }
 
 /** A batch's view of the connection's transaction (see transactionAfter). */
@@ -122,22 +114,16 @@ type RowStatement = StatementSync & {
 };
 
 export class SQLiteConnector implements Connector {
-  id: ConnectorType = "sqlite";
-  name = DATABASES[this.id].name;
-  dsnParser = new SQLiteDSNParser();
+  readonly id = "sqlite";
 
   private db: SqliteDatabase | null = null;
   private dbPath: string = ":memory:"; // Default to in-memory database
 
-  // Source ID is set by ConnectorManager after cloning
-  private sourceId: string = "default";
+  constructor(readonly sourceId = "default") {}
 
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new SQLiteConnector();
+  private requireDatabase(): SqliteDatabase {
+    if (!this.db) throw new Error("Not connected to SQLite database");
+    return this.db;
   }
 
   /**
@@ -150,10 +136,7 @@ export class SQLiteConnector implements Connector {
    * `queryAll`/`queryOne` (plain numbers) so comparisons like `=== 1` work.
    */
   private prepare(sql: string): StatementSync {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    const statement = this.db.prepare(sql);
+    const statement = this.requireDatabase().prepare(sql);
     statement.setReadBigInts(true);
     return statement;
   }
@@ -213,28 +196,20 @@ export class SQLiteConnector implements Connector {
    * array, so the result is cast to the caller's expected row shape.
    */
   private queryAll<T>(sql: string, ...params: any[]): T[] {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    return this.db.prepare(sql).all(...params) as unknown as T[];
+    return this.requireDatabase().prepare(sql).all(...params) as unknown as T[];
   }
 
   /** Run an introspection query and return a single row (or undefined). */
   private queryOne<T>(sql: string, ...params: any[]): T | undefined {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-    return this.db.prepare(sql).get(...params) as unknown as T | undefined;
+    return this.requireDatabase().prepare(sql).get(...params) as unknown as T | undefined;
   }
 
   /**
    * Connect to SQLite database
    * Note: SQLite does not support connection timeouts as it's a local file-based database.
-   * The config parameter is accepted for interface compliance but ignored.
    */
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
-    const parsedConfig = await this.dsnParser.parse(dsn, config);
-    this.dbPath = parsedConfig.dbPath;
+    this.dbPath = parseSqliteDsn(dsn);
 
     const isMemory = this.dbPath === SQLITE_MEMORY_PATH;
 
@@ -324,10 +299,6 @@ export class SQLiteConnector implements Connector {
   }
 
   async getSchemas(): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-
     // SQLite has no schemas like PostgreSQL or MySQL, but each database on the
     // connection has a name: 'main', 'temp' once it is used, and any database
     // added with ATTACH DATABASE. PRAGMA database_list lists them, main first.
@@ -338,46 +309,74 @@ export class SQLiteConnector implements Connector {
   /**
    * Prefix that qualifies `sqlite_master` or a PRAGMA with an attached database
    * name (`"aux".`). Empty when no schema is given, so SQLite resolves the name
-   * as it always has.
+   * as it always has. The empty string is a schema too: SQLite accepts
+   * `ATTACH ... AS ""`, and quoteIdentifier() refuses an empty name.
    */
   private schemaPrefix(schema?: string): string {
-    return schema ? `${quoteIdentifier(schema, "sqlite")}.` : "";
+    if (schema === undefined) {
+      return "";
+    }
+    return schema === "" ? `"".` : `${quoteIdentifier(schema, "sqlite")}.`;
   }
 
   async getTables(schema?: string): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
-
-    // The schema is the name of a database on the connection (main or attached)
-    const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
-      ORDER BY name
-    `);
-
-    return rows.map((row) => row.name);
+    return this.relations(schema, "table").tables;
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    return this.relations(schema, "view").views;
+  }
 
-    // The schema is the name of a database on the connection (main or attached)
-    const rows = this.queryAll<SQLiteTableNameRow>(`
-      SELECT name FROM ${this.schemaPrefix(schema)}sqlite_master
-      WHERE type='view' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+  async getTablesAndViews(schema?: string) {
+    return this.relations(schema);
+  }
+
+  private relations(schema?: string, kind?: "table" | "view") {
+    const schemaPrefix = this.schemaPrefix(schema ?? "main");
+    const filter = kind ? `type='${kind}'` : "type IN ('table', 'view')";
+    const rows = this.queryAll<SQLiteTableListRow>(`
+      SELECT name, type FROM ${schemaPrefix}sqlite_master
+      WHERE ${filter} AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
       ORDER BY name
     `);
+    const views = rows.filter((row) => row.type === "view").map((row) => row.name);
+    if (kind === "view") return { tables: [], views };
 
-    return rows.map((row) => row.name);
+    // Shadow tables are left out: a virtual table keeps its data in them (an
+    // FTS5 table `docs` has `docs_data`, `docs_idx` and three more). The PRAGMA
+    // is filtered here because its table-valued form, pragma_table_list,
+    // compares the schema as text and can be hidden by a table of that name.
+    // SQLite can also label an ordinary table `docs_data` as shadow because of a
+    // virtual table `docs` in another database, so that one must be in this schema.
+    // Its name is all of the shadow table's name before the last underscore, in the
+    // same case.
+    const tableList = this.queryAll<SQLiteTableListRow>(`PRAGMA ${schemaPrefix}table_list`);
+    const virtualTables = new Set(
+      tableList.filter((row) => row.type === "virtual").map((row) => row.name)
+    );
+    const shadowTables = new Set(
+      tableList
+        .filter((row) => row.type === "shadow")
+        .map((row) => row.name)
+        .filter((name) => virtualTables.has(name.slice(0, name.lastIndexOf("_"))))
+    );
+
+    const tables = rows
+      .filter((row) => row.type === "table" && !shadowTables.has(row.name))
+      .map((row) => row.name);
+    return { tables, views };
+  }
+
+  async getTableIndexNames(tableName: string, schema?: string): Promise<string[]> {
+    return this.readIndexes(tableName, schema, false).map((index) => index.index_name);
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    return this.readIndexes(tableName, schema, true);
+  }
+
+  private readIndexes(tableName: string, schema: string | undefined, includeColumns: boolean): TableIndex[] {
+    this.requireDatabase();
 
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
@@ -398,10 +397,11 @@ export class SQLiteConnector implements Connector {
       // Get the key columns of this index. A key that is an expression
       // (`lower(name)`) has no name, and SQLite reports its text nowhere but in
       // the index's CREATE statement.
-      const quotedIndexName = quoteIdentifier(indexListRow.name, "sqlite");
-      const indexDetailRows = this.queryAll<{ name: string | null }>(
-        `PRAGMA ${schemaPrefix}index_info(${quotedIndexName})`
-      );
+      const indexDetailRows = includeColumns
+        ? this.queryAll<{ name: string | null }>(
+            `PRAGMA ${schemaPrefix}index_info(${quoteIdentifier(indexListRow.name, "sqlite")})`
+          )
+        : [];
 
       results.push({
         index_name: indexListRow.name,
@@ -438,9 +438,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // The schema is the name of a database on the connection (main or attached)
     const schemaPrefix = this.schemaPrefix(schema);
@@ -479,9 +477,7 @@ export class SQLiteConnector implements Connector {
     schema?: string,
     routineType?: "procedure" | "function"
   ): Promise<string[]> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // SQLite doesn't have built-in stored procedures like other databases.
     // While SQLite does support user-defined functions, these are registered through
@@ -497,9 +493,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    this.requireDatabase();
 
     // SQLite doesn't have true stored procedures:
     // 1. SQLite doesn't support the CREATE PROCEDURE syntax
@@ -532,10 +526,9 @@ export class SQLiteConnector implements Connector {
    * commits only when it releases the outermost savepoint, which the text can't
    * tell, so after one the connection itself is asked.
    */
-  private transactionAfter(statement: string, state: BatchTransaction): BatchTransaction {
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+  private transactionAfter(stripped: string, state: BatchTransaction): BatchTransaction {
     if (/^release\b/.test(stripped)) {
-      return this.inTransaction(this.db!) ? state : { own: false, closed: true };
+      return this.inTransaction(this.requireDatabase()) ? state : { own: false, closed: true };
     }
     if (/^begin\b/.test(stripped) || (state.closed && /^savepoint\b/.test(stripped))) {
       return { own: true, closed: false };
@@ -547,9 +540,7 @@ export class SQLiteConnector implements Connector {
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    if (!this.db) {
-      throw new Error("Not connected to SQLite database");
-    }
+    const db = this.requireDatabase();
 
     // Engine-level read-only backstop: PRAGMA query_only=ON makes SQLite reject any
     // write (including header-writing pragmas like `PRAGMA user_version=N` and
@@ -558,20 +549,17 @@ export class SQLiteConnector implements Connector {
     // call can interleave between toggling the flag on and restoring it.
     let priorQueryOnly = 0;
     if (options.readonly) {
-      const row = this.db.prepare("PRAGMA query_only").get() as
+      const row = db.prepare("PRAGMA query_only").get() as
         | { query_only?: number | bigint }
         | undefined;
       priorQueryOnly = Number(row?.query_only ?? 0);
-      if (priorQueryOnly === 0) {
-        this.db.exec("PRAGMA query_only = ON");
-      }
     }
 
     // Read before the batch, so a failure rolls back only a transaction this call
     // opened and never one the caller began in an earlier call. What the batch
     // does to the transaction is tracked as well, which catches a batch that
     // ends the caller's transaction and opens another.
-    const wasInTransaction = this.inTransaction(this.db);
+    const wasInTransaction = this.inTransaction(db);
     let batchTransaction: BatchTransaction = { own: false, closed: !wasInTransaction };
 
     try {
@@ -590,14 +578,18 @@ export class SQLiteConnector implements Connector {
       // statement sees the effects of earlier ones and result sets line up
       // with the batch as written.
       const resultSets: SQLResultSet[] = [];
-      let totalChanges = this.changeCounters().total;
+      let totalChanges: number | undefined;
       for (const statement of statements) {
         // Re-assert the read-only backstop before each statement so an earlier
         // statement in the batch (e.g. `PRAGMA query_only = OFF` / `query_only(0)`)
         // cannot disable it for the ones that follow.
         if (options.readonly) {
-          this.db.exec("PRAGMA query_only = ON");
+          db.exec("PRAGMA query_only = ON");
         }
+
+        const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+        const trackChanges = canChangeRows(stripped);
+        if (trackChanges) totalChanges ??= this.changeCounters().total;
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
@@ -627,10 +619,10 @@ export class SQLiteConnector implements Connector {
         //   the counters too, through writes SQLite makes on its behalf
         //   (CREATE VIRTUAL TABLE ... USING fts5 fills its shadow tables, DROP
         //   TABLE cascades to child rows), and those are not its row count.
-        const counters = this.changeCounters();
-        const changedRows =
-          counters.total !== totalChanges && canChangeRows(statement) ? counters.last : 0;
-        totalChanges = counters.total;
+        const counters = trackChanges ? this.changeCounters() : undefined;
+        const changedRows = counters && counters.total !== totalChanges ? counters.last : 0;
+        // A skipped statement (e.g. cascading DROP) can move the counters.
+        totalChanges = counters?.total;
 
         const resultSet: SQLResultSet = {
           sql: statement,
@@ -639,7 +631,7 @@ export class SQLiteConnector implements Connector {
         };
         flagTruncation(resultSet, options.maxRows, probeApplied);
         resultSets.push(resultSet);
-        batchTransaction = this.transactionAfter(statement, batchTransaction);
+        batchTransaction = this.transactionAfter(stripped, batchTransaction);
       }
 
       return { resultSets };
@@ -648,10 +640,10 @@ export class SQLiteConnector implements Connector {
       // that transaction: later calls would see its uncommitted writes and could not
       // BEGIN again (bytebase/dbhub#554).
       const leftOwnTransactionOpen =
-        this.inTransaction(this.db) && (!wasInTransaction || batchTransaction.own);
+        this.inTransaction(db) && (!wasInTransaction || batchTransaction.own);
       if (leftOwnTransactionOpen) {
         try {
-          this.db.exec("ROLLBACK");
+          db.exec("ROLLBACK");
         } catch {
           // ignore; preserve the original error
         }
@@ -663,7 +655,7 @@ export class SQLiteConnector implements Connector {
       // Best-effort: if this throws it must not mask the primary execution error.
       if (options.readonly) {
         try {
-          this.db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
+          db.exec(priorQueryOnly ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
         } catch {
           // ignore; preserve the original error
         }
@@ -671,7 +663,3 @@ export class SQLiteConnector implements Connector {
     }
   }
 }
-
-// Register the SQLite connector
-const sqliteConnector = new SQLiteConnector();
-ConnectorRegistry.register(sqliteConnector);

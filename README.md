@@ -13,6 +13,8 @@
 
 DBHub is a minimal MCP server that connects agents and applications to multiple databases through one endpoint. By default, clients get two tools to explore schemas and run SQL.
 
+Built by the team behind [Bytebase](https://www.bytebase.com/?utm_source=dbhub&utm_medium=referral&utm_campaign=readme).
+
 - See [Supported Databases](https://dbhub.ai/docs/supported-databases) for connectors, tested versions, and example connection strings.
 - Configure multiple sources, SSH tunnels, TLS, and query limits in [`dbhub.toml`](https://dbhub.ai/docs/config/toml).
 

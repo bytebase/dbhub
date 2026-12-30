@@ -1,36 +1,36 @@
 import { createClient, RESP_TYPES } from "@redis/client";
-import {
-  ConnectorRegistry,
-  type CommandConnector,
-  type CommandResult,
-  type Connector,
-  type ConnectorConfig,
-  type DSNParser,
-  type ExecuteCommandOptions,
-  type SQLResult,
-  type StoredProcedure,
-  type TableColumn,
-  type TableIndex,
+import type {
+  CommandConnector,
+  CommandResult,
+  Connector,
+  ConnectorConfig,
+  ExecuteCommandOptions,
+  SQLResult,
+  StoredProcedure,
+  TableColumn,
+  TableIndex,
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
+import { SEARCH_SAMPLING } from "../search-sampling.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { hexBytes } from "../../utils/binary.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { redisCommandName, type RedisArguments } from "../../utils/redis-command-policy.js";
 import { parseRedisDsn, type ParsedRedisDsn } from "../../utils/redis-dsn.js";
 import { freshKeys, groupKeyNamespaces, type KeyNamespace, type SampledKey } from "./namespace-sample.js";
-import { convertReply, shapeReply, utf8 } from "./reply.js";
+import { convertMap, convertReply, shapeReply, utf8 } from "./reply.js";
 
 /** The client's default for the socket, used for the whole attempt when no connection_timeout is set. */
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
 // What a namespace overview reads. SCAN's COUNT is a hint, so the key limit
 // is checked between replies.
-const SAMPLE_MAX_KEYS = 10_000;
+const SAMPLE_MAX_KEYS = SEARCH_SAMPLING.redis.keyTarget;
 const SAMPLE_SCAN_COUNT = 1000;
 const SAMPLE_MAX_MS = 5000;
 const SAMPLE_TTL_MS = 30_000;
 /** Hash keys read per namespace to list its fields. */
-const FIELD_SAMPLE_KEYS = 100;
+const FIELD_SAMPLE_KEYS = SEARCH_SAMPLING.redis.hashesPerNamespace;
 
 /**
  * How replies are read, so that reply.ts receives them exact: every string
@@ -73,15 +73,19 @@ type RedisClient = ReturnType<typeof newClient>;
 /** The latest namespace sample of a source. */
 interface KeySample {
   takenAt: number;
-  namespaces: KeyNamespace[];
+  namespaces: ReadonlyMap<string, SampledNamespace>;
   sampledKeys: number;
-  /** Keys in the database when the sample was taken (DBSIZE). */
-  totalKeys: number;
+  /** Shared by estimates for an incomplete scan. */
+  totalKeys?: Promise<number>;
   /** The scan reached its end, so every key present throughout it was seen. */
   complete: boolean;
   /** A sampled key was found to have changed type; searches that begin from now on take a new sample. */
   stale: boolean;
-  fields: Map<string, Promise<SampledField[]>>;
+}
+
+interface SampledNamespace extends KeyNamespace {
+  details?: Promise<{ types: string[]; hashes: SampledKey[] }>;
+  fields?: Promise<SampledField[]>;
 }
 
 /** A hash field as search_objects lists it. */
@@ -91,15 +95,13 @@ interface SampledField {
   binary: boolean;
 }
 
-class RedisDSNParser implements DSNParser {
-  async parse(dsn: string): Promise<ParsedRedisDsn> {
-    try {
-      return parseRedisDsn(dsn);
-    } catch (error) {
-      throw new Error(
-        `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${DATABASES.redis.sampleDSN}`
-      );
-    }
+function redisTarget(dsn: string): ParsedRedisDsn {
+  try {
+    return parseRedisDsn(dsn);
+  } catch (error) {
+    throw new Error(
+      `Invalid Redis DSN: ${error instanceof Error ? error.message : String(error)}. Expected format: ${DATABASES.redis.sampleDSN}`
+    );
   }
 }
 
@@ -127,9 +129,7 @@ function connectTimeoutError(timeoutMs: number): Error {
  * list (redis-command-policy.ts), so nothing changes its state.
  */
 export class RedisConnector implements CommandConnector {
-  id = "redis" as const;
-  name = DATABASES[this.id].name;
-  dsnParser = new RedisDSNParser();
+  readonly id = "redis";
 
   private target: ParsedRedisDsn | null = null;
   private connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
@@ -140,23 +140,15 @@ export class RedisConnector implements CommandConnector {
   /** Counts disconnects, so an attempt that outlives one can tell. */
   private generation = 0;
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new RedisConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     if (initScript) {
       throw new Error("init_script is a SQL script and is not supported for Redis sources.");
     }
-    this.target = await this.dsnParser.parse(dsn);
+    this.target = redisTarget(dsn);
     if (config?.connectionTimeoutSeconds !== undefined) {
-      this.connectTimeoutMs = config.connectionTimeoutSeconds * 1000;
+      this.connectTimeoutMs = toTimeoutMs(config.connectionTimeoutSeconds);
     }
     await this.ready();
   }
@@ -250,7 +242,7 @@ export class RedisConnector implements CommandConnector {
    * may not run INFO. The version is given because Redis 6.0 requires it.
    */
   private async serverMode(client: RedisClient): Promise<string | undefined> {
-    const hello = shapeReply("HGETALL", await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO", "3"])).result;
+    const hello = convertMap(await client.withTypeMapping(REPLY_TYPE_MAPPING).sendCommand(["HELLO", "3"]));
     const mode = (hello as { mode?: unknown } | null)?.mode;
     return typeof mode === "string" ? mode : undefined;
   }
@@ -306,10 +298,16 @@ export class RedisConnector implements CommandConnector {
   beginSearch(): Connector {
     let pinned: Promise<KeySample> | undefined;
     const pinnedSample = (): Promise<KeySample> => (pinned ??= this.keySample());
-    // Everything but the sample is the connector's own, connection included
+    // Keep a failed estimate for this search too. The next search can retry
+    // without repeating the same failed command for every namespace.
+    let size: Promise<number> | undefined;
+    const pinnedSize = (sample: KeySample) => (size ??= this.totalKeys(sample));
     return new Proxy(this, {
-      get: (target, property, receiver) =>
-        property === "keySample" ? pinnedSample : Reflect.get(target, property, receiver),
+      get: (target, property, receiver) => {
+        if (property === "keySample") return pinnedSample;
+        if (property === "totalKeys") return pinnedSize;
+        return Reflect.get(target, property, receiver);
+      },
     });
   }
 
@@ -344,7 +342,6 @@ export class RedisConnector implements CommandConnector {
   /** SCAN from cursor 0 until enough distinct keys, the end of the keyspace, or the time limit. Never KEYS. */
   private async takeKeySample(): Promise<KeySample> {
     const startedAt = Date.now();
-    const totalKeys = Number(convertReply(await this.send(["DBSIZE"])));
     const seen = new Set<string>();
     const sampled: SampledKey[] = [];
     let cursor = "0";
@@ -353,33 +350,36 @@ export class RedisConnector implements CommandConnector {
     do {
       const [next, batch] = (await this.send(["SCAN", cursor, "COUNT", SAMPLE_SCAN_COUNT])) as [Buffer, Buffer[]];
       cursor = next.toString();
-      const fresh = freshKeys(batch, seen);
-      const types = await Promise.all(fresh.map((key) => this.send(["TYPE", key])));
-      fresh.forEach((raw, index) => {
+      for (const raw of freshKeys(batch, seen)) {
         const key = utf8(raw);
-        const type = String(convertReply(types[index]));
-        sampled.push(key === undefined ? { key: hexBytes(raw), raw, type } : { key, type });
-      });
+        sampled.push(key === undefined ? { key: hexBytes(raw), raw } : { key });
+      }
       complete = cursor === "0";
     } while (!complete && sampled.length < SAMPLE_MAX_KEYS && Date.now() - startedAt < SAMPLE_MAX_MS);
 
     return {
       takenAt: Date.now(),
-      namespaces: groupKeyNamespaces(sampled),
+      namespaces: new Map(groupKeyNamespaces(sampled).map((group) => [group.name, group])),
       sampledKeys: sampled.length,
-      totalKeys,
       complete,
       stale: false,
-      fields: new Map(),
     };
   }
 
-  private async namespace(name: string, schema?: string): Promise<{ sample: KeySample; namespace: KeyNamespace } | null> {
+  private totalKeys(sample: KeySample): Promise<number> {
+    if (!sample.totalKeys) {
+      sample.totalKeys = this.send(["DBSIZE"]).then((reply) => Number(convertReply(reply)));
+      sample.totalKeys.catch(() => { delete sample.totalKeys; });
+    }
+    return sample.totalKeys;
+  }
+
+  private async namespace(name: string, schema?: string): Promise<{ sample: KeySample; namespace: SampledNamespace } | null> {
     if (schema !== undefined && schema !== this.databaseName()) {
       return null;
     }
     const sample = await this.keySample();
-    const namespace = sample.namespaces.find((candidate) => candidate.name === name);
+    const namespace = sample.namespaces.get(name);
     return namespace ? { sample, namespace } : null;
   }
 
@@ -387,7 +387,7 @@ export class RedisConnector implements CommandConnector {
     if (schema !== undefined && schema !== this.databaseName()) {
       return [];
     }
-    return (await this.keySample()).namespaces.map((namespace) => namespace.name);
+    return [...(await this.keySample()).namespaces.keys()];
   }
 
   /**
@@ -403,7 +403,33 @@ export class RedisConnector implements CommandConnector {
     if (sample.complete || sample.sampledKeys === 0) {
       return namespace.keys.length;
     }
-    return Math.round((namespace.keys.length / sample.sampledKeys) * sample.totalKeys);
+    return Math.round((namespace.keys.length / sample.sampledKeys) * await this.totalKeys(sample));
+  }
+
+  // Names and row counts only need the sampled keys. Share TYPE replies
+  // between comments and field lookups for this namespace in this sample.
+  private namespaceDetails(namespace: SampledNamespace) {
+    if (!namespace.details) {
+      namespace.details = this.readTypes(namespace.keys);
+      namespace.details.catch(() => { delete namespace.details; });
+    }
+    return namespace.details;
+  }
+
+  private async readTypes(keys: SampledKey[]) {
+    const counts = new Map<string, number>();
+    const hashes: SampledKey[] = [];
+    for (let start = 0; start < keys.length; start += SAMPLE_SCAN_COUNT) {
+      const batch = keys.slice(start, start + SAMPLE_SCAN_COUNT);
+      const replies = await Promise.all(batch.map(({ raw, key }) => this.send(["TYPE", raw ?? key])));
+      replies.forEach((reply, i) => {
+        const type = String(convertReply(reply));
+        counts.set(type, (counts.get(type) ?? 0) + 1);
+        if (type === "hash" && hashes.length < FIELD_SAMPLE_KEYS) hashes.push(batch[i]);
+      });
+    }
+    const types = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type);
+    return { types, hashes };
   }
 
   /** The types seen, a key to read, and whether the count is counted or estimated. */
@@ -413,19 +439,20 @@ export class RedisConnector implements CommandConnector {
       return null;
     }
     const { sample, namespace } = found;
+    const { types } = await this.namespaceDetails(namespace);
     const count = sample.complete
       ? `counted from all ${sample.sampledKeys.toLocaleString("en-US")} keys`
-      : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${sample.totalKeys.toLocaleString("en-US")} keys`;
+      : `estimated from ${sample.sampledKeys.toLocaleString("en-US")} of ${(await this.totalKeys(sample)).toLocaleString("en-US")} keys`;
     // A key shown as hex cannot be read by that text, which names another key
     const example = namespace.exampleReadable
       ? `e.g. ${namespace.example}`
       : `e.g. ${namespace.example} (bytes shown as hex; not a name to read it by)`;
-    return `${namespace.types.join(", ")}; ${example}; ${count}`;
+    return `${types.join(", ")}; ${example}; ${count}`;
   }
 
   /**
-   * The hash fields of a namespace, from one HSCAN of up to 100 sampled hash
-   * keys. A large hash returns part of its fields in that call, so the list
+   * The hash fields of a namespace, from one HSCAN per sampled hash key.
+   * A large hash returns part of its fields in that call, so the list
    * can miss some, and no field is required: every one is nullable.
    */
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
@@ -434,13 +461,11 @@ export class RedisConnector implements CommandConnector {
       return [];
     }
     const { sample, namespace } = found;
-    let fields = sample.fields.get(namespace.name);
-    if (!fields) {
-      fields = this.sampleFields(sample, namespace);
-      sample.fields.set(namespace.name, fields);
-      fields.catch(() => sample.fields.delete(namespace.name));
+    if (!namespace.fields) {
+      namespace.fields = this.sampleFields(sample, namespace);
+      namespace.fields.catch(() => { delete namespace.fields; });
     }
-    return (await fields).map((field) => ({
+    return (await namespace.fields).map((field) => ({
       column_name: field.name,
       data_type: "string",
       is_nullable: "YES",
@@ -449,8 +474,8 @@ export class RedisConnector implements CommandConnector {
     }));
   }
 
-  private async sampleFields(sample: KeySample, namespace: KeyNamespace): Promise<SampledField[]> {
-    const hashes = namespace.keys.filter((entry) => entry.type === "hash").slice(0, FIELD_SAMPLE_KEYS);
+  private async sampleFields(sample: KeySample, namespace: SampledNamespace): Promise<SampledField[]> {
+    const { hashes } = await this.namespaceDetails(namespace);
     const replies = await Promise.all(
       hashes.map(async (entry) => {
         try {
@@ -511,6 +536,3 @@ export class RedisConnector implements CommandConnector {
     throw new Error(`Redis has no stored procedures: '${procedureName}' not found.`);
   }
 }
-
-const redisConnector = new RedisConnector();
-ConnectorRegistry.register(redisConnector);

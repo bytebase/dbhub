@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { statSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { OmniError, OmniRuntime, omni } from "../omni-runtime.js";
 import { classifySQL, isSqlAllowed } from "../sql-access-policy.js";
 
@@ -12,7 +13,9 @@ describe("Omni read-only gate", () => {
   it("loads the bundled parser within its size budget", () => {
     omni.prepare();
     const wasm = new URL("../../../omni/build/adapter.wasm", import.meta.url);
-    expect(statSync(wasm).size).toBeLessThan(10_000_000);
+    // Every install downloads the parser. Compare compressed bytes at a
+    // fixed gzip level (about 2.60 MB with both result rewriters).
+    expect(gzipSync(readFileSync(wasm), { level: 6 }).length).toBeLessThan(2_750_000);
     expect(omni.inspect("mysql", "SELECT 1; SELECT 2")).toBeNull();
   });
 
@@ -30,7 +33,7 @@ describe("Omni read-only gate", () => {
     expect(omni.split(d, "SELECT 1")).toEqual([{ start: 0, end: 8, empty: false }]);
   });
 
-  it("checks ambiguous batches and the original byte length before entering WASM", () => {
+  it("checks ambiguous batches and the original byte length before parsing the AST", () => {
     const parse = vi.spyOn(omni, "inspect");
     for (const sql of [
       "SELECT 1; /*! SELECT 2 */",
@@ -84,6 +87,7 @@ function bridge(body: string) {
             if (first) { first = false; ${body} }
             return "parseError";
           };
+          globalThis.lexSQL = () => JSON.stringify({ complete: true, spans: [] });
           globalThis.splitSQL = () => {
             if (first) { first = false; ${body} }
             return "[0,8,0]";

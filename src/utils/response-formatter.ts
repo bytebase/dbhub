@@ -18,7 +18,7 @@ function jsonContent(body: unknown) {
   return [
     {
       type: "text" as const,
-      text: JSON.stringify(body, replaceValue, 2),
+      text: JSON.stringify(body, replaceValue),
       mimeType: "application/json",
     },
   ];

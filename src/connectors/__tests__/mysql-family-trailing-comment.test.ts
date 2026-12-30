@@ -113,7 +113,7 @@ describe.each(connectors)(
       expect(resultSets).toEqual([
         { sql: "SELECT * FROM users", rows: [{ n: 1 }, { n: 2 }], rowCount: 2, truncated: true },
       ]);
-      expect(sent).toEqual(["SELECT * FROM users\nLIMIT 3\n/*a='b'*/;"]);
+      expect(sent).toEqual(["SELECT * FROM users LIMIT 3\n/*a='b'*/;"]);
     });
 
     it("returns one result set per statement of a batch that ends in a comment", async () => {

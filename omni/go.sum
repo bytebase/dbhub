@@ -1,4 +1,4 @@
-github.com/bytebase/omni v0.0.0-20261225164111-e314db6509f1 h1:gLHS991dO6pZcwO/gwK3NWcTlRw/DKaK/kxYCs+zsw0=
-github.com/bytebase/omni v0.0.0-20261225164111-e314db6509f1/go.mod h1:DkZ+JTRT+YeM0jsB97y4ckcUUfALmb9pG5P+ft6z4LU=
+github.com/bytebase/omni v0.0.0-20261229114621-9888b6411fcd h1:6daE5q+/pvwoSvtaz1BuVxb1W2c3+meQYfP6oLh8S7g=
+github.com/bytebase/omni v0.0.0-20261229114621-9888b6411fcd/go.mod h1:DkZ+JTRT+YeM0jsB97y4ckcUUfALmb9pG5P+ft6z4LU=
 google.golang.org/protobuf v1.36.11 h1:fV6ZwhNocDyBLK0dj+fg8ektcVegBBuEolpbTQyBNVE=
 google.golang.org/protobuf v1.36.11/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=

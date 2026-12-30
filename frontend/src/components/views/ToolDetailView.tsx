@@ -1,27 +1,25 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useReducer, useState, useCallback, useMemo, useRef } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { useParams, Navigate, useSearchParams } from 'react-router-dom';
-import { fetchSource } from '../../api/sources';
-import { executeTool } from '../../api/tools';
-import { ApiError } from '../../api/errors';
-import { buildSqlPreview } from '../../lib/sql-preview';
-import { generateId } from '../../lib/utils';
+import { Navigate } from 'react-router-dom';
+import { useSourceParams } from '../../lib/routes';
+import { useSource } from '../../hooks/use-page-data';
 import type { DatabaseType, Tool } from '../../types/datasource';
-import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
-import { parseParameterValues, validateParameterInput, type ParameterValues } from '../tool/ParameterForm';
+import { executeTool } from '../../api/tools';
+import { useToolUrlState } from '../../hooks/use-tool-url-state';
 import {
-  DEFAULT_SEARCH_OBJECTS_VALUES,
   buildSearchObjectsArgs,
   formatSearchObjectsCall,
-  isSearchDetailLevel,
-  isSearchObjectType,
-  supportsSchemaFilter,
-  supportsTableFilter,
   validateSearchObjects,
   type SearchObjectsErrors,
   type SearchObjectsValues,
-} from '../tool/SearchObjectsForm';
+} from '../../lib/search-objects';
+import { buildSqlPreview } from '../../lib/sql-preview';
+import { generateId } from '../../lib/utils';
+import { SqlEditor, ParameterForm, SearchObjectsForm, RunButton, ResultsTabs, type ResultTab, type SqlEditorHandle } from '../tool';
+import { parameterInputName, parseParameterValues, validateParameterInput } from '../../lib/tool-parameters';
+import { emptyTabs, resultTabsReducer, statementTabs } from '../../lib/result-tabs';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
 import { Lock, PencilLine } from 'lucide-react';
 import CopyIcon from '../icons/CopyIcon';
@@ -81,218 +79,96 @@ const styles = stylex.create({
 });
 
 export default function ToolDetailView() {
-  const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [tool, setTool] = useState<Tool | null>(null);
-  const [database, setDatabase] = useState<DatabaseType | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [error, setError] = useState<ApiError | null>(null);
+  const { sourceId, toolName } = useSourceParams();
+  const { data: source, isLoading, error, retry } = useSource(toolName ? sourceId : undefined, toolName);
 
-  // Ref to access SqlEditor's selection
+  if (!sourceId || !toolName) {
+    return <Navigate to="/" replace />;
+  }
+
+  if (isLoading) return <PageLoading label="Loading tool details…" />;
+
+  if (error) {
+    if (error.status === 404) return <Navigate to="/404" replace />;
+    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={retry} />;
+  }
+
+  const tool = source?.tools.find(t => t.name === toolName);
+  if (!source || !tool) return <Navigate to="/404" replace />;
+
+  const command = tool.kind === 'execute_command';
+  return (
+    <div {...stylex.props(layout.page, layout.narrow)}>
+      <div {...stylex.props(layout.stack, command ? styles.placeholderSections : styles.sections)}>
+        <div {...stylex.props(layout.stack, styles.header)}>
+          <div {...stylex.props(styles.heading)}>
+            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
+            <ToolAccessBadge readonly={tool.readonly} />
+          </div>
+          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere, command && styles.preLine)}>{tool.description}</p>
+        </div>
+        {command ? (
+          <div {...stylex.props(styles.placeholder)}>
+            <p {...stylex.props(text.muted)}>Interactive UI for this tool is coming soon.</p>
+          </div>
+        ) : (
+          <Suspense fallback={<div role="status" {...stylex.props(text.muted)}>Loading SQL editor…</div>}>
+            <ToolRunner key={JSON.stringify([sourceId, toolName])} tool={tool} database={source.type} />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Pending runs can only update the runner that started them. Query string edits keep it mounted.
+function ToolRunner({ tool, database }: { tool: Tool; database: DatabaseType }) {
   const sqlEditorRef = useRef<SqlEditorHandle>(null);
-
-  // Query state
-  const [sql, setSql] = useState(() => searchParams.get('sql') || '');
-  const [params, setParams] = useState<ParameterValues>({});
-  const [searchValues, setSearchValues] = useState<SearchObjectsValues>(DEFAULT_SEARCH_OBJECTS_VALUES);
   const [searchErrors, setSearchErrors] = useState<SearchObjectsErrors>({});
-  const [resultTabs, setResultTabs] = useState<ResultTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [justCompleted, setJustCompleted] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState('');
+  const [{ tabs, activeTabId }, dispatch] = useReducer(resultTabsReducer, emptyTabs);
+  const [status, setStatus] = useState<'idle' | 'running' | 'completed'>('idle');
+  const isRunning = status === 'running';
+  const { copy, copied, failed: copyFailed, reset: resetCopy } = useClipboard(2000);
   const [sqlError, setSqlError] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
+  // A shortcut and a submit can arrive before the button renders as disabled.
   const runningRef = useRef(false);
-  const runGeneration = useRef(0);
-  const syncedSearch = useRef<string | null>(null);
-  const hydratedTool = useRef<Tool | null>(null);
 
   useEffect(() => {
-    if (!justCompleted) return;
-    const timer = setTimeout(() => setJustCompleted(false), 2500);
+    if (status !== 'completed') return;
+    const timer = setTimeout(() => setStatus('idle'), 2500);
     return () => clearTimeout(timer);
-  }, [justCompleted]);
+  }, [status]);
 
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  useEffect(() => {
-    if (!sourceId || !toolName) return;
-
-    let active = true;
-    runGeneration.current++;
-    runningRef.current = false;
-    setIsRunning(false);
-    setJustCompleted(false);
-    setIsLoading(true);
-    setError(null);
-    // Reset result state when switching tools
-    setResultTabs([]);
-    setActiveTabId(null);
-
-    fetchSource(sourceId)
-      .then((sourceData) => {
-        if (!active) return;
-        const foundTool = sourceData.tools.find((t) => t.name === toolName);
-        setTool(foundTool || null);
-        setDatabase(sourceData.type);
-        setIsLoading(false);
-      })
-      .catch((err: ApiError) => {
-        if (!active) return;
-        setError(err);
-        setIsLoading(false);
-      });
-    return () => { active = false; runGeneration.current++; };
-  }, [sourceId, toolName, loadAttempt]);
-
-  const toolType = tool?.kind;
+  const toolType = tool.kind;
   const takesSql = toolType === 'execute_sql' || toolType === 'explain_sql';
   // DBHub fills these in from the principal making the call. The Workbench is
   // for operators, who are none, so it shows such a tool and cannot run it.
-  const boundParameters = tool?.parameters.filter(parameter => parameter.from) ?? [];
+  const boundParameters = tool.parameters.filter(parameter => parameter.from);
   const needsPrincipal = boundParameters.length > 0;
 
-  // Ignore our own debounced URL writes; hydrate on navigation or a new tool.
-  useEffect(() => {
-    if (!tool || isLoading) return;
-    const search = searchParams.toString();
-    if (hydratedTool.current === tool && syncedSearch.current === search) return;
-    hydratedTool.current = tool;
-    syncedSearch.current = search;
-    setParams(Object.fromEntries(tool.parameters.flatMap(parameter => {
-      const value = searchParams.get(parameter.name);
-      return value === null ? [] : [[parameter.name, value]];
-    })));
-    const urlObjectType = searchParams.get('object_type');
-    const urlDetailLevel = searchParams.get('detail_level');
-    setSearchValues({
-      object_type: isSearchObjectType(urlObjectType) ? urlObjectType : DEFAULT_SEARCH_OBJECTS_VALUES.object_type,
-      detail_level: isSearchDetailLevel(urlDetailLevel) ? urlDetailLevel : DEFAULT_SEARCH_OBJECTS_VALUES.detail_level,
-      pattern: searchParams.get('pattern') ?? DEFAULT_SEARCH_OBJECTS_VALUES.pattern,
-      schema: searchParams.get('schema') ?? '',
-      table: searchParams.get('table') ?? '',
-      limit: searchParams.get('limit') ?? DEFAULT_SEARCH_OBJECTS_VALUES.limit,
-    });
+  const resetFeedback = useCallback(() => {
     setSearchErrors({});
-    setSql(searchParams.get('sql') || '');
     setSqlError('');
-    setCopyError('');
-    setCopied(false);
-  }, [tool, isLoading, searchParams]);
+    resetCopy();
+  }, [resetCopy]);
+  const { sql, params, searchValues, updateInputs } = useToolUrlState(tool, resetFeedback);
 
-  // Update URL when sql changes (debounced)
-  useEffect(() => {
-    if (!takesSql || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-
-        if (sql.trim()) {
-          newParams.set('sql', sql);
-        } else {
-          newParams.delete('sql');
-        }
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [sql, takesSql, isLoading, setSearchParams]);
-
-  // Update URL when params change (debounced for custom tools)
-  useEffect(() => {
-    if (toolType !== 'custom' || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-
-        // Clear all non-reserved params first
-        Array.from(newParams.keys()).forEach(key => {
-          if (key !== 'sql') {
-            newParams.delete(key);
-          }
-        });
-
-        // Add current param values
-        Object.entries(params).forEach(([key, value]) => {
-          if (value !== undefined && value !== null && value !== '') {
-            newParams.set(key, String(value));
-          }
-        });
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [params, toolType, isLoading, setSearchParams]);
-
-  // Update URL when search_objects filters change (debounced)
-  useEffect(() => {
-    if (toolType !== 'search_objects' || isLoading) return;
-
-    const timer = setTimeout(() => {
-      setSearchParams((currentParams) => {
-        const newParams = new URLSearchParams(currentParams);
-        for (const key of ['object_type', 'detail_level', 'pattern', 'schema', 'table', 'limit']) {
-          newParams.delete(key);
-        }
-
-        if (searchValues.object_type !== DEFAULT_SEARCH_OBJECTS_VALUES.object_type) {
-          newParams.set('object_type', searchValues.object_type);
-        }
-        if (searchValues.detail_level !== DEFAULT_SEARCH_OBJECTS_VALUES.detail_level) {
-          newParams.set('detail_level', searchValues.detail_level);
-        }
-        if (searchValues.pattern !== DEFAULT_SEARCH_OBJECTS_VALUES.pattern) {
-          newParams.set('pattern', searchValues.pattern);
-        }
-        if (supportsSchemaFilter(searchValues.object_type) && searchValues.schema.trim()) {
-          newParams.set('schema', searchValues.schema.trim());
-        }
-        if (supportsTableFilter(searchValues.object_type) && searchValues.table.trim()) {
-          newParams.set('table', searchValues.table.trim());
-        }
-        if (searchValues.limit.trim() && searchValues.limit.trim() !== DEFAULT_SEARCH_OBJECTS_VALUES.limit) {
-          newParams.set('limit', searchValues.limit.trim());
-        }
-
-        syncedSearch.current = newParams.toString();
-        return newParams;
-      }, { replace: true });
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [searchValues, toolType, isLoading, setSearchParams]);
-
-  const getSqlPreview = useCallback((): string => {
-    if (tool?.kind !== 'custom' || !database) return '';
-    // No form to fill in, so show the statement as it is configured. A value
-    // in the URL must not pass for the bound one.
-    if (needsPrincipal) return tool.statement ?? '';
-    return buildSqlPreview(tool, parseParameterValues(tool.parameters, params), database);
+  const customCall = useMemo(() => {
+    if (tool.kind !== 'custom' || needsPrincipal) return;
+    const args = parseParameterValues(tool.parameters, params);
+    return { args, executedSql: buildSqlPreview(tool, args, database) };
   }, [needsPrincipal, params, tool, database]);
+  // Bound statements stay as configured. URL values cannot stand in for the principal.
+  const editorSql = takesSql ? sql : customCall?.executedSql ?? tool.statement ?? '';
 
   const handleSearchChange = useCallback((nextValues: SearchObjectsValues) => {
-    setSearchValues(nextValues);
+    updateInputs({ searchValues: nextValues });
     setSearchErrors((prev) => (Object.keys(prev).length > 0 ? validateSearchObjects(nextValues) : prev));
-  }, []);
+  }, [updateInputs]);
 
-  // Run query
-  const handleRun = useCallback(async () => {
-    if (!tool || !toolName || needsPrincipal || runningRef.current) return;
+  const prepareRun = useCallback(() => {
+    if (needsPrincipal) return;
 
     if (toolType === 'search_objects') {
       const nextErrors = validateSearchObjects(searchValues);
@@ -304,283 +180,192 @@ export default function ToolDetailView() {
         return;
       }
       setSearchErrors({});
-    } else {
-      for (const parameter of tool.parameters) {
-        const input = formRef.current?.elements.namedItem(parameter.name);
-        if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
-          validateParameterInput(input, parameter);
-        }
-      }
-      if (!formRef.current?.checkValidity()) {
-        formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
-        return;
-      }
-      if (takesSql && !sql.trim()) {
-        setSqlError('Enter a SQL statement to run.');
-        sqlEditorRef.current?.focus();
-        return;
-      }
+      const args = buildSearchObjectsArgs(searchValues);
+      return { args, executedSql: formatSearchObjectsCall(tool.name, args) };
     }
 
+    for (const parameter of tool.parameters) {
+      const input = formRef.current?.elements.namedItem(parameterInputName(parameter.name));
+      if (input instanceof HTMLInputElement && parameter.type !== 'boolean') {
+        validateParameterInput(input, parameter);
+      }
+    }
+    if (!formRef.current?.checkValidity()) {
+      formRef.current?.querySelector<HTMLElement>(':invalid')?.focus();
+      return;
+    }
+    if (takesSql && !sql.trim()) {
+      setSqlError('Enter a SQL statement to run.');
+      sqlEditorRef.current?.focus();
+      return;
+    }
+    if (takesSql) {
+      const executedSql = sqlEditorRef.current?.getSelectedSql() ?? sql;
+      return { args: { sql: executedSql }, executedSql };
+    }
+    return customCall ?? { args: {}, executedSql: '' };
+  }, [tool, toolType, takesSql, needsPrincipal, sql, searchValues, customCall]);
+
+  const handleRun = useCallback(async () => {
+    if (runningRef.current) return;
+    const call = prepareRun();
+    if (!call) return;
+
     runningRef.current = true;
-    setIsRunning(true);
-    setJustCompleted(false);
+    setStatus('running');
 
     const startTime = performance.now();
-    const generation = runGeneration.current;
-    const searchArgs = toolType === 'search_objects' ? buildSearchObjectsArgs(searchValues) : null;
-    const sqlToExecute = takesSql
-      ? sqlEditorRef.current?.getSelectedSql() ?? sql
-      : searchArgs
-        ? formatSearchObjectsCall(toolName, searchArgs)
-        : getSqlPreview();
 
     try {
-      const args = takesSql ? { sql: sqlToExecute } : searchArgs ?? parseParameterValues(tool.parameters, params);
-      const queryResults = await executeTool(tool, args);
-
-      if (generation !== runGeneration.current) return;
-      const endTime = performance.now();
-      const duration = endTime - startTime;
-      const timestamp = new Date();
-      const isBatch = queryResults.length > 1;
-
-      // One tab per statement, so a multi-statement batch's results don't get
-      // collapsed into a single tab - only the first tab's time reflects the
-      // whole batch's duration, since the others didn't wait separately.
-      const newTabs: ResultTab[] = queryResults.map((result, index) => ({
-        id: generateId(),
-        // Offset timestamps so tabs from the same run sort stably and get distinct ids/keys.
-        timestamp: new Date(timestamp.getTime() + index),
-        result,
-        error: null,
-        executedSql: result.sql ?? sqlToExecute,
-        executionTimeMs: index === 0 ? duration : undefined,
-        statementIndex: isBatch ? index + 1 : undefined,
-        statementTotal: isBatch ? queryResults.length : undefined,
-      }));
-      setResultTabs(prev => [...newTabs, ...prev]);
-      setActiveTabId(newTabs[0]?.id ?? null);
-      setJustCompleted(true);
+      const results = await executeTool(tool, call.args);
+      dispatch({ type: 'add', tabs: statementTabs(results, call.executedSql, performance.now() - startTime) });
+      setStatus('completed');
     } catch (err) {
-      if (generation !== runGeneration.current) return;
+      setStatus('idle');
       const errorTab: ResultTab = {
         id: generateId(),
         timestamp: new Date(),
         result: null,
         error: err instanceof Error ? err.message : 'Query failed',
-        executedSql: sqlToExecute,
+        executedSql: call.executedSql,
         executionTimeMs: performance.now() - startTime,
       };
-      setResultTabs(prev => [errorTab, ...prev]);
-      setActiveTabId(errorTab.id);
+      dispatch({ type: 'add', tabs: [errorTab] });
     } finally {
-      if (generation === runGeneration.current) {
-        runningRef.current = false;
-        setIsRunning(false);
-      }
+      runningRef.current = false;
     }
-  }, [tool, toolName, toolType, takesSql, needsPrincipal, sql, params, searchValues, getSqlPreview]);
+  }, [tool, prepareRun]);
 
-  const handleCopy = useCallback(async () => {
-    const sqlToCopy = takesSql ? sql : getSqlPreview();
-    try {
-      await navigator.clipboard.writeText(sqlToCopy);
-      setCopyError('');
-      setCopied(true);
-    } catch {
-      setCopyError('Could not copy SQL. Select the statement and copy it manually.');
-    }
-  }, [takesSql, sql, getSqlPreview]);
-
-  const handleSqlChange = useCallback((value: string) => {
-    setSql(value);
-    if (value.trim()) setSqlError('');
+  // Edits in the form leave existing results unchanged.
+  const selectTab = useCallback((id: string) => dispatch({ type: 'select', id }), []);
+  const closeTab = useCallback((id: string) => dispatch({ type: 'close', id }), []);
+  const editQuery = useCallback(() => {
+    const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
+    if (input) input.focus();
+    else sqlEditorRef.current?.focus();
   }, []);
 
-  const handleTabClose = useCallback((idToClose: string) => {
-    setResultTabs(prev => {
-      const index = prev.findIndex(tab => tab.id === idToClose);
-      const newTabs = prev.filter(tab => tab.id !== idToClose);
-
-      if (idToClose === activeTabId && newTabs.length > 0) {
-        const nextIndex = Math.min(index, newTabs.length - 1);
-        setActiveTabId(newTabs[nextIndex].id);
-      } else if (newTabs.length === 0) {
-        setActiveTabId(null);
-      }
-
-      return newTabs;
-    });
-  }, [activeTabId]);
-
-  if (!sourceId || !toolName) {
-    return <Navigate to="/" replace />;
-  }
-
-  if (isLoading) return <PageLoading label="Loading tool details…" />;
-
-  if (error) {
-    if (error.status === 404) return <Navigate to="/404" replace />;
-    return <PageLoadError title="Could not load this tool" message={error.message} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
-  }
-
-  if (!tool) {
-    return <Navigate to="/404" replace />;
-  }
-
-  // execute_command (MongoDB / Redis) placeholder: a command document has no input here yet.
-  if (toolType === 'execute_command') {
-    return (
-      <div {...stylex.props(layout.page, layout.narrow)}>
-        <div {...stylex.props(layout.stack, styles.placeholderSections)}>
-          <div {...stylex.props(styles.heading)}>
-            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
-            <ToolAccessBadge readonly={tool.readonly} />
-          </div>
-          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere, styles.preLine)}>{tool.description}</p>
-          <div {...stylex.props(styles.placeholder)}>
-            <p {...stylex.props(text.muted)}>
-              Interactive UI for this tool is coming soon.
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const handleSqlChange = useCallback((value: string) => {
+    updateInputs({ sql: value });
+    if (value.trim()) setSqlError('');
+  }, [updateInputs]);
 
   return (
-    <div {...stylex.props(layout.page, layout.narrow)}>
-      <div {...stylex.props(layout.stack, styles.sections)}>
-        {/* Header */}
-        <div {...stylex.props(layout.stack, styles.header)}>
-          <div {...stylex.props(styles.heading)}>
-            <h1 {...stylex.props(text.page, text.anywhere, styles.title)}>{tool.name}</h1>
-            <ToolAccessBadge readonly={tool.readonly} />
+    <>
+      <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
+        {/* Search Objects Form */}
+        {toolType === 'search_objects' && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>Search parameters</h2>
+            <div {...stylex.props(card.base, card.padded)}>
+              <SearchObjectsForm
+                values={searchValues}
+                errors={searchErrors}
+                onChange={handleSearchChange}
+              />
+            </div>
           </div>
-          <p {...stylex.props(text.body, text.muted, text.prose, text.pretty, text.anywhere)}>{tool.description}</p>
-        </div>
+        )}
 
-        <form ref={formRef} noValidate onSubmit={event => { event.preventDefault(); void handleRun(); }} {...stylex.props(layout.stack, styles.form)}>
-          {/* Search Objects Form */}
-          {toolType === 'search_objects' && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Search parameters</h2>
-              <div {...stylex.props(card.base, card.padded)}>
-                <SearchObjectsForm
-                  values={searchValues}
-                  errors={searchErrors}
-                  onChange={handleSearchChange}
-                />
-              </div>
-            </div>
-          )}
+        {needsPrincipal && (
+          <div role="note" {...stylex.props(card.base, card.padded, layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>This tool needs a named principal</h2>
+            <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty, text.anywhere)}>
+              DBHub fills in {boundParameters.map(parameter => `${parameter.name} (${parameter.from})`).join(', ')} from
+              the caller. Call it from an MCP client that uses a principal's token. It cannot run in the Workbench.
+            </p>
+          </div>
+        )}
 
-          {needsPrincipal && (
-            <div role="note" {...stylex.props(card.base, card.padded, layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>This tool needs a named principal</h2>
-              <p {...stylex.props(text.sm, text.muted, text.prose, text.pretty, text.anywhere)}>
-                DBHub fills in {boundParameters.map(parameter => `${parameter.name} (${parameter.from})`).join(', ')} from
-                the caller. Call it from an MCP client that uses a principal's token. It cannot run in the Workbench.
-              </p>
-            </div>
-          )}
-
-          {/* Parameter Form (custom tools only, show before SQL) */}
-          {toolType === 'custom' && !needsPrincipal && tool.parameters.length > 0 && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
-              <div {...stylex.props(card.base, card.padded)}>
-                <ParameterForm
-                  key={`${sourceId}/${toolName}`}
-                  parameters={tool.parameters}
-                  values={params}
-                  onChange={setParams}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* SQL Editor */}
-          {(takesSql || toolType === 'custom') && (
-            <div {...stylex.props(layout.stack, styles.section)}>
-              <div {...stylex.props(styles.editorHeader)}>
-                <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
-                  SQL statement
-                </h2>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={handleCopy}
-                  sx={[styles.copy, styles.copyColor]}
-                  aria-label={copied ? 'SQL copied' : 'Copy SQL'}
-                  title="Copy SQL"
-                >
-                  {copied ? (
-                    <>
-                      <CheckIcon />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <CopyIcon />
-                      Copy
-                    </>
-                  )}
-                </Button>
-              </div>
-              <SqlEditor
-                ref={sqlEditorRef}
-                value={takesSql ? sql : getSqlPreview()}
-                onChange={takesSql ? handleSqlChange : undefined}
-                onRunShortcut={needsPrincipal ? undefined : handleRun}
-                disabled={isRunning}
-                ariaLabelledBy="sql-statement-label"
-                error={sqlError}
-                readOnly={!takesSql}
-                placeholder={
-                  takesSql
-                    ? 'SELECT * FROM table_name LIMIT 10;'
-                    : undefined
-                }
+        {/* Parameter Form (custom tools only, show before SQL) */}
+        {toolType === 'custom' && !needsPrincipal && tool.parameters.length > 0 && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <h2 {...stylex.props(text.label, styles.sectionTitle)}>Parameters</h2>
+            <div {...stylex.props(card.base, card.padded)}>
+              <ParameterForm
+                parameters={tool.parameters}
+                values={params}
+                onChange={params => updateInputs({ params })}
               />
-              {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
-              {copyError && <p role="alert" {...stylex.props(text.caption, styles.error)}>{copyError}</p>}
-              <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
             </div>
-          )}
+          </div>
+        )}
 
-          {/* Run Button */}
-          {!needsPrincipal && (
-            <div {...stylex.props(styles.run)}>
-              <RunButton
-                onShortcut={handleRun}
-                loading={isRunning}
-              />
-              <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
-                {justCompleted && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
-              </span>
+        {/* SQL Editor */}
+        {(takesSql || toolType === 'custom') && (
+          <div {...stylex.props(layout.stack, styles.section)}>
+            <div {...stylex.props(styles.editorHeader)}>
+              <h2 id="sql-statement-label" {...stylex.props(text.label, styles.sectionTitle)}>
+                SQL statement
+              </h2>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => copy(editorSql)}
+                sx={[styles.copy, styles.copyColor]}
+                aria-label={copied ? 'SQL copied' : 'Copy SQL'}
+                title="Copy SQL"
+              >
+                {copied ? (
+                  <>
+                    <CheckIcon />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <CopyIcon />
+                    Copy
+                  </>
+                )}
+              </Button>
             </div>
-          )}
+            <SqlEditor
+              ref={sqlEditorRef}
+              value={editorSql}
+              onChange={takesSql ? handleSqlChange : undefined}
+              onRunShortcut={needsPrincipal ? undefined : handleRun}
+              disabled={isRunning}
+              ariaLabelledBy="sql-statement-label"
+              error={sqlError}
+              readOnly={!takesSql}
+              placeholder={
+                takesSql
+                  ? 'SELECT * FROM table_name LIMIT 10;'
+                  : undefined
+              }
+            />
+            {sqlError && <p id="sql-statement-error" role="alert" {...stylex.props(text.caption, styles.error)}>{sqlError}</p>}
+            {copyFailed && <p role="alert" {...stylex.props(text.caption, styles.error)}>Could not copy SQL. Select the statement and copy it manually.</p>}
+            <span role="status" {...stylex.props(a11y.srOnly)}>{copied ? 'SQL copied to clipboard.' : ''}</span>
+          </div>
+        )}
 
-        </form>
+        {/* Run Button */}
+        {!needsPrincipal && (
+          <div {...stylex.props(styles.run)}>
+            <RunButton
+              onShortcut={handleRun}
+              loading={isRunning}
+            />
+            <span role="status" {...stylex.props(styles.completed, text.caption, text.muted)}>
+              {status === 'completed' && <><span aria-hidden="true" {...stylex.props(styles.completedIcon)}><CheckIcon /></span>{toolType === 'search_objects' ? 'Search completed' : 'Query completed'}</>}
+            </span>
+          </div>
+        )}
 
-        {/* Results */}
-        {!needsPrincipal && <ResultsTabs
-          tabs={resultTabs}
-          activeTabId={activeTabId}
-          onTabSelect={setActiveTabId}
-          onTabClose={handleTabClose}
-          isLoading={isRunning}
-          executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
-          onEditQuery={() => {
-            const input = formRef.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), [role="checkbox"], [data-slot="select-trigger"]');
-            if (input) input.focus();
-            else sqlEditorRef.current?.focus();
-          }}
-        />}
-      </div>
-    </div>
+      </form>
+
+      {/* Results */}
+      {!needsPrincipal && <ResultsTabs
+        tabs={tabs}
+        activeTabId={activeTabId}
+        onTabSelect={selectTab}
+        onTabClose={closeTab}
+        isLoading={isRunning}
+        executedLabel={toolType === 'search_objects' ? 'search call' : toolType === 'explain_sql' ? 'explained SQL' : 'executed SQL'}
+        onEditQuery={editQuery}
+      />}
+    </>
   );
 }
 

@@ -5,14 +5,12 @@ import { COMMAND_ENGINES, isCommandReadOnly } from "./command-engines.js";
 import type { ConnectorManager } from "../connectors/manager.js";
 import type { Config, Source } from "../config/live.js";
 import type { ToolResponse } from "../utils/tool-handler-helpers.js";
-import { resolveSourceType } from "../utils/dsn-obfuscate.js";
 import { OmniError } from "../utils/omni-runtime.js";
 import { classifySQL } from "../utils/sql-access-policy.js";
 import { createCustomTool } from "./custom-tool-handler.js";
 import type { BuiltinToolConfig, CustomToolConfig, ToolConfig } from "../types/config.js";
-import { builtinTools, isCustomToolConfig, needsPrincipal } from "./builtin-tools.js";
+import { builtinTools, isCustomToolConfig } from "./builtin-tools.js";
 import { exposedBuiltinToolName } from "../utils/normalize-id.js";
-import { isGranted } from "../access/grants.js";
 
 /**
  * Everything one tool is registered with, built from a configuration without
@@ -46,17 +44,26 @@ export function buildToolDefinitions(config: Config, manager: ConnectorManager):
     throw new Error("No database sources configured");
   }
 
-  const definitions: ToolDefinition[] = [];
+  const definitions = new Map<string, ToolDefinition>();
   for (const source of config.sources.values()) {
     for (const toolConfig of config.tools.getEnabledToolConfigs(source.config.id)) {
-      definitions.push(
-        isCustomToolConfig(toolConfig)
-          ? buildCustomToolDefinition(source, toolConfig, manager)
-          : buildBuiltinToolDefinition(source, toolConfig, config, manager)
-      );
+      const definition = isCustomToolConfig(toolConfig)
+        ? buildCustomToolDefinition(source, toolConfig, manager)
+        : buildBuiltinToolDefinition(source, toolConfig, config, manager);
+
+      // Distinct source IDs can normalize to the same built-in tool suffix.
+      const { name, sourceId } = definition;
+      const other = definitions.get(name);
+      if (other) {
+        throw new Error(
+          `Sources '${other.sourceId}' and '${sourceId}' both expose a tool named '${name}'. ` +
+            "Source ids must differ in more than punctuation."
+        );
+      }
+      definitions.set(name, definition);
     }
   }
-  return definitions;
+  return [...definitions.values()];
 }
 
 /**
@@ -70,9 +77,9 @@ export function registerTools(
   config: Config,
   principal?: string
 ): RegisteredToolHandle[] {
-  const definitions = config.tools.definitions.filter(({ sourceId, tool }) =>
-    principal === undefined ? !needsPrincipal(tool) : isGranted(config.access, principal, sourceId, tool.name)
-  );
+  const definitions = principal === undefined
+    ? config.tools.operatorDefinitions
+    : config.tools.getPrincipalDefinitions(config.access, principal);
   return definitions.map((definition) => server.registerTool(definition.name, definition.config, definition.handler));
 }
 
@@ -89,9 +96,9 @@ function buildBuiltinToolDefinition(
   manager: ConnectorManager
 ): ToolDefinition {
   const { id, description } = source.config;
-  const dbType = resolveSourceType(source.config);
+  const dbType = source.type;
   const spec = builtinTools[tool.name];
-  if (!dbType || !spec.supports(dbType)) {
+  if (!spec.supports(dbType)) {
     throw new Error(`Tool '${tool.name}' is not available on source '${id}' (${dbType}).`);
   }
   const { isSingleSource } = config.tools;
@@ -117,7 +124,7 @@ function buildBuiltinToolDefinition(
         openWorldHint: false,
       },
     },
-    handler: spec.createHandler({ name, manager, source, tool }),
+    handler: spec.createHandler({ name, manager, source, tool, readonly }),
   };
 }
 
@@ -126,7 +133,8 @@ function buildCustomToolDefinition(
   toolConfig: CustomToolConfig,
   manager: ConnectorManager
 ): ToolDefinition {
-  const { id, type: dbType } = source.config;
+  const { id } = source.config;
+  const dbType = source.type;
   // The registry rejects a custom tool on a document source at load.
   if (!isSqlConnectorType(dbType)) {
     throw new Error(`Custom tool '${toolConfig.name}' needs a SQL source; '${id}' is ${dbType}.`);
@@ -142,7 +150,9 @@ function buildCustomToolDefinition(
     if (!(error instanceof OmniError)) throw error;
   }
 
-  const { inputSchema, handler } = createCustomTool({ name: toolConfig.name, manager, source, tool: toolConfig });
+  const { inputSchema, handler } = createCustomTool({
+    name: toolConfig.name, manager, source, tool: toolConfig, readonly: toolConfig.readonly === true,
+  });
   return {
     name: toolConfig.name,
     sourceId: id,

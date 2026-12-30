@@ -1,3 +1,5 @@
+import { consistentReading, isOmniDialect } from "./mysql-lex.js";
+import { inspectMySQL } from "./omni-runtime.js";
 import { isPostgresSelect } from "./postgres-sql.js";
 import { blankCommentsAndStrings, declaresOraclePlsql, quotedRanges } from "./sql-parser.js";
 import type { SqlConnectorType, SQLResultSet } from "../connectors/interface.js";
@@ -9,6 +11,8 @@ interface MaxRowsRewrite {
   probeApplied: boolean;
   /** SQLite needs the original column names when a derived table renames duplicates. */
   wrapped?: true;
+  /** UTF-16 offset of the outer MySQL/MariaDB LIMIT count marker. */
+  limitParameter?: number;
 }
 
 /** Position and value of a clause found at parenthesis depth 0. */
@@ -21,19 +25,6 @@ interface TopLevelClause {
    */
   value: number | null;
 }
-
-/**
- * A MySQL/MariaDB locking clause, or a parenthesis for depth tracking. It
- * cannot start inside an identifier, but may directly follow a decimal or
- * exponent literal (`1.0FOR UPDATE`) or a conditional comment's version.
- */
-const MYSQL_LOCKING_CLAUSE = new RegExp(
-  String.raw`\(|\)|(?:(?<![\w$.@\u0080-\uFFFF])` +
-    String.raw`|(?<=(?<![\w$.@\u0080-\uFFFF])(?:(?:\d+\.\d*|\.\d+)(?:e[+-]?\d+)?|\d+e[+-]?\d+))` +
-    String.raw`|(?<=\/\*M?!\d{5,6}))` +
-    String.raw`(?:for\s+(?:update|share)|lock\s+in\s+share\s+mode)\b`,
-  "gi"
-);
 
 /** Only depth-zero clauses belong to the outer query. Each pattern includes both parentheses. */
 function* topLevel(blanked: string, pattern: RegExp) {
@@ -94,8 +85,6 @@ function hasSelectInto(sql: string, blanked: string, dialect?: SqlConnectorType)
   return false;
 }
 
-// A WITH can contain a write. On MySQL a write keyword can also be a column
-// name, so leave the statement intact and cap any rows it actually returns.
 function queryKind(
   sql: string,
   blanked: string,
@@ -104,10 +93,9 @@ function queryKind(
   const lower = blanked.toLowerCase();
   const first = /^[(;\s]*([a-z_]+)/.exec(lower)?.[1];
   if (first === "with" && hasMutatingKeyword(lower, dialect)) {
-    return dialect === "mysql" || dialect === "mariadb" ? "capResults" : null;
+    return null;
   }
   if (first !== "select" && first !== "with") return null;
-  // A conditional comment containing INTO may be skipped by the server.
   if (!hasSelectInto(sql, blanked, dialect)) return "rows";
   return dialect === "sqlserver" ? null : "capResults";
 }
@@ -122,6 +110,24 @@ export function limitRows(
   dialect?: Exclude<SqlConnectorType, "oracle">
 ): MaxRowsRewrite {
   if (!maxRows) return { sql, probeApplied: false };
+  if (isOmniDialect(dialect)) {
+    // Without a reliable connection version a LIMIT inside a conditional
+    // comment could disappear. Never rewrite an ambiguous statement.
+    const reading = consistentReading(sql, dialect);
+    if (!reading?.complete || reading.conditional) {
+      return { sql, probeApplied: true };
+    }
+    const cap = maxRows + 1;
+    if (!Number.isSafeInteger(cap) || cap <= 0) return { sql, probeApplied: true };
+    const facts = inspectMySQL(dialect, sql, 0, cap);
+    if (facts?.limit?.parameter !== undefined) {
+      return { sql, probeApplied: true, limitParameter: facts.limit.parameter };
+    }
+    return {
+      sql: facts?.limit?.sql ?? sql,
+      probeApplied: !facts || facts.form === "unknown" || facts.form === "select" || facts.into,
+    };
+  }
   // PostgreSQL's AST recognizes TABLE, VALUES and data-modifying CTEs. Fall
   // back to keywords for syntax specific to PostgreSQL-compatible engines.
   const parsed = dialect === "postgres" ? isPostgresSelect(sql) : null;
@@ -138,19 +144,6 @@ export function limitRows(
     return { sql: replaceClause(sql, limit, String(cap)), probeApplied: true };
   }
 
-  // MySQL rejects LIMIT after a lock. Close and reopen a conditional
-  // comment around LIMIT so the cap applies even if the server skips it.
-  if (!limit && (dialect === "mysql" || dialect === "mariadb")) {
-    const lock = findClause(blanked, MYSQL_LOCKING_CLAUSE);
-    if (lock) {
-      const opener = /(\/\*M?!(?:\d{5,6})?)(?:(?!\*\/)[^])*$/i.exec(
-        blanked.slice(0, lock.index)
-      )?.[1];
-      const clause = opener ? `*/ LIMIT ${cap} ${opener} ` : `LIMIT ${cap} `;
-      return { sql: sql.slice(0, lock.index) + clause + sql.slice(lock.index), probeApplied: true };
-    }
-  }
-
   // A newline keeps the suffix out of a trailing line comment. Wrap FETCH,
   // nonliteral counts, SQLite's final VALUES and PostgreSQL queries where
   // appending another LIMIT would conflict with a parenthesized limit.
@@ -161,13 +154,17 @@ export function limitRows(
     (dialect === "sqlite" && endsInValues(blanked)) ||
     (parsed && /limit|fetch/i.test(sql) && isPostgresSelect(appended) === null)
   ) {
-    return {
-      sql: `SELECT * FROM (${body}\n) AS subq LIMIT ${cap}${semicolon}`,
-      wrapped: true,
-      probeApplied: true,
-    };
+    return wrapSelect(body, cap, semicolon);
   }
   return { sql: appended, probeApplied: true };
+}
+
+function wrapSelect(body: string, cap: number, tail: string): MaxRowsRewrite {
+  return {
+    sql: `SELECT * FROM (${body}\n) AS subq LIMIT ${cap}${tail}`,
+    wrapped: true,
+    probeApplied: true,
+  };
 }
 
 function findLimit(sql: string, text: string, dialect?: SqlConnectorType): TopLevelClause | null {
@@ -177,17 +174,14 @@ function findLimit(sql: string, text: string, dialect?: SqlConnectorType): TopLe
   // the identifier boundary so x\uFEFFlimit stays a single identifier.
   const keywords =
     /\(|\)|(?<![\w$:@\u0080-\uFFFF])(\uFEFF*)(limit|fetch\s+(?:first|next))(?![\w$\u0080-\uFFFF])/gi;
-  // In MySQL and MariaDB, 1_000 can be a table name. SQLite and
-  // PostgreSQL accept underscores between digits in numeric literals.
-  const numericDot =
-    dialect === "mysql" || dialect === "mariadb" ? /(?<![\w$])\d+\.$/ : /(?<![\w$])\d+(?:_\d+)*\.$/;
+  const numericDot = /(?<![\w$])\d+(?:_\d+)*\.$/;
   let limit: TopLevelClause | null = null;
   for (const match of topLevel(blanked, keywords)) {
     const [, bom, keyword] = match;
     if (bom && dialect !== "sqlite") continue;
     const isLimit = keyword.toLowerCase() === "limit";
-    // MySQL and SQLite can read "fetch first" as a column and its alias.
-    if (!isLimit && (dialect === "mysql" || dialect === "sqlite")) continue;
+    // SQLite can read "fetch first" as a column and its alias.
+    if (!isLimit && dialect === "sqlite") continue;
 
     // Skip qualified names like t1.limit and "t".limit. A dot ending a
     // numeric literal (SELECT 1. LIMIT ...) belongs to the number.

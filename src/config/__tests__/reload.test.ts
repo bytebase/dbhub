@@ -3,12 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ConnectorManager } from "../../connectors/manager.js";
-import { ConnectorRegistry } from "../../connectors/interface.js";
+import type { Connector } from "../../connectors/interface.js";
+import * as loader from "../../utils/module-loader.js";
 import { liveToolHandler } from "../../__fixtures__/helpers.js";
 import type { Source } from "../live.js";
 import { reloadConfig } from "../reload.js";
 import { loadTomlConfig } from "../toml-loader.js";
 import { omni, OmniError } from "../../utils/omni-runtime.js";
+import { getToolsForSource } from "../../api/tools.js";
+import { requestStore } from "../../requests/index.js";
 import { NO_PRINCIPALS } from "../../access/grants.js";
 
 /**
@@ -35,42 +38,38 @@ function stubConnectors() {
   /** What the next connector created does; each setting is used once. */
   const next: { holdConnect?: boolean; holdClose?: boolean; connectError?: Error; id?: string } = {};
 
-  const prototype = {
-    id: "postgres",
-    clone: () => {
-      const { holdConnect, holdClose, connectError, id = "postgres" } = next;
-      next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
-      let finishConnect: (error?: Error) => void = () => {};
-      let finishClose: () => void = () => {};
+  vi.spyOn(loader, "createConnector").mockImplementation(async () => {
+    const { holdConnect, holdClose, connectError, id = "postgres" } = next;
+    next.holdConnect = next.holdClose = next.connectError = next.id = undefined;
+    let finishConnect: (error?: Error) => void = () => {};
+    let finishClose: () => void = () => {};
 
-      const instance: StubConnector = {
-        id,
-        dsn: "",
-        initScript: undefined,
-        connect: vi.fn((dsn: string, initScript?: string) => {
-          instance.dsn = dsn;
-          instance.initScript = initScript;
-          if (connectError) return Promise.reject(connectError);
-          if (!holdConnect) return Promise.resolve();
-          return new Promise<void>((resolve, reject) => {
-            finishConnect = (error) => (error ? reject(error) : resolve());
-          });
-        }),
-        disconnect: vi.fn(() =>
-          holdClose ? new Promise<void>((resolve) => { finishClose = resolve; }) : Promise.resolve()
-        ),
-        // Each row says which database answered.
-        executeSQL: vi.fn(async (sql: string) => ({
-          resultSets: [{ sql, rows: [{ answered_by: instance.dsn }], rowCount: 1 }],
-        })),
-        finishConnect: (error) => finishConnect(error),
-        finishClose: () => finishClose(),
-      };
-      instances.push(instance);
-      return instance;
-    },
-  };
-  vi.spyOn(ConnectorRegistry, "getConnectorForDSN").mockReturnValue(prototype as any);
+    const instance: StubConnector = {
+      id,
+      dsn: "",
+      initScript: undefined,
+      connect: vi.fn((dsn: string, initScript?: string) => {
+        instance.dsn = dsn;
+        instance.initScript = initScript;
+        if (connectError) return Promise.reject(connectError);
+        if (!holdConnect) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => {
+          finishConnect = (error) => (error ? reject(error) : resolve());
+        });
+      }),
+      disconnect: vi.fn(() =>
+        holdClose ? new Promise<void>((resolve) => { finishClose = resolve; }) : Promise.resolve()
+      ),
+      // Each row says which database answered.
+      executeSQL: vi.fn(async (sql: string) => ({
+        resultSets: [{ sql, rows: [{ answered_by: instance.dsn }], rowCount: 1 }],
+      })),
+      finishConnect: (error) => finishConnect(error),
+      finishClose: () => finishClose(),
+    };
+    instances.push(instance);
+    return instance as unknown as Connector;
+  });
   return { instances, next };
 }
 
@@ -102,7 +101,6 @@ const CONFIG_CHANGED = (toolName: string, sourceId: string) => ({
 describe("configuration reload", () => {
   let dir: string;
   let configPath: string;
-  let originalArgv: string[];
   let manager: ConnectorManager;
   let instances: StubConnector[];
   let next: ReturnType<typeof stubConnectors>["next"];
@@ -111,14 +109,14 @@ describe("configuration reload", () => {
   /** Start the server's configuration from a file, as startup does. */
   async function startWith(toml: string, operatorTokens: string[] = []): Promise<void> {
     fs.writeFileSync(configPath, toml);
-    const file = loadTomlConfig()!;
+    const file = loadTomlConfig(configPath);
     await manager.start({ ...file, operatorTokens });
   }
 
   /** Save the file and reload it, as the watcher does once the file is quiet. */
   function reloadTo(toml: string, operatorTokens: string[] = []): void {
     fs.writeFileSync(configPath, toml);
-    reloadConfig(manager, operatorTokens);
+    reloadConfig(manager, configPath, operatorTokens);
   }
 
   const liveSource = (id: string): Source => manager.config.sources.get(id)!;
@@ -141,18 +139,28 @@ describe("configuration reload", () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbhub-reload-"));
     configPath = path.join(dir, "dbhub.toml");
-    originalArgv = process.argv;
-    process.argv = ["node", "dbhub", `--config=${configPath}`];
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     ({ instances, next } = stubConnectors());
     manager = new ConnectorManager();
   });
 
   afterEach(async () => {
-    process.argv = originalArgv;
     await manager.disconnect();
     vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the source type and tool mode of each call across reloads", async () => {
+    const trace = vi.spyOn(requestStore, "add");
+    const db = source("app", "db");
+    await startWith(db + tool("execute_sql", "app", "readonly = true"));
+    await query("app");
+    reloadTo(db + tool("execute_sql", "app"));
+    await query("app");
+    expect(trace.mock.calls.map(([entry]) => entry)).toMatchObject([
+      { sourceType: "postgres", readonly: true, success: true },
+      { sourceType: "postgres", readonly: false, success: true },
+    ]);
   });
 
   it("keeps handlers and publication hooks with their own manager, even for the same source id", async () => {
@@ -164,7 +172,7 @@ describe("configuration reload", () => {
     const other = new ConnectorManager();
     try {
       fs.writeFileSync(configPath, source("app", "second"));
-      await other.start(loadTomlConfig()!);
+      await other.start(loadTomlConfig(configPath));
       expect(published).not.toHaveBeenCalled();
       expect(answeredBy(await call(handler, { sql: "SELECT 1" }))).toBe("postgres://u:p@first/app");
       expect(other.getConnector("app")).toBe(instances[0]);
@@ -195,6 +203,26 @@ describe("configuration reload", () => {
     instances[0].finishClose();
     await closing;
     expect(instances[0].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["mysql", "mariadb"])("can revoke access to a parameterized %s tool after parser failure", async (dialect) => {
+    const app = source("app", "db", "lazy = true").replace("postgres://", dialect + "://") +
+      tool("report", "app", 'description = "Report"\nstatement = "SELECT ? AS id"\n' +
+        '[[tools.parameters]]\nname = "id"\ntype = "integer"\ndescription = "ID"');
+    await startWith(app + principal("alice") + grant("app", ["report"], ["alice"]));
+    const tools = () => getToolsForSource("app", manager.config);
+    const scan = vi.spyOn(omni, "lex").mockImplementation(() => { throw new OmniError("unavailable"); });
+    const expected = [{ start: 7, end: 8, parameter: "id" }];
+    expect(tools()[0].placeholders).toEqual(expected);
+    expect(scan).not.toHaveBeenCalled();
+    reloadTo(app);
+    expect(manager.config.access).toBe(NO_PRINCIPALS);
+    // Reload independently classifies the SQL for its MCP read-only hint.
+    scan.mockClear();
+    expect(tools()[0].placeholders).toEqual(expected);
+    expect(scan).not.toHaveBeenCalled();
+    expect(() => reloadTo(app.replace("SELECT ?", "SELECT ?, ?"))).toThrow("unavailable");
+    expect(() => reloadTo(app.replace(dialect + "://", "postgres://"))).toThrow(/parameter syntax/);
   });
 
   it("loads the first MySQL source on reload and can revoke access after parser failure", async () => {
@@ -246,7 +274,7 @@ describe("configuration reload", () => {
       const before = manager.config;
       fs.rmSync(configPath);
 
-      expect(() => reloadConfig(manager)).toThrow("not found");
+      expect(() => reloadConfig(manager, configPath)).toThrow("not found");
       expect(manager.config).toBe(before);
       expect(instances[0].disconnect).not.toHaveBeenCalled();
     });
@@ -598,7 +626,10 @@ describe("configuration reload", () => {
       const app = source("app", "db", "lazy = true");
       await startWith(app + tool("execute_sql", "app", "readonly = true"));
       next.holdConnect = true;
-      const waiting = call(liveToolHandler(manager, "app", "execute_sql"), { sql: "DELETE FROM t" });
+      const handler = liveToolHandler(manager, "app", "execute_sql");
+      expect(await call(handler, { sql: "DELETE FROM t" })).toMatchObject({ code: "READONLY_VIOLATION" });
+      expect(instances).toHaveLength(0);
+      const waiting = call(handler, { sql: "SELECT 1" });
       await vi.waitFor(() => expect(instances).toHaveLength(1));
 
       reloadTo(app + tool("execute_sql", "app", "readonly = false"));

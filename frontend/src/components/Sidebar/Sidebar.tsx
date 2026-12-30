@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
-import { Link, useParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useSourceParams, sourcePath, toolPath } from '../../lib/routes';
 import { PanelsTopLeft } from 'lucide-react';
 import type { DataSource } from '../../types/datasource';
 import LockIcon from '../icons/LockIcon';
@@ -91,7 +92,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ sources, isLoading }: SidebarProps) {
-  const { sourceId, toolName } = useParams<{ sourceId: string; toolName: string }>();
+  const { sourceId, toolName } = useSourceParams();
   const currentSource = sources.find((s) => s.id === sourceId);
   const tools = currentSource?.tools ?? [];
   const item = [styles.item, text.sm, transition.colors, focus.ring, focus.inset];
@@ -113,7 +114,7 @@ export default function Sidebar({ sources, isLoading }: SidebarProps) {
         ) : currentSource ? (
           <>
             <Link
-              to={`/source/${currentSource.id}`}
+              to={sourcePath(currentSource.id)}
               aria-current={!toolName ? 'page' : undefined}
               {...stylex.props(item, !toolName ? styles.selected : styles.unselected)}
             >
@@ -128,7 +129,7 @@ export default function Sidebar({ sources, isLoading }: SidebarProps) {
               {tools.map((tool) => (
                 <Link
                   key={tool.name}
-                  to={`/source/${currentSource.id}/tool/${tool.name}`}
+                  to={toolPath(currentSource.id, tool.name)}
                   aria-label={`${tool.name}${tool.readonly ? ' (read-only)' : ''}`}
                   aria-current={toolName === tool.name ? 'page' : undefined}
                   {...stylex.props(item, toolName === tool.name ? styles.selected : styles.unselected)}

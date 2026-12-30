@@ -34,20 +34,21 @@ import type {
   DuckDBValueConverter,
   Json,
 } from "@duckdb/node-api";
-import {
+import type {
   Connector,
-  ConnectorType,
-  ConnectorRegistry,
-  DSNParser,
   SQLResult,
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RelationSummary,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
+import { groupMemberNames, groupRelations } from "../introspection-utils.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
+import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
 import { objectRows } from "../../utils/result-columns.js";
@@ -61,6 +62,22 @@ import { classifyByKeywords, type DuckdbBlockedNames } from "../../utils/allowed
 
 type DuckDBModule = typeof import("@duckdb/node-api");
 
+type CatalogQuery = (sql: string) => Promise<Record<string, unknown>[]>;
+
+// A missing or empty schema follows USE and SET schema on this connection.
+const CATALOG_SCOPE = "database_name = current_database() AND schema_name = COALESCE($1, current_schema())";
+
+const USER_MACROS = `FROM duckdb_functions()
+  WHERE ${CATALOG_SCOPE} AND NOT internal AND function_type IN ('macro', 'table_macro')`;
+
+const LIST_NAME_QUERIES = {
+  tables: `SELECT table_name AS name FROM duckdb_tables()
+           WHERE ${CATALOG_SCOPE} AND NOT internal`,
+  views: `SELECT view_name AS name FROM duckdb_views()
+          WHERE ${CATALOG_SCOPE} AND NOT internal`,
+  macros: `SELECT DISTINCT function_name AS name ${USER_MACROS}`,
+};
+
 /**
  * Statement types a read-only call may run, as DuckDB's parser reports them.
  * SELECT covers SHOW, DESCRIBE, SUMMARIZE, PIVOT and FROM-first queries;
@@ -68,16 +85,14 @@ type DuckDBModule = typeof import("@duckdb/node-api");
  */
 const READ_ONLY_STATEMENT_TYPES = new Set(["SELECT", "EXPLAIN"]);
 
-class DuckDBDSNParser implements DSNParser {
-  async parse(dsn: string, _config?: ConnectorConfig): Promise<DuckDBTarget> {
-    assertDSNScheme(dsn, "duckdb");
-    try {
-      return parseDuckdbDsn(dsn);
-    } catch (error) {
-      throw new Error(
-        `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+function duckdbTarget(dsn: string): DuckDBTarget {
+  assertDSNScheme(dsn, "duckdb");
+  try {
+    return parseDuckdbDsn(dsn);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse DuckDB DSN: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -222,29 +237,19 @@ export function sanitizeRemoteError(error: unknown, target: Extract<DuckDBTarget
  */
 function maskCredentials(message: string, target: DuckDBTarget | null): string {
   let masked = message;
-  if (target?.kind === "file") {
-    // The driver can normalize repeated slashes in a mistyped URL, losing
-    // the // that identifies userinfo to the redactor.
-    const safePath = redactDuckdbTarget(target.path);
-    if (safePath !== target.path) {
-      for (const form of new Set([target.path, path.normalize(target.path)])) {
-        masked = masked.split(form).join(safePath);
-      }
-    }
+  function replaceForms(replacement: string, ...forms: string[]) {
+    for (const form of new Set(forms)) masked = masked.split(form).join(replacement);
   }
-  if (target?.kind === "remote") {
-    const redacted = redactDuckdbTarget(target.target);
-    // The target as written, URI-encoded, and as quoted into SQL ('' for ').
-    const sqlEscaped = (text: string): string => text.replace(/'/g, "''");
-    const forms = [target.target, encodeURI(target.target), sqlEscaped(target.target)];
-    for (const form of new Set(forms)) {
-      masked = masked.split(form).join(redacted);
-    }
-    if (target.token) {
-      for (const form of new Set([target.token, sqlEscaped(target.token)])) {
-        masked = masked.split(form).join("********");
-      }
-    }
+
+  if (target?.kind === "file") {
+    // The driver can normalize repeated slashes in a mistyped URL.
+    const safePath = redactDuckdbTarget(target.path);
+    if (safePath !== target.path) replaceForms(safePath, target.path, path.normalize(target.path));
+  } else if (target?.kind === "remote") {
+    const { target: url, token } = target;
+    const sqlEscaped = (text: string) => text.replace(/'/g, "''");
+    replaceForms(redactDuckdbTarget(url), url, encodeURI(url), sqlEscaped(url));
+    if (token) replaceForms(MASK, token, sqlEscaped(token));
   }
   return redactDuckdbTarget(masked);
 }
@@ -258,7 +263,7 @@ function maskSqlLiterals(message: string): string {
   let at = 0;
   for (const range of quotedRanges(message, "duckdb")) {
     if (range.quote === '"') continue;
-    masked += message.substring(at, range.start) + "'********'";
+    masked += message.substring(at, range.start) + `'${MASK}'`;
     at = range.end;
   }
   return masked + message.substring(at);
@@ -271,9 +276,7 @@ function maskSqlLiterals(message: string): string {
 class SanitizedError extends Error {}
 
 export class DuckDBConnector implements Connector {
-  id: ConnectorType = "duckdb";
-  name = DATABASES[this.id].name;
-  dsnParser = new DuckDBDSNParser();
+  readonly id = "duckdb";
 
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
@@ -289,15 +292,7 @@ export class DuckDBConnector implements Connector {
    */
   private queue: Promise<unknown> = Promise.resolve();
 
-  private sourceId = "default";
-
-  getId(): string {
-    return this.sourceId;
-  }
-
-  clone(): Connector {
-    return new DuckDBConnector();
-  }
+  constructor(readonly sourceId = "default") {}
 
   /** Run `task` after every call queued before it has settled. */
   private serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -337,10 +332,9 @@ export class DuckDBConnector implements Connector {
   }
 
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
-    const target = await this.dsnParser.parse(dsn, config);
+    const target = duckdbTarget(dsn);
     const readonly = config?.readonly === true;
-    this.queryTimeoutMs =
-      config?.queryTimeoutSeconds !== undefined ? config.queryTimeoutSeconds * 1000 : undefined;
+    this.queryTimeoutMs = toTimeoutMs(config?.queryTimeoutSeconds);
 
     const displayPath = target.kind === "file" ? redactDuckdbTarget(target.path) : undefined;
     const existed = target.kind !== "file" || fs.existsSync(target.path);
@@ -546,15 +540,6 @@ export class DuckDBConnector implements Connector {
     this.externalAccessDisabled = false;
   }
 
-  /** `schema`, or the one an unqualified name resolves to (DuckDB's current schema, normally `main`). */
-  private async resolveSchema(schema?: string): Promise<string> {
-    if (schema) {
-      return schema;
-    }
-    const rows = await this.query("SELECT current_schema() AS schema");
-    return (rows[0]?.schema as string | undefined) ?? "main";
-  }
-
   /**
    * Schemas of the current database (the file, or the attached remote target).
    * Other attached catalogs are reachable by qualified name in execute_sql.
@@ -571,38 +556,79 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  async getTables(schema?: string): Promise<string[]> {
+  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
+    if (!schemas.length) return new Map();
     return this.serialize(async () => {
       const rows = await this.query(
-        `SELECT table_name FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
-         ORDER BY table_name`,
-        [await this.resolveSchema(schema)]
+        `SELECT schema_name, count(*) AS table_count FROM duckdb_tables()
+         WHERE database_name = current_database() AND NOT internal
+           AND schema_name IN (${schemas.map((_, i) => `$${i + 1}`).join(", ")})
+         GROUP BY schema_name`,
+        [...schemas]
       );
-      return rows.map((row) => String(row.table_name));
+      return new Map(rows.map((row) => [String(row.schema_name), Number(row.table_count)]));
     });
   }
 
+  /** Keep multi-query lookups together so a queued USE or SET schema cannot split them. */
+  private readCatalog<T>(
+    { schema, name }: { schema?: string; name?: string },
+    read: (query: CatalogQuery) => Promise<T>
+  ): Promise<T> {
+    const values = [schema || null];
+    if (name !== undefined) values.push(name);
+    return this.serialize(() => read((sql) => this.query(sql, values)));
+  }
+
+  private listNames(kind: keyof typeof LIST_NAME_QUERIES, schema?: string): Promise<string[]> {
+    return this.readCatalog({ schema }, async (query) => {
+      const rows = await query(`${LIST_NAME_QUERIES[kind]} ORDER BY name`);
+      return rows.map((row) => String(row.name));
+    });
+  }
+
+  async getTables(schema?: string): Promise<string[]> {
+    return this.listNames("tables", schema);
+  }
+
   async getViews(schema?: string): Promise<string[]> {
-    return this.serialize(async () => {
-      const rows = await this.query(
-        `SELECT view_name FROM duckdb_views()
-         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
-         ORDER BY view_name`,
-        [await this.resolveSchema(schema)]
+    return this.listNames("views", schema);
+  }
+
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    return this.readCatalog({ schema }, async (query) => {
+      const source = type === "table"
+        ? "table_name AS name, estimated_size, column_count, comment FROM duckdb_tables()"
+        : "view_name AS name, column_count, comment FROM duckdb_views()";
+      const rows = await query(`SELECT ${source} WHERE ${CATALOG_SCOPE} AND NOT internal ORDER BY name`);
+      return rows.map((row) => ({
+        name: String(row.name),
+        column_count: Number(row.column_count),
+        ...(type === "table" ? { row_count: row.estimated_size == null ? null : Number(row.estimated_size) } : {}),
+        ...(row.comment ? { comment: String(row.comment) } : {}),
+      }));
+    });
+  }
+
+  async getTablesAndViews(schema?: string) {
+    return this.readCatalog({ schema }, async (query) => {
+      const rows = await query(
+        `SELECT name, 'TABLE' AS kind FROM (${LIST_NAME_QUERIES.tables})
+         UNION ALL
+         SELECT name, 'VIEW' AS kind FROM (${LIST_NAME_QUERIES.views})
+         ORDER BY name`
       );
-      return rows.map((row) => String(row.view_name));
+      return groupRelations(rows.map((row) => ({ TABLE_NAME: String(row.name), TABLE_TYPE: String(row.kind) })));
     });
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return this.serialize(async () => {
-      const rows = await this.query(
+    return this.readCatalog({ schema, name: tableName }, async (query) => {
+      const rows = await query(
         `SELECT column_name, data_type, is_nullable, column_default, comment
          FROM duckdb_columns()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
-         ORDER BY column_index`,
-        [await this.resolveSchema(schema), tableName]
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
+         ORDER BY column_index`
       );
       return rows.map((row) => ({
         column_name: String(row.column_name),
@@ -614,72 +640,86 @@ export class DuckDBConnector implements Connector {
     });
   }
 
+  async getIndexNames(schema: string, tables: readonly string[]) {
+    if (!tables.length) return new Map<string, string[]>();
+    return this.serialize(async () => {
+      const filter = `IN (${tables.map((_, i) => `$${i + 2}`).join(", ")})`;
+      const rows = await this.query(DuckDBConnector.indexSql(filter, true), [schema, ...tables]);
+      return groupMemberNames(rows.map(row => ({ table_name: String(row.table_name), name: String(row.index_name) })));
+    });
+  }
+
+  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
+    return this.readCatalog({ schema, name: tableName }, this.tableIndexes);
+  }
+
   /**
    * Indexes of a table: those made with CREATE INDEX (duckdb_indexes), plus
    * the PRIMARY KEY and UNIQUE constraints, which DuckDB backs with ART
    * indexes it does not list there.
    */
-  async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    return this.serialize(async () => {
-      const resolvedSchema = await this.resolveSchema(schema);
-      const constraints = await this.query(
-        `SELECT constraint_type, constraint_name, constraint_column_names
-         FROM duckdb_constraints()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
-           AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
-         ORDER BY constraint_type = 'PRIMARY KEY' DESC, constraint_index`,
-        [resolvedSchema, tableName]
-      );
-      const indexes = await this.query(
-        `SELECT index_name, is_unique, is_primary, expressions
-         FROM duckdb_indexes()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
-         ORDER BY index_name`,
-        [resolvedSchema, tableName]
-      );
+  private static indexSql(filter: string, namesOnly: boolean) {
+    const scope = `${CATALOG_SCOPE} AND table_name ${filter}`;
+    return `SELECT table_name, constraint_name AS index_name,
+              CASE WHEN constraint_type = 'PRIMARY KEY' THEN 0 ELSE 1 END AS source_order, constraint_index AS position
+              ${namesOnly ? "" : ", constraint_column_names AS columns, NULL AS expressions, true AS is_unique, constraint_type = 'PRIMARY KEY' AS is_primary"}
+       FROM duckdb_constraints()
+       WHERE ${scope} AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+       UNION ALL
+       SELECT table_name, index_name, 2, NULL
+              ${namesOnly ? "" : ", NULL, expressions, is_unique, is_primary"}
+       FROM duckdb_indexes()
+       WHERE ${scope}
+       ORDER BY table_name, source_order, position, index_name`;
+  }
 
-      const results: TableIndex[] = constraints.map((row) => ({
-        index_name: String(row.constraint_name),
-        column_names: (row.constraint_column_names as string[] | null) ?? [],
-        is_unique: true,
-        is_primary: row.constraint_type === "PRIMARY KEY",
-      }));
-      for (const row of indexes) {
-        results.push({
-          index_name: String(row.index_name),
-          column_names: parseIndexExpressions(row.expressions as string | null),
-          is_unique: Boolean(row.is_unique),
-          is_primary: Boolean(row.is_primary),
-        });
-      }
-      return results;
-    });
+  private async tableIndexes(query: CatalogQuery): Promise<TableIndex[]> {
+    const rows = await query(DuckDBConnector.indexSql("= $2", false));
+    return rows.map((row) => ({
+      index_name: String(row.index_name),
+      column_names: (row.columns as string[] | null) ?? parseIndexExpressions(row.expressions as string | null),
+      is_unique: Boolean(row.is_unique),
+      is_primary: Boolean(row.is_primary),
+    }));
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
-    return this.serialize(async () => {
-      const rows = await this.query(
+    return this.readCatalog({ schema, name: tableName }, async (query) => {
+      const rows = await query(
         `SELECT comment FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
+         WHERE ${CATALOG_SCOPE} AND table_name = $2
          UNION ALL
          SELECT comment FROM duckdb_views()
-         WHERE database_name = current_database() AND schema_name = $1 AND view_name = $2`,
-        [await this.resolveSchema(schema), tableName]
+         WHERE ${CATALOG_SCOPE} AND view_name = $2`
       );
       return (rows[0]?.comment as string | null) || null;
     });
   }
 
+  async getTableMetadata(tableName: string, schema: string | undefined, includeIndexes: boolean) {
+    return this.readCatalog({ schema, name: tableName }, async (query) => {
+      const rows = await query(
+        `SELECT estimated_size, column_count, comment FROM duckdb_tables()
+         WHERE ${CATALOG_SCOPE} AND table_name = $2`
+      ).catch(() => null);
+      if (!rows) return null;
+      const [table] = rows;
+      return {
+        columnCount: table?.column_count == null ? undefined : Number(table.column_count),
+        rowCount: table?.estimated_size == null ? null : Number(table.estimated_size),
+        comment: (table?.comment as string | null) || null,
+        indexes: includeIndexes ? await this.tableIndexes(query) : [],
+      };
+    });
+  }
+
   /** Estimated row count from DuckDB's table statistics (no scan). */
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    return this.serialize(async () => {
-      const rows = await this.query(
-        `SELECT estimated_size FROM duckdb_tables()
-         WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2`,
-        [await this.resolveSchema(schema), tableName]
+    return this.readCatalog({ schema, name: tableName }, async (query) => {
+      const [table] = await query(
+        `SELECT estimated_size FROM duckdb_tables() WHERE ${CATALOG_SCOPE} AND table_name = $2`
       );
-      const size = rows[0]?.estimated_size;
-      return size === undefined || size === null ? null : Number(size);
+      return table?.estimated_size == null ? null : Number(table.estimated_size);
     });
   }
 
@@ -694,26 +734,31 @@ export class DuckDBConnector implements Connector {
     if (routineType === "procedure") {
       return [];
     }
-    return this.serialize(async () => {
-      const rows = await this.query(
-        `SELECT DISTINCT function_name FROM duckdb_functions()
-         WHERE database_name = current_database() AND schema_name = $1 AND NOT internal
-           AND function_type IN ('macro', 'table_macro')
-         ORDER BY function_name`,
-        [await this.resolveSchema(schema)]
+    return this.listNames("macros", schema);
+  }
+
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    if (type === "procedure") return [];
+    return this.readCatalog({ schema }, async (query) => {
+      const rows = await query(
+        `SELECT DISTINCT ON (function_name) function_name,
+                CASE WHEN function_type = 'table_macro' THEN 'TABLE' ELSE return_type END AS return_type
+         ${USER_MACROS} ORDER BY function_name`
       );
-      return rows.map((row) => String(row.function_name));
+      return rows.map((row) => ({
+        name: String(row.function_name),
+        type,
+        language: "sql",
+        return_type: (row.return_type as string | null) ?? undefined,
+      }));
     });
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {
-    return this.serialize(async () => {
-      const rows = await this.query(
+    return this.readCatalog({ schema, name: procedureName }, async (query) => {
+      const rows = await query(
         `SELECT function_type, parameters, macro_definition, return_type
-         FROM duckdb_functions()
-         WHERE database_name = current_database() AND schema_name = $1 AND function_name = $2
-           AND NOT internal AND function_type IN ('macro', 'table_macro')`,
-        [await this.resolveSchema(schema), procedureName]
+         ${USER_MACROS} AND function_name = $2`
       );
       if (rows.length === 0) {
         throw new Error(
@@ -930,6 +975,3 @@ export class DuckDBConnector implements Connector {
     }
   }
 }
-
-const duckdbConnector = new DuckDBConnector();
-ConnectorRegistry.register(duckdbConnector);

@@ -533,7 +533,7 @@ Sources define database connections. Each source represents a database that DBHu
   ```
 
   <Tip>
-  Can also be set via DSN query parameters (percent-encoded): `?sslmode=require&wallet_location=%2Fpath%2Fto%2Fwallet&wallet_password=...&ssl_server_cert_dn=...`. The two forms can be mixed, e.g. `wallet_location` in the DSN and `wallet_password = "${ADB_WALLET_PASSWORD}"` as a field; DSN values get the same checks as fields, and `~/` is expanded there too.
+  You can mix DSN options and TOML fields. For example, put `?sslmode=require&wallet_location=~%2Fwallets%2Fmydb` in the DSN and set `wallet_password = "${ADB_WALLET_PASSWORD}"` in TOML. Each wallet option must be nonblank and appear at most once in the DSN. If you also set it in TOML, the values must match after path expansion.
   </Tip>
 </ParamField>
 
@@ -559,12 +559,12 @@ Sources define database connections. Each source represents a database that DBHu
 ### authentication
 
 <ParamField path="authentication" type="string">
-  SQL Server authentication method. **SQL Server only.**
+  SQL Server authentication method. **SQL Server only.** Omit `authentication` to use a SQL username and password. DBHub rejects empty, unknown, or repeated authentication methods in a DSN.
 
   **Options:**
   - `ntlm` - Windows/NTLM authentication. Requires `domain` parameter.
-  - `azure-active-directory-access-token` - Azure AD authentication. Token is fetched automatically using Azure SDK.
-  - `entra-service-principal` - Microsoft Entra service principal authentication (for example Microsoft Fabric). The client ID, client secret and tenant ID are read from the `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` environment variables. `user` is still required by the configuration format (use the client ID); no password is needed.
+  - `azure-active-directory-access-token` - DBHub uses the Azure SDK’s `DefaultAzureCredential` to request an Azure SQL access token. No database password is needed.
+  - `entra-service-principal` - Microsoft Entra service principal authentication (for example Microsoft Fabric). The client ID, client secret and tenant ID are read from the `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` environment variables. All three must be nonblank. When using individual connection fields, set `user` to the client ID and omit `password`.
 
   ```toml
   [[sources]]
@@ -821,8 +821,8 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
 
 ### max_rows
 
-<ParamField path="max_rows" type="number">
-  Maximum number of rows to return from SELECT queries. Queries returning more rows will be truncated. On `execute_command` it caps the documents a command returns.
+<ParamField path="max_rows" type="integer">
+  Set a positive integer up to `9007199254740991` to limit the rows returned by a SELECT query. Omit `max_rows` for no limit. On `execute_command`, the limit applies to [MongoDB documents](/docs/tools/execute-command#row-limiting) or [supported Redis replies](/docs/tools/execute-command#redis).
 
   ```toml
   [[tools]]
@@ -886,11 +886,15 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   | `type` | string | ✅ | Data type: `string`, `integer`, `float`, `boolean`, `array` |
   | `description` | string | ✅* | Description of the parameter's purpose |
   | `required` | boolean | ❌ | Whether the parameter is required (default: `true`) |
-  | `default` | any | ❌ | Default value if parameter not provided |
-  | `allowed_values` | array | ❌ | List of allowed values (creates enum validation). For an `array` parameter, every element must be one of them |
+  | `default` | any | ❌ | Default value if omitted. Must match the parameter type |
+  | `allowed_values` | array | ❌ | Choices must match the parameter type. For an `array` parameter, the choices apply to each element |
   | `from` | string | ❌ | Fill the parameter in from the caller's identity: `principal.id` or `principal.claims.<name>`. *Such a parameter has only `name`, `type` and `from` |
 
   Any other field is rejected.
+
+  When several SQL positions share a caller parameter name, DBHub accepts one input for all of them.
+  Use the same `type` and the same set of `allowed_values` at every position, or omit `allowed_values` everywhere.
+  Each position can have its own `default`. The caller must supply a value if any position requires it and has no default.
 
   **Parameter Placeholders by Database:**
 
@@ -910,7 +914,7 @@ Tools define MCP tools (like `execute_sql`) with specific execution settings. To
   </Warning>
 
   <Note>
-  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`.
+  On SQLite, `integer` and `boolean` parameters are bound as INTEGER. Dividing an integer column by an `integer` parameter is integer division, and an `integer` parameter written to a TEXT column is stored as `'5'`, not `'5.0'`. For a fractional result, declare the parameter as `float`. An `array` parameter is bound as JSON text; read its elements with `json_each(?)` (for example, `WHERE id IN (SELECT value FROM json_each(?))`).
   </Note>
 
   **Basic Parameter:**
@@ -1052,7 +1056,7 @@ default = 10
 | `dsn` | string | ✅* | Database connection string (*or the individual parameters below) |
 | `type` | string | ❌ | [Connector name](/docs/supported-databases#native-connectors) when using individual fields, such as `postgres` or `mysql` |
 | `host` | string | ❌ | Database host (with `type`) |
-| `port` | number | ❌ | Database port (default: the standard port for `type`) |
+| `port` | integer | ❌ | Database port from 1 to 65535 (default: the standard port for `type`) |
 | `database` | string | ❌ | Database name, Oracle service name, SQLite path, or DuckDB target (file path, `:memory:`, or a target such as `quack:host:9494`) |
 | `user` | string | ❌ | Database username |
 | `password` | string | ❌ | Database password (no URL encoding needed). May be omitted for ClickHouse, whose `default` user has none out of the box |
@@ -1080,7 +1084,7 @@ default = 10
 | `collation` | string | ❌ | MySQL/MariaDB: connection collation (`utf8mb4_0900_ai_ci`) |
 | `[sources.session]` | table | ❌ | MySQL/PostgreSQL: session settings applied to every new connection. ClickHouse: settings sent with every request |
 | `ssh_host` | string | ❌ | SSH server hostname |
-| `ssh_port` | number | ❌ | SSH server port (default: 22) |
+| `ssh_port` | integer | ❌ | SSH server port from 1 to 65535 (default: 22) |
 | `ssh_user` | string | ❌ | SSH username |
 | `ssh_password` | string | ❌ | SSH password |
 | `ssh_key` | string | ❌ | SSH private key path or base64-encoded key |
@@ -1101,7 +1105,7 @@ default = 10
 | `statement` | string | ❌ | Predefined SQL for custom tools |
 | `parameters` | array | ❌ | Parameter definitions for custom tools |
 | `readonly` | boolean | ❌ | Read-only mode (default: `false`) |
-| `max_rows` | number | ❌ | Max rows limit (default: unlimited) |
+| `max_rows` | integer | ❌ | Positive row limit (default: unlimited) |
 
 ### Access Control Options
 

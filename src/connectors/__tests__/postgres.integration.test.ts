@@ -24,7 +24,7 @@ class PostgreSQLIntegrationTest extends IntegrationTestBase<StartedPostgreSqlCon
       supportsComments: true,
       readonlyWriteError: /read-only transaction/i,
       // The client names the method in its first authentication message.
-      connectStall: { type: 'postgres', stallAt: ['SCRAM-SHA-256'] },
+      connectStall: { stallAt: ['SCRAM-SHA-256'] },
       valueFormat: {
         expressions: {
           date: "DATE '2024-03-01'",
@@ -252,18 +252,14 @@ describe('PostgreSQL Connector Integration Tests', () => {
       const probe = 'dbhub_query_timeout_probe';
       await postgresTest.withConnector({ queryTimeoutSeconds: 1 }, (timedConnector) =>
         postgresTest.withConnector(undefined, async (observer) => {
-          const query = timedConnector.executeSQL(
+          const settled = settle(timedConnector.executeSQL(
             `SELECT pg_sleep(10), '${probe}'`,
             { readonly: true }
-          );
-          const settled = query.then(
-            () => null,
-            (error) => error as NodeJS.ErrnoException
-          );
+          ));
 
           expect(await waitFor(async () => (await runningProbeCount(observer, probe)) === 1, 5_000)).toBe(true);
 
-          const error = await settled;
+          const { error } = await settled;
           expect(error).toBeInstanceOf(Error);
           expect(error?.code).toBe('57014');
           expect(await waitFor(async () => (await runningProbeCount(observer, probe)) === 0, 2_000)).toBe(true);
@@ -311,6 +307,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
       // Autovacuum analyzes the partitions but never the partitioned table itself
       await postgresTest.connector.executeSQL(`
         CREATE TABLE measurements (id integer, taken_on date) PARTITION BY RANGE (taken_on);
+        COMMENT ON TABLE measurements IS 'Partitioned readings';
         CREATE TABLE measurements_2024 PARTITION OF measurements FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
         CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
         INSERT INTO measurements SELECT g, DATE '2024-06-01' FROM generate_series(1, 20) g;
@@ -327,6 +324,13 @@ describe('PostgreSQL Connector Integration Tests', () => {
         );
         const results = JSON.parse(response.content[0].text).data.results;
 
+        expect(results[0]).toMatchObject({ comment: 'Partitioned readings', column_count: 2 });
+        expect(await postgresTest.connector.getRelationSummaries!('public', 'table')).toContainEqual({
+          name: 'measurements', comment: 'Partitioned readings', column_count: 2, row_count: 30,
+        });
+        expect(await postgresTest.connector.getTableMetadata!('measurements', 'public', false)).toEqual({
+          rowCount: 30, columnCount: 2, comment: 'Partitioned readings', indexes: [],
+        });
         expect(results.map((r: { name: string; row_count: number | null }) => [r.name, r.row_count])).toEqual([
           ['measurements', 30],
           ['measurements_2024', 20],
@@ -530,6 +534,18 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(result.resultSets.at(-1)!.rows).toEqual([{ d: '01/03/2024', span: 'P1DT2H' }]);
     });
 
+    it('includes indexes only for full table metadata and preserves unknown counts', async () => {
+      const { connector } = postgresTest;
+      const summary = await connector.getTableMetadata!('users', 'public', false);
+      expect(summary).toMatchObject({ comment: 'Application users', indexes: [] });
+      expect(await connector.getTableMetadata!('users', 'public', true)).toEqual({
+        rowCount: summary?.rowCount, comment: summary?.comment, indexes: await connector.getTableIndexes('users'),
+      });
+      expect(await connector.getTableMetadata!('missing', 'public', false)).toEqual({
+        rowCount: null, comment: null, indexes: [],
+      });
+    });
+
     it('should return comment for views via getTableComment', async () => {
       const comment = await postgresTest.connector.getTableComment!('active_users');
       expect(comment).toBe('Users aged 25 or older');
@@ -544,7 +560,14 @@ describe('PostgreSQL Connector Integration Tests', () => {
       `, {});
 
       expect(await connector.getViews()).toEqual(['active_users', 'user_ages']);
+      expect(await connector.getRelationSummaries!('public', 'view')).toEqual([
+        { name: 'active_users', column_count: 3, comment: 'Users aged 25 or older' },
+        { name: 'user_ages', column_count: 3 },
+      ]);
       expect(await connector.getTables()).not.toContain('user_ages');
+      expect(await connector.getTablesAndViews!()).toEqual({
+        tables: await connector.getTables(), views: ['active_users', 'user_ages'],
+      });
 
       const column = { is_nullable: 'YES', column_default: null, description: null };
       expect(await connector.getTableSchema('user_ages')).toEqual([
@@ -583,7 +606,10 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
       await withRole('no_reports', async (limited) => {
         expect(await limited.getViews('reports')).toEqual([]);
+        expect(await limited.getRelationSummaries('reports', 'view')).toEqual([]);
+        expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
+        expect(await limited.getColumnNames('reports', ['payroll'])).toEqual(new Map());
       });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
     });
@@ -605,9 +631,19 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(read.resultSets[0].rows).toEqual([{ team_id: 1 }]);
 
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
+        expect(await limited.getRelationSummaries('staffing', 'view')).toEqual([{ name: 'headcount', column_count: 1 }]);
+        expect(await limited.getTablesAndViews!('staffing')).toEqual({ tables: ['teams'], views: ['headcount'] });
+        expect(await limited.getRelationSummaries('staffing', 'table')).toEqual([
+          { name: 'teams', column_count: 1, row_count: null },
+        ]);
+        expect(await limited.getTableMetadata('teams', 'staffing', false)).toMatchObject({ columnCount: 1 });
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
         ]);
+        expect(await limited.getTableCounts(['staffing'])).toEqual(new Map([['staffing', 1]]));
+        expect(await limited.getColumnNames('staffing', ['teams', 'headcount'])).toEqual(
+          new Map([['teams', ['team_id']], ['headcount', ['team_id']]])
+        );
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
       });
@@ -619,6 +655,12 @@ describe('PostgreSQL Connector Integration Tests', () => {
     it('should list foreign tables as tables, not views', async () => {
       const tables = await postgresTest.connector.getTables();
       expect(tables).toContain('remote_users');
+      const summaries = await postgresTest.connector.getRelationSummaries!('public', 'table');
+      expect(summaries?.map(row => row.name)).toEqual(tables);
+      expect(summaries).toContainEqual({ name: 'remote_users', column_count: 4, row_count: null, comment: 'Users on a remote server' });
+      expect(await postgresTest.connector.getTableCounts!(['public', 'missing'])).toEqual(
+        new Map([['public', tables.length]])
+      );
 
       const views = await postgresTest.connector.getViews();
       expect(views).not.toContain('remote_users');
@@ -659,6 +701,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(await parameters('by_mood')).toBe('ids IN integer[], m IN mood, tags IN text[], total OUT bigint');
       expect(await parameters('get_user_count')).toBe('');
       expect((await connector.getStoredProcedureDetail('moods')).return_type).toBe('mood[]');
+      expect(await connector.getRoutineSummaries!('public', 'function')).toContainEqual({
+        name: 'moods', type: 'function', language: 'SQL', return_type: 'mood[]',
+      });
     });
 
     it('should describe one overload when the role cannot use the others', async () => {
@@ -672,7 +717,49 @@ describe('PostgreSQL Connector Integration Tests', () => {
         const detail = await connector.getStoredProcedureDetail('overloaded');
         expect(detail).toMatchObject({ parameter_list: 'a IN text', return_type: 'text' });
         expect(detail.definition).toContain('overloaded(a text)');
+        const summaries = await connector.getRoutineSummaries!('public', 'function');
+        expect(summaries.filter((row) => row.name === 'overloaded')).toEqual([
+          { name: 'overloaded', type: 'function', language: detail.language, return_type: 'text' },
+        ]);
       });
+    });
+
+    it('distinguishes a procedure from a function with the same name', async () => {
+      const { connector } = postgresTest;
+      await connector.executeSQL(`
+        CREATE FUNCTION same_name() RETURNS integer LANGUAGE SQL AS 'SELECT 42';
+        CREATE PROCEDURE same_name(i integer) LANGUAGE SQL AS 'SELECT i';
+      `, {});
+      try {
+        for (const type of ['function', 'procedure'] as const) {
+          const detail = await connector.getStoredProcedureDetail('same_name', 'public', type);
+          expect(detail.procedure_type).toBe(type);
+          expect(await connector.getRoutineSummaries!('public', type)).toContainEqual({
+            name: 'same_name', type, language: detail.language, return_type: detail.return_type,
+          });
+        }
+      } finally {
+        await connector.executeSQL('DROP FUNCTION same_name(); DROP PROCEDURE same_name(integer)', {});
+      }
+    });
+
+    it('should list an overloaded function once in search_objects', async () => {
+      await postgresTest.connector.executeSQL(`
+        CREATE FUNCTION area(r numeric) RETURNS numeric LANGUAGE SQL AS 'SELECT r * r';
+        CREATE FUNCTION area(w numeric, h numeric) RETURNS numeric LANGUAGE SQL AS 'SELECT w * h';
+      `, {});
+      const manager = new ConnectorManager();
+      try {
+        await manager.start({ sources: [{ id: 'pg', type: 'postgres', dsn: postgresTest.connectionString }] });
+        const response = await liveToolHandler(manager, 'pg', 'search_objects')(
+          { object_type: 'function', pattern: 'area', detail_level: 'names' },
+          null
+        );
+        expect(JSON.parse(response.content[0].text).data.results).toEqual([{ name: 'area', schema: 'public' }]);
+      } finally {
+        await manager.disconnect();
+        await postgresTest.connector.executeSQL('DROP FUNCTION area(numeric), area(numeric, numeric)', {});
+      }
     });
 
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
@@ -856,7 +943,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
           );
           const response = await runToolRequest(
             { binding: bindTool(postgresTest.connector, { name: 'execute_sql', source: 'default' }), sql, extra: undefined },
-            (_connect, _sourceId, attribution) => postgresTest.connector.executeSQL(sql, { ...attribution })
+            ({ attribution }) => postgresTest.connector.executeSQL(sql, attribution)
           );
 
           expect(response.isError).toBe(true);

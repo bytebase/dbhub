@@ -1,6 +1,6 @@
+import { ownValue } from './utils';
 import type { DatabaseType, Tool } from '../types/datasource';
-
-type Value = string | number | boolean | string[] | undefined;
+import type { ParameterValues } from './tool-parameters';
 
 /** Where a backslash in a string starts an escape (in MySQL and MariaDB, unless sql_mode turns it off). */
 const BACKSLASH_ESCAPES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(['mysql', 'mariadb', 'clickhouse']);
@@ -23,7 +23,7 @@ function toLiteral(value: string | number | boolean, database: DatabaseType): st
  */
 export function buildSqlPreview(
   { statement = '', placeholders = [], parameters }: Pick<Tool, 'statement' | 'placeholders' | 'parameters'>,
-  values: Record<string, Value>,
+  values: ParameterValues,
   database: DatabaseType
 ): string {
   const arrays = new Set(parameters.filter(({ type }) => type === 'array').map(({ name }) => name));
@@ -33,7 +33,7 @@ export function buildSqlPreview(
     preview += statement.slice(end, placeholder.start);
     end = placeholder.end;
 
-    const value = values[placeholder.parameter];
+    const value = ownValue(values, placeholder.parameter);
     if (arrays.has(placeholder.parameter)) {
       preview += statement.slice(placeholder.start, end);
     } else if (value === undefined || value === '' || Array.isArray(value)) {

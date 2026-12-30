@@ -1,13 +1,13 @@
+import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
-import { isSqlConnectorType, type Connector, type TableColumn, type TableIndex } from "../connectors/interface.js";
+import { isSqlConnectorType, type Connector, type RelationSummary, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
-
-const DEFAULTS = { pattern: "%", detail_level: "names", limit: 100 } as const;
+import { formatSearchObjectsCall, SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
 
 export const searchDatabaseObjectsInputSchema = z.object({
   object_type: z
-    .enum(["schema", "table", "view", "column", "procedure", "function", "index"])
+    .enum(SEARCH_OBJECT_TYPES)
     .describe("Object type to search"),
   pattern: z
     .string()
@@ -22,14 +22,14 @@ export const searchDatabaseObjectsInputSchema = z.object({
     .optional()
     .describe("Filter to table (requires schema; column/index only)"),
   detail_level: z
-    .enum(["names", "summary", "full"])
+    .enum(SEARCH_DETAIL_LEVELS)
     .default(DEFAULTS.detail_level)
     .describe("Detail: names (minimal), summary (metadata), full (all)"),
   limit: z
     .number()
     .int()
-    .positive()
-    .max(1000)
+    .gt(SEARCH_LIMIT.min - 1) // Keep the exclusive lower bound in the MCP schema.
+    .max(SEARCH_LIMIT.max)
     .default(DEFAULTS.limit)
     .describe("Max results"),
 });
@@ -63,7 +63,8 @@ function likePatternToRegex(pattern: string): RegExp {
     }
   }
 
-  return new RegExp(`^${source}$`, "i");
+  // Wildcards include line breaks and _ consumes one Unicode code point.
+  return new RegExp(`^${source}$`, "isu");
 }
 
 async function resolveSchemas(connector: Connector, schema?: string): Promise<string[]> {
@@ -135,13 +136,18 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   const isTable = search.object_type === "table";
   const full = search.detail_level === "full";
   try {
-    const columns = await connector.getTableSchema(name, schema);
     // Some engines reject index lookups on views. Never count their rows either.
-    const indexes = full && isTable ? await connector.getTableIndexes(name, schema) : [];
-    const rowCount = isTable ? await getTableRowCount(connector, name, schema) : undefined;
-    const comment = await connector.getTableComment?.(name, schema).catch(() => null);
+    // Fall back to individual lookups if only some catalog fields are readable.
+    const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full) : null;
+    const count = full ? undefined : metadata?.columnCount;
+    const columns = count === undefined ? await connector.getTableSchema(name, schema) : [];
+    const { indexes, rowCount, comment } = metadata ?? {
+      indexes: full && isTable ? await connector.getTableIndexes(name, schema) : [],
+      rowCount: isTable ? await getTableRowCount(connector, name, schema) : undefined,
+      comment: await connector.getTableComment?.(name, schema).catch(() => null),
+    };
     return {
-      column_count: columns.length,
+      column_count: count ?? columns.length,
       row_count: rowCount,
       ...(comment ? { comment } : {}),
       ...(full ? { columns: columns.map(columnDetails), indexes: indexes.map(indexDetails) } : {}),
@@ -154,9 +160,9 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
   }
 }
 
-async function routineDetails(connector: Connector, schema: string, name: string, full: boolean) {
+async function routineDetails(connector: Connector, schema: string, name: string, type: "function" | "procedure", full: boolean) {
   try {
-    const details = await connector.getStoredProcedureDetail(name, schema);
+    const details = await connector.getStoredProcedureDetail(name, schema, type);
     return {
       type: details.procedure_type,
       language: details.language,
@@ -174,12 +180,19 @@ async function tablesForSearch(connector: Connector, schema: string, search: Sea
   if (search.object_type === "index") return connector.getTables(schema);
 
   // Include view columns when supported, after the table columns.
+  if (connector.getTablesAndViews) {
+    const { tables, views } = await connector.getTablesAndViews(schema);
+    return [...tables, ...views];
+  }
   const [tables, views] = await Promise.all([
     connector.getTables(schema),
     Promise.resolve(connector.getViews(schema)).catch(() => []),
   ]);
   return [...tables, ...(views ?? [])];
 }
+
+// Bound each catalog read and stop fetching batches as soon as the page and probe are filled.
+const TABLE_BATCH_SIZE = 100;
 
 async function searchColumnsAndIndexes(
   connector: Connector,
@@ -190,19 +203,29 @@ async function searchColumnsAndIndexes(
 ) {
   const tables = await tablesForSearch(connector, schema, search);
   const results: Match[] = [];
-  for (const table of tables) {
+  const batch = search.detail_level !== "names" ? undefined
+    : search.object_type === "column" ? connector.getColumnNames : connector.getIndexNames;
+  let names: Map<string, string[]> | undefined;
+  for (const [i, table] of tables.entries()) {
+    if (batch && i % TABLE_BATCH_SIZE === 0) {
+      // A failed batch falls back to individual lookups so one inaccessible table cannot hide the rest.
+      names = await batch.call(connector, schema, tables.slice(i, i + TABLE_BATCH_SIZE)).catch(() => undefined);
+    }
     try {
-      const members = search.object_type === "column"
-        ? await connector.getTableSchema(table, schema)
-        : await connector.getTableIndexes(table, schema);
+      const members = names
+        ? names.get(table) ?? []
+        : search.object_type === "column"
+          ? await connector.getTableSchema(table, schema)
+          : search.detail_level === "names" && connector.getTableIndexNames
+            ? await connector.getTableIndexNames(table, schema)
+            : await connector.getTableIndexes(table, schema);
       for (const member of members) {
-        const isColumn = "column_name" in member;
-        const name = isColumn ? member.column_name : member.index_name;
+        const name = typeof member === "string" ? member : "column_name" in member ? member.column_name : member.index_name;
         if (!pattern.test(name)) continue;
 
         const match = { name, table, schema };
-        if (search.detail_level !== "names") {
-          Object.assign(match, isColumn ? columnDetails(member) : indexDetails(member));
+        if (search.detail_level !== "names" && typeof member !== "string") {
+          Object.assign(match, "column_name" in member ? columnDetails(member) : indexDetails(member));
         }
         results.push(match);
         if (results.length === limit) return results;
@@ -215,9 +238,8 @@ async function searchColumnsAndIndexes(
   return results;
 }
 
-async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
-  const { object_type: type, detail_level: level, table } = search;
-  if (table && !search.schema) {
+function validateFilters({ object_type: type, schema, table }: SearchInput): void {
+  if (table && !schema) {
     throw new ToolError("The 'table' parameter requires 'schema' to be specified", "SCHEMA_REQUIRED");
   }
   if (table && type !== "column" && type !== "index") {
@@ -227,18 +249,27 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
     );
   }
 
-  if (!searchDatabaseObjectsInputSchema.shape.object_type.options.includes(type)) {
+  if (!SEARCH_OBJECT_TYPES.includes(type)) {
     throw new ToolError(`Unsupported object_type: ${type}`, "INVALID_OBJECT_TYPE");
   }
+}
 
+async function searchObjects(connector: Connector, search: Search): Promise<Match[]> {
+  const { object_type: type, detail_level: level } = search;
   const schemas = await resolveSchemas(connector, search.schema);
+  // Redis has no indexes. Listing its tables would sample the keyspace for nothing.
+  if (type === "index" && connector.id === "redis") return [];
   const pattern = likePatternToRegex(search.pattern);
-  // Probe one extra match so an exact-size page isn't marked truncated.
+  // Probe one extra match to detect truncation, but only fetch details for the page.
   const limit = search.limit + 1;
   if (type === "schema") {
     const names = schemas.filter((name) => pattern.test(name)).slice(0, limit);
-    if (level === "names") return names.map((name) => ({ name }));
-    return Promise.all(names.map(async (name) => {
+    if (level === "names" || !names.length) return names.map((name) => ({ name }));
+    // Only count the page, excluding the extra match used to detect truncation.
+    const counts = await connector.getTableCounts?.(names.slice(0, search.limit)).catch(() => null);
+    return Promise.all(names.map(async (name, index) => {
+      if (index === search.limit) return { name };
+      if (counts) return { name, table_count: counts.get(name) ?? 0 };
       try {
         return { name, table_count: (await connector.getTables(name)).length };
       } catch (error) {
@@ -258,19 +289,27 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         continue;
       }
 
-      let names: string[];
-      if (type === "table") names = await connector.getTables(schema);
-      else if (type === "view") names = await connector.getViews(schema);
-      else names = await connector.getStoredProcedures(schema, type);
+      let entries: string[] | RelationSummary[] | RoutineSummary[];
+      if (type === "table" || type === "view") {
+        const summaries = level === "summary" ? await connector.getRelationSummaries?.(schema, type).catch(() => null) : null;
+        entries = summaries ?? await (type === "table" ? connector.getTables(schema) : connector.getViews(schema));
+      } else {
+        const summaries = level === "summary" ? await connector.getRoutineSummaries?.(schema, type).catch(() => null) : null;
+        entries = summaries ?? await connector.getStoredProcedures(schema, type);
+      }
 
-      for (const name of names) {
+      for (const entry of entries) {
+        const name = typeof entry === "string" ? entry : entry.name;
         if (!pattern.test(name)) continue;
-        const match = { name, schema };
-        if (level !== "names") {
+        const match = typeof entry === "string" ? { name, schema } : { ...entry, schema };
+        if (typeof entry === "string" && level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
             ? await tableOrViewDetails(connector, schema, name, search)
-            : await routineDetails(connector, schema, name, level === "full");
+            : await routineDetails(connector, schema, name, type, level === "full");
           Object.assign(match, details);
+        } else if (type === "table" && typeof entry !== "string" && !("row_count" in entry) && results.length < search.limit) {
+          // Keep exact counts on engines whose grouped catalog read only provides columns and comments.
+          Object.assign(match, { row_count: await getTableRowCount(connector, name, schema) });
         }
         results.push(match);
         if (results.length === limit) break;
@@ -296,14 +335,15 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
     return runToolRequest(
       {
         binding,
-        sql: `search_objects(object_type=${object_type}, pattern=${pattern}, schema=${schema || "all"}, table=${table || "all"}, detail_level=${detail_level})`,
+        sql: formatSearchObjectsCall(binding.name, { ...filters, limit }),
         extra,
         describeError: (error) => ({
-          message: `Error searching database objects: ${(error as Error).message}`,
+          message: `Error searching database objects: ${error.message}`,
           code: "SEARCH_ERROR",
         }),
       },
-      async (connect) => {
+      async ({ connect }) => {
+        validateFilters(filters);
         const source = await connect();
         // One view for the whole search, where the engine's objects come from a sample
         const connector = source.beginSearch?.() ?? source;
@@ -311,18 +351,7 @@ export function createSearchDatabaseObjectsToolHandler(binding: ToolBinding) {
         const results = await searchObjects(connector, { ...filters, limit });
         const truncated = results.length > limit;
         const page = truncated ? results.slice(0, limit) : results;
-        // A document source has no declared columns: whenever fields are
-        // part of the answer, say where they come from.
-        const listsFields =
-          object_type === "column" || ((object_type === "table" || object_type === "view") && detail_level !== "names");
-        const note =
-          connector.id === "mongodb" && listsFields
-            ? "Fields are inferred from a sample of up to 100 documents per collection, so one that few documents hold may be missing."
-            : connector.id === "redis" && ["table", "column"].includes(object_type)
-              ? "Namespaces are inferred from a sample of up to 10,000 keys, and a comment says whether its count is counted or estimated. " +
-                "A namespace name is a label, not a SCAN pattern: {id} stands for exactly one segment; read the example key as it is, unless its comment says it is bytes shown as hex. " +
-                "Fields are sampled from up to 100 hashes per namespace, so one may be missing."
-              : undefined;
+        const note = samplingFor(connector.id)?.note(object_type, detail_level);
         return {
           ...filters,
           count: page.length,

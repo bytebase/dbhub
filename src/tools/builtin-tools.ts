@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { isCommandConnectorType, isSqlConnectorType, type ConnectorType } from "../connectors/interface.js";
+import { samplingFor } from "../connectors/search-sampling.js";
 import { isBoundParameter, type BuiltinToolConfig, type CustomToolConfig, type ToolConfig } from "../types/config.js";
 import type { ToolBinding, ToolResponse } from "../utils/tool-handler-helpers.js";
 import { commandEngineFor } from "./command-engines.js";
@@ -25,19 +26,6 @@ interface BuiltinTool {
   inputSchema: z.ZodObject<any> | ((db: ConnectorType) => z.ZodObject<any>);
   describe: (context: DescriptionContext) => string;
   createHandler: (binding: ToolBinding<BuiltinToolConfig>) => (args: any, extra: any) => Promise<ToolResponse>;
-}
-
-function describeSearch({ dbType, target }: DescriptionContext): string {
-  const documentNote =
-    dbType === "mongodb"
-      ? ". A schema is a database, a table is a collection and a column is a field path, " +
-        "inferred from a sample of up to 100 documents per collection (dotted paths, at most 4 levels)"
-      : dbType === "redis"
-        ? ". A schema is the logical database, a table is a key namespace (keys of one shape, named like user:{id}) " +
-          "and a column is a hash field, all inferred from a sample of up to 10,000 keys. " +
-          "A namespace name is a label, not a SCAN pattern; its comment carries a key to read"
-        : "";
-  return `Search and list database objects on ${target}${documentNote}`;
 }
 
 // A source without an explicit tool list gets the defaults in declaration order.
@@ -76,7 +64,7 @@ export const builtinTools = {
     access: "readonly",
     idempotent: true,
     inputSchema: searchDatabaseObjectsInputSchema,
-    describe: describeSearch,
+    describe: ({ dbType, target }) => `Search and list database objects on ${target}${samplingFor(dbType)?.description ?? ""}`,
     createHandler: createSearchDatabaseObjectsToolHandler,
   },
   explain_sql: {
@@ -117,16 +105,16 @@ export function defaultBuiltinTools(db: ConnectorType): BuiltinToolName[] {
  * [[tools]] entries gets the default, writable execute_sql (or execute_command).
  */
 export function toolsAreReadOnly(
-  sourceId: string,
-  tools: readonly { name: string; source: string; readonly?: boolean }[] | undefined
+  tools: Iterable<{ name: string; readonly?: boolean }> | undefined
 ): boolean {
-  const sourceTools = (tools ?? []).filter((tool) => tool.source === sourceId);
-  return (
-    sourceTools.length > 0 &&
-    sourceTools.every(
-      (tool) => (isBuiltinToolName(tool.name) && builtinTools[tool.name].access === "readonly") || tool.readonly === true
-    )
-  );
+  let configured = false;
+  for (const tool of tools ?? []) {
+    configured = true;
+    if (tool.readonly !== true && !(isBuiltinToolName(tool.name) && builtinTools[tool.name].access === "readonly")) {
+      return false;
+    }
+  }
+  return configured;
 }
 
 /**

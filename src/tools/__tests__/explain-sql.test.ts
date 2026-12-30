@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Connector, ConnectorType } from '../../connectors/interface.js';
 import { createExplainSqlToolHandler } from '../explain-sql.js';
-import { bindTool, createMockConnector, describeRequestTracking, parseToolResponse } from './helpers.js';
+import { bindTool, createMockConnector, parseToolResponse } from './helpers.js';
 
 const rows = [{ plan: 'scan users' }];
 const options = {
@@ -10,18 +10,15 @@ const options = {
   sqlComment: "action='explain_sql',application='dbhub'",
 };
 
-function setup(dialect: ConnectorType, name?: string) {
+function setup(dialect: ConnectorType) {
   const executeSQL = vi.fn<Connector['executeSQL']>().mockResolvedValue({ resultSets: [{ rows, rowCount: 1 }] });
   const connector = createMockConnector(dialect, 'test_source', { executeSQL });
-  const handler = createExplainSqlToolHandler(
-    bindTool(connector, { name: 'explain_sql', source: 'test_source' }, { name })
-  );
-  return { executeSQL, explain: (sql: string) => handler({ sql }, null) };
+  const binding = bindTool(connector, { name: 'explain_sql', source: 'test_source' });
+  const handler = createExplainSqlToolHandler(binding);
+  return { executeSQL, connect: binding.manager.connect, explain: (sql: string) => handler({ sql }, null) };
 }
 
 describe('explain_sql', () => {
-  afterEach(() => vi.restoreAllMocks());
-
   const query = 'SELECT * FROM users';
   it.each([
     ['postgres', query, 'EXPLAIN'],
@@ -56,6 +53,30 @@ describe('explain_sql', () => {
     expect(executeSQL).toHaveBeenCalledExactlyOnceWith(`${prefix} ${sql}`, options);
   });
 
+  it.each(['mysql', 'mariadb'] as const)('uses the %s batch boundaries for plans', async (dialect) => {
+    const { executeSQL, explain } = setup(dialect);
+    for (const tail of ['-- note', '/* note */', '# note']) {
+      expect((await explain('SELECT 1; ' + tail)).isError).toBeFalsy();
+      expect(executeSQL).toHaveBeenLastCalledWith('EXPLAIN SELECT 1', options);
+    }
+    for (const sql of ['SELECT 1; DELETE FROM t', '/*! ANALYZE */ SELECT 1', 'ANALYZE SELECT 1', 'SELECT (']) {
+      expect((await explain(sql)).isError).toBe(true);
+    }
+    expect(executeSQL).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['mysql', 'mariadb'] as const)('rejects oversized %s lexer replies before dispatch', async (dialect) => {
+    const { executeSQL, explain } = setup(dialect);
+    const items = "'',".repeat(45_000) + "''";
+    for (const keyword of ['ANALYZE', 'EXPLAIN']) {
+      const response = await explain(keyword + " SELECT 1 FROM t WHERE id NOT IN (" + items + ")");
+      expect(parseToolResponse(response)).toMatchObject({
+        success: false, code: 'INVALID_INPUT', error: expect.stringContaining('lexer limits'),
+      });
+    }
+    expect(executeSQL).not.toHaveBeenCalled();
+  });
+
   it('includes database messages only when present', async () => {
     const { executeSQL, explain } = setup('sqlserver');
     const messages = [{ text: 'Plan compiled' }];
@@ -85,14 +106,13 @@ describe('explain_sql', () => {
     ['duckdb', '("analyze") SELECT 1', 'written unquoted'],
     ['postgres', '() SELECT 1', 'valid PostgreSQL EXPLAIN syntax'],
   ] as const)('rejects %s input %j before dispatch', async (dialect, sql, reason) => {
-    const { executeSQL, explain } = setup(dialect);
+    const { executeSQL, explain, connect } = setup(dialect);
     const response = await explain(sql);
     expect(response.isError).toBe(true);
     expect(parseToolResponse(response)).toMatchObject({
       success: false, code: 'INVALID_INPUT', error: expect.stringContaining(reason),
     });
+    expect(connect).not.toHaveBeenCalled();
     expect(executeSQL).not.toHaveBeenCalled();
   });
-
-  describeRequestTracking('explain_sql', (name) => setup('postgres', name).explain('SELECT 1'));
 });

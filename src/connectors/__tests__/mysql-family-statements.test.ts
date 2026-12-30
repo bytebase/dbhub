@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { MySQLConnector } from '../mysql/index.js';
 import type { ExecuteOptions } from '../interface.js';
+import { bindTool, parseToolResponse } from '../../tools/__tests__/helpers.js';
+import { createExecuteSqlToolHandler } from '../../tools/execute-sql.js';
 import { OmniError, omni } from '../../utils/omni-runtime.js';
 
 class RecordingConnector extends MySQLConnector {
@@ -8,6 +10,17 @@ class RecordingConnector extends MySQLConnector {
   /** What the driver returns, when it is not the rows of one statement */
   results: unknown;
   fields: unknown;
+
+  override executeSQL(sql: string, options: ExecuteOptions) {
+    return this.run(sql, options, [[1]]);
+  }
+
+  bind(sql: string, parameters: unknown[]) {
+    return this.executeStatements(sql, { maxRows: 2 }, async (text) => {
+      this.sent.push(text);
+      return [[], []];
+    }, { parameters, escape: String });
+  }
 
   run(sql: string, options: ExecuteOptions, rows: number[][] = []) {
     return this.executeStatements(sql, options, async (text) => {
@@ -27,6 +40,45 @@ async function sentFor(sql: string, options: ExecuteOptions): Promise<string> {
 describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () => {
   const sqlComment = "action='execute_sql',application='dbhub'";
   const tag = `\n/*${sqlComment}*/`;
+
+  it('caps only outer counts, preserving nested counts and offsets', async () => {
+    const connector = new RecordingConnector();
+    await connector.bind('SELECT * FROM (SELECT 1 LIMIT ?) t LIMIT ? OFFSET ?', [55, 99n, 8]);
+    expect(connector.sent).toEqual(['SELECT * FROM (SELECT 1 LIMIT 55) t LIMIT 3 OFFSET 8']);
+  });
+
+  it('does not dispatch a batch when binding cannot identify the markers', async () => {
+    const connector = new RecordingConnector();
+    await expect(connector.bind('SELECT ?, ?', [1])).rejects.toThrow('parameter count mismatch');
+    await expect(connector.bind('SELECT ? /*! + ? */', [1])).rejects.toThrow();
+    const lex = vi.spyOn(omni, 'lex').mockImplementation(() => { throw new OmniError('unavailable'); });
+    try {
+      await expect(connector.bind('SELECT ?', [1])).rejects.toThrow('unavailable');
+    } finally {
+      lex.mockRestore();
+    }
+    expect(connector.sent).toEqual([]);
+  });
+
+  it('shares the split, tokens and AST within a read-only tool call only', async () => {
+    const connector = new RecordingConnector();
+    const execute = createExecuteSqlToolHandler(bindTool(connector, {
+      name: 'execute_sql', source: 'test_source', readonly: true, max_rows: 10,
+    }));
+    const lex = vi.spyOn(omni, 'lex');
+    const split = vi.spyOn(omni, 'split');
+    const inspect = vi.spyOn(omni, 'inspect');
+    try {
+      for (const n of [1, 2]) {
+        const response = await execute({ sql: 'SELECT 1 AS n' }, null);
+        expect(parseToolResponse(response)).toMatchObject({ success: true });
+        expect(connector.sent[n - 1]).toContain('LIMIT 11');
+        for (const call of [lex, split, inspect]) expect(call).toHaveBeenCalledTimes(n);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 
   it.each([
     "SELECT 'é;😀' ;\n SELECT 2 ; ",
@@ -98,7 +150,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   it('leaves the text around a rewritten statement as written', async () => {
     const batch = '  /* first */ SELECT * FROM t   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n';
     expect(await sentFor(batch, { maxRows: 5 })).toBe(
-      '  /* first */ SELECT * FROM t\nLIMIT 6   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n'
+      '  /* first */ SELECT * FROM t LIMIT 6   ;\n\n\tUPDATE t SET a = 1 ;  -- last\n  SELECT 2 LIMIT 1;\n'
     );
   });
 
@@ -116,10 +168,10 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   // statement with nothing in it: a syntax error on both servers.
   it('does not take the `;` that ends a line comment for the end of the statement', async () => {
     expect(await sentFor('SELECT * FROM t -- all;\n; SELECT 2 -- two;', { maxRows: 5, sqlComment })).toBe(
-      `SELECT * FROM t -- all\nLIMIT 6${tag}\n; SELECT 2 -- two\nLIMIT 6${tag}`
+      `SELECT * FROM t LIMIT 6 -- all;${tag}\n; SELECT 2 LIMIT 6 -- two;${tag}`
     );
     expect(await sentFor('SELECT * FROM t -- all;\n; UPDATE t SET a = 1 # one;', { maxRows: 5 })).toBe(
-      'SELECT * FROM t -- all\nLIMIT 6\n; UPDATE t SET a = 1 # one;'
+      'SELECT * FROM t LIMIT 6 -- all;\n; UPDATE t SET a = 1 # one;'
     );
   });
 
@@ -143,7 +195,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
     'CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END',
     'CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO u SELECT * FROM t; END;',
     'DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT * FROM t; END',
-    // Omni can end a body at a column named `end` (bytebase/omni#2437).
+    // Regression for a column named `end` (bytebase/omni#2437).
     'CREATE PROCEDURE p() BEGIN SELECT 1 AS end; SELECT * FROM t; END',
     'CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; SELECT * FROM u; END;',
     'CREATE FUNCTION f() RETURNS INT BEGIN DECLARE end INT; SELECT COUNT(*) INTO end FROM t; RETURN end; END',
@@ -167,7 +219,7 @@ describe('MySQLFamilyConnector.executeStatements: what reaches the driver', () =
   // A view holds one SELECT and no statements of its own.
   it('still limits the statements beside a view', async () => {
     expect(await sentFor('CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v', { maxRows: 5, sqlComment })).toBe(
-      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v\nLIMIT 6'
+      'CREATE VIEW v AS SELECT * FROM t; SELECT * FROM v LIMIT 6'
     );
   });
 

@@ -1,4 +1,20 @@
-import { CONNECTOR_TYPES, DATABASES, connectorTypeForScheme, type ConnectorType } from "../connectors/databases.js";
+import { CONNECTOR_TYPES, DATABASES, connectorTypeForDSN, connectorTypeForScheme, type ConnectorType } from "../connectors/databases.js";
+import type { Connector } from "../connectors/interface.js";
+
+// Literal imports keep optional drivers in separate chunks. Each constructor
+// must produce the engine named by its key.
+const CONNECTOR_LOADERS = {
+  postgres: async () => (await import("../connectors/postgres/index.js")).PostgresConnector,
+  mysql: async () => (await import("../connectors/mysql/index.js")).MySQLConnector,
+  mariadb: async () => (await import("../connectors/mariadb/index.js")).MariaDBConnector,
+  sqlserver: async () => (await import("../connectors/sqlserver/index.js")).SQLServerConnector,
+  sqlite: async () => (await import("../connectors/sqlite/index.js")).SQLiteConnector,
+  oracle: async () => (await import("../connectors/oracle/index.js")).OracleConnector,
+  clickhouse: async () => (await import("../connectors/clickhouse/index.js")).ClickHouseConnector,
+  duckdb: async () => (await import("../connectors/duckdb/index.js")).DuckDBConnector,
+  mongodb: async () => (await import("../connectors/mongodb/index.js")).MongoDBConnector,
+  redis: async () => (await import("../connectors/redis/index.js")).RedisConnector,
+} satisfies { [K in ConnectorType]: () => Promise<new (sourceId: string) => Connector & { id: K }> };
 
 // Matches the package name from Node.js ERR_MODULE_NOT_FOUND messages:
 //   Cannot find package 'pg' imported from ...
@@ -94,8 +110,8 @@ export function getMissingDriverHint(
  * is not installed.
  */
 export async function loadConnectors(
-  load: (type: ConnectorType) => Promise<unknown>
-): Promise<void> {
+  load: (type: ConnectorType) => Promise<unknown> = type => CONNECTOR_LOADERS[type]()
+): Promise<ConnectorType[]> {
   skippedConnectors.clear();
   await Promise.all(
     CONNECTOR_TYPES.map(async (type) => {
@@ -123,4 +139,13 @@ export async function loadConnectors(
       }
     })
   );
+  return CONNECTOR_TYPES.filter(type => !skippedConnectors.has(type));
+}
+
+/** Node caches the module. Each connection attempt gets its own connector. */
+export async function createConnector(dsn: string, sourceId: string): Promise<Connector | null> {
+  const type = connectorTypeForDSN(dsn);
+  if (!type || skippedConnectors.has(type)) return null;
+  const Driver = await CONNECTOR_LOADERS[type]();
+  return new Driver(sourceId);
 }

@@ -2,9 +2,6 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { registerTools } from "../index.js";
 
-// Import SQLite connector to ensure it's registered
-import "../../connectors/sqlite/index.js";
-
 /**
  * registerTools hands a server the tools of the live configuration that one
  * caller has.
@@ -71,6 +68,26 @@ describe("registerTools", () => {
     expect(handles).toEqual(expected.map((name) => ({ name })));
     // It is a tool of the configuration all the same.
     expect(manager.config.tools.definitions.map((definition) => definition.name)).toContain("whoami");
+  });
+
+  it("reuses the operator list without changing visibility for named callers", () => {
+    const { tools } = manager.config;
+    const visible = tools.operatorDefinitions;
+    expect(visible.map(({ name }) => name)).toEqual(register().names);
+    expect(register("alice").names).toContain("whoami");
+    expect(register().names).not.toContain("whoami");
+    expect(tools.operatorDefinitions).toBe(visible);
+  });
+
+  it("reuses named definitions only for the same grants", () => {
+    const { tools, access } = manager.config;
+    const visible = tools.getPrincipalDefinitions(access, "alice");
+    expect(visible.map(({ name }) => name)).toEqual(register("alice").names);
+    expect(tools.getPrincipalDefinitions(access, "alice")).toBe(visible);
+    const revoked = { ...access!, grants: new Map([["alice", new Map()]]) };
+    expect(tools.getPrincipalDefinitions(revoked, "alice")).toEqual([]);
+    expect(tools.getPrincipalDefinitions(undefined, "alice")).toEqual([]);
+    expect(register("alice").names).toEqual(["search_objects_a", "whoami", "execute_sql_b"]);
   });
 
   // The built-ins are exposed as execute_sql_a and so on; a grant names them without the suffix.

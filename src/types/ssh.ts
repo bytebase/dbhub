@@ -15,7 +15,7 @@ export interface SSHTunnelConfig {
   /** SSH password (for password authentication) */
   password?: string;
 
-  /** Path to SSH private key file */
+  /** Path to an SSH private key file or a base64-encoded private key */
   privateKey?: string;
 
   /** Passphrase for SSH private key */
@@ -50,7 +50,7 @@ export interface SSHTunnelConfig {
    * host's key. When set, the connection is refused unless the server presents a key
    * matching one of them. Jump hosts are not checked.
    */
-  hostKeyFingerprints?: string[];
+  hostKeyFingerprints?: readonly string[];
 
   /**
    * Fully-resolved jump-host chain (in connection order), produced by
@@ -92,13 +92,4 @@ export interface SSHTunnelOptions {
   localPort?: number;
 }
 
-export interface SSHTunnelInfo {
-  /** Local port where the tunnel is listening */
-  localPort: number;
-  
-  /** Original target host */
-  targetHost: string;
-  
-  /** Original target port */
-  targetPort: number;
-}
+export type SSHTunnelInfo = Required<SSHTunnelOptions>;

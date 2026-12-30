@@ -1,3 +1,4 @@
+import { mysqlResultReadings } from "../mysql-batch.js";
 import { describe, it, expect } from "vitest";
 import type { SqlConnectorType } from "../../connectors/interface.js";
 import {
@@ -8,7 +9,6 @@ import {
   blankCommentsAndStrings,
   declaresOraclePlsql,
   dropCommentOnlyStatements,
-  readBatchEveryWay,
   quotedRanges,
   hasConsistentSplit,
   stripCommentsAndStringsAppendReadings,
@@ -280,7 +280,7 @@ describe("splitSQLStatements", () => {
       ["a body with no END runs to the end of the input", "sqlite", [
         "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN DELETE FROM a; DELETE FROM b",
       ]],
-      ["other dialects keep splitting at every semicolon", "mysql", [
+      ["other dialects keep splitting at every semicolon", "clickhouse", [
         "CREATE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN DELETE FROM a",
         "END",
       ]],
@@ -295,8 +295,8 @@ describe("splitSQLStatements", () => {
       ["does not treat -- as a comment unless followed by whitespace/control/EOL", "mysql", "SELECT 1--1;DROP TABLE t", 2],
       ["does not treat -- as a comment unless followed by whitespace/control/EOL", "mariadb", "SELECT 1--1;DROP TABLE t", 2],
       ["treats '-- ' (whitespace) as a comment, swallowing the rest of the line", "mysql", "SELECT 1 -- c;DROP TABLE t", 1],
-      // MySQL's lexer uses my_isspace() || my_iscntrl(); DEL is a control char.
-      ["treats '--' followed by a control char (ASCII DEL 0x7F) as a comment", "mysql", "SELECT 1 --\x7Fc;DROP TABLE t", 1],
+      // An unsupported comment boundary must never be used for splicing.
+      ["keeps a semicolon in a DEL line comment", "mysql", "SELECT 1 --\x7Fc;DROP TABLE t", 1],
       ["keeps -- as an always-comment (dialect difference)", "postgres", "SELECT 1--1;DROP TABLE t", 1],
     ])("%s (%s)", (_label, dialect, sql, statementCount) => {
       expect(splitSQLStatements(sql, dialect)).toHaveLength(statementCount);
@@ -318,19 +318,18 @@ describe("dropCommentOnlyStatements", () => {
   });
 });
 
-describe("readBatchEveryWay", () => {
-  it("splits and strips a batch as each reading of the dialect sees it", () => {
+describe("batch readings", () => {
+  it("splits and identifies the first tokens in a batch as each reading of the dialect sees it", () => {
     // By default a string from 'C: to don', then a comment as a statement of
     // its own. With NO_BACKSLASH_ESCAPES the string ends at the backslash.
     const sql = String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't; -- note`;
 
-    const readings = readBatchEveryWay(sql, "mysql");
-    const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+    const readings = mysqlResultReadings(sql, "mysql");
 
-    expect(readings[0].statements).toEqual([String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't`, "-- note"]);
-    expect(readings[0].stripped.map(squeeze)).toEqual(["SELECT t", ""]);
-    expect(readings[1].statements).toEqual([String.raw`SELECT 'C:\' AS path`, "SELECT 2 AS n -- don't; -- note"]);
-    expect(readings[1].stripped.map(squeeze)).toEqual(["SELECT AS path", "SELECT 2 AS n"]);
+    expect(readings[0]!.statements).toEqual([String.raw`SELECT 'C:\' AS path; SELECT 2 AS n -- don't`, "-- note"]);
+    expect(readings[0]!.firstTokens).toEqual(["select", ""]);
+    expect(readings[1]!.statements).toEqual([String.raw`SELECT 'C:\' AS path`, "SELECT 2 AS n -- don't; -- note"]);
+    expect(readings[1]!.firstTokens).toEqual(["select", "select"]);
   });
 
   it.each([
@@ -341,15 +340,11 @@ describe("readBatchEveryWay", () => {
   ] as const)("requires consistent boundaries before appending to %s SQL", (dialect, sql) => {
     const statements = splitSQLStatements(sql, dialect);
     expect(hasConsistentSplit(sql, statements, dialect)).toBe(false);
-    expect(stripCommentsAndStringsAppendReadings(sql, dialect)).toHaveLength(2);
+    if (dialect === "postgres" || dialect === "sqlserver") {
+      expect(stripCommentsAndStringsAppendReadings(sql, dialect)).toHaveLength(2);
+    }
     const plain = "SELECT 1; SELECT 2";
     expect(hasConsistentSplit(plain, splitSQLStatements(plain, dialect), dialect)).toBe(true);
-  });
-
-  it("gives a dialect with one reading its one split", () => {
-    expect(readBatchEveryWay("SELECT 1; -- done", "sqlite")).toEqual([
-      { statements: ["SELECT 1", "-- done"], stripped: ["SELECT 1", " "] },
-    ]);
   });
 });
 
@@ -443,10 +438,10 @@ describe("backslash escapes in string literals", () => {
     // Under NO_BACKSLASH_ESCAPES the string ends at the second quote and the DROP runs.
     const noBackslash = String.raw`SELECT '\'; DROP TABLE t; SELECT ''`;
     expect(splitSQLStatements(noBackslash, "mysql")).toHaveLength(1);
-    expect(splitSQLStatementVariants(noBackslash, "mysql").map((v) => v.length)).toEqual([1, 3, 1]);
+    expect(splitSQLStatementVariants(noBackslash, "mysql").map((v) => v.length)).toEqual([1, 3, 1, 3]);
     // Under ANSI_QUOTES "..." is an identifier, so a backslash does not escape its quote.
     const ansiQuotes = String.raw`SELECT 1 AS "\" , '\' , '; DROP TABLE t; SELECT 1 AS "a"`;
-    expect(splitSQLStatementVariants(ansiQuotes, "mariadb").map((v) => v.length)).toEqual([1, 1, 3]);
+    expect(splitSQLStatementVariants(ansiQuotes, "mariadb").map((v) => v.length)).toEqual([1, 1, 3, 1]);
     expect(
       stripCommentsAndStringsVariants(ansiQuotes, "mariadb").some((s) => s.includes("DROP TABLE t"))
     ).toBe(true);

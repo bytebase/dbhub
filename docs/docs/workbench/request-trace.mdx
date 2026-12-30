@@ -17,4 +17,6 @@ The principal is the ID DBHub matched the request's token to. The client beside 
 
 ## Data Retention
 
-Request traces are stored in memory (resets on restart), keeping the latest 100 requests per source.
+DBHub keeps the latest 100 requests per source in memory. Restarting DBHub clears the traces.
+
+If you need an audit record of who approved a change and what ran, [compare DBHub and Bytebase](/docs/introduction#dbhub-or-bytebase).

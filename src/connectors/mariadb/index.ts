@@ -1,56 +1,24 @@
 import * as mariadb from "mariadb";
-import {
-  Connector,
-  SqlConnectorType,
-  ConnectorRegistry,
-  DSNParser,
+import type {
   SQLResult,
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { DATABASES } from "../databases.js";
 import { castMySQLColumn, MySQLFamilyConnector } from "../mysql-family-connector.js";
 import type { MySQLFamilyQuery } from "../mysql-family-introspection.js";
-import { readMySQLFamilySslMode, type MySQLFamilySslMode } from "../mysql-family-ssl.js";
-import { SafeURL } from "../../utils/safe-url.js";
-import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
-import { requireDatabaseInDSN, MissingDatabaseError } from "../../utils/dsn-database.js";
+import { parseMySQLFamilyDsn } from "../mysql-family-dsn.js";
 import {
   withReadOnlyTransaction,
-  mustDiscardConnection,
   MARIADB_READ_ONLY_BACKSTOP,
 } from "../../utils/readonly-transaction.js";
 import {
-  clientQueryTimeoutMs,
+  queryTimeouts,
   isClientSideTimeout,
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
+import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
-
-/**
- * mariadb driver `ssl` option for an sslmode. With certificate verification
- * on, the driver also checks the host name unless `checkServerIdentity` is
- * set — so verify-ca supplies a no-op one, and verify-full leaves it unset.
- * The driver's typings only declare the secure-context half of the TLS
- * options, hence the cast; it reads `checkServerIdentity` off this object.
- * A fresh object per call: the driver writes defaults back onto it.
- */
-function mariadbSslOptions(mode: MySQLFamilySslMode): mariadb.ConnectionConfig["ssl"] {
-  switch (mode) {
-    case "disable":
-      return undefined;
-    case "require":
-      return { rejectUnauthorized: false };
-    case "verify-ca":
-      return {
-        rejectUnauthorized: true,
-        checkServerIdentity: () => undefined,
-      } as mariadb.ConnectionConfig["ssl"];
-    case "verify-full":
-      return { rejectUnauthorized: true };
-  }
-}
 
 /**
  * The statement that sets a session's server-side limit to `seconds`. The
@@ -59,100 +27,23 @@ function mariadbSslOptions(mode: MySQLFamilySslMode): mariadb.ConnectionConfig["
  */
 function maxStatementTimeSql(seconds: number): string {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
-    throw new Error(`query_timeout must be a positive number of seconds, got ${String(seconds)}`);
+    throw new Error(`Failed to parse MariaDB DSN: query_timeout must be a positive number of seconds, got ${String(seconds)}`);
   }
   return `SET max_statement_time=${seconds}`;
 }
 
-/**
- * MariaDB DSN Parser
- * Handles DSN strings like: mariadb://user:password@localhost:3306/dbname?sslmode=require
- * Supported SSL modes (anything else is rejected):
- * - sslmode=disable: No SSL connection
- * - sslmode=require: SSL connection without certificate verification
- * - sslmode=verify-ca: SSL connection, certificate chain verified
- * - sslmode=verify-full: verify-ca plus the certificate must match the host name
- */
-class MariadbDSNParser implements DSNParser {
-  async parse(dsn: string, config?: ConnectorConfig): Promise<mariadb.ConnectionConfig> {
-    const connectionTimeoutSeconds = config?.connectionTimeoutSeconds;
-    const queryTimeoutSeconds = config?.queryTimeoutSeconds;
-    assertDSNScheme(dsn, "mariadb");
-
-    try {
-      // Use the SafeURL helper instead of the built-in URL
-      // This will handle special characters in passwords, etc.
-      const url = new SafeURL(dsn);
-
-      const database = url.database;
-      requireDatabaseInDSN(database, dsn, "MariaDB");
-
-      const connectionConfig: mariadb.ConnectionConfig = {
-        host: url.hostname,
-        port: url.port ? parseInt(url.port) : DATABASES.mariadb.port,
-        database,
-        user: url.username,
-        password: url.password,
-        multipleStatements: true, // Enable native multi-statement support
-        ...(connectionTimeoutSeconds !== undefined && {
-          connectTimeout: connectionTimeoutSeconds * 1000
-        }),
-        // Server-side limit: the session variable max_statement_time, set on
-        // each new connection. Through `initSql`, which the driver waits for
-        // before it reports the connection open, so a connection that fails
-        // there fails its connect. The driver's own `queryTimeout` option
-        // sends the same statement and does not wait: when that connection
-        // closes before the answer, the driver rejects a promise nothing
-        // holds, and Node ends the process.
-        ...(queryTimeoutSeconds !== undefined && {
-          initSql: maxStatementTimeSql(queryTimeoutSeconds)
-        }),
-        // Controls how the driver interprets DATETIME values ("Z", "local", or "±HH:MM").
-        ...(config?.timezone !== undefined && {
-          timezone: config.timezone
-        }),
-        // Connection character set (e.g. "utf8mb4") / collation (e.g.
-        // "utf8mb4_general_ci"). The mariadb driver exposes both as distinct
-        // options, but a configured collation is authoritative (it implies its
-        // character set) and the driver ignores `collation` when `charset` is also
-        // passed. So forward the collation when present, otherwise the charset
-        // (which uses that character set's default collation).
-        ...(config?.collation !== undefined
-          ? { collation: config.collation }
-          : config?.charset !== undefined
-            ? { charset: config.charset }
-            : {}),
-      };
-
-      // Read from the raw DSN: a present-but-empty sslmode must be rejected,
-      // and SafeURL would have dropped it (see readMySQLFamilySslMode)
-      const sslmode = readMySQLFamilySslMode(dsn);
-      if (sslmode !== undefined) {
-        connectionConfig.ssl = mariadbSslOptions(sslmode);
-      }
-
-      // Auto-detect AWS IAM authentication tokens and ensure SSL is enabled
-      // AWS RDS IAM tokens are ~800+ character strings containing "X-Amz-Credential"
-      // MariaDB connector includes mysql_clear_password in default permitted plugins,
-      // but AWS IAM authentication requires SSL
-      if (url.password && url.password.includes("X-Amz-Credential")) {
-        // AWS IAM authentication requires SSL, enable if not already configured
-        if (connectionConfig.ssl === undefined) {
-          connectionConfig.ssl = { rejectUnauthorized: false };
-        }
-      }
-
-      return connectionConfig;
-    } catch (error) {
-      // Surface the actionable missing-database message as-is
-      if (error instanceof MissingDatabaseError) {
-        throw error;
-      }
-      throw new Error(
-        `Failed to parse MariaDB DSN: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+export function parseMariaDBDsn(dsn: string, config?: ConnectorConfig): mariadb.ConnectionConfig {
+  const { options } = parseMySQLFamilyDsn(dsn, "mariadb", config);
+  const connection: mariadb.ConnectionConfig = { ...options };
+  if (config?.queryTimeoutSeconds !== undefined) {
+    // The driver awaits initSql. Its queryTimeout option can leave an
+    // unhandled rejection if the connection closes during setup.
+    connection.initSql = maxStatementTimeSql(config.queryTimeoutSeconds);
   }
+  // MariaDB ignores collation when both options are set.
+  if (config?.collation !== undefined) connection.collation = config.collation;
+  else if (config?.charset !== undefined) connection.charset = config.charset;
+  return connection;
 }
 
 /**
@@ -173,44 +64,12 @@ async function probeConnection(connectionConfig: mariadb.ConnectionConfig): Prom
 /** The driver's `connectTimeout` when none is configured. */
 const MARIADB_DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 
-/**
- * Take the pool's first connection and run `SELECT 1` on it, with `timeoutMs`
- * for each of the two: what the server was given to accept the login.
- *
- * Neither wait has a limit of the driver's that fits. A pool whose
- * connections fail keeps trying, and answers a request only after its
- * `acquireTimeout` (10 s), so a server that went away right after the probe
- * held connect() that long. And the driver has no client-side timer once a
- * connection is open, so a server that accepts the login and then stops
- * answering held it for good. Either way every call waiting on the same
- * connect waited too.
- *
- * The query runs on a connection taken from the pool, not through
- * pool.query(), so one that timed out can be discarded here. Left in the
- * pool it would keep pool.end() waiting ten seconds for it.
- */
+// Bound the checkout and the first query separately. MariaDB otherwise
+// retries acquisition for 10 s and has no client timer on an open connection.
 async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Promise<void> {
-  const request = pool.getConnection();
-  let connection: mariadb.PoolConnection;
-  try {
-    connection = await withClientQueryDeadline(request, timeoutMs);
-  } catch (error) {
-    if (!isClientSideTimeout(error)) {
-      throw error;
-    }
-    // The caller closes the pool, which turns the request down. A connection
-    // that arrives before that goes back, so closing does not wait for it.
-    request.then(
-      (late) => closeQuietly(() => late.release()),
-      () => {}
-    );
-    // The pool keeps why its attempts failed to itself until its own timeout,
-    // and closing it discards that, so this cannot say more.
-    throw Object.assign(
-      new Error(`Connected once, but the pool opened no connection within ${timeoutMs}ms`),
-      { code: "ETIMEDOUT" }
-    );
-  }
+  const connection = await getConnectionWithin(pool.getConnection(), timeoutMs, (ms) =>
+    Object.assign(new Error(`Connected once, but the pool opened no connection within ${ms}ms`), { code: "ETIMEDOUT" })
+  );
   try {
     await withClientQueryDeadline(connection.query("SELECT 1"), timeoutMs);
   } catch (error) {
@@ -219,12 +78,7 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
       throw error;
     }
     connection.destroy();
-    // ETIMEDOUT: the source is there and is not answering, which a caller
-    // reports as it does a connect that timed out.
-    throw Object.assign(
-      new Error(`Connected, but the server did not answer the first query within ${timeoutMs}ms`),
-      { code: "ETIMEDOUT" }
-    );
+    throw probeTimeoutError(timeoutMs);
   }
   await closeQuietly(() => connection.release());
 }
@@ -232,27 +86,17 @@ async function checkFirstConnection(pool: mariadb.Pool, timeoutMs: number): Prom
 /**
  * MariaDB Connector Implementation
  */
-export class MariaDBConnector extends MySQLFamilyConnector {
-  id = "mariadb" as const;
-  name = DATABASES[this.id].name;
-  dsnParser = new MariadbDSNParser();
+export class MariaDBConnector extends MySQLFamilyConnector<mariadb.Pool> {
+  readonly id = "mariadb";
 
-  private pool: mariadb.Pool | null = null;
   // Client-side fallback deadline; the mariadb driver has no client-side
   // timer of its own (see query-timeout.ts).
   private clientQueryTimeoutMs?: number;
 
-  clone(): Connector {
-    return new MariaDBConnector();
-  }
-
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     try {
-      const connectionConfig = await this.dsnParser.parse(dsn, config);
-      this.clientQueryTimeoutMs =
-        config?.queryTimeoutSeconds !== undefined
-          ? clientQueryTimeoutMs(config.queryTimeoutSeconds * 1000)
-          : undefined;
+      const connectionConfig = parseMariaDBDsn(dsn, config);
+      this.clientQueryTimeoutMs = queryTimeouts(config?.queryTimeoutSeconds)?.clientMs;
 
       // Identifies DBHub in performance_schema.session_connect_attrs, on a
       // server that has performance_schema on (it is off by default).
@@ -303,21 +147,8 @@ export class MariaDBConnector extends MySQLFamilyConnector {
       );
       connected = true;
     } catch (err) {
-      // Tear down the pool if it was created before the failure, otherwise it
-      // strands sockets and keeps the event loop alive (see closeQuietly).
-      if (this.pool) {
-        const pool = this.pool;
-        this.pool = null;
-        await closeQuietly(() => pool.end());
-      }
+      await this.discardPool();
       throw err;
-    }
-  }
-
-  async disconnect(): Promise<void> {
-    if (this.pool) {
-      await this.pool.end();
-      this.pool = null;
     }
   }
 
@@ -328,76 +159,39 @@ export class MariaDBConnector extends MySQLFamilyConnector {
    * resolves to the rows themselves.
    */
   protected requireQuery(): MySQLFamilyQuery {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-    const pool = this.pool;
+    const pool = this.requirePool();
     return (sql, params) =>
       (params === undefined ? pool.query(sql) : pool.query(sql, params)) as Promise<any[]>;
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-
-    // Get a dedicated connection from the pool to ensure session consistency
-    // This is critical for session-specific features like LAST_INSERT_ID()
-    const conn = await this.pool.getConnection();
-    let isConnectionDiscarded = false;
-    try {
-      // Engine-level read-only backstop (shared with MySQL); see
-      // withReadOnlyTransaction for the semantics.
-      return await withReadOnlyTransaction(
-        // The same deadline as on the query below.
-        { query: (statement) => withClientQueryDeadline(conn.query(statement), this.clientQueryTimeoutMs) },
-        options.readonly,
-        MARIADB_READ_ONLY_BACKSTOP,
-        () =>
-          this.executeStatements(sql, options, (processedSQL) => {
-            // Use dedicated connection. Rows are fetched positionally
-            // (rowsAsArray) with the column metadata alongside (metaAsArray:
-            // `[rows, meta]`, per statement for a batch), which is what
-            // executeStatements expects.
-            // Pass parameters if provided
-            // Bounded by the client-side fallback deadline, which trails the
-            // server-side max_statement_time (see query-timeout.ts).
-            const queryOptions = {
-              sql: processedSQL,
-              rowsAsArray: true,
-              metaAsArray: true,
-              typeCast: castMySQLColumn,
-            };
-            return withClientQueryDeadline(
-              parameters && parameters.length > 0
-                ? conn.query(queryOptions, parameters)
-                : conn.query(queryOptions),
-              this.clientQueryTimeoutMs
-            ) as Promise<[any, any]>;
-          })
+    const conn = await this.requirePool().getConnection();
+    const timeout = this.clientQueryTimeoutMs;
+    const runQuery = (text: string) =>
+      withClientQueryDeadline(
+        conn.query<[unknown, unknown]>({
+          sql: text,
+          rowsAsArray: true,
+          metaAsArray: true,
+          typeCast: castMySQLColumn,
+        }),
+        timeout
       );
-    } catch (error) {
-      if (mustDiscardConnection(error)) {
-        // After a client-side timeout the statement is still running on the
-        // server and this connection is still waiting for its response; after
-        // a failed rollback the connection may still hold the batch's
-        // transaction. Either way it must not go back to the pool.
-        // The driver's destroy() closes the socket and, because a command is
-        // in flight, also issues `KILL <thread id>` over a fresh connection of
-        // its own, which ends the statement on the server. That covers both
-        // halves of the shared cleanup (discard + server-side cancel).
-        isConnectionDiscarded = true;
-        conn.destroy();
-      }
-      throw error;
-    } finally {
-      if (!isConnectionDiscarded) {
-        conn.release();
-      }
-    }
+
+    return withReadOnlyTransaction(
+      {
+        query: (statement) => withClientQueryDeadline(conn.query(statement), timeout),
+        release: () => conn.release(),
+        // The driver also kills any in-flight command over a fresh connection.
+        discard: () => conn.destroy(),
+      },
+      options.readonly,
+      MARIADB_READ_ONLY_BACKSTOP,
+      () =>
+        this.executeStatements(sql, options, runQuery, {
+          parameters,
+          escape: (value) => conn.escape(value),
+        })
+    );
   }
 }
-
-// Create and register the connector
-const mariadbConnector = new MariaDBConnector();
-ConnectorRegistry.register(mariadbConnector);

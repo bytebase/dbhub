@@ -1,14 +1,11 @@
-import { omni, type OmniDialect, type OmniFacts } from "./omni-runtime.js";
+import { inspectMySQL, type OmniDialect, type OmniFacts } from "./omni-runtime.js";
 import { stricterClass, type StatementClass } from "./statement-class.js";
 import { readOnlyRules } from "./read-only-rules.js";
 import { readMySQLBatch } from "./mysql-batch.js";
-import { dropCommentOnlyStatements, stripCommentsAndStringsVariants } from "./sql-parser.js";
+import { ANSI_QUOTES, consistentReading } from "./mysql-lex.js";
+export { isOmniDialect } from "./mysql-lex.js";
 
 export const MAX_MYSQL_BYTES = 100 * 1024;
-
-export function isOmniDialect(type: string): type is OmniDialect {
-  return type === "mysql" || type === "mariadb";
-}
 
 // Applied to a standalone statement and to the target of an executing plan.
 function statementClass(form: OmniFacts["target"], into: boolean): StatementClass {
@@ -45,47 +42,32 @@ function classifyFacts(facts: OmniFacts, dialect: OmniDialect): StatementClass {
   return target === "read" || target === "dml" ? "read" : "unknown";
 }
 
-function unambiguousReading(sql: string, dialect: OmniDialect): string | undefined {
-  const readings = stripCommentsAndStringsVariants(sql, dialect);
-  return readings.length === 1 ? readings[0] : undefined;
-}
-
-// Only explain a denial. Recheck quoting with the scanner without invoking WASM again.
 export function mysqlDenialReason(sql: string, dialect: OmniDialect): string {
-  if (unambiguousReading(sql, dialect) === undefined) {
+  if (Buffer.byteLength(sql) <= MAX_MYSQL_BYTES && !consistentReading(sql, dialect)) {
     return "Quoting is ambiguous across SQL modes. Use single-quoted strings and double embedded single quotes ('') instead of using backslash escapes.";
   }
   return "The SQL is not a supported read or could not be parsed.";
 }
 
-// Both drivers send the whole batch. Classify the statements the connector
-// finds in it (readMySQLBatch), which are the same under every session mode.
 export function classifyMySQL(sql: string, dialect: OmniDialect): StatementClass {
   if (Buffer.byteLength(sql) > MAX_MYSQL_BYTES || sql.includes("\0")) return "unknown";
-  const reading = unambiguousReading(sql, dialect);
-  if (reading === undefined) return "unknown";
-  // The scanner strips safe modifier comments but preserves executable
-  // ones. Reject them before dropping comment-only pieces.
-  if (/\/\*m?!|(?:^|;)\s*delimiter\b/im.test(reading)) return "unknown";
+  const reading = consistentReading(sql, dialect);
+  if (!reading?.complete || reading.conditional) return "unknown";
   const batch = readMySQLBatch(sql, dialect);
   if (!batch) return "unknown";
 
   let result: StatementClass = "read";
-  for (const { text, pieces } of batch.statements) {
-    const facts = omni.inspect(dialect, text);
-    const next = facts ? classifyFacts(facts, dialect) : "unknown";
-    if (next !== "unknown") {
-      result = stricterClass(result, next);
-      continue;
-    }
-
-    // Omni sometimes joins statements after a column named begin or an IF()
-    // inside CASE (bytebase/omni#2431, #2438). Check each scanner piece.
-    if (pieces.length < 2) return "unknown";
-    for (const piece of dropCommentOnlyStatements(pieces, dialect)) {
-      const part = omni.inspect(dialect, piece);
-      if (!part) return "unknown";
-      result = stricterClass(result, classifyFacts(part, dialect));
+  for (const { text } of batch.statements) {
+    // Double quotes may name a function under ANSI_QUOTES even when every
+    // mode sees the same boundaries.
+    for (const mode of text.includes('"') ? [0, ANSI_QUOTES] : [0]) {
+      const facts = inspectMySQL(dialect, text, mode);
+      // Some grammar positions require a literal (SHOW ... LIKE "x%").
+      // A successful ANSI parse can tighten the policy. A syntax error
+      // in that mode cannot turn a valid default-mode read into a write.
+      if (!facts && mode === ANSI_QUOTES) continue;
+      if (!facts) return "unknown";
+      result = stricterClass(result, classifyFacts(facts, dialect));
       if (result === "unknown") return result;
     }
   }

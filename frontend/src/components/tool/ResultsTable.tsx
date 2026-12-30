@@ -2,8 +2,10 @@ import * as stylex from '@stylexjs/stylex';
 import { useRef, useState, useMemo, useCallback, useId, useLayoutEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertCircle, CheckCircle2, ChevronDown, X } from 'lucide-react';
+import { buildResultTable, cellText, filterRows, formatValue, resultPattern } from '../../lib/result-table';
 import type { QueryResult } from '../../api/tools';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import { Dialog, DialogTrigger, DialogPopup, DialogTitle, DialogDescription, DialogClose } from '../ui/dialog';
 import { a11y, card, focus, layout, text } from '../../styles';
 import { colors, font, media, radius, size } from '../../tokens.stylex';
@@ -212,95 +214,17 @@ function formatExecutionTime(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
-function formatValue(value: unknown, pretty = false): string {
-  if (value === null) return 'NULL';
-  if (typeof value === 'object') return JSON.stringify(value, null, pretty ? 2 : undefined);
-  return String(value);
-}
-
-function highlightText(text: string, searchTerm: string): React.ReactNode {
-  if (!searchTerm) return text;
-  const lowerText = text.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let index = lowerText.indexOf(searchTerm);
-  while (index !== -1) {
-    if (index > lastIndex) parts.push(text.substring(lastIndex, index));
-    parts.push(
-      <mark key={index} {...stylex.props(styles.match)}>
-        {text.substring(index, index + searchTerm.length)}
-      </mark>
-    );
-    lastIndex = index + searchTerm.length;
-    index = lowerText.indexOf(searchTerm, lastIndex);
-  }
-  if (lastIndex < text.length) parts.push(text.substring(lastIndex));
-  return parts;
+function highlightText(text: string, pattern: RegExp | null): React.ReactNode {
+  if (!pattern || !pattern.test(text)) return text;
+  return text.split(pattern).map((part, index) => index % 2 === 0
+    ? part
+    : <mark key={index} {...stylex.props(styles.match)}>{part}</mark>
+  );
 }
 
 export function ResultsTable({ result, error, onEditQuery, executedSql, executionTimeMs, executedLabel = 'executed SQL' }: ResultsTableProps) {
-  const parentRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLTableSectionElement>(null);
-  const filterRef = useRef<HTMLInputElement>(null);
-  const filterId = useId();
-  const hintId = useId();
   const sqlId = useId();
   const [sqlExpanded, setSqlExpanded] = useState(Boolean(error));
-  const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCell, setSelectedCell] = useState<{ column: string; row: number; value: unknown } | null>(null);
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
-  const query = searchTerm.trim().toLowerCase();
-
-  const columns = useMemo(() => result?.columns.map((name, index) => {
-    const values = result.rows.map((row) => row[index]).filter((value) => value !== null && value !== undefined);
-    return {
-      name,
-      numeric: values.length > 0 && values.every((value) => typeof value === 'number'),
-      width: Math.min(32, Math.max(12, name.length + 4, ...values.slice(0, 100).map((value) => formatValue(value).length + 4))),
-    };
-  }) ?? [], [result]);
-
-  const filteredRows = useMemo(() => result?.rows
-    .map((values, index) => ({ values, index }))
-    .filter(({ values }) => !query || values.some((cell) => formatValue(cell).toLowerCase().includes(query))) ?? [], [result, query]);
-
-  const getItemKey = useCallback((index: number) => filteredRows[index].index, [filteredRows]);
-
-  const rowVirtualizer = useVirtualizer({
-    count: filteredRows.length,
-    getScrollElement: () => parentRef.current,
-    getItemKey,
-    estimateSize: () => ROW_HEIGHT + 1,
-    measureElement: (element) => element.getBoundingClientRect().height,
-    scrollMargin: headerHeight,
-    overscan: 10,
-  });
-
-  useLayoutEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
-    const observer = new ResizeObserver(() => setHeaderHeight(header.getBoundingClientRect().height));
-    observer.observe(header);
-    return () => observer.disconnect();
-  }, [result, error]);
-
-  const clearFilter = () => {
-    setSearchTerm('');
-    parentRef.current?.scrollTo({ top: 0, left: 0 });
-    filterRef.current?.focus();
-  };
-
-  const copyValue = async () => {
-    if (!selectedCell) return;
-    try {
-      await navigator.clipboard.writeText(formatValue(selectedCell.value, true));
-      setCopyState('copied');
-    } catch {
-      setCopyState('error');
-    }
-  };
-
   const sqlToggle = executedSql ? (
     <button type="button" aria-expanded={sqlExpanded} aria-controls={sqlId}
       onClick={() => setSqlExpanded(expanded => !expanded)}
@@ -342,11 +266,56 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
     );
   }
 
-  const gridTemplateColumns = `3.5rem ${columns.map((column) => `minmax(${column.width}ch, 1fr)`).join(' ')}`;
-  const minWidth = `calc(3.5rem + ${columns.reduce((sum, column) => sum + column.width, 0)}ch)`;
+  return <ResultsGrid result={result} executionTimeMs={executionTimeMs} sqlToggle={sqlToggle} sqlPanel={sqlPanel} />;
+}
+
+interface ResultsGridProps {
+  result: QueryResult;
+  executionTimeMs?: number;
+  sqlToggle: React.ReactNode;
+  sqlPanel: React.ReactNode;
+}
+
+function ResultsGrid({ result, executionTimeMs, sqlToggle, sqlPanel }: ResultsGridProps) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLTableSectionElement>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const filterId = useId();
+  const hintId = useId();
+  const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
+  const [searchTerm, setSearchTerm] = useState('');
+  const query = useMemo(() => resultPattern(searchTerm), [searchTerm]);
+
+  const { columns, rows, gridTemplateColumns, minWidth } = useMemo(() => buildResultTable(result), [result]);
+  const filteredRows = useMemo(() => filterRows(rows, query), [rows, query]);
+  const getItemKey = useCallback((index: number) => filteredRows[index].index, [filteredRows]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: filteredRows.length,
+    getScrollElement: () => parentRef.current,
+    getItemKey,
+    estimateSize: () => ROW_HEIGHT + 1,
+    measureElement: (element) => element.getBoundingClientRect().height,
+    scrollMargin: headerHeight,
+    overscan: 10,
+  });
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const observer = new ResizeObserver(() => setHeaderHeight(header.getBoundingClientRect().height));
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  const clearFilter = () => {
+    setSearchTerm('');
+    parentRef.current?.scrollTo({ top: 0, left: 0 });
+    filterRef.current?.focus();
+  };
 
   return (
-    <Dialog onOpenChange={() => setCopyState('idle')}>
+    <CellDialog>
       <div {...stylex.props(layout.stack, styles.root)}>
         <div {...stylex.props(styles.toolbar)}>
           <div {...stylex.props(styles.filter)}>
@@ -401,12 +370,12 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
                     <th scope="row" {...stylex.props(styles.rowNumber, styles.rowNumberBody, text.caption, text.tabular, text.muted)}>{row.index + 1}</th>
                     {columns.map((column, cellIndex) => {
                       const cell = row.values[cellIndex];
-                      const value = formatValue(cell);
+                      const value = cellText(row, cellIndex);
                       return (
                         <td key={cellIndex} {...stylex.props(styles.divided)}>
                           <DialogTrigger
                             render={<button type="button" />}
-                            onClick={() => setSelectedCell({ column: column.name, row: row.index + 1, value: cell })}
+                            payload={{ column: column.name, row: row.index + 1, value: cell }}
                             title={`View ${column.name}, row ${row.index + 1}`}
                             {...stylex.props(styles.cell, text.truncate, column.numeric && styles.cellNumeric, (cell === null || cell === '') && text.muted, focus.ring, focus.inset)}>
                             {cell === '' ? <span {...stylex.props(text.caption)}>Empty string</span> : highlightText(value, query)}
@@ -429,22 +398,55 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
         </div>
         <p id={hintId} {...stylex.props(text.caption, text.muted)}>Select a cell to view and copy its full value.</p>
       </div>
-      <DialogPopup showCloseButton={false} bottomStickOnMobile={false} sx={styles.dialog}>
-        <div {...stylex.props(styles.dialogHeader)}>
-          <div {...stylex.props(layout.stack, styles.dialogHeading)}>
-            <DialogTitle sx={styles.dialogTitle}>Cell value</DialogTitle>
-            <DialogDescription sx={[text.mono, text.anywhere, styles.dialogDescription]}>Row {selectedCell?.row} · {selectedCell?.column}</DialogDescription>
-          </div>
-          <DialogClose render={<Button variant="ghost" size="icon-xl" sx={styles.dialogClose} aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
-        </div>
-        <div tabIndex={0} role="region" aria-label="Full cell value" {...stylex.props(styles.dialogValue, focus.ring, focus.inset)}>
-          <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{selectedCell?.value === '' ? 'Empty string (0 characters)' : selectedCell && formatValue(selectedCell.value, true)}</pre>
-        </div>
-        <div {...stylex.props(styles.dialogFooter)}>
-          <span role="status" {...stylex.props(text.caption, text.muted)}>{copyState === 'copied' ? 'Copied to clipboard' : copyState === 'error' ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
-          <Button variant="outline" sx={styles.action} onClick={copyValue}>Copy value</Button>
-        </div>
-      </DialogPopup>
+    </CellDialog>
+  );
+}
+
+interface Cell {
+  column: string;
+  row: number;
+  value: unknown;
+}
+
+function CellDialog({ children }: { children: React.ReactNode }) {
+  return (
+    <Dialog<Cell>>
+      {({ payload }) => (
+        <>
+          {children}
+          {payload && (
+            <DialogPopup showCloseButton={false} bottomStickOnMobile={false} sx={styles.dialog}>
+              <CellDetails {...payload} />
+            </DialogPopup>
+          )}
+        </>
+      )}
     </Dialog>
+  );
+}
+
+function CellDetails({ column, row, value }: Cell) {
+  const { copy, copied, failed } = useClipboard();
+  const content = useMemo(() => formatValue(value, true), [value]);
+
+  return (
+    <>
+      <div {...stylex.props(styles.dialogHeader)}>
+        <div {...stylex.props(layout.stack, styles.dialogHeading)}>
+          <DialogTitle sx={styles.dialogTitle}>Cell value</DialogTitle>
+          <DialogDescription sx={[text.mono, text.anywhere, styles.dialogDescription]}>Row {row} · {column}</DialogDescription>
+        </div>
+        <DialogClose render={<Button variant="ghost" size="icon-xl" sx={styles.dialogClose} aria-label="Close cell value" />}><X aria-hidden="true" /></DialogClose>
+      </div>
+      <div tabIndex={0} role="region" aria-label="Full cell value" {...stylex.props(styles.dialogValue, focus.ring, focus.inset)}>
+        <pre {...stylex.props(styles.preformatted, text.code, text.mono, text.anywhere)}>{value === '' ? 'Empty string (0 characters)' : content}</pre>
+      </div>
+      <div {...stylex.props(styles.dialogFooter)}>
+        <span role="status" {...stylex.props(text.caption, text.muted)}>{copied ? 'Copied to clipboard' : failed ? 'Could not copy. Select the value and copy it manually.' : ''}</span>
+        <Button variant="outline" sx={styles.action} onClick={() => copy(content)}>
+          Copy value
+        </Button>
+      </div>
+    </>
   );
 }

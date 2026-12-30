@@ -83,8 +83,83 @@ paths:
                 error: Source not found
                 source_id: unknown-id
 
+  /api/requests:
+    get:
+      summary: List recent MCP tool requests, newest first
+      operationId: listRequests
+      parameters:
+        - name: source_id
+          in: query
+          description: Filter requests by source ID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Tracked requests matching the filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestsResponse'
+        '500':
+          description: Failed to list requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
 components:
   schemas:
+    RequestsResponse:
+      type: object
+      required: [requests, total]
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/Request'
+        total:
+          type: integer
+          description: Number of requests returned
+
+    Request:
+      type: object
+      description: A tracked MCP tool request
+      required: [id, timestamp, sourceId, sourceType, toolName, readonly, sql, durationMs, client, success]
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        sourceId:
+          type: string
+        sourceType:
+          $ref: '#/components/schemas/DatabaseType'
+        toolName:
+          type: string
+        readonly:
+          type: boolean
+          description: Whether the tool was in read-only mode when called.
+        sql:
+          type: string
+        durationMs:
+          type: integer
+        client:
+          type: string
+        principal:
+          type: string
+          description: ID of the named principal that made the call. Absent for every other caller.
+        success:
+          type: boolean
+        error:
+          type: string
+
+    DatabaseType:
+      type: string
+      enum: [postgres, mysql, mariadb, sqlserver, sqlite, oracle, clickhouse, duckdb, mongodb, redis]
+      description: Database type
+      example: postgres
+
     DataSource:
       type: object
       required:
@@ -101,10 +176,7 @@ components:
           description: Human-readable description of the data source
           example: Production read replica for analytics queries
         type:
-          type: string
-          enum: [postgres, mysql, mariadb, sqlserver, sqlite, oracle, clickhouse, duckdb, mongodb, redis]
-          description: Database type
-          example: postgres
+          $ref: '#/components/schemas/DatabaseType'
         host:
           type: string
           description: Database host (not present for SQLite)

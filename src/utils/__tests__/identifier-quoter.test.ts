@@ -51,6 +51,11 @@ describe("quoteQualifiedIdentifier", () => {
     expect(quoteQualifiedIdentifier("users", undefined, "postgres")).toBe('"users"');
   });
 
+  it("should treat an empty schema as a schema in SQLite only", () => {
+    expect(quoteQualifiedIdentifier("users", "", "sqlite")).toBe('""."users"');
+    expect(quoteQualifiedIdentifier("users", "", "postgres")).toBe('"users"');
+  });
+
   it("should quote both schema and table when schema is provided", () => {
     expect(quoteQualifiedIdentifier("users", "public", "postgres")).toBe('"public"."users"');
   });

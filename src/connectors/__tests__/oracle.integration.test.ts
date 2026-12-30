@@ -39,7 +39,7 @@ class OracleIntegrationTest extends IntegrationTestBase<OracleTestContainer> {
       // A READ ONLY transaction makes the server itself reject DML.
       readonlyWriteError: /ORA-01456/,
       // Stall the login after the listener accepts the first TNS packet.
-      connectStall: { type: 'oracle', stallAt: [1], initScript: 'SELECT 1 FROM dual' },
+      connectStall: { stallAt: [1], initScript: 'SELECT 1 FROM dual' },
       valueFormat: {
         expressions: {
           // No date-only type: DATE carries a time of day, and is covered with
@@ -189,6 +189,38 @@ describe('Oracle Connector Integration Tests', () => {
 
   oracleTest.createCommonTests();
 
+  it('summarizes the same tables as name discovery and retains comments and estimates', async () => {
+    const { connector } = oracleTest;
+    const summaries = await connector.getRelationSummaries!(APP_USER, 'table');
+    expect(summaries?.map(row => row.name)).toEqual(await connector.getTables(APP_USER));
+    expect(summaries).toContainEqual({
+      name: 'USERS', column_count: 4, comment: 'Application users',
+      row_count: await connector.getTableRowCount!('users', APP_USER),
+    });
+  });
+
+  it('summarizes views with comments and no row counts', async () => {
+    const { connector } = oracleTest;
+    await connector.executeSQL("COMMENT ON TABLE active_users IS 'Active accounts'", {});
+    try {
+      const views = await connector.getRelationSummaries!(APP_USER, 'view');
+      expect(views?.map(row => row.name)).toEqual(await connector.getViews(APP_USER));
+      expect(views).toContainEqual({ name: 'ACTIVE_USERS', column_count: 2, comment: 'Active accounts' });
+    } finally {
+      await connector.executeSQL("COMMENT ON TABLE active_users IS ''", {});
+    }
+  });
+
+  it('reads table comments, estimates and indexes together', async () => {
+    const { connector } = oracleTest;
+    const schema = (await connector.getDefaultSchema!())!;
+    expect(await connector.getTableMetadata!('users', schema, true)).toEqual({
+      comment: 'Application users',
+      rowCount: await connector.getTableRowCount!('users', schema),
+      indexes: await connector.getTableIndexes('users', schema),
+    });
+  });
+
   it('times out only the stalled login when two pools connect to the same endpoint', async () => {
     const proxy = await stallingProxy(oracleTest.connectionString, 1, { count: 1 });
     const stalled = new OracleConnector();
@@ -245,6 +277,9 @@ describe('Oracle Connector Integration Tests', () => {
     it('lists views separately from tables', async () => {
       expect(await oracleTest.connector.getViews()).toContain('ACTIVE_USERS');
       expect(await oracleTest.connector.getTables()).not.toContain('ACTIVE_USERS');
+      expect(await oracleTest.connector.getTablesAndViews!('test')).toEqual({
+        tables: await oracleTest.connector.getTables(), views: await oracleTest.connector.getViews(),
+      });
     });
 
     it('reports the connected user as the default schema', async () => {
@@ -263,6 +298,9 @@ describe('Oracle Connector Integration Tests', () => {
       await oracleTest.connector.executeSQL('CREATE INDEX idx_probe_v ON index_probe (v)', {});
 
       const indexes = await oracleTest.connector.getTableIndexes('index_probe');
+      const names = await oracleTest.connector.getIndexNames!('', ['index_probe', 'users']);
+      expect(names.get('index_probe')).toEqual(indexes.map(index => index.index_name));
+      expect(names.get('users')).toEqual((await oracleTest.connector.getTableIndexes('users')).map(index => index.index_name));
       expect(Object.fromEntries(indexes.map((i) => [i.index_name, i.column_names]))).toEqual({
         IDX_PROBE_UPPER_B: ['UPPER("B")'],
         IDX_PROBE_A_B: ['A', 'B'],
@@ -286,6 +324,16 @@ describe('Oracle Connector Integration Tests', () => {
       expect(fn.procedure_type).toBe('function');
       expect(fn.return_type).toBe('NUMBER');
       expect(fn.parameter_list).toBe('');
+    });
+
+    it('summarizes standalone routines with their return types', async () => {
+      const { connector } = oracleTest;
+      expect(await connector.getRoutineSummaries!(APP_USER, 'function')).toEqual([
+        { name: 'GET_USER_COUNT', type: 'function', language: 'plsql', return_type: 'NUMBER' },
+      ]);
+      expect(await connector.getRoutineSummaries!(APP_USER, 'procedure')).toEqual([
+        { name: 'CALCULATE_TOTAL_AGE', type: 'procedure', language: 'plsql' },
+      ]);
     });
 
     it('filters by routine type', async () => {

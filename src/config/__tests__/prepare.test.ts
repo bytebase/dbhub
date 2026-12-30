@@ -1,6 +1,9 @@
+import { loadFixtureConfig } from "../../__fixtures__/helpers.js";
+import { buildSourceDisplayInfo } from "../../utils/startup-table.js";
 import { ConnectorManager } from "../../connectors/manager.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { getToolLabelsForSource, getToolsForSource } from "../../api/tools.js";
 import type { SourceConfig, TomlConfig } from "../../types/config.js";
 import type { ToolDefinition } from "../../tools/index.js";
 import { assertRegistrable, prepareConfig, sourceConfigEquals } from "../prepare.js";
@@ -44,11 +47,102 @@ describe("prepareConfig", () => {
     expect(definitions[0].config.description).toContain("[READ-ONLY MODE]");
   });
 
+  it("uses the DSN scheme for startup and custom SQL even if a lazy host cannot be parsed", () => {
+    const { sources } = loadFixtureConfig("lazy-malformed-host");
+    const tool = { ...customTool("find_row", "partial"), statement: "SELECT $1" };
+    const config = prepareConfig({ sources, tools: [tool] }, manager);
+
+    expect(sources[0].type).toBeUndefined();
+    expect(buildSourceDisplayInfo(config.sources.values(), () => [], false)[0].type).toBe("postgres");
+    expect(config.tools.definitions[0].config.annotations.title).toBe("find_row (postgres)");
+    expect(getToolsForSource("partial", config)[0].placeholders).toEqual([{ start: 7, end: 9, parameter: "id" }]);
+  });
+
+  it("keeps registration order and display locks for each source", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app"), { id: "cache", type: "redis", dsn: "redis://localhost/0" }],
+      tools: [
+        customTool("find_row", "app"),
+        { name: "search_objects", source: "app" },
+        { ...customTool("lookup", "app"), readonly: true },
+      ],
+    }, manager);
+
+    expect(config.tools.getDefinitionsForSource("app")).toEqual(config.tools.definitions.slice(0, 3));
+    expect(config.tools.getDefinitionsForSource("cache")).toEqual(config.tools.definitions.slice(3));
+    expect(config.tools.definitions[0].config.annotations.readOnlyHint).toBe(true);
+    expect(getToolLabelsForSource("app", config)).toEqual(["find_row", "🔒 search_objects_app", "🔒 lookup"]);
+    expect(getToolLabelsForSource("cache", config)).toEqual(["🔒 execute_command_cache", "🔒 search_objects_cache"]);
+    expect(getToolsForSource("app", config).map((tool) => tool.readonly)).toEqual([undefined, true, true]);
+    expect(getToolLabelsForSource("missing", config)).toEqual([]);
+    expect(getToolsForSource("missing", config)).toEqual([]);
+  });
+
+  it("reuses built-in parameters by schema while keeping source-specific settings separate", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app"), sqlite("other")],
+      tools: [
+        { name: "execute_sql", source: "app", max_rows: 10 },
+        { name: "execute_sql", source: "other", max_rows: 20 },
+        { name: "search_objects", source: "other" },
+      ],
+    }, manager);
+    const [app] = getToolsForSource("app", config);
+    const [other, search] = getToolsForSource("other", config);
+    expect(other.parameters).toBe(app.parameters);
+    expect(search.parameters).not.toBe(app.parameters);
+    expect([app.max_rows, other.max_rows]).toEqual([10, 20]);
+  });
+
+  it("leaves schema conversion and placeholder formatting to Workbench requests", () => {
+    const config = prepareConfig({
+      sources: [sqlite("app")],
+      tools: [{ name: "execute_sql", source: "app" }, customTool("find_row", "app")],
+    }, manager);
+    const [builtin, custom] = config.tools.definitions;
+    const inputSchema = builtin.config.inputSchema;
+    const schema = vi.fn(() => inputSchema);
+    const sql = vi.fn(() => "SELECT * FROM t WHERE id = ?");
+    Object.defineProperty(builtin.config, "inputSchema", { get: schema });
+    Object.defineProperty(custom.tool, "statement", { get: sql });
+
+    expect(getToolLabelsForSource("app", config)).toEqual(["execute_sql", "find_row"]);
+    expect(schema).not.toHaveBeenCalled();
+    expect(sql).not.toHaveBeenCalled();
+    const first = getToolsForSource("app", config);
+    expect(schema).toHaveBeenCalled();
+    expect(sql).toHaveBeenCalledTimes(1);
+    expect(getToolsForSource("app", config)).toBe(first);
+    expect(schema).toHaveBeenCalledTimes(1);
+    expect(sql).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes Workbench descriptions for a new registry with the same source ID", () => {
+    const prepare = (max_rows: number) => prepareConfig({
+      sources: [sqlite("app")],
+      tools: [{ name: "execute_sql", source: "app", max_rows }],
+    }, manager);
+    const original = getToolsForSource("app", prepare(10));
+    const next = getToolsForSource("app", prepare(20));
+    expect([original[0].max_rows, next[0].max_rows]).toEqual([10, 20]);
+  });
+
   it("names built-in tools by the source count of the configuration it is given", () => {
     expect(prepareConfig({ sources: [sqlite("app")] }, manager).tools.definitions.map((d) => d.name)).toEqual([
       "execute_sql",
       "search_objects",
     ]);
+  });
+
+  it("allows matching source suffixes when the exposed tool names are distinct", () => {
+    const config = prepareConfig({
+      sources: [sqlite("sales-eu"), sqlite("sales_eu")],
+      tools: [
+        { name: "search_objects", source: "sales_eu" },
+        { name: "execute_sql", source: "sales-eu" },
+      ],
+    }, manager);
+    expect(config.tools.definitions.map(d => d.name)).toEqual(["execute_sql_sales_eu", "search_objects_sales_eu"]);
   });
 
   // Each of these passed the loader and the registry before, and failed only

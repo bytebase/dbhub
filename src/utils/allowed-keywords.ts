@@ -16,13 +16,7 @@ const ddl = /\b(?:create|alter|drop|truncate|rename)\b/i;
 const dml = /\b(?:insert|update|delete|merge)\b/i;
 const privileges = /\b(?:grant|revoke)\b/i;
 const replaceInto = /\breplace\s+(?:(?:low_priority|delayed)\s+)?into\b/i;
-const dynamicSql = new RegExp(`\\b(?:${sqlServerDynamicSqlKeywords.join("|")})\\b`, "i");
 
-// MySQL also uses INSERT() and TRUNCATE() as functions and FOR UPDATE as a lock.
-const mysqlWrite = new RegExp(
-  `(?:${ddl.source}|${dml.source})(?<!\\bfor\\s+update)(?<!\\b(?:insert|truncate)(?=\\s*\\())`,
-  "i"
-);
 // ClickHouse uses truncate() and merge() as functions; its TRUNCATE takes no parens and it has no MERGE statement.
 const clickhouseWrite = new RegExp(
   `(?:${ddl.source}|${dml.source})(?<!\\b(?:merge|truncate)(?=\\s*\\())`,
@@ -44,7 +38,6 @@ export function hasMutatingKeyword(sql: string, dialect?: SqlConnectorType): boo
     return findSqlServerWord(sql, sqlServerMutatingWords) !== null;
   }
   if (privileges.test(sql)) return true;
-  if (dialect === "mysql" || dialect === "mariadb") return mysqlWrite.test(sql) || replaceInto.test(sql);
   if (dialect === "clickhouse") return clickhouseWrite.test(sql);
   if (dialect === "duckdb") return duckdbWrite.test(sql);
   return ddl.test(sql) || dml.test(sql) || (dialect === "sqlite" && replaceInto.test(sql));
@@ -101,7 +94,7 @@ const blockedCallPatterns = Object.fromEntries(
  */
 export function hasBlockedCall(
   sql: string,
-  connectorType: SqlConnectorType,
+  connectorType: Exclude<SqlConnectorType, OmniDialect>,
   { callsOnly = false }: { callsOnly?: boolean } = {}
 ): boolean {
   const calls = blockedCallPatterns[connectorType];
@@ -111,11 +104,7 @@ export function hasBlockedCall(
   );
 }
 
-/**
- * INTO may directly follow a number, with no space for `\b` to find: MySQL and
- * MariaDB run `SELECT 1.0INTO OUTFILE '...'`, which writes a server file even
- * in a READ ONLY transaction.
- */
+// INTO may directly follow a number without a word boundary.
 const selectIntoPattern = /\bselect\b[\s\S]+(?<![a-z_$@#])into\b/i;
 
 /**

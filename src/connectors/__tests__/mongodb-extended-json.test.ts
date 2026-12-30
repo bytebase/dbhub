@@ -353,6 +353,21 @@ describe("MongoDB Extended JSON", () => {
       expect(inferFields([{ value }])[0].data_type).toBe(type);
     });
 
+    it.each<[string, unknown, string]>([
+      ["Decimal128", Decimal128.fromString("1.25"), "decimal"],
+      ["Binary", new Binary(), "binData"],
+      ["UUID", new UUID(), "binData"],
+      ["Timestamp", new Timestamp({ t: 1, i: 2 }), "timestamp"],
+      ["BSONRegExp", new BSONRegExp("abc"), "regex"],
+      ["MinKey", new MinKey(), "minKey"],
+      ["MaxKey", new MaxKey(), "maxKey"],
+      ["BSONSymbol", new BSON.BSONSymbol("symbol"), "symbol"],
+      ["an unknown tag", { _bsontype: "constructor" }, "object"],
+      ["a non-string tag", { _bsontype: ["Int32"] }, "object"],
+    ])("reports the field type for %s", (_label, value, type) => {
+      expect(inferFields([{ value }])[0].data_type).toBe(type);
+    });
+
     it("tells a Code with a scope from one without", () => {
       const fields = inferFields([{ plain: new BSON.Code("f"), scoped: new BSON.Code("f", { n: 1 }) }]);
       expect(fields.map((field) => field.data_type)).toEqual(["javascript", "javascriptWithScope"]);

@@ -140,11 +140,23 @@ describe('stdio server started with --demo and --config', () => {
   let server: SpawnedStdioServer;
 
   beforeAll(async () => {
-    server = await spawnStdioServer({ toml: base, era: '2025-11-25', args: ['--demo'], cwd: process.cwd() });
+    server = await spawnStdioServer({
+      toml: base, era: '2025-11-25', cwd: process.cwd(),
+      // Missing values for HTTP-only flags must not prevent stdio startup.
+      args: ['--demo', '--host', '--allowed-hosts'],
+    });
   }, 60_000);
 
   afterAll(async () => {
     await server?.stop();
+  });
+
+  it('reports demo mode on stdio and ignores HTTP options', () => {
+    const logs = server.logs.join('');
+    expect(logs).toContain('Running in DEMO mode - using sample employee database');
+    expect(logs).toContain('[DEMO] - Minimal Database MCP Server');
+    expect(logs).toContain('MCP server running on stdio');
+    expect(logs).not.toContain('HTTP server listening');
   });
 
   it('stays on the demo database when the file is saved', async () => {

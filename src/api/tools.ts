@@ -1,29 +1,35 @@
 import { z } from "zod";
 import type { Config } from "../config/live.js";
-import { isSqlConnectorType } from "../connectors/interface.js";
-import { isRequiredParameter } from "../tools/custom-tool-parameters.js";
+import { customToolInputs } from "../tools/custom-tool-parameters.js";
+import type { ToolDefinition } from "../tools/index.js";
 import { isCustomToolConfig } from "../tools/builtin-tools.js";
 import { isBoundParameter, type CustomToolConfig, type ParameterConfig } from "../types/config.js";
-import { resolveSourceType } from "../utils/dsn-obfuscate.js";
-import { findPlaceholders } from "../utils/parameter-mapper.js";
 import type { components } from "./openapi.js";
 
 type ToolParameter = components["schemas"]["ToolParameter"];
 type Tool = components["schemas"]["Tool"];
 
+// Built-ins share schemas across sources. Convert each on the first Workbench request.
+const parametersBySchema = new WeakMap<z.ZodObject<any>, ToolParameter[]>();
+
 // The input view keeps defaulted fields optional for callers.
 function builtinParameters(schema: z.ZodObject<any>): ToolParameter[] {
+  const cached = parametersBySchema.get(schema);
+  if (cached) return cached;
+
   const { properties, required } = z.toJSONSchema(schema, { io: "input" });
-  return Object.entries(properties ?? {}).map(([name, field]) => ({
+  const parameters = Object.entries(properties ?? {}).map(([name, field]) => ({
     name,
     type: typeof field === "object" && typeof field.type === "string" ? field.type : "string",
     required: required?.includes(name) ?? false,
     description: typeof field === "object" ? field.description ?? "" : "",
   }));
+  parametersBySchema.set(schema, parameters);
+  return parameters;
 }
 
 function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolParameter[] {
-  return (params ?? []).map((param) =>
+  return customToolInputs(params).map(({ param, required }) =>
     isBoundParameter(param)
       ? {
           name: param.name,
@@ -35,46 +41,57 @@ function customParamsToToolParams(params: ParameterConfig[] | undefined): ToolPa
       : {
           name: param.name,
           type: param.type,
-          required: isRequiredParameter(param),
+          required,
           description: param.description,
         }
   );
 }
 
-function buildCustomTool(toolConfig: CustomToolConfig, config: Config): Tool {
-  const sourceType = resolveSourceType(config.sources.get(toolConfig.source)!.config);
-  const parameters = customParamsToToolParams(toolConfig.parameters);
+function customInputs(toolConfig: CustomToolConfig, config: Config) {
+  const { parameters = [], statement } = toolConfig;
   return {
-    kind: "custom",
-    name: toolConfig.name,
-    description: toolConfig.description,
-    parameters,
-    statement: toolConfig.statement,
-    placeholders: parameters.length && isSqlConnectorType(sourceType)
-      ? findPlaceholders(toolConfig.statement, sourceType).map(({ start, end, index }) => ({
-          start,
-          end,
-          parameter: parameters[index].name,
-        }))
-      : [],
-    readonly: toolConfig.readonly,
-    max_rows: toolConfig.max_rows,
+    parameters: customParamsToToolParams(parameters),
+    statement,
+    placeholders: config.tools.getPlaceholders(toolConfig.name).map(({ start, end, index }) => ({
+      start, end, parameter: parameters[index].name,
+    })),
   };
 }
 
+// A custom tool's MCP hint describes its SQL. The UI shows its configured
+// read-only mode, even for a SELECT that the server classifies as a read.
+function displayReadonly({ tool, config }: ToolDefinition): boolean | undefined {
+  return isCustomToolConfig(tool) ? tool.readonly : config.annotations.readOnlyHint || tool.readonly;
+}
+
+/** Startup needs only names and locks. Leave parameter schemas and SQL previews to the Workbench. */
+export function getToolLabelsForSource(sourceId: string, config: Config): string[] {
+  return config.tools.getDefinitionsForSource(sourceId).map((definition) =>
+    displayReadonly(definition) ? `🔒 ${definition.name}` : definition.name
+  );
+}
+
+// A reload builds new per-source definition lists, even when the source ID stays the same.
+const toolsByDefinitions = new WeakMap<readonly ToolDefinition[], Tool[]>();
+
 /** The Workbench lists the same definitions that MCP registers. */
 export function getToolsForSource(sourceId: string, config: Config): Tool[] {
-  return config.tools.definitions
-    .filter((definition) => definition.sourceId === sourceId)
-    .map(({ name, tool, config: metadata }) => {
-      if (isCustomToolConfig(tool)) return buildCustomTool(tool, config);
-      return {
-        kind: tool.name,
-        name,
-        description: metadata.description,
-        parameters: builtinParameters(metadata.inputSchema),
-        readonly: metadata.annotations.readOnlyHint || tool.readonly,
-        max_rows: tool.max_rows,
-      };
-    });
+  const definitions = config.tools.getDefinitionsForSource(sourceId);
+  const cached = toolsByDefinitions.get(definitions);
+  if (cached) return cached;
+
+  const tools = definitions.map<Tool>((definition) => {
+    const { name, tool, config: metadata } = definition;
+    const custom = isCustomToolConfig(tool);
+    return {
+      kind: custom ? "custom" : tool.name,
+      name,
+      description: metadata.description,
+      ...(custom ? customInputs(tool, config) : { parameters: builtinParameters(metadata.inputSchema) }),
+      readonly: displayReadonly(definition),
+      max_rows: tool.max_rows,
+    };
+  });
+  toolsByDefinitions.set(definitions, tools);
+  return tools;
 }

@@ -1,18 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Check, Copy, History } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { sourcePath } from '../../lib/routes';
 import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { fetchRequests } from '../../api/requests';
-import { fetchSources } from '../../api/sources';
-import { ApiError } from '../../api/errors';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
+import { formatRequestTimestamp, parseUserAgent, groupRequests } from '../../lib/request-history';
 import { Button } from '../ui/button';
+import { useClipboard } from '../../hooks/use-clipboard';
 import LockIcon from '../icons/LockIcon';
+import { usePageData } from '../../hooks/use-page-data';
 import type { Request } from '../../types/request';
-import type { DatabaseType } from '../../types/datasource';
 import { card, focus, layout, text, transition } from '../../styles';
 import { colors, media, radius, size } from '../../tokens.stylex';
 
@@ -119,103 +120,116 @@ const styles = stylex.create({
   emptyAction: { minHeight: '2.75rem' },
 });
 
-function formatTime(timestamp: string): string {
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+interface RequestColumn {
+  label: string;
+  header?: StyleXStyles;
+  cell: StyleXStyles;
+  visible?: boolean;
+  title?: (request: Request) => string;
+  render: (request: Request) => React.ReactNode;
 }
 
-function formatDate(timestamp: string): string {
-  const date = new Date(timestamp);
-  const today = new Date();
-  const isToday = date.toDateString() === today.toDateString();
-
-  if (isToday) {
-    return 'Today';
-  }
-
-  return date.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  });
+function requestColumns(showPrincipal: boolean) {
+  const today = new Date().toDateString();
+  const columns: RequestColumn[] = [
+    {
+      label: 'Time',
+      cell: [styles.cell, styles.nowrap, text.caption, text.tabular, text.muted],
+      render: ({ timestamp }) => formatRequestTimestamp(timestamp, today),
+    },
+    {
+      label: 'Tool',
+      cell: [styles.cell, styles.nowrap, text.sm],
+      render: ({ sourceId, toolName, readonly }) => (
+        <Link to={sourcePath(sourceId)} {...stylex.props(styles.toolLink, text.caption, text.mono)}>
+          {toolName}
+          {readonly && <LockIcon sx={styles.toolLock} />}
+        </Link>
+      ),
+    },
+    {
+      label: 'SQL',
+      header: styles.sqlHeader,
+      cell: [styles.controlCell, styles.sqlCell, text.code, text.mono],
+      render: ({ sql }) => (
+        <RequestTextTrigger title="Executed SQL" content={sql} sx={[styles.sqlTrigger, text.truncate]}>
+          {sql}
+        </RequestTextTrigger>
+      ),
+    },
+    {
+      label: 'Result',
+      cell: [styles.controlCell, text.sm],
+      render: ({ success, error, durationMs }) => (
+        <div {...stylex.props(styles.result)}>
+          <StatusBadge success={success} error={error} />
+          <span {...stylex.props(styles.nowrap, text.caption, text.tabular, text.muted)}>{durationMs}&nbsp;ms</span>
+        </div>
+      ),
+    },
+    {
+      label: 'Principal',
+      visible: showPrincipal,
+      cell: [styles.cell, styles.principalCell, text.caption, text.mono],
+      render: ({ principal }) => (
+        <span title={principal} {...stylex.props(styles.principal, text.truncate)}>{principal}</span>
+      ),
+    },
+    {
+      label: 'Client',
+      cell: [styles.cell, styles.nowrap, text.caption, text.muted],
+      title: ({ client }) => client,
+      render: ({ client }) => parseUserAgent(client),
+    },
+  ];
+  return columns.filter(column => column.visible !== false);
 }
 
-function parseUserAgent(ua: string): string {
-  // Check for common browsers in order of specificity
-  // Edge (Chromium-based)
-  const edgeMatch = ua.match(/Edg(?:e|A|iOS)?\/(\d+)/);
-  if (edgeMatch) return `Edge ${edgeMatch[1]}`;
-
-  // Opera
-  const operaMatch = ua.match(/(?:OPR|Opera)\/(\d+)/);
-  if (operaMatch) return `Opera ${operaMatch[1]}`;
-
-  // Chrome (must check after Edge/Opera since they include Chrome in UA)
-  const chromeMatch = ua.match(/Chrome\/(\d+)/);
-  if (chromeMatch && !ua.includes('Edg') && !ua.includes('OPR')) {
-    return `Chrome ${chromeMatch[1]}`;
-  }
-
-  // Safari (must check after Chrome since Chrome includes Safari in UA)
-  const safariMatch = ua.match(/Version\/(\d+(?:\.\d+)?)\s+Safari/);
-  if (safariMatch) return `Safari ${safariMatch[1]}`;
-
-  // Firefox
-  const firefoxMatch = ua.match(/Firefox\/(\d+)/);
-  if (firefoxMatch) return `Firefox ${firefoxMatch[1]}`;
-
-  // Claude Desktop / Electron apps
-  if (ua.includes('Claude')) return 'Claude Desktop';
-  if (ua.includes('Electron')) return 'Electron App';
-
-  // Cursor
-  if (ua.includes('Cursor')) return 'Cursor';
-
-  // Generic fallback - try to extract something useful
-  const genericMatch = ua.match(/^(\w+)\/[\d.]+/);
-  if (genericMatch) return genericMatch[1];
-
-  return ua.length > 20 ? ua.substring(0, 20) + '...' : ua;
-}
-
-function RequestTextDialog({ title, content, children, sx }: {
+interface RequestText {
   title: string;
   content: string;
+}
+
+function RequestTextTrigger({ title, content, children, sx }: RequestText & {
   children: React.ReactNode;
   sx: StyleXStyles;
 }) {
-  const [copyStatus, setCopyStatus] = useState('');
   return (
-    <Dialog onOpenChange={() => setCopyStatus('')}>
-      <DialogTrigger aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
-        {children}
-      </DialogTrigger>
-      <DialogPopup sx={styles.dialog}>
-        <DialogHeader>
-          <DialogTitle sx={styles.dialogTitle}>{title}</DialogTitle>
-          <DialogDescription>Select text or copy the full value.</DialogDescription>
-        </DialogHeader>
-        <pre tabIndex={0} {...stylex.props(styles.dialogText, text.code, text.mono, text.anywhere, focus.ring)}>
-          {content}
-        </pre>
-        <DialogFooter variant="bare" sx={styles.dialogFooter}>
-          <p role="status" {...stylex.props(text.caption, text.muted)}>{copyStatus}</p>
-          <Button variant="outline" sx={styles.action} onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(content);
-              setCopyStatus('Copied');
-            } catch {
-              setCopyStatus('Could not copy. Select the text and copy it manually.');
-            }
-          }}>
-            {copyStatus === 'Copied' ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
-            Copy
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
+    <DialogTrigger payload={{ title, content }} aria-label={`View ${title.toLowerCase()}`} {...stylex.props(sx, focus.ring)}>
+      {children}
+    </DialogTrigger>
+  );
+}
+
+function RequestTextDialog({ children }: { children: React.ReactNode }) {
+  const { copy, copied, failed, reset } = useClipboard();
+  return (
+    <Dialog<RequestText> onOpenChange={reset}>
+      {({ payload }) => (
+        <>
+          {children}
+          {payload && (
+            <DialogPopup sx={styles.dialog}>
+              <DialogHeader>
+                <DialogTitle sx={styles.dialogTitle}>{payload.title}</DialogTitle>
+                <DialogDescription>Select text or copy the full value.</DialogDescription>
+              </DialogHeader>
+              <pre tabIndex={0} {...stylex.props(styles.dialogText, text.code, text.mono, text.anywhere, focus.ring)}>
+                {payload.content}
+              </pre>
+              <DialogFooter variant="bare" sx={styles.dialogFooter}>
+                <p role="status" {...stylex.props(text.caption, text.muted)}>
+                  {copied ? 'Copied' : failed ? 'Could not copy. Select the text and copy it manually.' : ''}
+                </p>
+                <Button variant="outline" sx={styles.action} onClick={() => copy(payload.content)}>
+                  {copied ? <Check {...stylex.props(styles.icon)} /> : <Copy {...stylex.props(styles.icon)} />}
+                  Copy
+                </Button>
+              </DialogFooter>
+            </DialogPopup>
+          )}
+        </>
+      )}
     </Dialog>
   );
 }
@@ -228,70 +242,26 @@ function StatusBadge({ success, error }: { success: boolean; error?: string }) {
   );
   if (!success && error) {
     return (
-      <RequestTextDialog title="Request error" content={error} sx={styles.errorTrigger}>
+      <RequestTextTrigger title="Request error" content={error} sx={styles.errorTrigger}>
         {icon}
-      </RequestTextDialog>
+      </RequestTextTrigger>
     );
   }
   return <span role="img" aria-label={success ? 'Succeeded' : 'Failed'} {...stylex.props(success ? styles.succeeded : styles.failed)}>{icon}</span>;
 }
 
 export default function RequestView() {
-  const [requests, setRequests] = useState<Request[]>([]);
-  const [sourceTypes, setSourceTypes] = useState<Record<string, DatabaseType>>({});
-  const [toolReadonly, setToolReadonly] = useState<Record<string, boolean>>({});
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, retry } = usePageData(fetchRequests);
+  const { bySource, sources, showPrincipal } = useMemo(() => groupRequests(data?.requests ?? []), [data]);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    setError(null);
-    Promise.all([fetchRequests(), fetchSources()])
-      .then(([requestsData, sourcesData]) => {
-        if (!active) return;
-        setRequests(requestsData.requests);
-        const typeMap: Record<string, DatabaseType> = {};
-        const readonlyMap: Record<string, boolean> = {};
-        for (const source of sourcesData) {
-          typeMap[source.id] = source.type;
-          for (const tool of source.tools) {
-            if (tool.readonly) {
-              readonlyMap[tool.name] = true;
-            }
-          }
-        }
-        setSourceTypes(typeMap);
-        setToolReadonly(readonlyMap);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error('Failed to fetch data:', err);
-        const message = err instanceof ApiError ? err.message : 'Failed to load data';
-        setError(message);
-        setIsLoading(false);
-      });
-    return () => { active = false; };
-  }, [loadAttempt]);
+  if (error) return <PageLoadError title="Could not load recent requests" message={error.message} onRetry={retry} />;
+  if (!data) return <PageLoading label="Loading recent requests…" layout="table" />;
 
-  // Get unique source IDs from requests
-  const sourceIds = [...new Set(requests.map((r) => r.sourceId))].sort();
+  const { requests } = data;
 
-  // Shown only when access control is in use. Decided over every request, so
-  // the table keeps its columns when the source filter changes.
-  const showPrincipal = requests.some((r) => r.principal !== undefined);
-
-  // Filter requests based on selected source
-  const filteredRequests = selectedSource
-    ? requests.filter((r) => r.sourceId === selectedSource)
-    : requests;
-
-  if (isLoading) return <PageLoading label="Loading recent requests…" layout="table" />;
-
-  if (error) return <PageLoadError title="Could not load recent requests" message={error} onRetry={() => setLoadAttempt(attempt => attempt + 1)} />;
+  const columns = requestColumns(showPrincipal);
+  const filteredRequests = selectedSource === null ? requests : bySource.get(selectedSource) ?? [];
 
   const filter = [styles.filter, text.label, text.tabular, transition.colors, focus.ring, focus.offset];
   const columnHeader = [styles.columnHeader, text.label, text.muted];
@@ -316,97 +286,47 @@ export default function RequestView() {
               >
                 All ({requests.length})
               </button>
-              {sourceIds.map((sourceId) => {
-                const count = requests.filter((r) => r.sourceId === sourceId).length;
-                const dbType = sourceTypes[sourceId];
-                return (
-                  <button
-                    key={sourceId}
-                    aria-pressed={selectedSource === sourceId}
-                    onClick={() => setSelectedSource(sourceId)}
-                    {...stylex.props(filter, styles.filterWithLogo, selectedSource === sourceId ? styles.filterOn : styles.filterOff)}
-                  >
-                    {dbType && (
-                      <img
-                        src={DB_LOGOS[dbType]}
-                        alt={`${dbType} logo`}
-                        {...stylex.props(styles.filterLogo)}
-                      />
-                    )}
-                    {sourceId} ({count})
-                  </button>
-                );
-              })}
+              {sources.map(({ sourceId, count, sourceType }) => (
+                <button
+                  key={sourceId}
+                  aria-pressed={selectedSource === sourceId}
+                  onClick={() => setSelectedSource(sourceId)}
+                  {...stylex.props(filter, styles.filterWithLogo, selectedSource === sourceId ? styles.filterOn : styles.filterOff)}
+                >
+                  <img
+                    src={DB_LOGOS[sourceType]}
+                    alt={`${sourceType} logo`}
+                    {...stylex.props(styles.filterLogo)}
+                  />
+                  {sourceId} ({count})
+                </button>
+              ))}
             </div>
             <div {...stylex.props(card.base, styles.tableScroll)}>
-              <table {...stylex.props(styles.table)}>
-              <thead>
-                <tr {...stylex.props(styles.headRow)}>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Time
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Tool
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.sqlHeader)}>
-                    SQL
-                  </th>
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Result
-                  </th>
-                  {showPrincipal && (
-                    <th {...stylex.props(columnHeader, styles.nowrap)}>
-                      Principal
-                    </th>
-                  )}
-                  <th {...stylex.props(columnHeader, styles.nowrap)}>
-                    Client
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRequests.map((request) => (
-                  <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
-                    <td {...stylex.props(styles.cell, styles.nowrap, text.caption, text.tabular, text.muted)}>
-                      {formatDate(request.timestamp)} {formatTime(request.timestamp)}
-                    </td>
-                    <td {...stylex.props(styles.cell, styles.nowrap, text.sm)}>
-                      <Link
-                        to={`/source/${request.sourceId}`}
-                        {...stylex.props(styles.toolLink, text.caption, text.mono)}
-                      >
-                        {request.toolName}
-                        {toolReadonly[request.toolName] && (
-                          <LockIcon sx={styles.toolLock} />
-                        )}
-                      </Link>
-                    </td>
-                    <td {...stylex.props(styles.controlCell, styles.sqlCell, text.code, text.mono)}>
-                      <RequestTextDialog title="Executed SQL" content={request.sql} sx={[styles.sqlTrigger, text.truncate]}>
-                        {request.sql}
-                      </RequestTextDialog>
-                    </td>
-                    <td {...stylex.props(styles.controlCell, text.sm)}>
-                      <div {...stylex.props(styles.result)}>
-                        <StatusBadge success={request.success} error={request.error} />
-                        <span {...stylex.props(styles.nowrap, text.caption, text.tabular, text.muted)}>{request.durationMs}&nbsp;ms</span>
-                      </div>
-                    </td>
-                    {showPrincipal && (
-                      <td {...stylex.props(styles.cell, styles.principalCell, text.caption, text.mono)}>
-                        {/* An ID can be 64 characters long. */}
-                        <span title={request.principal} {...stylex.props(styles.principal, text.truncate)}>
-                          {request.principal}
-                        </span>
-                      </td>
-                    )}
-                    <td title={request.client} {...stylex.props(styles.cell, styles.nowrap, text.caption, text.muted)}>
-                      {parseUserAgent(request.client)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              <RequestTextDialog>
+                <table {...stylex.props(styles.table)}>
+                  <thead>
+                    <tr {...stylex.props(styles.headRow)}>
+                      {columns.map(column => (
+                        <th key={column.label} {...stylex.props(columnHeader, column.header ?? styles.nowrap)}>
+                          {column.label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRequests.map((request) => (
+                      <tr key={request.id} {...stylex.props(styles.row, transition.colors)}>
+                        {columns.map(column => (
+                          <td key={column.label} title={column.title?.(request)} {...stylex.props(column.cell)}>
+                            {column.render(request)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </RequestTextDialog>
             </div>
           </>
         )}

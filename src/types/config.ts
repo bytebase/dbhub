@@ -2,8 +2,10 @@
  * Configuration types for TOML-based multi-database setup
  */
 
+import type { SqlServerAuthentication } from "../connectors/sqlserver/auth.js";
 import type { ConnectorType } from "../connectors/databases.js";
 import type { BuiltinToolName } from "../tools/builtin-tools.js";
+import type { SslMode } from "../utils/dsn-ssl.js";
 import type { SessionSettings } from "../utils/session-settings.js";
 
 /**
@@ -54,7 +56,7 @@ export interface ConnectionParams {
   aws_region?: string; // AWS region required when aws_iam_auth is enabled
   aws_profile?: string; // Named AWS shared-config profile for RDS IAM auth
   instanceName?: string; // SQL Server named instance support
-  sslmode?: "disable" | "require" | "verify-ca" | "verify-full"; // SSL mode for network databases (not SQLite; verify-ca: PostgreSQL, MySQL, MariaDB; verify-full: all but SQLite)
+  sslmode?: SslMode;
   sslrootcert?: string; // CA certificate path (PostgreSQL only; requires verify-ca or verify-full)
   sslcert?: string; // PEM client certificate path for client certificate authentication (PostgreSQL only; requires sslkey and sslmode require/verify-ca/verify-full)
   sslkey?: string; // PEM private key path for sslcert (PostgreSQL only; unencrypted)
@@ -63,7 +65,7 @@ export interface ConnectionParams {
   wallet_password?: string; // Password of an encrypted ewallet.pem
   ssl_server_cert_dn?: string; // Expected server certificate DN, for hosts whose name does not match the certificate
   // SQL Server authentication options
-  authentication?: "ntlm" | "azure-active-directory-access-token" | "entra-service-principal";
+  authentication?: SqlServerAuthentication;
   domain?: string; // Required for NTLM authentication
   applicationIntent?: string; // SQL Server only: "ReadOnly" or "ReadWrite", case-insensitive; ReadOnly routes to a readable secondary
 }

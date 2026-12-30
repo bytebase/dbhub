@@ -14,9 +14,9 @@ export const executeSqlInputSchema = z.object({
 
 export function createExecuteSqlToolHandler(binding: ToolBinding<BuiltinToolConfig>) {
   return ({ sql }: z.infer<typeof executeSqlInputSchema>, extra: unknown) =>
-    runToolRequest({ binding, sql, extra }, async (connect, sourceId, attribution) => {
+    runToolRequest({ binding, sql, extra }, async ({ connect, sourceId, attribution }) => {
+      const options = checkedSqlOptions(binding.tool, sql, requireSqlDialect(binding.source), attribution);
       const connector = await connect();
-      const options = checkedSqlOptions(binding.tool, sql, requireSqlDialect(connector), attribution);
       const { resultSets, messages } = await connector.executeSQL(sql, options);
       return {
         statements: toStatementsPayload(resultSets),

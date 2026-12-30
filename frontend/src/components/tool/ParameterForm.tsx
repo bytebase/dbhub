@@ -1,7 +1,9 @@
+import { ownValue } from '../../lib/utils';
 import { useId, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { Input } from '../ui/input';
 import { Checkbox } from '../ui/checkbox';
+import { parameterInputName, parameterSpec, validateParameterInput, type ParameterValues } from '../../lib/tool-parameters';
 import type { ToolParameter } from '../../types/datasource';
 import { layout, text } from '../../styles';
 import { colors, radius } from '../../tokens.stylex';
@@ -26,26 +28,10 @@ const styles = stylex.create({
   error: { color: colors.destructiveForeground },
 });
 
-export type ParameterValues = Record<string, string | number | boolean | string[] | undefined>;
-
 interface ParameterFormProps {
   parameters: ToolParameter[];
   values: ParameterValues;
   onChange: (values: ParameterValues) => void;
-}
-
-export function parseParameterValues(parameters: ToolParameter[], values: ParameterValues): ParameterValues {
-  return Object.fromEntries(parameters.flatMap(({ name, type, required }) => {
-    const value = values[name];
-    if (type === 'boolean') {
-      if (value === undefined && !required) return [];
-      return [[name, value === true || value === 'true']];
-    }
-    if (value === undefined || value === '') return [];
-    if (['integer', 'number', 'float'].includes(type)) return [[name, Number(value)]];
-    if (type === 'array') return [[name, String(value).split(',').map(item => item.trim()).filter(Boolean)]];
-    return [[name, value]];
-  }));
 }
 
 export function ParameterForm({ parameters, values, onChange }: ParameterFormProps) {
@@ -55,7 +41,7 @@ export function ParameterForm({ parameters, values, onChange }: ParameterFormPro
         <ParameterInput
           key={parameter.name}
           parameter={parameter}
-          value={values[parameter.name]}
+          value={ownValue(values, parameter.name)}
           onChange={value => onChange({ ...values, [parameter.name]: value })}
         />
       ))}
@@ -71,9 +57,8 @@ function ParameterInput({ parameter, value, onChange }: {
   const id = useId();
   const [error, setError] = useState('');
   const { name, type, required, description } = parameter;
-  const isBoolean = type === 'boolean';
-  const isNumeric = ['integer', 'number', 'float'].includes(type);
-  const hint = [description, type === 'array' ? 'Separate values with commas.' : ''].filter(Boolean).join(' ');
+  const spec = parameterSpec(type);
+  const hint = [description, spec.hint].filter(Boolean).join(' ');
   const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined;
   const label = (
     <span {...stylex.props(text.label, text.anywhere, styles.label)}>
@@ -84,9 +69,9 @@ function ParameterInput({ parameter, value, onChange }: {
 
   return (
     <div {...stylex.props(layout.stack, styles.field)}>
-      {isBoolean ? (
+      {spec.inputType === 'checkbox' ? (
         <label htmlFor={id} {...stylex.props(styles.checkboxLabel)}>
-          <Checkbox id={id} name={name} checked={value === true || value === 'true'} onCheckedChange={onChange} aria-describedby={describedBy} />
+          <Checkbox id={id} name={parameterInputName(name)} checked={spec.parse(value, required) === true} onCheckedChange={onChange} aria-describedby={describedBy} />
           {label}
         </label>
       ) : (
@@ -94,10 +79,9 @@ function ParameterInput({ parameter, value, onChange }: {
           <label htmlFor={id} {...stylex.props(styles.inputLabel)}>{label}</label>
           <Input
             id={id}
-            name={name}
-            type={isNumeric ? 'number' : 'text'}
-            step="any"
-            inputMode={isNumeric ? (type === 'integer' ? 'numeric' : 'decimal') : undefined}
+            name={parameterInputName(name)}
+            type={spec.inputType}
+            inputMode={spec.inputMode}
             required={required}
             value={Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? String(value) : value ?? ''}
             autoComplete="off"
@@ -124,17 +108,4 @@ function ParameterInput({ parameter, value, onChange }: {
       {error && <p id={`${id}-error`} role="alert" {...stylex.props(text.caption, styles.error)}>{error}</p>}
     </div>
   );
-}
-
-export function validateParameterInput(input: HTMLInputElement, { type, required }: ToolParameter) {
-  input.setCustomValidity('');
-  if (required && type === 'array' && !input.value.split(',').some(item => item.trim())) {
-    input.setCustomValidity('Enter at least one value.');
-  }
-  if (type === 'integer' && input.value !== '' && !Number.isInteger(Number(input.value))) {
-    input.setCustomValidity('Enter a whole number.');
-  }
-  if (input.validity.badInput) return 'Enter a number.';
-  if (input.validity.valueMissing) return 'Enter a value.';
-  return input.validationMessage;
 }
