@@ -81,6 +81,7 @@ export function readDsnQuery(dsn: string): Map<string, string[]> {
     if (sqlServer) {
       const name = decodePart(rawKey).toLowerCase();
       if (name === "authentication" || name === "domain") key = name;
+      else if (name === "instancename") key = "instanceName";
       else if (name === "applicationintent") key = "applicationIntent";
     }
     const values = params.get(key);

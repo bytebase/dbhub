@@ -90,7 +90,7 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
     const sslmode = readSslMode(dsn, "sqlserver");
     const url = new SafeURL(dsn);
     const query = readDsnQuery(dsn);
-    const { auth, readOnlyIntent } = sqlServerOptions(query);
+    const { auth, instanceName, readOnlyIntent } = sqlServerOptions(query);
 
     return {
       ...(await sqlServerCredentials(auth, url)),
@@ -109,7 +109,7 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
         ...(queryTimeoutSeconds !== undefined && {
           requestTimeout: toTimeoutMs(queryTimeoutSeconds)
         }),
-        instanceName: url.searchParams.get("instanceName"),
+        instanceName,
         // Fabric rejects SET XACT_ABORT. Tedious accepts null to omit it.
         ...(auth.method === "entra-service-principal" && { abortTransactionOnError: null as unknown as undefined }),
         ...(readOnlyIntent !== undefined && { readOnlyIntent }),
