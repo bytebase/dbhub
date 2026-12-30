@@ -935,6 +935,22 @@ describe("SQLite Connector Integration Tests", () => {
       expect(result.resultSets[0].truncated).toBe(true);
     });
 
+    it("reads change counters only for possible writes and shares them between consecutive writes", async () => {
+      const counters = vi.spyOn(sqliteTest.connector as any, "changeCounters");
+      try {
+        await execute("SELECT 1; SELECT 2");
+        expect(counters).not.toHaveBeenCalled();
+        const { resultSets } = await execute(
+          "CREATE TEMP TABLE bookkeeping(i); INSERT INTO bookkeeping VALUES (1); " +
+          "UPDATE bookkeeping SET i = 2; SELECT i FROM bookkeeping; DELETE FROM bookkeeping; DROP TABLE bookkeeping"
+        );
+        expect(resultSets.map(set => set.rowCount)).toEqual([0, 1, 1, 1, 1, 0]);
+        expect(counters).toHaveBeenCalledTimes(5);
+      } finally {
+        counters.mockRestore();
+      }
+    });
+
     describe("rowCount for DDL statements (bytebase/dbhub#568)", () => {
       // SQLite's changes() can still report the previous INSERT after DDL.
       const rowCounts = async (sql: string) => {

@@ -87,10 +87,8 @@ function openFailure(dbPath: string, error?: unknown, missingFileNote = ""): Err
  * DROP, ALTER, PRAGMA, ...) rules them out. Which statement a WITH leads to is
  * left to the engine's change counters (see executeSQL).
  */
-function canChangeRows(statement: string): boolean {
-  return /^(?:insert|update|delete|replace|with)\b/i.test(
-    stripCommentsAndStrings(statement, "sqlite").trimStart()
-  );
+function canChangeRows(stripped: string): boolean {
+  return /^(?:insert|update|delete|replace|with)\b/.test(stripped);
 }
 
 interface SQLiteTableInfo {
@@ -519,8 +517,7 @@ export class SQLiteConnector implements Connector {
    * commits only when it releases the outermost savepoint, which the text can't
    * tell, so after one the connection itself is asked.
    */
-  private transactionAfter(statement: string, state: BatchTransaction): BatchTransaction {
-    const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+  private transactionAfter(stripped: string, state: BatchTransaction): BatchTransaction {
     if (/^release\b/.test(stripped)) {
       return this.inTransaction(this.requireDatabase()) ? state : { own: false, closed: true };
     }
@@ -547,9 +544,6 @@ export class SQLiteConnector implements Connector {
         | { query_only?: number | bigint }
         | undefined;
       priorQueryOnly = Number(row?.query_only ?? 0);
-      if (priorQueryOnly === 0) {
-        db.exec("PRAGMA query_only = ON");
-      }
     }
 
     // Read before the batch, so a failure rolls back only a transaction this call
@@ -575,7 +569,7 @@ export class SQLiteConnector implements Connector {
       // statement sees the effects of earlier ones and result sets line up
       // with the batch as written.
       const resultSets: SQLResultSet[] = [];
-      let totalChanges = this.changeCounters().total;
+      let totalChanges: number | undefined;
       for (const statement of statements) {
         // Re-assert the read-only backstop before each statement so an earlier
         // statement in the batch (e.g. `PRAGMA query_only = OFF` / `query_only(0)`)
@@ -583,6 +577,10 @@ export class SQLiteConnector implements Connector {
         if (options.readonly) {
           db.exec("PRAGMA query_only = ON");
         }
+
+        const stripped = stripCommentsAndStrings(statement, "sqlite").toLowerCase().trim();
+        const trackChanges = canChangeRows(stripped);
+        if (trackChanges) totalChanges ??= this.changeCounters().total;
 
         // Apply maxRows limit (with a truncation probe row) to SELECT queries
         // if specified (not PRAGMA/ANALYZE)
@@ -612,10 +610,10 @@ export class SQLiteConnector implements Connector {
         //   the counters too, through writes SQLite makes on its behalf
         //   (CREATE VIRTUAL TABLE ... USING fts5 fills its shadow tables, DROP
         //   TABLE cascades to child rows), and those are not its row count.
-        const counters = this.changeCounters();
-        const changedRows =
-          counters.total !== totalChanges && canChangeRows(statement) ? counters.last : 0;
-        totalChanges = counters.total;
+        const counters = trackChanges ? this.changeCounters() : undefined;
+        const changedRows = counters && counters.total !== totalChanges ? counters.last : 0;
+        // A skipped statement (e.g. cascading DROP) can move the counters.
+        totalChanges = counters?.total;
 
         const resultSet: SQLResultSet = {
           sql: statement,
@@ -624,7 +622,7 @@ export class SQLiteConnector implements Connector {
         };
         flagTruncation(resultSet, options.maxRows, probeApplied);
         resultSets.push(resultSet);
-        batchTransaction = this.transactionAfter(statement, batchTransaction);
+        batchTransaction = this.transactionAfter(stripped, batchTransaction);
       }
 
       return { resultSets };
