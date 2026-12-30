@@ -1002,6 +1002,20 @@ describe('ClickHouseConnector', () => {
       ]);
     });
 
+    it('batches primary, sorting and skipping index names in two requests', async () => {
+      await connect();
+      const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
+      catalog({
+        'system.tables': tables.map(name => ({ name, primary_key: 'id', sorting_key: 'id' })),
+        'system.data_skipping_indices': [{ table_name: 't2', name: 'idx_url' }],
+      });
+      const names = await connector.getIndexNames('logs', tables);
+      expect(names.size).toBe(100);
+      expect(names.get('t2')).toEqual(['PRIMARY KEY', 'idx_url']);
+      expect(fake.statements).toHaveLength(2);
+      for (const { params } of fake.statements) expect(params.get('param_tables')).toContain('t99');
+    });
+
     it('reports the primary key, a longer sorting key and skipping indexes, none unique', async () => {
       await connect();
       catalog({
