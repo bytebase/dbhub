@@ -1,5 +1,5 @@
 import type { TableColumn, TableIndex, StoredProcedure } from "./interface.js";
-import { groupIndexColumns } from "./introspection-utils.js";
+import { groupIndexColumns, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
@@ -44,27 +44,31 @@ const RELATION_FILTERS = {
   // MariaDB reports a table created WITH SYSTEM VERSIONING as 'SYSTEM VERSIONED'.
   tables: "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')",
   views: "TABLE_TYPE = 'VIEW'",
+  both: "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')",
 };
 
-function listRelations(query: MySQLFamilyQuery, kind: keyof typeof RELATION_FILTERS, schema?: string): Promise<string[]> {
+function listRelations(query: MySQLFamilyQuery, kind: keyof typeof RELATION_FILTERS, schema?: string): Promise<RelationRow[]> {
   return readCatalog(kind, async () => {
     const { schemaSql, params } = catalogScope(schema);
-    const rows = await query(
-      `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+    return query(
+      `SELECT TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES
        WHERE TABLE_SCHEMA = ${schemaSql} AND ${RELATION_FILTERS[kind]}
        ORDER BY TABLE_NAME`,
       params
     );
-    return rows.map((row) => row.TABLE_NAME);
   });
 }
 
-export function getTables(query: MySQLFamilyQuery, schema?: string): Promise<string[]> {
-  return listRelations(query, "tables", schema);
+export async function getTables(query: MySQLFamilyQuery, schema?: string): Promise<string[]> {
+  return (await listRelations(query, "tables", schema)).map(row => row.TABLE_NAME);
 }
 
-export function getViews(query: MySQLFamilyQuery, schema?: string): Promise<string[]> {
-  return listRelations(query, "views", schema);
+export async function getViews(query: MySQLFamilyQuery, schema?: string): Promise<string[]> {
+  return (await listRelations(query, "views", schema)).map(row => row.TABLE_NAME);
+}
+
+export async function getTablesAndViews(query: MySQLFamilyQuery, schema?: string) {
+  return groupRelations(await listRelations(query, "both", schema));
 }
 
 export function getTableIndexes(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<TableIndex[]> {

@@ -37,6 +37,16 @@ describe("MySQL and MariaDB catalog", () => {
     expect(await catalog.getTableComment(query, "items")).toBe(expected);
   });
 
+  it("gets tables, including system-versioned ones, and views in one query", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
+      { TABLE_NAME: "accounts", TABLE_TYPE: "VIEW" },
+      { TABLE_NAME: "history", TABLE_TYPE: "SYSTEM VERSIONED" },
+      { TABLE_NAME: "users", TABLE_TYPE: "BASE TABLE" },
+    ]);
+    expect(await catalog.getTablesAndViews(query, "shop")).toEqual({ tables: ["history", "users"], views: ["accounts"] });
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("'BASE TABLE', 'SYSTEM VERSIONED', 'VIEW'"), ["shop"]);
+  });
+
   it("logs and rethrows failed lookups but silently omits unavailable comments", async () => {
     const error = new Error("permission denied");
     const query = vi.fn<MySQLFamilyQuery>().mockRejectedValue(error);

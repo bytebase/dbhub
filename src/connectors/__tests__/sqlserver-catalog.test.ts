@@ -77,6 +77,15 @@ describe("SQL Server catalog", () => {
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: expected });
   });
 
+  it("gets tables and views in one request with a bound schema", async () => {
+    const { connector, requests } = await catalog([
+      { TABLE_NAME: "active", TABLE_TYPE: "VIEW" }, { TABLE_NAME: "users", TABLE_TYPE: "BASE TABLE" },
+    ]);
+    expect(await connector.getTablesAndViews("販売")).toEqual({ tables: ["users"], views: ["active"] });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
+  });
+
   it("keeps INCLUDE columns separate from ordered key columns", async () => {
     const pk = { index_name: "PK_orders", is_unique: true, is_primary_key: true, is_included: 0 };
     const cover = { index_name: "ix_cover", is_unique: false, is_primary_key: false };
