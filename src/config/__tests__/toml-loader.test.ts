@@ -322,6 +322,22 @@ database = "${database}"
       expect(() => loadToml(toml)).toThrow(message);
     });
 
+    it.each(['1', 'false', '"   "'])('rejects invalid source ID %s', id => {
+      expect(() => loadToml(`[[sources]]\nid = ${id}\ndsn = "sqlite:///:memory:"`)).toThrow(/'id' field.*non-empty string/);
+    });
+
+    it.each(['"false"', '0', '1', '[]'])('rejects non-boolean lazy = %s', value => {
+      expect(() => loadSource(`lazy = ${value}`)).toThrow('invalid lazy');
+    });
+
+    it.each([true, false])('preserves lazy = %s', value => {
+      expect(loadSource(`lazy = ${value}`).sources[0].lazy).toBe(value);
+    });
+
+    it.each(['dsn', 'database', 'ssh_key', 'password', 'init_script'])('checks %s before resolving the source', field => {
+      expect(() => loadToml(`[[sources]]\nid = "db"\ntype = "sqlite"\n${field} = 17`)).toThrow(`invalid ${field}`);
+    });
+
     it('should accept oracle sources and default the port to 1521', () => {
       const config = loadToml(`
 [[sources]]
@@ -1206,6 +1222,24 @@ required = true
       expect(() => loadTool(name, fields)).toThrow(message);
     });
 
+    it.each([
+      ['123', '"db"', '"SELECT 1"', "'name' field"],
+      ['"find"', '123', '"SELECT 1"', "'source' field"],
+      ['"find"', '"db"', '123', "'statement' fields"],
+      ['"find"', '"db"', '"   "', "'statement' fields"],
+    ])('checks tool name %s, source %s and statement %s', (name, source, statement, message) => {
+      expect(() => loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///:memory:"
+[[tools]]
+name = ${name}
+source = ${source}
+description = "Find rows"
+statement = ${statement}
+`)).toThrow(message);
+    });
+
     // A description is read as text when the tools are built; a number there
     // used to pass the loader and fail later with a TypeError.
     it.each([
@@ -1231,7 +1265,7 @@ ${toolField || 'description = "A tool"'}
         expect(loadTool(name)).toEqual([{ name, source: 'test_db' }]);
       });
 
-      it.each(['description = "custom"', 'statement = "SELECT 1"', 'parameters = []'])(
+      it.each(['description = "custom"', 'statement = "SELECT 1"', 'statement = false', 'parameters = []'])(
         'rejects %s', (field) => {
           expect(() => loadTool(name, field)).toThrow(
             `built-in tool '${name}' cannot have description, statement, or parameters fields`
