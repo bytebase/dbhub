@@ -112,8 +112,19 @@ describe("prepareConfig", () => {
     const first = getToolsForSource("app", config);
     expect(schema).toHaveBeenCalled();
     expect(sql).toHaveBeenCalledTimes(1);
-    expect(getToolsForSource("app", config)[1].placeholders).toBe(first[1].placeholders);
+    expect(getToolsForSource("app", config)).toBe(first);
+    expect(schema).toHaveBeenCalledTimes(1);
     expect(sql).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes Workbench descriptions for a new registry with the same source ID", () => {
+    const prepare = (max_rows: number) => prepareConfig({
+      sources: [sqlite("app")],
+      tools: [{ name: "execute_sql", source: "app", max_rows }],
+    }, manager);
+    const original = getToolsForSource("app", prepare(10));
+    const next = getToolsForSource("app", prepare(20));
+    expect([original[0].max_rows, next[0].max_rows]).toEqual([10, 20]);
   });
 
   it("names built-in tools by the source count of the configuration it is given", () => {
