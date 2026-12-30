@@ -443,19 +443,20 @@ export class OracleConnector implements Connector {
     return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
   }
 
-  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
-    if (type === "view") return null;
-    return this.readCatalog("getRelationSummaries", "table summaries", async (query) => {
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    const table = type === "table";
+    const relations = table ? `SELECT table_name, num_rows ${TABLES_FROM}` : VIEWS_SQL;
+    return this.readCatalog("getRelationSummaries", `${type} summaries`, async (query) => {
       const rows = await query<{
         TABLE_NAME: string;
         COLUMN_COUNT: number;
-        NUM_ROWS: number | null;
+        NUM_ROWS?: number | null;
         COMMENTS: string | null;
       }>(
-        `SELECT t.table_name, t.num_rows, c.comments,
+        `SELECT t.table_name, ${table ? "t.num_rows," : ""} c.comments,
                 (SELECT COUNT(*) FROM all_tab_columns col
                  WHERE col.owner = :schema AND col.table_name = t.table_name) AS column_count
-         FROM (SELECT table_name, num_rows ${TABLES_FROM}) t
+         FROM (${relations}) t
          LEFT JOIN all_tab_comments c ON c.owner = :schema AND c.table_name = t.table_name
          ORDER BY t.table_name`,
         { schema: this.schemaOrDefault(schema) }
@@ -463,7 +464,7 @@ export class OracleConnector implements Connector {
       return rows.map((row) => ({
         name: row.TABLE_NAME,
         column_count: Number(row.COLUMN_COUNT),
-        row_count: row.NUM_ROWS == null ? null : Number(row.NUM_ROWS),
+        ...(table ? { row_count: row.NUM_ROWS == null ? null : Number(row.NUM_ROWS) } : {}),
         ...(row.COMMENTS ? { comment: row.COMMENTS } : {}),
       }));
     });
