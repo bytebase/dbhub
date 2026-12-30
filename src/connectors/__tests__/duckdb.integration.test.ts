@@ -319,7 +319,15 @@ describe("DuckDB Connector Integration Tests", () => {
         `CREATE TABLE k(id INT PRIMARY KEY, email VARCHAR UNIQUE, "two words" INT);
          CREATE INDEX ix_expr ON k(lower(email), "two words")`
       );
-      const indexes = await c.getTableIndexes("k");
+      const { DuckDBConnection } = await import("@duckdb/node-api");
+      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
+      let indexes;
+      try {
+        indexes = await c.getTableIndexes("k");
+        expect(query).toHaveBeenCalledOnce();
+      } finally {
+        query.mockRestore();
+      }
       expect(indexes).toEqual([
         { index_name: "k_id_pkey", column_names: ["id"], is_unique: true, is_primary: true },
         { index_name: "k_email_key", column_names: ["email"], is_unique: true, is_primary: false },
