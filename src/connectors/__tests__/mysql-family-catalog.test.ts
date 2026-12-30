@@ -37,6 +37,15 @@ describe("MySQL and MariaDB catalog", () => {
     expect(await catalog.getTableComment(query, "items")).toBe(expected);
   });
 
+  it("reads only column names in ordinal order with a bound batch", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
+      { table_name: "items", name: "z" }, { table_name: "items", name: "a" },
+    ]);
+    expect(await catalog.getColumnNames(query, "shop", [])).toEqual(new Map());
+    expect(await catalog.getColumnNames(query, "shop", ["items", "x'y"])).toEqual(new Map([["items", ["z", "a"]]]));
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"), ["shop", "items", "x'y"]);
+  });
+
   it("binds a batch of index lookups and keeps the spelling of a single table filter", async () => {
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([{ table_name: "items", name: "PRIMARY" }]);
     const tables = Array.from({ length: 100 }, (_, i) => `item'${i}`);
