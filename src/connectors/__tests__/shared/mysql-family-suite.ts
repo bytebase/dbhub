@@ -246,6 +246,9 @@ export abstract class MySQLFamilyIntegrationTest<
         );
         try {
           expect(await this.connector.getTableComment!('adult_users', 'testdb')).toBeNull();
+          const views = await this.connector.getRelationSummaries!('testdb', 'view');
+          expect(views?.map(row => row.name)).toEqual(await this.connector.getViews('testdb'));
+          expect(views).toContainEqual({ name: 'adult_users', column_count: 1 });
         } finally {
           await this.connector.executeSQL('DROP VIEW adult_users', {});
         }

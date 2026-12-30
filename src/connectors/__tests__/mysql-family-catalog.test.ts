@@ -37,6 +37,18 @@ describe("MySQL and MariaDB catalog", () => {
     expect(await catalog.getTableComment(query, "items")).toBe(expected);
   });
 
+  it("summarizes views once, preserving diagnostics and views with no visible columns", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
+      { TABLE_NAME: "active", TABLE_COMMENT: "VIEW", COLUMN_COUNT: "2" },
+      { TABLE_NAME: "missing", TABLE_COMMENT: "Invalid view", COLUMN_COUNT: 0 },
+    ]);
+    expect(await catalog.getViewSummaries(query, "shop")).toEqual([
+      { name: "active", column_count: 2 },
+      { name: "missing", column_count: 0, comment: "Invalid view" },
+    ]);
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("t.TABLE_SCHEMA = ?"), ["shop"]);
+  });
+
   it("gets tables, including system-versioned ones, and views in one query", async () => {
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
       { TABLE_NAME: "accounts", TABLE_TYPE: "VIEW" },

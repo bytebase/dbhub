@@ -1,4 +1,4 @@
-import type { RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
+import type { RelationSummary, RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
 import { groupIndexColumns, groupRelations, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
@@ -109,6 +109,29 @@ export function getTableSchema(query: MySQLFamilyQuery, tableName: string, schem
   });
 }
 
+// VIEW is a catalog marker, but other text can explain why a view is invalid.
+function viewComment(comment: string | null) {
+  return comment === "VIEW" ? null : comment || null;
+}
+
+export async function getViewSummaries(query: MySQLFamilyQuery, schema: string): Promise<RelationSummary[]> {
+  const { schemaSql, params } = catalogScope(schema);
+  const rows = await query(
+    `SELECT t.TABLE_NAME, t.TABLE_COMMENT, COUNT(c.COLUMN_NAME) AS COLUMN_COUNT
+     FROM INFORMATION_SCHEMA.TABLES t
+     LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
+       ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+     WHERE t.TABLE_SCHEMA = ${schemaSql} AND t.TABLE_TYPE = 'VIEW'
+     GROUP BY t.TABLE_NAME, t.TABLE_COMMENT
+     ORDER BY t.TABLE_NAME`,
+    params
+  );
+  return rows.map((row) => {
+    const comment = viewComment(row.TABLE_COMMENT);
+    return { name: row.TABLE_NAME, column_count: Number(row.COLUMN_COUNT), ...(comment ? { comment } : {}) };
+  });
+}
+
 export async function getTableComment(query: MySQLFamilyQuery, tableName: string, schema?: string): Promise<string | null> {
   try {
     const { schemaSql, params } = catalogScope(schema, tableName);
@@ -117,10 +140,7 @@ export async function getTableComment(query: MySQLFamilyQuery, tableName: string
        WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME = ?`,
       params
     );
-    // Views have no comment of their own. Keep other text such as the reason
-    // why a view is invalid.
-    if (row?.TABLE_TYPE === "VIEW" && row.TABLE_COMMENT === "VIEW") return null;
-    return row?.TABLE_COMMENT || null;
+    return row?.TABLE_TYPE === "VIEW" ? viewComment(row.TABLE_COMMENT) : row?.TABLE_COMMENT || null;
   } catch {
     return null;
   }
