@@ -1,9 +1,23 @@
-import { describe, expect, it } from "vitest";
+import * as pg from "libpg-query";
+import { describe, expect, it, vi } from "vitest";
 import { classifyPostgresSQL, isPostgresSelect, postgresSyntaxError } from "../postgres-sql.js";
 import { isSqlAllowed } from "../sql-access-policy.js";
 import { splitSQLStatements } from "../sql-parser.js";
 
 describe("PostgreSQL AST classification", () => {
+  it.each([classifyPostgresSQL, postgresSyntaxError])("parses identical SQL only once in %s", (check) => {
+    const parse = vi.spyOn(pg, "parseSync");
+    try {
+      check("SELECT 1");
+      expect(parse.mock.calls).toEqual([["SELECT 1"]]);
+      parse.mockClear();
+      check("SELECT 1; SELECT 2");
+      expect(parse.mock.calls).toEqual([["SELECT 1; SELECT 2"], ["SELECT 1"], ["SELECT 2"]]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it.each([
     ["WITH t AS (SELECT 1) SELECT * FROM t", "read"],
     ["EXPLAIN SELECT 1", "read"],
