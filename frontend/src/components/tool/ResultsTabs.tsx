@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex';
-import { useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
+import { memo, useRef, useState, useLayoutEffect, useCallback, useId, type KeyboardEvent } from 'react';
 import { AlertCircle, Table2, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { ResultsTable } from './ResultsTable';
 import { resultTabLabels } from '../../lib/result-tabs';
@@ -110,7 +110,7 @@ interface ResultsTabsProps {
   executedLabel?: string;
 }
 
-export function ResultsTabs({
+export const ResultsTabs = memo(function ResultsTabs({
   tabs,
   activeTabId,
   onTabSelect,
@@ -281,4 +281,4 @@ export function ResultsTabs({
       ))}
     </div>
   );
-}
+});
