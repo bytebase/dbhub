@@ -15,7 +15,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns } from "../introspection-utils.js";
+import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
@@ -44,6 +44,15 @@ interface SessionTag {
   module: "connect" | "execute_sql" | "explain_sql" | "search_objects" | "health_check";
   action: string;
 }
+
+const TABLES_SQL = `SELECT table_name, 'TABLE' AS table_type
+  FROM all_tables
+  WHERE owner = :schema
+    AND nested = 'NO'
+    AND secondary = 'N'
+    AND (iot_type IS NULL OR iot_type = 'IOT')
+    AND table_name NOT LIKE 'BIN$%'`;
+const VIEWS_SQL = `SELECT view_name AS table_name, 'VIEW' AS table_type FROM all_views WHERE owner = :schema`;
 
 type CatalogQuery = <Row>(sql: string, binds?: oracledb.BindParameters) => Promise<Row[]>;
 type CatalogRead<T> = (query: CatalogQuery) => Promise<T>;
@@ -416,31 +425,29 @@ export class OracleConnector implements Connector {
     return this.defaultSchema || null;
   }
 
+  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+    const action = { tables: "getTables", views: "getViews", both: "getTablesAndViews" } as const;
+    const sql = kind === "tables" ? TABLES_SQL : kind === "views" ? VIEWS_SQL : `${TABLES_SQL} UNION ALL ${VIEWS_SQL}`;
+    return this.readCatalog(action[kind], kind, (query) =>
+      query<RelationRow>(`${sql} ORDER BY table_name`, { schema: this.schemaOrDefault(schema) })
+    );
+  }
+
   async getTables(schema?: string): Promise<string[]> {
-    return this.readCatalog("getTables", "tables", async (query) => {
-      const rows = await query<{ TABLE_NAME: string }>(
-        `SELECT table_name
-         FROM all_tables
-         WHERE owner = :schema
-           AND nested = 'NO'
-           AND secondary = 'N'
-           AND (iot_type IS NULL OR iot_type = 'IOT')
-           AND table_name NOT LIKE 'BIN$%'
-         ORDER BY table_name`,
-        { schema: this.schemaOrDefault(schema) }
-      );
-      return rows.map((row) => row.TABLE_NAME);
-    });
+    return (await this.listRelations("tables", schema)).map(row => row.TABLE_NAME);
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    return this.readCatalog("getViews", "views", async (query) => {
-      const rows = await query<{ VIEW_NAME: string }>(
-        `SELECT view_name FROM all_views WHERE owner = :schema ORDER BY view_name`,
-        { schema: this.schemaOrDefault(schema) }
-      );
-      return rows.map((row) => row.VIEW_NAME);
-    });
+    return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
+  }
+
+  async getTablesAndViews(schema?: string) {
+    try {
+      return groupRelations(await this.listRelations("both", schema));
+    } catch {
+      // Keep table columns available if access to the view catalog is restricted.
+      return { tables: await this.getTables(schema), views: [] };
+    }
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
