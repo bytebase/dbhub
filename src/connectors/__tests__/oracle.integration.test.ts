@@ -301,6 +301,16 @@ describe('Oracle Connector Integration Tests', () => {
       expect(fn.parameter_list).toBe('');
     });
 
+    it('summarizes standalone routines with their return types', async () => {
+      const { connector } = oracleTest;
+      expect(await connector.getRoutineSummaries!(APP_USER, 'function')).toEqual([
+        { name: 'GET_USER_COUNT', type: 'function', language: 'plsql', return_type: 'NUMBER' },
+      ]);
+      expect(await connector.getRoutineSummaries!(APP_USER, 'procedure')).toEqual([
+        { name: 'CALCULATE_TOTAL_AGE', type: 'procedure', language: 'plsql' },
+      ]);
+    });
+
     it('filters by routine type', async () => {
       expect(await oracleTest.connector.getStoredProcedures(undefined, 'function')).toEqual(['GET_USER_COUNT']);
       expect(await oracleTest.connector.getStoredProcedures(undefined, 'procedure')).toEqual(['CALCULATE_TOTAL_AGE']);
