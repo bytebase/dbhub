@@ -175,6 +175,10 @@ async function tablesForSearch(connector: Connector, schema: string, search: Sea
   if (search.object_type === "index") return connector.getTables(schema);
 
   // Include view columns when supported, after the table columns.
+  if (connector.getTablesAndViews) {
+    const { tables, views } = await connector.getTablesAndViews(schema);
+    return [...tables, ...views];
+  }
   const [tables, views] = await Promise.all([
     connector.getTables(schema),
     Promise.resolve(connector.getViews(schema)).catch(() => []),
