@@ -54,6 +54,18 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
       // own: the SET options and temporary tables of that scope end with it.
       // The database a USE switched to and the context info outlast it, so a
       // later caller's unqualified names resolve in the database it was left in.
+      catalog: {
+        schema: 'dbo',
+        table: 'users',
+        view: 'name_list',
+        // Names are case-insensitive under the server's default collation.
+        respelled: {
+          create: 'CREATE TABLE catalog_case_probe (id INT PRIMARY KEY, v INT)',
+          drop: 'DROP TABLE catalog_case_probe',
+          stored: 'catalog_case_probe',
+          requested: 'CATALOG_CASE_PROBE',
+        },
+      },
       sessionState: [
         {
           state: 'the current database',
@@ -118,6 +130,8 @@ class SQLServerIntegrationTest extends IntegrationTestBase<SQLServerTestContaine
         age INT
       )
     `, {});
+
+    await connector.executeSQL('CREATE VIEW name_list AS SELECT id, name FROM users', {});
 
     // Create orders table
     await connector.executeSQL(`
@@ -507,13 +521,6 @@ describe('SQL Server Connector Integration Tests', () => {
       expect(await connector.getColumnNames!('销售', ['客户', '视图'])).toEqual(
         new Map([['客户', ['id', '名称']], ['视图', ['id']]])
       );
-      // A group of relations shows what each shows alone, and leaves out one that is not there
-      const columns = await connector.getColumns!('销售', ['客户', 'missing', '视图']);
-      expect([...columns.keys()].sort()).toEqual(['客户', '视图'].sort());
-      for (const relation of ['客户', '视图']) {
-        expect(columns.get(relation), relation).toEqual(await connector.getTableSchema(relation, '销售'));
-      }
-      expect(columns.get('客户')!.map((c) => c.column_name)).toEqual(['id', '名称']);
       expect(await connector.getRelationSummaries!('销售', 'view')).toEqual([{ name: '视图', column_count: 1 }]);
       expect((await connector.getTableSchema('客户', '销售')).map((c) => c.column_name)).toEqual(['id', '名称']);
       expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
