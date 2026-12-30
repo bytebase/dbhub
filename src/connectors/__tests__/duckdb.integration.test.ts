@@ -331,6 +331,11 @@ describe("DuckDB Connector Integration Tests", () => {
       const c = await open("duckdb:///:memory:", "CREATE MACRO add1(a) AS a + 1; CREATE MACRO two_rows() AS TABLE SELECT 1 UNION ALL SELECT 2");
       expect(await c.getStoredProcedures(undefined, "function")).toEqual(["add1", "two_rows"]);
       expect(await c.getStoredProcedures(undefined, "procedure")).toEqual([]);
+      expect(await c.getRoutineSummaries("main", "procedure")).toEqual([]);
+      expect(await c.getRoutineSummaries("main", "function")).toEqual([
+        { name: "add1", type: "function", language: "sql" },
+        { name: "two_rows", type: "function", language: "sql", return_type: "TABLE" },
+      ]);
       const detail = await c.getStoredProcedureDetail("add1");
       expect(detail).toMatchObject({ procedure_type: "function", parameter_list: "a", definition: "(a + 1)" });
       expect((await c.getStoredProcedureDetail("two_rows")).return_type).toBe("TABLE");
