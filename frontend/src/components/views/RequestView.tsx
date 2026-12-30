@@ -8,7 +8,7 @@ import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDe
 import { fetchRequests } from '../../api/requests';
 import { DB_LOGOS } from '../../lib/db-logos';
 import { PageLoading, PageLoadError } from '../WorkbenchState';
-import { parseUserAgent, sourceCounts } from '../../lib/request-history';
+import { formatRequestTimestamp, parseUserAgent, sourceCounts } from '../../lib/request-history';
 import { Button } from '../ui/button';
 import { useClipboard } from '../../hooks/use-clipboard';
 import LockIcon from '../icons/LockIcon';
@@ -120,30 +120,6 @@ const styles = stylex.create({
   emptyAction: { minHeight: '2.75rem' },
 });
 
-function formatTime(timestamp: string): string {
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function formatDate(timestamp: string): string {
-  const date = new Date(timestamp);
-  const today = new Date();
-  const isToday = date.toDateString() === today.toDateString();
-
-  if (isToday) {
-    return 'Today';
-  }
-
-  return date.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  });
-}
-
 interface RequestColumn {
   label: string;
   header?: StyleXStyles;
@@ -154,11 +130,12 @@ interface RequestColumn {
 }
 
 function requestColumns(showPrincipal: boolean) {
+  const today = new Date().toDateString();
   const columns: RequestColumn[] = [
     {
       label: 'Time',
       cell: [styles.cell, styles.nowrap, text.caption, text.tabular, text.muted],
-      render: ({ timestamp }) => `${formatDate(timestamp)} ${formatTime(timestamp)}`,
+      render: ({ timestamp }) => formatRequestTimestamp(timestamp, today),
     },
     {
       label: 'Tool',

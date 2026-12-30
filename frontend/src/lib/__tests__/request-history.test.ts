@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { parseUserAgent, sourceCounts } from '../request-history';
+import { formatRequestTimestamp, parseUserAgent, sourceCounts } from '../request-history';
 
 describe('request history', () => {
+  it('formats each timestamp relative to the same local day', () => {
+    const now = new Date(2026, 0, 1, 0, 0, 1);
+    const before = new Date(now.getTime() - 2000);
+    const time = (date: Date) => date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const day = before.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    expect(formatRequestTimestamp(now.toISOString(), now.toDateString())).toBe(`Today ${time(now)}`);
+    expect(formatRequestTimestamp(before.toISOString(), now.toDateString())).toBe(`${day} ${time(before)}`);
+  });
+
   it.each([
     ['Chrome/138 Safari/537 Edg/139', 'Edge 139'],
     ['Chrome/138 EdgiOS/135', 'Edge 135'],

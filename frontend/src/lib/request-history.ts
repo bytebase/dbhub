@@ -1,5 +1,14 @@
 import type { Request } from '../types/request';
 
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+export function formatRequestTimestamp(timestamp: string, today: string): string {
+  const date = new Date(timestamp);
+  const day = date.toDateString() === today ? 'Today' : dateFormat.format(date);
+  return `${day} ${timeFormat.format(date)}`;
+}
+
 // Edge and Opera user agents also identify as Chrome, which can include Safari.
 const browsers: [string, RegExp][] = [
   ['Edge', /Edg(?:e|A|iOS)?\/(\d+)/],
