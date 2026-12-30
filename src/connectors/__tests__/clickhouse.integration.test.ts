@@ -816,6 +816,18 @@ describe('ClickHouse Connector Integration Tests', () => {
       expect(await clickhouseTest.connector.getTableIndexes('nonexistent_table')).toEqual([]);
     });
 
+    it('summarizes the same tables as discovery within the selected database', async () => {
+      const { connector } = clickhouseTest;
+      const summaries = await connector.getRelationSummaries!(APP_DATABASE, 'table');
+      expect(summaries?.map(row => row.name)).toEqual(await connector.getTables(APP_DATABASE));
+      expect(summaries).toContainEqual({
+        name: 'users', column_count: 4, row_count: await connector.getTableRowCount!('users'), comment: 'Application users',
+      });
+      expect(await connector.getRelationSummaries!('test_schema', 'table')).toContainEqual(
+        expect.objectContaining({ name: 'products', row_count: 2 })
+      );
+    });
+
     it('should read exact row counts from table metadata, and none for a view', async () => {
       expect(await clickhouseTest.connector.getTableRowCount!('events')).toBe(3);
       expect(await clickhouseTest.connector.getTableRowCount!('products', 'test_schema')).toBe(2);

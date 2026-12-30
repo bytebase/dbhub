@@ -942,6 +942,21 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[1].body).toMatch(/engine IN \('View', 'MaterializedView'/);
     });
 
+    it('reads counts and comments together in one table summary request', async () => {
+      await connect();
+      catalog({ 'system.tables': [
+        { name: 'events', column_count: '3', total_rows: '0', comment: 'Details' },
+        { name: 'other', column_count: '1', total_rows: null, comment: '' },
+      ] });
+      expect(await connector.getRelationSummaries('logs', 'table')).toEqual([
+        { name: 'events', column_count: 3, row_count: 0, comment: 'Details' },
+        { name: 'other', column_count: 1, row_count: null },
+      ]);
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_database')).toBe('logs');
+      expect(fake.statements[0].body).toContain('FROM system.columns');
+    });
+
     it('discovers tables and views together in one request', async () => {
       await connect();
       catalog({ 'system.tables': [
