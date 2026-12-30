@@ -243,8 +243,20 @@ export class PostgresConnector implements Connector {
     }
   }
 
-  private catalogRows<Row extends pg.QueryResultRow>(text: string, values?: string[]): Promise<Row[]> {
+  private catalogRows<Row extends pg.QueryResultRow>(text: string, values?: (string | readonly string[])[]): Promise<Row[]> {
     return this.withCatalogClient(async (client) => (await client.query<Row>(text, values)).rows);
+  }
+
+  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
+    if (!schemas.length) return new Map();
+    const rows = await this.catalogRows<{ table_schema: string; table_count: number }>(
+      `SELECT table_schema, count(*)::int AS table_count
+       FROM information_schema.tables
+       WHERE table_schema = ANY($1::name[]) AND table_type IN ('BASE TABLE', 'FOREIGN')
+       GROUP BY table_schema`,
+      [schemas]
+    );
+    return new Map(rows.map(row => [row.table_schema, row.table_count]));
   }
 
   async getSchemas(): Promise<string[]> {

@@ -627,6 +627,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
         ]);
+        expect(await limited.getTableCounts(['staffing'])).toEqual(new Map([['staffing', 1]]));
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
       });
@@ -638,6 +639,9 @@ describe('PostgreSQL Connector Integration Tests', () => {
     it('should list foreign tables as tables, not views', async () => {
       const tables = await postgresTest.connector.getTables();
       expect(tables).toContain('remote_users');
+      expect(await postgresTest.connector.getTableCounts!(['public', 'missing'])).toEqual(
+        new Map([['public', tables.length]])
+      );
 
       const views = await postgresTest.connector.getViews();
       expect(views).not.toContain('remote_users');
