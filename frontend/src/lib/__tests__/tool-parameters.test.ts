@@ -72,3 +72,9 @@ describe('parameterSpec', () => {
     expect([spec.inputType, spec.inputMode, spec.hint]).toEqual([inputType, inputMode, hint]);
   });
 });
+
+it.each(['constructor', 'toString', '__proto__'])('only parses an explicitly supplied %s', name => {
+  const parameters = [{ name, type: 'string', required: false, description: '' }];
+  expect(parseParameterValues(parameters, {})).toStrictEqual({});
+  expect(parseParameterValues(parameters, { [name]: 'ok' })).toStrictEqual({ [name]: 'ok' });
+});

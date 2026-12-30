@@ -1,3 +1,4 @@
+import { ownValue } from './utils';
 import type { ToolParameter } from '../types/datasource';
 
 type ParameterValue = string | number | boolean | string[] | undefined;
@@ -61,7 +62,7 @@ export function parameterSpec(type: string): ParameterSpec {
 
 export function parseParameterValues(parameters: ToolParameter[], values: ParameterValues): ParameterValues {
   return Object.fromEntries(parameters.flatMap(({ name, type, required }) => {
-    const parsed = parameterSpec(type).parse(values[name], required);
+    const parsed = parameterSpec(type).parse(ownValue(values, name), required);
     return parsed === undefined ? [] : [[name, parsed]];
   }));
 }

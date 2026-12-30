@@ -75,3 +75,9 @@ it.each([
   vi.stubGlobal('fetch', response);
   await expect(executeTool(sql, {})).rejects.toMatchObject({ name: 'ApiError', status, message });
 });
+
+it('leaves missing cells null even for column names inherited from Object', async () => {
+  const rows: Record<string, unknown>[] = [{ id: 1 }, { id: 2, constructor: 'x', toString: 5, ['__proto__']: false }];
+  vi.stubGlobal('fetch', async () => Response.json(result({ statements: [{ rows, count: 2 }] })));
+  expect((await executeTool(sql, {}))[0].rows).toEqual([[1, null, null, null], [2, 'x', 5, false]]);
+});

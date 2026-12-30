@@ -1,3 +1,4 @@
+import { ownValue } from './utils';
 import type { DatabaseType, Tool } from '../types/datasource';
 import type { ParameterValues } from './tool-parameters';
 
@@ -32,7 +33,7 @@ export function buildSqlPreview(
     preview += statement.slice(end, placeholder.start);
     end = placeholder.end;
 
-    const value = values[placeholder.parameter];
+    const value = ownValue(values, placeholder.parameter);
     if (arrays.has(placeholder.parameter)) {
       preview += statement.slice(placeholder.start, end);
     } else if (value === undefined || value === '' || Array.isArray(value)) {
