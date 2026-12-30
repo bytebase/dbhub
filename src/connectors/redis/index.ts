@@ -298,10 +298,16 @@ export class RedisConnector implements CommandConnector {
   beginSearch(): Connector {
     let pinned: Promise<KeySample> | undefined;
     const pinnedSample = (): Promise<KeySample> => (pinned ??= this.keySample());
-    // Everything but the sample is the connector's own, connection included
+    // Keep a failed estimate for this search too. The next search can retry
+    // without repeating the same failed command for every namespace.
+    let size: Promise<number> | undefined;
+    const pinnedSize = (sample: KeySample) => (size ??= this.totalKeys(sample));
     return new Proxy(this, {
-      get: (target, property, receiver) =>
-        property === "keySample" ? pinnedSample : Reflect.get(target, property, receiver),
+      get: (target, property, receiver) => {
+        if (property === "keySample") return pinnedSample;
+        if (property === "totalKeys") return pinnedSize;
+        return Reflect.get(target, property, receiver);
+      },
     });
   }
 
