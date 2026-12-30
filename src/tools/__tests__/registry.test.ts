@@ -80,6 +80,12 @@ describe("ToolRegistry", () => {
       }] });
     }
 
+    it.each(["name", "description"])("requires a non-blank string for %s", field => {
+      for (const value of [42, false, ["text"], "   "]) {
+        expect(() => register({ [field]: value })).toThrow(new RegExp(`Tool 'lookup'.*non-empty string.*'${field}'`));
+      }
+    });
+
     it.each([
       [{ default: "1" }, "default must match type 'integer'"],
       [{ default: 1.5 }, "default must match type 'integer'"],

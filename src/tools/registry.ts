@@ -6,6 +6,7 @@ import type {
   UnvalidatedToolConfig,
 } from "../types/config.js";
 import { builtinToolNames, defaultBuiltinTools, isBuiltinToolName, needsPrincipal } from "./builtin-tools.js";
+import { nonEmpty } from "../config/validation.js";
 import { validateCustomParameters } from "./custom-tool-parameters.js";
 import { isSqlConnectorType, type ConnectorType } from "../connectors/interface.js";
 import { resolveSourceType } from "../utils/dsn-obfuscate.js";
@@ -72,16 +73,16 @@ export class ToolRegistry {
   }
 
   private validateCustomTool(toolConfig: UnvalidatedToolConfig): void {
-    if (!toolConfig.name?.trim()) {
+    if (!nonEmpty(toolConfig.name)) {
       throw new Error("Tool definition missing required field: name");
     }
-    if (!toolConfig.description?.trim()) {
+    if (!nonEmpty(toolConfig.description)) {
       throw new Error(`Tool '${toolConfig.name}' missing required field: description`);
     }
-    if (!toolConfig.source?.trim()) {
+    if (!nonEmpty(toolConfig.source)) {
       throw new Error(`Tool '${toolConfig.name}' missing required field: source`);
     }
-    if (!toolConfig.statement?.trim()) {
+    if (!nonEmpty(toolConfig.statement)) {
       throw new Error(`Tool '${toolConfig.name}' missing required field: statement`);
     }
 

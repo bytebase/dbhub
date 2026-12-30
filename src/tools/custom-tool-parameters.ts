@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nonEmpty } from "../config/validation.js";
 import { CLAIM_NAME_PATTERN, CLAIM_PREFIX, PRINCIPAL_ID } from "../config/access-config.js";
 import {
   isBoundParameter,
@@ -102,8 +103,8 @@ function validateBoundParameter(param: BoundParameterConfig, label: string): voi
 }
 
 function validateParameter(toolName: string, param: ParameterConfig): void {
-  if (!param.name?.trim()) {
-    throw new Error(`Tool '${toolName}' has parameter missing 'name' field`);
+  if (!nonEmpty(param.name)) {
+    throw new Error(`Tool '${toolName}' requires a non-empty string for each parameter's 'name' field`);
   }
   const label = `Tool '${toolName}', parameter '${param.name}'`;
   rejectUnknownParameterFields(param, label);
@@ -117,8 +118,8 @@ function validateParameter(toolName: string, param: ParameterConfig): void {
     validateBoundParameter(param, label);
     return;
   }
-  if (!param.description?.trim()) {
-    throw new Error(`${label} missing 'description' field`);
+  if (!nonEmpty(param.description)) {
+    throw new Error(`${label} requires a non-empty string for 'description'`);
   }
 
   if (param.required !== undefined && typeof param.required !== "boolean") {
