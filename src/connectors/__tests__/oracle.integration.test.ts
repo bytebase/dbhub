@@ -189,6 +189,16 @@ describe('Oracle Connector Integration Tests', () => {
 
   oracleTest.createCommonTests();
 
+  it('reads table comments, estimates and indexes together', async () => {
+    const { connector } = oracleTest;
+    const schema = (await connector.getDefaultSchema!())!;
+    expect(await connector.getTableMetadata!('users', schema, true)).toEqual({
+      comment: 'Application users',
+      rowCount: await connector.getTableRowCount!('users', schema),
+      indexes: await connector.getTableIndexes('users', schema),
+    });
+  });
+
   it('times out only the stalled login when two pools connect to the same endpoint', async () => {
     const proxy = await stallingProxy(oracleTest.connectionString, 1, { count: 1 });
     const stalled = new OracleConnector();

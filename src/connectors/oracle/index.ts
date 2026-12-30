@@ -520,51 +520,55 @@ export class OracleConnector implements Connector {
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    return this.readCatalog("getTableIndexes", `indexes for table ${tableName}`, async (query) => {
-      const rows = await query<{
-        INDEX_NAME: string;
-        UNIQUENESS: string;
-        IS_PRIMARY: number;
-        COLUMN_NAME: string;
-        COLUMN_EXPRESSION: string | null;
-      }>(
-        `SELECT i.index_name,
-                i.uniqueness,
-                CASE WHEN pk.constraint_name IS NOT NULL THEN 1 ELSE 0 END AS is_primary,
-                ic.column_name,
-                ie.column_expression
-         FROM all_indexes i
-         JOIN all_ind_columns ic
-           ON ic.index_owner = i.owner
-          AND ic.index_name = i.index_name
-         LEFT JOIN all_tab_cols tc
-           ON tc.owner = ic.table_owner
-          AND tc.table_name = ic.table_name
-          AND tc.column_name = ic.column_name
-         LEFT JOIN all_ind_expressions ie
-           ON ie.index_owner = ic.index_owner
-          AND ie.index_name = ic.index_name
-          AND ie.column_position = ic.column_position
-          AND tc.user_generated = 'NO'
-         LEFT JOIN all_constraints pk
-           ON pk.owner = i.table_owner
-          AND pk.table_name = i.table_name
-          AND pk.constraint_type = 'P'
-          AND pk.index_owner = i.owner
-          AND pk.index_name = i.index_name
-         WHERE i.table_owner = :schema
-           AND i.table_name = :table_name
-         ORDER BY i.index_name, ic.column_position`,
-        this.tableBinds(tableName, schema)
-      );
+    return this.readCatalog("getTableIndexes", `indexes for table ${tableName}`, (query) =>
+      this.readIndexes(query, this.tableBinds(tableName, schema))
+    );
+  }
 
-      return groupIndexColumns(rows, (row) => ({
-        indexName: row.INDEX_NAME,
-        columnName: OracleConnector.indexKeyName(row.COLUMN_NAME, row.COLUMN_EXPRESSION),
-        isUnique: row.UNIQUENESS === "UNIQUE",
-        isPrimary: Number(row.IS_PRIMARY) === 1,
-      }));
-    });
+  private async readIndexes(query: CatalogQuery, binds: oracledb.BindParameters): Promise<TableIndex[]> {
+    const rows = await query<{
+      INDEX_NAME: string;
+      UNIQUENESS: string;
+      IS_PRIMARY: number;
+      COLUMN_NAME: string;
+      COLUMN_EXPRESSION: string | null;
+    }>(
+      `SELECT i.index_name,
+              i.uniqueness,
+              CASE WHEN pk.constraint_name IS NOT NULL THEN 1 ELSE 0 END AS is_primary,
+              ic.column_name,
+              ie.column_expression
+       FROM all_indexes i
+       JOIN all_ind_columns ic
+         ON ic.index_owner = i.owner
+        AND ic.index_name = i.index_name
+       LEFT JOIN all_tab_cols tc
+         ON tc.owner = ic.table_owner
+        AND tc.table_name = ic.table_name
+        AND tc.column_name = ic.column_name
+       LEFT JOIN all_ind_expressions ie
+         ON ie.index_owner = ic.index_owner
+        AND ie.index_name = ic.index_name
+        AND ie.column_position = ic.column_position
+        AND tc.user_generated = 'NO'
+       LEFT JOIN all_constraints pk
+         ON pk.owner = i.table_owner
+        AND pk.table_name = i.table_name
+        AND pk.constraint_type = 'P'
+        AND pk.index_owner = i.owner
+        AND pk.index_name = i.index_name
+       WHERE i.table_owner = :schema
+         AND i.table_name = :table_name
+       ORDER BY i.index_name, ic.column_position`,
+      binds
+    );
+
+    return groupIndexColumns(rows, (row) => ({
+      indexName: row.INDEX_NAME,
+      columnName: OracleConnector.indexKeyName(row.COLUMN_NAME, row.COLUMN_EXPRESSION),
+      isUnique: row.UNIQUENESS === "UNIQUE",
+      isPrimary: Number(row.IS_PRIMARY) === 1,
+    }));
   }
 
   /**
@@ -582,6 +586,24 @@ export class OracleConnector implements Connector {
       return columnName;
     }
     return /^"([^"]+)"$/.exec(text)?.[1] ?? text;
+  }
+
+  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
+    return this.readCatalog("getTableMetadata", `metadata for table ${tableName}`, async (query) => {
+      const binds = this.tableBinds(tableName, schema);
+      const [row] = await query<{ NUM_ROWS: number | null; COMMENTS: string | null }>(
+        `SELECT t.num_rows, c.comments
+         FROM all_tables t
+         LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name
+         WHERE t.owner = :schema AND t.table_name = :table_name`,
+        binds
+      );
+      return {
+        rowCount: row?.NUM_ROWS == null ? null : Number(row.NUM_ROWS),
+        comment: row?.COMMENTS || null,
+        indexes: includeIndexes ? await this.readIndexes(query, binds) : [],
+      };
+    });
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {
