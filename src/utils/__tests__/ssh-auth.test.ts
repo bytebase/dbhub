@@ -49,6 +49,8 @@ it.each([
   [{}, undefined, undefined],
   [{ keepaliveInterval: 0 }, undefined, undefined],
   [{ keepaliveInterval: -1 }, undefined, undefined],
+  [{ keepaliveInterval: Infinity }, undefined, undefined],
+  [{ keepaliveInterval: 2, keepaliveCountMax: -1 }, undefined, undefined],
   [{ keepaliveInterval: 5 }, 5000, 3],
   [{ keepaliveInterval: 2, keepaliveCountMax: 7 }, 2000, 7],
 ] as const)('passes keepalives to ssh2 for %j', (config, interval, count) => {

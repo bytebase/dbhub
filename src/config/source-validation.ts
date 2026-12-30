@@ -5,6 +5,7 @@ import { SQLSERVER_FIELDS, sqlServerOptions } from "../connectors/sqlserver/opti
 import { resolveAwsIam } from "../connectors/aws-iam.js";
 import { CONNECTOR_TYPES, DATABASES, type ConnectorType, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
+import { MAX_KEEPALIVE_SECONDS, validKeepalive } from "../utils/ssh-keepalive.js";
 import { parseHostKeyFingerprints } from "../utils/ssh-host-key.js";
 import { MAX_CONNECTION_TIMEOUT_SECONDS } from "../utils/connect-timeout.js";
 import { MAX_QUERY_TIMEOUT_SECONDS } from "../utils/query-timeout.js";
@@ -121,6 +122,15 @@ function validateConnectionOptions(source: SourceConfig, prefix: string): void {
 }
 
 function validateSsh(source: SourceConfig, prefix: string): void {
+  for (const [field, max] of [
+    ["ssh_keepalive_interval", MAX_KEEPALIVE_SECONDS],
+    ["ssh_keepalive_count_max", Number.MAX_SAFE_INTEGER],
+  ] as const) {
+    const value = source[field];
+    if (value !== undefined && !validKeepalive(value, max)) {
+      throw new Error(`${prefix} has invalid ${field}. Must be an integer between 0 and ${max}.`);
+    }
+  }
   const { ssh_agent, ssh_host_key_fingerprint: pin } = source;
   if (ssh_agent !== undefined && !nonEmpty(ssh_agent)) {
     throw new Error(`${prefix} has invalid ssh_agent. Must be a path to an SSH agent socket.`);
