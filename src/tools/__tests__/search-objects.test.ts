@@ -307,6 +307,18 @@ describe('search_objects', () => {
       expect(data.results).toEqual([{ name: 'user_id', table: 'orders', schema: 'public' }]);
     });
 
+    it('uses index names only for names searches', async () => {
+      db.getTableIndexNames = vi.fn().mockResolvedValue(['a', 'idx_a', 'idx_b']);
+      const args = { object_type: 'index', schema: 'public', table: 'users' } as const;
+      const data = await search({ ...args, pattern: 'idx%', limit: 1 });
+      expect(data.results).toEqual([{ name: 'idx_a', table: 'users', schema: 'public' }]);
+      expect(data.truncated).toBe(true);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+      await search({ ...args, detail_level: 'summary' });
+      expect(db.getTableIndexNames).toHaveBeenCalledExactlyOnceWith('users', 'public');
+      expect(db.getTableIndexes).toHaveBeenCalledExactlyOnceWith('users', 'public');
+    });
+
     it('searches indexes across tables only', async () => {
       const data = await search({ object_type: 'index', pattern: '%pkey' });
       expect(data.results).toEqual([

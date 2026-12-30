@@ -364,6 +364,15 @@ describe("SQLite Connector Integration Tests", () => {
         ]);
 
         const mixed = await indexes("idx_mixed");
+        const reads = vi.spyOn(sqliteTest.connector as any, "queryAll");
+        try {
+          expect(await sqliteTest.connector.getTableIndexNames!("idx_mixed", "main")).toEqual(
+            mixed.map(index => index.index_name)
+          );
+          expect(reads).toHaveBeenCalledTimes(2); // index_list and table_info for the rowid alias
+        } finally {
+          reads.mockRestore();
+        }
         expect(mixed.map((index) => [index.index_name, index.is_primary]).sort()).toEqual([
           ["PRIMARY KEY", true],
           ["idx_mixed_name", false],

@@ -204,15 +204,16 @@ async function searchColumnsAndIndexes(
     try {
       const members = search.object_type === "column"
         ? await connector.getTableSchema(table, schema)
-        : await connector.getTableIndexes(table, schema);
+        : search.detail_level === "names" && connector.getTableIndexNames
+          ? await connector.getTableIndexNames(table, schema)
+          : await connector.getTableIndexes(table, schema);
       for (const member of members) {
-        const isColumn = "column_name" in member;
-        const name = isColumn ? member.column_name : member.index_name;
+        const name = typeof member === "string" ? member : "column_name" in member ? member.column_name : member.index_name;
         if (!pattern.test(name)) continue;
 
         const match = { name, table, schema };
-        if (search.detail_level !== "names") {
-          Object.assign(match, isColumn ? columnDetails(member) : indexDetails(member));
+        if (search.detail_level !== "names" && typeof member !== "string") {
+          Object.assign(match, "column_name" in member ? columnDetails(member) : indexDetails(member));
         }
         results.push(match);
         if (results.length === limit) return results;

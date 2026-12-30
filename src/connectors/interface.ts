@@ -303,6 +303,9 @@ export interface Connector {
    */
   getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]>;
 
+  /** List index names when fetching their key columns would take extra reads. */
+  getTableIndexNames?(tableName: string, schema?: string): Promise<string[]>;
+
   /**
    * Get stored procedures/functions in the database or in a specific schema
    * @param schema Optional schema name. If not provided, implementation should use the default schema
