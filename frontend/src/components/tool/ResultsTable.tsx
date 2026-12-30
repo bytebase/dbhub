@@ -223,45 +223,8 @@ function highlightText(text: string, pattern: RegExp | null): React.ReactNode {
 }
 
 export function ResultsTable({ result, error, onEditQuery, executedSql, executionTimeMs, executedLabel = 'executed SQL' }: ResultsTableProps) {
-  const parentRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLTableSectionElement>(null);
-  const filterRef = useRef<HTMLInputElement>(null);
-  const filterId = useId();
-  const hintId = useId();
   const sqlId = useId();
   const [sqlExpanded, setSqlExpanded] = useState(Boolean(error));
-  const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
-  const [searchTerm, setSearchTerm] = useState('');
-  const query = useMemo(() => resultPattern(searchTerm), [searchTerm]);
-
-  const { columns, rows } = useMemo(() => buildResultTable(result), [result]);
-  const filteredRows = useMemo(() => filterRows(rows, query), [rows, query]);
-  const getItemKey = useCallback((index: number) => filteredRows[index].index, [filteredRows]);
-
-  const rowVirtualizer = useVirtualizer({
-    count: filteredRows.length,
-    getScrollElement: () => parentRef.current,
-    getItemKey,
-    estimateSize: () => ROW_HEIGHT + 1,
-    measureElement: (element) => element.getBoundingClientRect().height,
-    scrollMargin: headerHeight,
-    overscan: 10,
-  });
-
-  useLayoutEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
-    const observer = new ResizeObserver(() => setHeaderHeight(header.getBoundingClientRect().height));
-    observer.observe(header);
-    return () => observer.disconnect();
-  }, [result, error]);
-
-  const clearFilter = () => {
-    setSearchTerm('');
-    parentRef.current?.scrollTo({ top: 0, left: 0 });
-    filterRef.current?.focus();
-  };
-
   const sqlToggle = executedSql ? (
     <button type="button" aria-expanded={sqlExpanded} aria-controls={sqlId}
       onClick={() => setSqlExpanded(expanded => !expanded)}
@@ -303,8 +266,53 @@ export function ResultsTable({ result, error, onEditQuery, executedSql, executio
     );
   }
 
-  const gridTemplateColumns = `3.5rem ${columns.map((column) => `minmax(${column.width}ch, 1fr)`).join(' ')}`;
-  const minWidth = `calc(3.5rem + ${columns.reduce((sum, column) => sum + column.width, 0)}ch)`;
+  return <ResultsGrid result={result} executionTimeMs={executionTimeMs} sqlToggle={sqlToggle} sqlPanel={sqlPanel} />;
+}
+
+interface ResultsGridProps {
+  result: QueryResult;
+  executionTimeMs?: number;
+  sqlToggle: React.ReactNode;
+  sqlPanel: React.ReactNode;
+}
+
+function ResultsGrid({ result, executionTimeMs, sqlToggle, sqlPanel }: ResultsGridProps) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLTableSectionElement>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const filterId = useId();
+  const hintId = useId();
+  const [headerHeight, setHeaderHeight] = useState(ROW_HEIGHT + 1);
+  const [searchTerm, setSearchTerm] = useState('');
+  const query = useMemo(() => resultPattern(searchTerm), [searchTerm]);
+
+  const { columns, rows, gridTemplateColumns, minWidth } = useMemo(() => buildResultTable(result), [result]);
+  const filteredRows = useMemo(() => filterRows(rows, query), [rows, query]);
+  const getItemKey = useCallback((index: number) => filteredRows[index].index, [filteredRows]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: filteredRows.length,
+    getScrollElement: () => parentRef.current,
+    getItemKey,
+    estimateSize: () => ROW_HEIGHT + 1,
+    measureElement: (element) => element.getBoundingClientRect().height,
+    scrollMargin: headerHeight,
+    overscan: 10,
+  });
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const observer = new ResizeObserver(() => setHeaderHeight(header.getBoundingClientRect().height));
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  const clearFilter = () => {
+    setSearchTerm('');
+    parentRef.current?.scrollTo({ top: 0, left: 0 });
+    filterRef.current?.focus();
+  };
 
   return (
     <CellDialog>
