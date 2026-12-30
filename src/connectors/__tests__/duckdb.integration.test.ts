@@ -328,6 +328,11 @@ describe("DuckDB Connector Integration Tests", () => {
       } finally {
         query.mockRestore();
       }
+      await c.executeSQL("CREATE TABLE other (id INT UNIQUE); CREATE TABLE omitted (id INT UNIQUE)", {});
+      expect(await c.getIndexNames("main", ["k", "other"])).toEqual(new Map([
+        ["k", indexes.map(index => index.index_name)],
+        ["other", ["other_id_key"]],
+      ]));
       expect(indexes).toEqual([
         { index_name: "k_id_pkey", column_names: ["id"], is_unique: true, is_primary: true },
         { index_name: "k_email_key", column_names: ["email"], is_unique: true, is_primary: false },

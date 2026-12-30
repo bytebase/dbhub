@@ -347,6 +347,27 @@ describe('search_objects', () => {
       expect(data.results).toEqual([{ name: 'user_id', table: 'orders', schema: 'public' }]);
     });
 
+    it('batches names in discovery order and stops after the truncation probe', async () => {
+      const tables = Array.from({ length: 201 }, (_, i) => 't' + i);
+      db.getTables.mockResolvedValue(tables);
+      db.getIndexNames = vi.fn().mockResolvedValueOnce(new Map([['t1', ['idx_b']], ['t0', ['skip', 'idx_a']]]))
+        .mockResolvedValueOnce(new Map([['t100', ['idx_c']]]));
+      const data = await search({ object_type: 'index', pattern: 'idx%', limit: 2 });
+      expect(data.results.map((row: { name: string }) => row.name)).toEqual(['idx_a', 'idx_b']);
+      expect(data.truncated).toBe(true);
+      expect(vi.mocked(db.getIndexNames).mock.calls).toEqual([['public', tables.slice(0, 100)], ['public', tables.slice(100, 200)]]);
+      expect(db.getTableIndexes).not.toHaveBeenCalled();
+    });
+
+    it('falls back per table after a failed batch and skips batching for details', async () => {
+      db.getIndexNames = vi.fn().mockRejectedValue(new Error('denied'));
+      db.getTableIndexes.mockRejectedValueOnce(new Error('denied'));
+      const data = await search({ object_type: 'index' });
+      expect(data.results).toEqual([{ name: 'orders_pkey', table: 'orders', schema: 'public' }]);
+      await search({ object_type: 'index', detail_level: 'summary' });
+      expect(db.getIndexNames).toHaveBeenCalledOnce();
+    });
+
     it('uses index names only for names searches', async () => {
       db.getTableIndexNames = vi.fn().mockResolvedValue(['a', 'idx_a', 'idx_b']);
       const args = { object_type: 'index', schema: 'public', table: 'users' } as const;

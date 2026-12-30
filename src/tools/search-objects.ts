@@ -191,6 +191,9 @@ async function tablesForSearch(connector: Connector, schema: string, search: Sea
   return [...tables, ...(views ?? [])];
 }
 
+// Bound each catalog read and stop fetching batches as soon as the page and probe are filled.
+const TABLE_BATCH_SIZE = 100;
+
 async function searchColumnsAndIndexes(
   connector: Connector,
   schema: string,
@@ -200,13 +203,21 @@ async function searchColumnsAndIndexes(
 ) {
   const tables = await tablesForSearch(connector, schema, search);
   const results: Match[] = [];
-  for (const table of tables) {
+  const batch = search.detail_level === "names" && search.object_type === "index" ? connector.getIndexNames : undefined;
+  let names: Map<string, string[]> | undefined;
+  for (const [i, table] of tables.entries()) {
+    if (batch && i % TABLE_BATCH_SIZE === 0) {
+      // A failed batch falls back to individual lookups so one inaccessible table cannot hide the rest.
+      names = await batch.call(connector, schema, tables.slice(i, i + TABLE_BATCH_SIZE)).catch(() => undefined);
+    }
     try {
-      const members = search.object_type === "column"
-        ? await connector.getTableSchema(table, schema)
-        : search.detail_level === "names" && connector.getTableIndexNames
-          ? await connector.getTableIndexNames(table, schema)
-          : await connector.getTableIndexes(table, schema);
+      const members = names
+        ? names.get(table) ?? []
+        : search.object_type === "column"
+          ? await connector.getTableSchema(table, schema)
+          : search.detail_level === "names" && connector.getTableIndexNames
+            ? await connector.getTableIndexNames(table, schema)
+            : await connector.getTableIndexes(table, schema);
       for (const member of members) {
         const name = typeof member === "string" ? member : "column_name" in member ? member.column_name : member.index_name;
         if (!pattern.test(name)) continue;
