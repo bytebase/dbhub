@@ -652,6 +652,26 @@ ${body}
 `)).toThrow(message);
       });
 
+      it.each([
+        'postgres://db/shop', 'clickhouse://db/shop', 'redis://cache/0',
+        'redis://:secret@cache/0', 'mongodb://a,b/shop', 'sqlserver://db/shop',
+      ])('rejects a user field ignored by %s', dsn => {
+        expect(() => loadToml(`[[sources]]\nid = "db"\ndsn = "${dsn}"\nuser = "alice"`))
+          .toThrow('the DSN has no username');
+      });
+
+      it('allows IAM to supply a username absent from the DSN', () => {
+        const [source] = loadToml(`
+[[sources]]
+id = "db"
+dsn = "postgres://db/shop"
+user = "alice"
+aws_iam_auth = true
+aws_region = "us-east-1"
+`).sources;
+        expect(source.user).toBe('alice');
+      });
+
       it('should accept identity fields that match the DSN, comparing the host case-insensitively', () => {
         const result = loadToml(`
 [[sources]]

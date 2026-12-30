@@ -134,6 +134,13 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
           "The field is ignored at connection time — add the database to the DSN, or use individual connection parameters instead of a DSN."
       );
     }
+    // IAM builds a new endpoint with the configured user before connecting.
+    if (source.user && !info.user && !source.aws_iam_auth) {
+      throw new Error(
+        `${prefix} has a 'user' field but the DSN has no username. ` +
+          "The field is ignored at connection time — add the username to the DSN, or use individual connection parameters instead of a DSN."
+      );
+    }
     if (source.user && info.user && source.user !== info.user) conflict(prefix, "user", source.user, info.user);
   }
   const password = mongodb ? parsed.mongoPassword : url?.password;
