@@ -306,6 +306,9 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
             ? await tableOrViewDetails(connector, schema, name, search)
             : await routineDetails(connector, schema, name, type, level === "full");
           Object.assign(match, details);
+        } else if (type === "table" && typeof entry !== "string" && !("row_count" in entry) && results.length < search.limit) {
+          // Keep exact counts on engines whose grouped catalog read only provides columns and comments.
+          Object.assign(match, { row_count: await getTableRowCount(connector, name, schema) });
         }
         results.push(match);
         if (results.length === limit) break;

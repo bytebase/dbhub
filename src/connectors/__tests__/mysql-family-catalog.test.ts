@@ -42,11 +42,21 @@ describe("MySQL and MariaDB catalog", () => {
       { TABLE_NAME: "active", TABLE_COMMENT: "VIEW", COLUMN_COUNT: "2" },
       { TABLE_NAME: "missing", TABLE_COMMENT: "Invalid view", COLUMN_COUNT: 0 },
     ]);
-    expect(await catalog.getViewSummaries(query, "shop")).toEqual([
+    expect(await catalog.getRelationSummaries(query, "shop", "view")).toEqual([
       { name: "active", column_count: 2 },
       { name: "missing", column_count: 0, comment: "Invalid view" },
     ]);
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("t.TABLE_SCHEMA = ?"), ["shop"]);
+  });
+
+  it("summarizes regular and versioned tables and keeps literal VIEW comments", async () => {
+    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
+      { TABLE_NAME: "history", TABLE_COMMENT: "VIEW", COLUMN_COUNT: 2n },
+    ]);
+    expect(await catalog.getRelationSummaries(query, "shop", "table")).toEqual([
+      { name: "history", column_count: 2, comment: "VIEW" },
+    ]);
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("'BASE TABLE', 'SYSTEM VERSIONED'"), ["shop"]);
   });
 
   it("gets tables, including system-versioned ones, and views in one query", async () => {

@@ -206,13 +206,27 @@ describe('search_objects', () => {
   describe('table and view details', () => {
     it.each(['table', 'view'] as const)('filters and pages bulk %s summaries', async object_type => {
       db.getRelationSummaries = vi.fn().mockResolvedValue(['a', 'sales', 'stock'].map(name => ({ name, column_count: 2 })));
+      db.executeSQL.mockResolvedValue({ resultSets: [{ rows: [{ count: 7 }], rowCount: 1 }] });
       const data = await search({ object_type, detail_level: 'summary', pattern: 's%', limit: 1 });
-      expect(data.results).toEqual([{ name: 'sales', schema: 'public', column_count: 2 }]);
+      expect(data.results).toEqual([{
+        name: 'sales', schema: 'public', column_count: 2, ...(object_type === 'table' ? { row_count: 7 } : {}),
+      }]);
+      expect(db.executeSQL).toHaveBeenCalledTimes(object_type === 'table' ? 1 : 0);
       expect(data.truncated).toBe(true);
       expect(db.getRelationSummaries).toHaveBeenCalledExactlyOnceWith('public', object_type);
       expect(db.getTables).not.toHaveBeenCalled();
       expect(db.getViews).not.toHaveBeenCalled();
       expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it('keeps unknown and zero estimates without counting rows', async () => {
+      db.getRelationSummaries = vi.fn().mockResolvedValue([
+        { name: 'unknown', column_count: 1, row_count: null },
+        { name: 'empty', column_count: 1, row_count: 0 },
+      ]);
+      const data = await search({ object_type: 'table', detail_level: 'summary' });
+      expect(data.results).toMatchObject([{ row_count: null }, { row_count: 0 }]);
+      expect(db.executeSQL).not.toHaveBeenCalled();
     });
 
     it.each(['names', 'summary', 'full'] as const)('only tries bulk relation reads for summaries (%s)', async detail_level => {
