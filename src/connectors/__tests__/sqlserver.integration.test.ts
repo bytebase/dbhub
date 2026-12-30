@@ -508,6 +508,9 @@ describe('SQL Server Connector Integration Tests', () => {
       expect((await connector.getTableSchema('客户', '销售')).map((c) => c.column_name)).toEqual(['id', '名称']);
       expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
       expect(await connector.getTableComment!('客户', '销售')).toBe('客户表');
+      expect(await connector.getRelationSummaries!('销售', 'table')).toEqual([
+        { name: '客户', column_count: 2, comment: '客户表' },
+      ]);
       expect(await connector.getTableCounts!(['销售', 'missing'])).toEqual(new Map([['销售', 1]]));
       expect(await connector.getStoredProcedures('销售')).toEqual(['过程']);
       expect(await connector.getRoutineSummaries!('销售', 'procedure')).toEqual([

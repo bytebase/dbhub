@@ -215,19 +215,24 @@ export class SQLServerConnector implements Connector {
     return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
   }
 
-  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null> {
-    if (type === "table") return null;
-    return this.readCatalog("view summaries", { schema }, async (request) => {
-      const { recordset } = await request.query<RelationSummary>(`
-        SELECT v.TABLE_NAME AS name, COUNT(c.COLUMN_NAME) AS column_count
+  async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
+    const table = type === "table";
+    return this.readCatalog(`${type} summaries`, { schema }, async (request) => {
+      const { recordset } = await request.query<{ name: string; column_count: number; comment?: string | null }>(`
+        SELECT v.TABLE_NAME AS name,
+               (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
+                WHERE c.TABLE_SCHEMA = v.TABLE_SCHEMA AND c.TABLE_NAME = v.TABLE_NAME) AS column_count
+               ${table ? ", ep.value AS comment" : ""}
         FROM INFORMATION_SCHEMA.TABLES v
-        LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
-          ON c.TABLE_SCHEMA = v.TABLE_SCHEMA AND c.TABLE_NAME = v.TABLE_NAME
-        WHERE v.TABLE_SCHEMA = @schema AND v.TABLE_TYPE = 'VIEW'
-        GROUP BY v.TABLE_NAME
+        ${table ? `LEFT JOIN sys.extended_properties ep
+          ON ep.class = 1 AND ep.minor_id = 0 AND ep.name = 'MS_Description'
+          AND ep.major_id = OBJECT_ID(QUOTENAME(v.TABLE_SCHEMA) + '.' + QUOTENAME(v.TABLE_NAME))` : ""}
+        WHERE v.TABLE_SCHEMA = @schema AND v.TABLE_TYPE = '${table ? "BASE TABLE" : "VIEW"}'
         ORDER BY v.TABLE_NAME
       `);
-      return recordset;
+      return recordset.map(({ name, column_count, comment }) => ({
+        name, column_count, ...(comment ? { comment } : {}),
+      }));
     });
   }
 
