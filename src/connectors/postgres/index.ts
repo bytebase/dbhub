@@ -6,6 +6,7 @@ import type {
   SQLResultSet,
   TableColumn,
   TableIndex,
+  RoutineSummary,
   StoredProcedure,
   ExecuteOptions,
   ConnectorConfig,
@@ -34,6 +35,15 @@ import {
   isClientSideTimeout,
 } from "../../utils/query-timeout.js";
 import { buildPostgresSessionOptions } from "../../utils/session-settings.js";
+
+// Match the visible overload using PostgreSQL's own specific_name builder.
+const ROUTINE_FIELDS = `r.external_language AS language,
+  CASE WHEN r.data_type IN ('ARRAY', 'USER-DEFINED')
+    THEN format_type(f.prorettype, NULL) ELSE r.data_type END AS return_type`;
+const ROUTINE_SOURCE = `FROM information_schema.routines r
+JOIN pg_catalog.pg_proc f ON f.proname = r.routine_name
+  AND pg_catalog.nameconcatoid(f.proname, f.oid) = r.specific_name
+WHERE r.routine_schema = $1`;
 
 /**
  * A client class that gives each new connection the default time to connect,
@@ -492,11 +502,26 @@ export class PostgresConnector implements Connector {
     return rows.map((row) => row.routine_name);
   }
 
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    // Pick the same first visible overload as getStoredProcedureDetail.
+    const rows = await this.catalogRows<{ name: string; language: string; return_type: string }>(
+      `SELECT DISTINCT ON (r.routine_name) r.routine_name AS name, ${ROUTINE_FIELDS}
+       ${ROUTINE_SOURCE} AND r.routine_type = $2
+       ORDER BY r.routine_name, f.oid`,
+      [schema || this.defaultSchema, type.toUpperCase()]
+    );
+    return rows.map((row) => ({
+      name: row.name,
+      type,
+      language: row.language || "sql",
+      return_type: row.return_type !== "void" ? row.return_type : undefined,
+    }));
+  }
+
   async getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure> {
     return this.withCatalogClient(async (client) => {
       const schemaToUse = schema || this.defaultSchema;
 
-      // Match the visible overload using PostgreSQL's own specific_name builder.
       // proallargtypes includes OUT parameters and starts at 1. The input-only
       // proargtypes starts at 0. format_type names arrays and user-defined types.
       const result = await client.query(
@@ -504,9 +529,7 @@ export class PostgresConnector implements Connector {
         SELECT
           r.routine_name AS procedure_name,
           CASE WHEN r.routine_type = 'PROCEDURE' THEN 'procedure' ELSE 'function' END AS procedure_type,
-          r.external_language AS language,
-          CASE WHEN r.data_type IN ('ARRAY', 'USER-DEFINED')
-            THEN format_type(f.prorettype, NULL) ELSE r.data_type END AS return_type,
+          ${ROUTINE_FIELDS},
           r.routine_definition AS definition,
           f.oid,
           (
@@ -520,10 +543,7 @@ export class PostgresConnector implements Connector {
             WHERE p.specific_schema = r.specific_schema
               AND p.specific_name = r.specific_name
           ) AS parameter_list
-        FROM information_schema.routines r
-        JOIN pg_catalog.pg_proc f ON f.proname = r.routine_name
-          AND pg_catalog.nameconcatoid(f.proname, f.oid) = r.specific_name
-        WHERE r.routine_schema = $1 AND r.routine_name = $2
+        ${ROUTINE_SOURCE} AND r.routine_name = $2
           ${routineType ? "AND r.routine_type = $3" : ""}
         ORDER BY f.oid
         LIMIT 1
