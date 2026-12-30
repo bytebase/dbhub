@@ -74,14 +74,14 @@ export function parseTomlConfig(text: string, configPath: string): LoadedConfig 
       );
     }
     for (const source of sources) resolveAndValidateSource(source, configPath);
-    if (tools) validateToolsConfig(tools, byId, configPath);
+    const toolsBySource = validateToolsConfig(tools ?? [], byId, configPath);
     const access = validateAccessConfig({ groups, iam, principals: resolvedPrincipals }, sources);
 
     // Reconnecting in-memory SQLite loses data. DuckDB needs this marker even
     // in memory to restrict macros, and the reload comparison accounts for it.
     for (const source of sources) {
       const fileSqlite = source.type === "sqlite" && parseSqliteDsnPath(buildDSNFromSource(source)) !== SQLITE_MEMORY_PATH;
-      if ((fileSqlite || source.type === "duckdb") && toolsAreReadOnly(source.id, tools)) {
+      if ((fileSqlite || source.type === "duckdb") && toolsAreReadOnly(toolsBySource.get(source.id)?.values())) {
         source.tools_read_only = true;
       }
     }
@@ -137,9 +137,9 @@ function validateToolsConfig(
   tools: UnvalidatedToolConfig[],
   sources: ReadonlyMap<string, SourceConfig>,
   configPath: string
-): void {
+) {
   const prefix = `Configuration file ${configPath}:`;
-  const toolSourcePairs = new Set<string>();
+  const bySource = new Map<string, Map<string, UnvalidatedToolConfig>>();
 
   for (const tool of tools) {
     if (!tool.name) {
@@ -157,11 +157,15 @@ function validateToolsConfig(
       );
     }
 
-    const pairKey = `${tool.name}:${tool.source}`;
-    if (toolSourcePairs.has(pairKey)) {
+    let group = bySource.get(tool.source);
+    if (!group) {
+      group = new Map();
+      bySource.set(tool.source, group);
+    }
+    if (group.has(tool.name)) {
       throw new Error(`${prefix} duplicate tool configuration found for '${tool.name}' on source '${tool.source}'`);
     }
-    toolSourcePairs.add(pairKey);
+    group.set(tool.name, tool);
 
     const source = sources.get(tool.source);
     if (!source) {
@@ -197,6 +201,7 @@ function validateToolsConfig(
       throw new Error(`${prefix} tool '${tool.name}' has invalid readonly. Must be a boolean (true or false).`);
     }
   }
+  return bySource;
 }
 
 /** Keep engine-specific guidance here. The tool definition decides compatibility. */

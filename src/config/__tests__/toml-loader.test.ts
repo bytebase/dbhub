@@ -246,6 +246,22 @@ dsn = "sqlite://"
       const load = (connection: string, tools: string): SourceConfig =>
         loadToml(`\n[[sources]]\nid = "db"\n${connection}\n\n${tools}\n`)!.sources[0];
 
+      it('groups the same tool name independently for each source', () => {
+        const config = loadToml(`
+[[sources]]
+id = "db"
+dsn = "sqlite:///./shop.db"
+[[sources]]
+id = "other"
+dsn = "sqlite:///./other.db"
+${readOnlyTool}
+[[tools]]
+name = "execute_sql"
+source = "other"
+`);
+        expect(config.sources.map(source => source.tools_read_only)).toEqual([true, undefined]);
+      });
+
       it('should mark a SQLite source whose tools are all read-only', () => {
         const source = load('dsn = "sqlite:///./shop.db"', `${readOnlyTool}\n\n[[tools]]\nname = "search_objects"\nsource = "db"`);
 

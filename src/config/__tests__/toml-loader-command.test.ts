@@ -57,7 +57,7 @@ describe.each([
   it.each(["", "readonly = true", "readonly = false"])("accepts execute_command with %s", (extra) => {
     const config = load(source + tool("execute_command", `${extra}\nmax_rows = 200`) + tool("search_objects"));
     expect(config.tools).toMatchObject([{ name: "execute_command", max_rows: 200 }, { name: "search_objects" }]);
-    if (extra === "readonly = true") expect(toolsAreReadOnly("db", config.tools)).toBe(true);
+    if (extra === "readonly = true") expect(toolsAreReadOnly(config.tools)).toBe(true);
   });
 
   it("rejects a fractional command limit", () => {
@@ -94,7 +94,7 @@ describe("MongoDB", () => {
     const config = load(`dsn = "${mongo}"\nconnection_timeout = 10\nquery_timeout = 30\nlazy = true\ndescription = "Orders"` +
       tool("execute_command", "readonly = true") + tool("health_check"));
     expect(config.sources[0]).toMatchObject({ connection_timeout: 10, query_timeout: 30, lazy: true, description: "Orders" });
-    expect(toolsAreReadOnly("db", config.tools)).toBe(true);
+    expect(toolsAreReadOnly(config.tools)).toBe(true);
     expect(new ToolRegistry(config).getEnabledToolConfigs("db").map(t => t.name)).toEqual(["execute_command", "health_check"]);
   });
 
