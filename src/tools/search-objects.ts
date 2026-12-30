@@ -1,6 +1,6 @@
 import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
-import { isSqlConnectorType, type Connector, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
+import { isSqlConnectorType, type Connector, type RelationSummary, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 import { formatSearchObjectsCall, SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
@@ -273,10 +273,11 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         continue;
       }
 
-      let entries: string[] | RoutineSummary[];
-      if (type === "table") entries = await connector.getTables(schema);
-      else if (type === "view") entries = await connector.getViews(schema);
-      else {
+      let entries: string[] | RelationSummary[] | RoutineSummary[];
+      if (type === "table" || type === "view") {
+        const summaries = level === "summary" ? await connector.getRelationSummaries?.(schema, type).catch(() => null) : null;
+        entries = summaries ?? await (type === "table" ? connector.getTables(schema) : connector.getViews(schema));
+      } else {
         const summaries = level === "summary" ? await connector.getRoutineSummaries?.(schema, type).catch(() => null) : null;
         entries = summaries ?? await connector.getStoredProcedures(schema, type);
       }

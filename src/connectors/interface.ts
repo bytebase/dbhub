@@ -82,6 +82,13 @@ export interface TableIndex {
   is_primary: boolean;
 }
 
+export interface RelationSummary {
+  name: string;
+  column_count: number;
+  row_count?: number | null;
+  comment?: string;
+}
+
 export interface RoutineSummary {
   name: string;
   type: "procedure" | "function";
@@ -281,6 +288,9 @@ export interface Connector {
    * @returns Promise with array of view names
    */
   getViews(schema?: string): Promise<string[]>;
+
+  /** List summary metadata in name order, or return null for an unsupported kind. */
+  getRelationSummaries?(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null>;
 
   /** Discover both in one request when they share a catalog. */
   getTablesAndViews?(schema?: string): Promise<{ tables: string[]; views: string[] }>;

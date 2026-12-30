@@ -184,6 +184,26 @@ describe('search_objects', () => {
   });
 
   describe('table and view details', () => {
+    it.each(['table', 'view'] as const)('filters and pages bulk %s summaries', async object_type => {
+      db.getRelationSummaries = vi.fn().mockResolvedValue(['a', 'sales', 'stock'].map(name => ({ name, column_count: 2 })));
+      const data = await search({ object_type, detail_level: 'summary', pattern: 's%', limit: 1 });
+      expect(data.results).toEqual([{ name: 'sales', schema: 'public', column_count: 2 }]);
+      expect(data.truncated).toBe(true);
+      expect(db.getRelationSummaries).toHaveBeenCalledExactlyOnceWith('public', object_type);
+      expect(db.getTables).not.toHaveBeenCalled();
+      expect(db.getViews).not.toHaveBeenCalled();
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it.each(['names', 'summary', 'full'] as const)('only tries bulk relation reads for summaries (%s)', async detail_level => {
+      db.getRelationSummaries = vi.fn().mockRejectedValue(new Error('denied'));
+      const data = await search({ object_type: 'view', detail_level });
+      expect(data.results[0]).toMatchObject({ name: 'active_users' });
+      expect(db.getRelationSummaries).toHaveBeenCalledTimes(detail_level === 'summary' ? 1 : 0);
+      expect(db.getViews).toHaveBeenCalledOnce();
+      expect(db.getTableSchema).toHaveBeenCalledTimes(detail_level === 'names' ? 0 : 1);
+    });
+
     it.each([
       ['table', 'users', 'summary'], ['table', 'users', 'full'],
       ['view', 'active_users', 'summary'], ['view', 'active_users', 'full'],
