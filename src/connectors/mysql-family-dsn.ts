@@ -1,3 +1,4 @@
+import { toTimeoutMs } from "../utils/timeout.js";
 import { assertDSNScheme, obfuscateDSNPassword } from "../utils/dsn-obfuscate.js";
 import { iamSslMode, readSslMode, tlsOptions } from "../utils/dsn-ssl.js";
 import { SafeURL } from "../utils/safe-url.js";
@@ -34,7 +35,7 @@ export function parseMySQLFamilyDsn(dsn: string, type: "mysql" | "mariadb", conf
       password: config?.iamToken ?? url.password,
       multipleStatements: true,
       ssl: tlsOptions(type, iam ? iamSslMode(sslmode) : sslmode),
-      ...(config?.connectionTimeoutSeconds !== undefined && { connectTimeout: config.connectionTimeoutSeconds * 1000 }),
+      ...(config?.connectionTimeoutSeconds !== undefined && { connectTimeout: toTimeoutMs(config.connectionTimeoutSeconds) }),
       ...(config?.timezone !== undefined && { timezone: config.timezone }),
     };
 

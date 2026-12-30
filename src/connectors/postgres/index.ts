@@ -13,6 +13,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -55,7 +56,7 @@ function withDefaultConnectTimeout(Base: typeof pg.Client): typeof pg.Client {
           ? Object.defineProperties({} as pg.ClientConfig, {
               ...Object.getOwnPropertyDescriptors(config),
               connectionTimeoutMillis: {
-                value: DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000,
+                value: toTimeoutMs(DEFAULT_CONNECTION_TIMEOUT_SECONDS),
                 enumerable: true,
                 writable: true,
                 configurable: true,
@@ -92,7 +93,7 @@ export async function parsePostgresDsn(dsn: string, config?: ConnectorConfig): P
     // Apply connection timeout if specified
     if (connectionTimeoutSeconds !== undefined) {
       // pg library expects timeout in milliseconds
-      poolConfig.connectionTimeoutMillis = connectionTimeoutSeconds * 1000;
+      poolConfig.connectionTimeoutMillis = toTimeoutMs(connectionTimeoutSeconds);
     } else {
       poolConfig.Client = withDefaultConnectTimeout(
         (poolConfig.Client as typeof pg.Client | undefined) ?? pg.Client

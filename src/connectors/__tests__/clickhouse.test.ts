@@ -230,6 +230,11 @@ describe('ClickHouseConnector', () => {
       }
     });
 
+    it('accepts a fractional connection timeout that converts to 1000.9999999999999 ms', async () => {
+      await connect({ connectionTimeoutSeconds: 1.001 });
+      expect(fake.connectRequests).toBeGreaterThan(0);
+    });
+
     it('gives up after connection_timeout with a timeout code', async () => {
       const server = http.createServer(() => {
         // never answers

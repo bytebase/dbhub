@@ -44,6 +44,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
 import { dropCommentOnlyStatements, quotedRanges, splitSQLStatements } from "../../utils/sql-parser.js";
@@ -329,8 +330,7 @@ export class DuckDBConnector implements Connector {
   async connect(dsn: string, initScript?: string, config?: ConnectorConfig): Promise<void> {
     const target = duckdbTarget(dsn);
     const readonly = config?.readonly === true;
-    this.queryTimeoutMs =
-      config?.queryTimeoutSeconds !== undefined ? config.queryTimeoutSeconds * 1000 : undefined;
+    this.queryTimeoutMs = toTimeoutMs(config?.queryTimeoutSeconds);
 
     const displayPath = target.kind === "file" ? redactDuckdbTarget(target.path) : undefined;
     const existed = target.kind !== "file" || fs.existsSync(target.path);

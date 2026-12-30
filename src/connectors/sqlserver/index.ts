@@ -15,6 +15,7 @@ import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
 import { groupIndexColumns } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -103,10 +104,10 @@ export async function parseSqlServerDsn(dsn: string, config?: ConnectorConfig): 
         encrypt: sslmode === "require" || sslmode === "verify-full",
         trustServerCertificate: sslmode === "require",
         ...(connectionTimeoutSeconds !== undefined && {
-          connectTimeout: connectionTimeoutSeconds * 1000
+          connectTimeout: toTimeoutMs(connectionTimeoutSeconds)
         }),
         ...(queryTimeoutSeconds !== undefined && {
-          requestTimeout: queryTimeoutSeconds * 1000
+          requestTimeout: toTimeoutMs(queryTimeoutSeconds)
         }),
         instanceName: url.searchParams.get("instanceName"),
         // Fabric rejects SET XACT_ABORT. Tedious accepts null to omit it.

@@ -225,6 +225,14 @@ describe('PostgreSQL certificates and pool connections', () => {
 });
 
 describe('DSN Parser - query timeout and pool size', () => {
+  it('rounds sub-millisecond connection and query timeouts up for SQL Server', async () => {
+    const { options } = await parseSqlServerDsn('sqlserver://user:pass@localhost/db', {
+      connectionTimeoutSeconds: 0.0001,
+      queryTimeoutSeconds: 1.2345,
+    });
+    expect(options).toMatchObject({ connectTimeout: 1, requestTimeout: 1235 });
+  });
+
   it('PostgreSQL sets a server-side statement timeout before the client fallback, and pg PoolConfig.max', async () => {
     const dsn = 'postgres://user:pass@localhost:5432/db';
     const config = await parsePostgresDsn(dsn, { queryTimeoutSeconds: 30, poolMaxConnections: 5 });

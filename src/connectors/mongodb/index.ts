@@ -30,6 +30,7 @@ import {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { SEARCH_SAMPLING } from "../search-sampling.js";
+import { toTimeoutMs } from "../../utils/timeout.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { DEFAULT_CONNECTION_TIMEOUT_SECONDS, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { isClientSideTimeout, withClientQueryDeadline } from "../../utils/query-timeout.js";
@@ -140,9 +141,8 @@ export class MongoDBConnector implements CommandConnector {
       throw new Error("init_script is a SQL script and is not supported for MongoDB sources.");
     }
     const parsed = mongodbTarget(dsn);
-    const timeoutMs =
-      config?.connectionTimeoutSeconds !== undefined ? config.connectionTimeoutSeconds * 1000 : undefined;
-    const defaultTimeoutMs = DEFAULT_CONNECTION_TIMEOUT_SECONDS * 1000;
+    const timeoutMs = toTimeoutMs(config?.connectionTimeoutSeconds);
+    const defaultTimeoutMs = toTimeoutMs(DEFAULT_CONNECTION_TIMEOUT_SECONDS);
 
     const client = createMongoClient(dsn, timeoutMs, defaultTimeoutMs);
     // The driver times server selection and each socket's connect, and puts
@@ -165,8 +165,7 @@ export class MongoDBConnector implements CommandConnector {
 
     this.client = client;
     this.defaultDatabase = parsed.database;
-    this.queryTimeoutMs =
-      config?.queryTimeoutSeconds !== undefined ? Math.ceil(config.queryTimeoutSeconds * 1000) : undefined;
+    this.queryTimeoutMs = toTimeoutMs(config?.queryTimeoutSeconds);
   }
 
   async disconnect(): Promise<void> {
