@@ -27,7 +27,6 @@ import {
   withClientQueryDeadline,
 } from "../../utils/query-timeout.js";
 import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-timeout.js";
-import { closeQuietly } from "../../utils/resource-cleanup.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 
 export function parseMySQLDsn(dsn: string, config?: ConnectorConfig): mysql.PoolOptions {
@@ -283,10 +282,9 @@ function isRefusedByServer(error: unknown): boolean {
 /**
  * MySQL Connector Implementation
  */
-export class MySQLConnector extends MySQLFamilyConnector {
+export class MySQLConnector extends MySQLFamilyConnector<mysql.Pool> {
   readonly id = "mysql";
 
-  private pool: mysql.Pool | null = null;
   // Real backend thread ids queried via SELECT CONNECTION_ID() once per new
   // pool connection, keyed by the underlying raw mysql2 connection so destroyed
   // connections are garbage-collected automatically.
@@ -359,21 +357,8 @@ export class MySQLConnector extends MySQLFamilyConnector {
         console.error(noBackstopWarning(this.sourceId));
       }
     } catch (err) {
-      // Tear down the pool if it was created before the failure, otherwise it
-      // strands sockets and keeps the event loop alive (see closeQuietly).
-      if (this.pool) {
-        const pool = this.pool;
-        this.pool = null;
-        await closeQuietly(() => pool.end());
-      }
+      await this.discardPool();
       throw err;
-    }
-  }
-
-  async disconnect(): Promise<void> {
-    if (this.pool) {
-      await this.pool.end();
-      this.pool = null;
     }
   }
 
@@ -384,10 +369,7 @@ export class MySQLConnector extends MySQLFamilyConnector {
    * [rows, fields]; only the rows are handed on.
    */
   protected requireQuery(): MySQLFamilyQuery {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-    const pool = this.pool;
+    const pool = this.requirePool();
     return async (sql, params) => {
       const [rows] = (await (params === undefined ? pool.query(sql) : pool.query(sql, params))) as [
         any[],
@@ -398,12 +380,8 @@ export class MySQLConnector extends MySQLFamilyConnector {
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
-    if (!this.pool) {
-      throw new Error("Not connected to database");
-    }
-
     const conn = await getConnectionWithin(
-      this.pool.getConnection(),
+      this.requirePool().getConnection(),
       this.connectionTimeoutMs,
       (ms) => new Error(`Timed out after ${ms} ms waiting for a free connection from the pool`)
     );
