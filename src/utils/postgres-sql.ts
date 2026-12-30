@@ -131,6 +131,7 @@ export function postgresSyntaxError(sql: string): string | null {
     return position > 0 ? `${whole.error.message} (position ${position + 1})` : whole.error.message;
   }
   for (const piece of splitSQLStatements(sql, "postgres")) {
+    if (piece === sql) continue;
     const outcome = parsePostgresSQLWithError(piece);
     if ("error" in outcome) return outcome.error.message;
   }
@@ -255,7 +256,7 @@ export function classifyPostgresSQL(sql: string): StatementClass {
   const whole = classifyText(sql);
   if (whole === null) return "unknown";
   return splitSQLStatements(sql, "postgres").reduce<StatementClass>(
-    (result, piece) => stricterClass(result, classifyText(piece) ?? "read"),
+    (result, piece) => piece === sql ? result : stricterClass(result, classifyText(piece) ?? "read"),
     whole
   );
 }
