@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
 import { Link, useParams } from 'react-router-dom';
+import { sourcePath } from '../../lib/routes';
 import { Tooltip, TooltipTrigger, TooltipPopup } from '../ui/tooltip';
 import { DB_LOGOS } from '../../lib/db-logos';
 import type { DataSource } from '../../types/datasource';
@@ -69,7 +70,7 @@ export default function GutterSourceItem({ source, expanded }: GutterSourceItemP
       <TooltipTrigger
         render={
           <Link
-            to={`/source/${source.id}`}
+            to={sourcePath(source.id)}
             aria-label={source.id}
             aria-current={isActive ? 'location' : undefined}
             {...stylex.props(

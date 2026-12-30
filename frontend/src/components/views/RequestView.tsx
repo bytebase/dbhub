@@ -3,6 +3,7 @@ import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Check, Copy, History } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { sourcePath } from '../../lib/routes';
 import { Dialog, DialogTrigger, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { fetchRequests } from '../../api/requests';
 import { DB_LOGOS } from '../../lib/db-logos';
@@ -163,7 +164,7 @@ function requestColumns(showPrincipal: boolean) {
       label: 'Tool',
       cell: [styles.cell, styles.nowrap, text.sm],
       render: ({ sourceId, toolName, readonly }) => (
-        <Link to={`/source/${sourceId}`} {...stylex.props(styles.toolLink, text.caption, text.mono)}>
+        <Link to={sourcePath(sourceId)} {...stylex.props(styles.toolLink, text.caption, text.mono)}>
           {toolName}
           {readonly && <LockIcon sx={styles.toolLock} />}
         </Link>
