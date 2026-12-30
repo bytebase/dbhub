@@ -15,7 +15,7 @@ import type {
   HealthCheckResult,
 } from "../interface.js";
 import { getDefaultPortForType } from "../databases.js";
-import { groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -304,6 +304,16 @@ export class ClickHouseConnector implements Connector {
 
   async getTablesAndViews(schema?: string) {
     return groupRelations(await this.listRelations("both", schema));
+  }
+
+  async getColumnNames(schema: string, tables: readonly string[]) {
+    const rows = await this.catalog<{ table_name: string; name: string }>(
+      `SELECT table AS table_name, name FROM system.columns
+       WHERE database = {database:String} AND table IN {tables:Array(String)}
+       ORDER BY table, position`,
+      { database: this.databaseOrDefault(schema), tables }
+    );
+    return groupMemberNames(rows);
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {

@@ -942,6 +942,18 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[1].body).toMatch(/engine IN \('View', 'MaterializedView'/);
     });
 
+    it('reads only column names in one request for a batch of tables', async () => {
+      await connect();
+      const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
+      catalog({ 'system.columns': tables.map(table_name => ({ table_name, name: 'id' })) });
+      const names = await connector.getColumnNames('logs', tables);
+      expect(names.size).toBe(100);
+      expect(names.get('t99')).toEqual(['id']);
+      expect(fake.statements).toHaveLength(1);
+      expect(fake.statements[0].params.get('param_tables')).toContain('t99');
+      expect(fake.statements[0].body).not.toMatch(/default_expression|comment|type/);
+    });
+
     it('reads counts and comments together in one table summary request', async () => {
       await connect();
       catalog({ 'system.tables': [
