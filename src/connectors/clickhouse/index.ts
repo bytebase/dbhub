@@ -13,6 +13,7 @@ import type {
   HealthCheckResult,
 } from "../interface.js";
 import { getDefaultPortForType } from "../databases.js";
+import { groupRelations, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -247,26 +248,32 @@ export class ClickHouseConnector implements Connector {
     return this.defaultDatabase;
   }
 
-  async getTables(schema?: string): Promise<string[]> {
-    const rows = await this.catalog<{ name: string }>(
-      `SELECT name FROM system.tables
-       WHERE database = {database:String} AND engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0
+  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+    // Materialized views belong with views. Only tables exclude temporary objects.
+    const filter = {
+      tables: `engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0`,
+      views: `engine IN ${VIEW_ENGINES}`,
+      both: `(is_temporary = 0 OR engine IN ${VIEW_ENGINES})`,
+    }[kind];
+    return this.catalog<RelationRow>(
+      `SELECT name AS TABLE_NAME, if(engine IN ${VIEW_ENGINES}, 'VIEW', 'BASE TABLE') AS TABLE_TYPE
+       FROM system.tables
+       WHERE database = {database:String} AND ${filter}
        ORDER BY name`,
       { database: this.databaseOrDefault(schema) }
     );
-    return rows.map((row) => row.name);
+  }
+
+  async getTables(schema?: string): Promise<string[]> {
+    return (await this.listRelations("tables", schema)).map(row => row.TABLE_NAME);
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    // Materialized views are listed with the plain ones: both are defined by a
-    // SELECT, which is what a caller browsing views is after.
-    const rows = await this.catalog<{ name: string }>(
-      `SELECT name FROM system.tables
-       WHERE database = {database:String} AND engine IN ${VIEW_ENGINES}
-       ORDER BY name`,
-      { database: this.databaseOrDefault(schema) }
-    );
-    return rows.map((row) => row.name);
+    return (await this.listRelations("views", schema)).map(row => row.TABLE_NAME);
+  }
+
+  async getTablesAndViews(schema?: string) {
+    return groupRelations(await this.listRelations("both", schema));
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
