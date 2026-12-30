@@ -17,7 +17,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupByTable, groupIndexColumns, groupMemberNames, groupRelations, type RelationRow } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
@@ -389,6 +389,15 @@ export class OracleConnector implements Connector {
     return { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) };
   }
 
+  private relationBinds(schema: string | undefined, relations: readonly string[]) {
+    const binds: Record<string, string> = { schema: this.schemaOrDefault(schema) };
+    const slots = relations.map((relation, i) => {
+      binds[`t${i}`] = OracleConnector.foldIdentifier(relation);
+      return `:t${i}`;
+    });
+    return { slots: slots.join(", "), binds };
+  }
+
   /** Run a search_objects lookup on one tagged session. A null target marks optional metadata. */
   private readCatalog<T>(action: keyof Connector, target: string, read: CatalogRead<T>): Promise<T>;
   private readCatalog<T>(action: keyof Connector, target: null, read: CatalogRead<T>): Promise<T | null>;
@@ -479,9 +488,25 @@ export class OracleConnector implements Connector {
     }
   }
 
+  async getColumns(schema: string, relations: readonly string[]) {
+    return this.readColumns("getColumns", schema, relations);
+  }
+
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return this.readCatalog("getTableSchema", `schema for table ${tableName}`, async (query) => {
+    return (await this.readColumns("getTableSchema", schema, [tableName])).get(tableName) ?? [];
+  }
+
+  private async readColumns(action: "getColumns" | "getTableSchema", schema: string | undefined, relations: readonly string[]) {
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const one = relations.length === 1;
+    const target = one ? `schema for table ${relations[0]}` : "table schemas";
+    return this.readCatalog(action, target, async (query) => {
+      // One relation keeps the equality on the indexed column.
+      const { slots, binds } = one
+        ? { slots: "", binds: this.tableBinds(relations[0], schema) }
+        : this.relationBinds(schema, relations);
       const rows = await query<{
+        table_name: string;
         COLUMN_NAME: string;
         DATA_TYPE: string;
         DATA_LENGTH: number | null;
@@ -492,7 +517,8 @@ export class OracleConnector implements Connector {
         DATA_DEFAULT: string | null;
         DESCRIPTION: string | null;
       }>(
-        `SELECT c.column_name,
+        `SELECT c.table_name AS "table_name",
+                c.column_name,
                 c.data_type,
                 c.data_length,
                 c.char_length,
@@ -507,18 +533,23 @@ export class OracleConnector implements Connector {
           AND cc.table_name = c.table_name
           AND cc.column_name = c.column_name
          WHERE c.owner = :schema
-           AND c.table_name = :table_name
-         ORDER BY c.column_id`,
-        this.tableBinds(tableName, schema)
+           AND c.table_name ${one ? "= :table_name" : `IN (${slots})`}
+         ORDER BY c.table_name, c.column_id`,
+        binds
       );
 
-      return rows.map((row) => ({
+      const columns = groupByTable(rows, (row): TableColumn => ({
         column_name: row.COLUMN_NAME,
         data_type: OracleConnector.formatDataType(row),
         is_nullable: row.NULLABLE === "Y" ? "YES" : "NO",
         // DATA_DEFAULT is a LONG that keeps the DDL's trailing whitespace.
         column_default: row.DATA_DEFAULT?.trim() || null,
         description: row.DESCRIPTION || null,
+      }));
+      // A caller can spell an unquoted identifier in lower case.
+      return new Map(relations.flatMap((relation) => {
+        const found = columns.get(OracleConnector.foldIdentifier(relation));
+        return found ? [[relation, found] as const] : [];
       }));
     });
   }
@@ -567,19 +598,15 @@ export class OracleConnector implements Connector {
     if (!tables.length) return new Map<string, string[]>();
     const action = kind === "column" ? "getColumnNames" : "getIndexNames";
     return this.readCatalog(action, `${kind} names`, async (query) => {
-      const binds: Record<string, string> = { schema: this.schemaOrDefault(schema) };
-      const slots = tables.map((table, i) => {
-        binds[`t${i}`] = OracleConnector.foldIdentifier(table);
-        return `:t${i}`;
-      });
+      const { slots, binds } = this.relationBinds(schema, tables);
       const sql = kind === "column" ?
         `SELECT table_name AS "table_name", column_name AS "name"
          FROM all_tab_columns
-         WHERE owner = :schema AND table_name IN (${slots.join(", ")})
+         WHERE owner = :schema AND table_name IN (${slots})
          ORDER BY table_name, column_id` :
         `SELECT i.table_name AS "table_name", i.index_name AS "name"
          FROM all_indexes i
-         WHERE i.table_owner = :schema AND i.table_name IN (${slots.join(", ")})
+         WHERE i.table_owner = :schema AND i.table_name IN (${slots})
            AND EXISTS (SELECT 1 FROM all_ind_columns ic
                        WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
          ORDER BY i.table_name, i.index_name`;

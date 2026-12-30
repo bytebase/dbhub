@@ -112,7 +112,7 @@ Key architectural patterns:
   - Pattern parameter defaults to `%` (match all) - optional for listing use cases
   - Detail levels: `names` (minimal), `summary` (with metadata), `full` (complete structure)
   - Supports: schemas, tables, views, columns, procedures, functions, indexes
-  - Catalog reads are batched where a connector has the optional method: `getColumnNames` / `getIndexNames` for `names`, and `getColumns(schema, relations)` for column details (PostgreSQL, MySQL, MariaDB and SQL Server so far). A detailed column search reads the first relation alone, then 10, then groups of 100; a `full` table or view search reads the columns of its page in one call. Maps are keyed by each relation name as requested (`groupByTable` in `src/connectors/introspection-utils.ts`), a missing key means no visible columns, and a failed batch falls back to `getTableSchema` per relation. MongoDB, Redis and SQLite keep `getTableSchema` only
+  - Catalog reads are batched where a connector has the optional method: `getColumnNames` / `getIndexNames` for `names`, and `getColumns(schema, relations)` for column details (PostgreSQL, MySQL, MariaDB, SQL Server and Oracle so far). A detailed column search reads the first relation alone, then 10, then groups of 100; a `full` table or view search reads the columns of its page in one call. Maps are keyed by each relation name as requested (`groupByTable` in `src/connectors/introspection-utils.ts`), a missing key means no visible columns, and a failed batch falls back to `getTableSchema` per relation. MongoDB, Redis and SQLite keep `getTableSchema` only
   - Inspired by Anthropic's MCP code execution patterns for reducing token usage
 - **Integration Test Base**: Shared test utilities for consistent connector testing
 

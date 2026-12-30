@@ -137,6 +137,30 @@ describe('OracleConnector session tags', () => {
     expect(sql).not.toContain('all_ind_expressions');
   });
 
+  it('reads column details for a batch, keyed by each relation as the caller spelled it', async () => {
+    const column = {
+      DATA_TYPE: 'NUMBER', DATA_LENGTH: 22, CHAR_LENGTH: 0, DATA_PRECISION: null, DATA_SCALE: null,
+      NULLABLE: 'N', DATA_DEFAULT: null, DESCRIPTION: null,
+    };
+    const { connector, connection } = await connectRecording();
+    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
+      { table_name: 'LineItems', COLUMN_NAME: 'Amount', ...column, DATA_DEFAULT: '0 ', DESCRIPTION: 'Net' },
+      { table_name: 'ORDERS', COLUMN_NAME: 'ID', ...column },
+      { table_name: 'ORDERS', COLUMN_NAME: 'NOTE', ...column, NULLABLE: 'Y' },
+    ] });
+    expect(await connector.getColumns('sales', [])).toEqual(new Map());
+    const detail = { data_type: 'NUMBER', is_nullable: 'NO', column_default: null, description: null };
+    expect(await connector.getColumns('sales', ['orders', 'missing', 'LineItems'])).toEqual(new Map([
+      ['orders', [{ column_name: 'ID', ...detail }, { column_name: 'NOTE', ...detail, is_nullable: 'YES' }]],
+      ['LineItems', [{ column_name: 'Amount', ...detail, column_default: '0', description: 'Net' }]],
+    ]));
+    expect(connection.action).toBe('getColumns');
+    expect(connection.execute).toHaveBeenCalledOnce();
+    const [sql, binds] = connection.execute.mock.calls[0];
+    expect(binds).toEqual({ schema: 'SALES', t0: 'ORDERS', t1: 'MISSING', t2: 'LineItems' });
+    expect(sql).toContain('ORDER BY c.table_name, c.column_id');
+  });
+
   it('reads names without fetching column types, comments or defaults', async () => {
     const { connector, connection } = await connectRecording();
     connection.execute.mockClear().mockResolvedValueOnce({ rows: [

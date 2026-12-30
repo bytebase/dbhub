@@ -257,6 +257,12 @@ describe('Oracle Connector Integration Tests', () => {
       expect(names.get('users')).toEqual(columns.map(column => column.column_name));
       expect(names.get('ACTIVE_USERS')).toEqual(['ID', 'NAME']);
       expect(names.get('Users')).toEqual([]);
+      // A group of relations shows what each shows alone, and leaves out one that is not there
+      const details = await oracleTest.connector.getColumns!('test', ['users', 'ACTIVE_USERS', 'Users']);
+      expect([...details.keys()]).toEqual(['users', 'ACTIVE_USERS']);
+      expect(details.get('users')).toEqual(columns);
+      expect(details.get('ACTIVE_USERS')).toEqual(await oracleTest.connector.getTableSchema('ACTIVE_USERS', 'test'));
+      expect(await oracleTest.connector.getColumns!('test', ['Users'])).toEqual(new Map());
     });
 
     it('renders column types the way DDL spells them', async () => {
