@@ -321,6 +321,12 @@ export interface Connector {
   /** Visible column names in ordinal order, keyed by table or view. */
   getColumnNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
 
+  /**
+   * Visible columns in ordinal order, keyed by each table or view name as requested.
+   * A missing key has none. Only for engines whose catalog reads many relations in one query.
+   */
+  getColumns?(schema: string, relations: readonly string[]): Promise<Map<string, TableColumn[]>>;
+
   /** Names in catalog order for a batch of tables. Missing keys have no indexes. */
   getIndexNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
 

@@ -431,6 +431,112 @@ describe('search_objects', () => {
     });
   });
 
+  describe('batched column details', () => {
+    const orderColumns = [id, { ...id, column_name: 'user_id' }];
+    const known: Record<string, TableColumn[]> = { users: [id, email], orders: orderColumns, active_users: orderColumns };
+
+    // Answers like a catalog: a relation it does not know is left out of the map.
+    function readColumns() {
+      const getColumns = vi.fn(async (_schema: string, relations: readonly string[]) =>
+        new Map(relations.filter(name => name in known).map(name => [name, known[name]])));
+      db.getColumns = getColumns;
+      return getColumns;
+    }
+
+    it.each([
+      { object_type: 'column', detail_level: 'summary' },
+      { object_type: 'column', detail_level: 'full', pattern: '%id' },
+      { object_type: 'column', detail_level: 'summary', schema: 'public', table: 'orders' },
+      { object_type: 'column', detail_level: 'summary', pattern: 'missing' },
+      { object_type: 'table', detail_level: 'full' },
+      { object_type: 'view', detail_level: 'full' },
+      { object_type: 'table', detail_level: 'full', limit: 1 },
+    ] as const)('answers $object_type $detail_level as single reads do: %o', async args => {
+      const single = await search(args);
+      readColumns();
+      db.getTableSchema.mockClear();
+      expect(await search(args)).toEqual(single);
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it('reads the first relation alone, then groups of 100', async () => {
+      const tables = Array.from({ length: 202 }, (_, i) => 't' + i);
+      db.getTables.mockResolvedValue(tables);
+      db.getViews.mockResolvedValue([]);
+      const getColumns = readColumns();
+      known.t150 = [email];
+      try {
+        const data = await search({ object_type: 'column', detail_level: 'summary', pattern: 'email' });
+        expect(data.results).toEqual([{ ...columns[1], table: 't150', schema: 'public' }]);
+      } finally {
+        delete known.t150;
+      }
+      expect(getColumns.mock.calls.map(([, relations]) => relations)).toEqual([
+        ['t0'], tables.slice(1, 101), tables.slice(101, 201), ['t201'],
+      ]);
+    });
+
+    it('reads only the first relation when it fills the page and the probe', async () => {
+      const getColumns = readColumns();
+      const data = await search({ object_type: 'column', detail_level: 'summary', limit: 1 });
+      expect(data).toMatchObject({ count: 1, truncated: true, results: [{ name: 'id', table: 'users' }] });
+      expect(getColumns.mock.calls).toEqual([['public', ['users']]]);
+    });
+
+    it('leaves names searches and index searches to their own reads', async () => {
+      const getColumns = readColumns();
+      await search({ object_type: 'column' });
+      await search({ object_type: 'index', detail_level: 'full' });
+      await search({ object_type: 'table', detail_level: 'summary' });
+      expect(getColumns).not.toHaveBeenCalled();
+    });
+
+    it('reads a failed group one relation at a time and skips the one that still fails', async () => {
+      readColumns().mockRejectedValueOnce(new Error('denied')).mockRejectedValueOnce(new Error('denied'));
+      db.getTableSchema.mockImplementation(async table => {
+        if (table === 'orders') throw new Error('denied');
+        return known[table];
+      });
+      const data = await search({ object_type: 'column', detail_level: 'summary', pattern: '%id' });
+      expect(data.results.map((row: { name: string; table: string }) => [row.table, row.name])).toEqual([
+        ['users', 'id'], ['active_users', 'id'], ['active_users', 'user_id'],
+      ]);
+      expect(db.getTableSchema.mock.calls.map(([table]) => table)).toEqual(['users', 'orders', 'active_users']);
+    });
+
+    it('reads the columns of a full page in one call, without the probe', async () => {
+      const getColumns = readColumns();
+      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
+      expect(data).toMatchObject({ truncated: true, results: [{ name: 'users', columns }] });
+      expect(getColumns.mock.calls).toEqual([['public', ['users']]]);
+
+      getColumns.mockClear();
+      await search({ object_type: 'table', detail_level: 'full' });
+      expect(getColumns.mock.calls).toEqual([['public', ['users', 'orders']]]);
+    });
+
+    it('reports a relation with no visible columns as having none', async () => {
+      readColumns();
+      db.getTables.mockResolvedValue(['users', 'hidden']);
+      const data = await search({ object_type: 'table', detail_level: 'full', pattern: 'hidden' });
+      expect(data.results).toMatchObject([{ name: 'hidden', schema: 'public', column_count: 0, columns: [] }]);
+      expect(db.getTableSchema).not.toHaveBeenCalled();
+    });
+
+    it('falls back to each result when the page read fails, reporting what its own read says', async () => {
+      readColumns().mockRejectedValue(new Error('batch denied'));
+      db.getTableSchema.mockImplementation(async table => {
+        if (table === 'orders') throw new Error('denied');
+        return known[table];
+      });
+      const data = await search({ object_type: 'table', detail_level: 'full' });
+      expect(data.results).toMatchObject([
+        { name: 'users', columns },
+        { name: 'orders', error: 'Unable to fetch full details: denied' },
+      ]);
+    });
+  });
+
   describe('routines', () => {
     it('filters and paginates catalog summaries without fetching details', async () => {
       db.getRoutineSummaries = vi.fn().mockResolvedValue(['a', 'get_one', 'get_two'].map(name => ({

@@ -132,7 +132,9 @@ function indexDetails(index: TableIndex) {
   };
 }
 
-async function tableOrViewDetails(connector: Connector, schema: string, name: string, search: Search) {
+async function tableOrViewDetails(
+  connector: Connector, schema: string, name: string, search: Search, knownColumns?: TableColumn[]
+) {
   const isTable = search.object_type === "table";
   const full = search.detail_level === "full";
   try {
@@ -140,7 +142,7 @@ async function tableOrViewDetails(connector: Connector, schema: string, name: st
     // Fall back to individual lookups if only some catalog fields are readable.
     const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full) : null;
     const count = full ? undefined : metadata?.columnCount;
-    const columns = count === undefined ? await connector.getTableSchema(name, schema) : [];
+    const columns = count === undefined ? knownColumns ?? await connector.getTableSchema(name, schema) : [];
     const { indexes, rowCount, comment } = metadata ?? {
       indexes: full && isTable ? await connector.getTableIndexes(name, schema) : [],
       rowCount: isTable ? await getTableRowCount(connector, name, schema) : undefined,
@@ -203,13 +205,19 @@ async function searchColumnsAndIndexes(
 ) {
   const tables = await tablesForSearch(connector, schema, search);
   const results: Match[] = [];
-  const batch = search.detail_level !== "names" ? undefined
-    : search.object_type === "column" ? connector.getColumnNames : connector.getIndexNames;
-  let names: Map<string, string[]> | undefined;
+  const detailed = search.detail_level !== "names";
+  type Members = Map<string, (string | TableColumn)[]>;
+  const batch: ((schema: string, tables: readonly string[]) => Promise<Members>) | undefined =
+    search.object_type === "index" ? (detailed ? undefined : connector.getIndexNames)
+      : detailed ? connector.getColumns : connector.getColumnNames;
+  let names: Members | undefined;
+  let nextBatch = 0;
   for (const [i, table] of tables.entries()) {
-    if (batch && i % TABLE_BATCH_SIZE === 0) {
+    if (batch && i === nextBatch) {
+      // Details start with one table, so a search that fills its page there reads no other.
+      nextBatch += detailed && i === 0 ? 1 : TABLE_BATCH_SIZE;
       // A failed batch falls back to individual lookups so one inaccessible table cannot hide the rest.
-      names = await batch.call(connector, schema, tables.slice(i, i + TABLE_BATCH_SIZE)).catch(() => undefined);
+      names = await batch.call(connector, schema, tables.slice(i, nextBatch)).catch(() => undefined);
     }
     try {
       const members = names
@@ -298,6 +306,15 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         entries = summaries ?? await connector.getStoredProcedures(schema, type);
       }
 
+      // Read the columns of the whole page at once. The probe past it gets no details.
+      let columns: Map<string, TableColumn[]> | undefined;
+      if (level === "full" && (type === "table" || type === "view") && connector.getColumns) {
+        const page = entries.map(entry => typeof entry === "string" ? entry : entry.name)
+          .filter(name => pattern.test(name)).slice(0, search.limit - results.length);
+        // A failed read leaves each result to its own lookup, which reports the failure.
+        if (page.length) columns = await connector.getColumns(schema, page).catch(() => undefined);
+      }
+
       for (const entry of entries) {
         const name = typeof entry === "string" ? entry : entry.name;
         if (!pattern.test(name)) continue;
@@ -305,7 +322,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         const needsDetails = typeof entry === "string" || ("column_count" in entry && entry.column_count === null);
         if (needsDetails && level !== "names" && results.length < search.limit) {
           const details = type === "table" || type === "view"
-            ? await tableOrViewDetails(connector, schema, name, search)
+            ? await tableOrViewDetails(connector, schema, name, search, columns && (columns.get(name) ?? []))
             : await routineDetails(connector, schema, name, type, level === "full");
           Object.assign(match, details);
         } else if (type === "table" && typeof entry !== "string" && !("row_count" in entry) && results.length < search.limit) {
