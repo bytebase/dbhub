@@ -6,6 +6,7 @@ import type {
   TableColumn,
   TableIndex,
   StoredProcedure,
+  RoutineSummary,
   ExecuteOptions,
   ConnectorConfig,
   HealthCheckResult,
@@ -371,24 +372,26 @@ export class SQLServerConnector implements Connector {
     return result;
   }
 
-  async getStoredProcedures(schema?: string, routineType?: "procedure" | "function"): Promise<string[]> {
+  private listRoutines(schema: string | undefined, type: RoutineSummary["type"] | undefined, summary: boolean) {
     return this.readCatalog("stored procedures", { schema }, async (request) => {
-      let typeFilter = "AND (ROUTINE_TYPE = 'PROCEDURE' OR ROUTINE_TYPE = 'FUNCTION')";
-      if (routineType === "function") {
-        typeFilter = "AND ROUTINE_TYPE = 'FUNCTION'";
-      } else if (routineType === "procedure") {
-        typeFilter = "AND ROUTINE_TYPE = 'PROCEDURE'";
-      }
-
-      const { recordset } = await request.query<{ ROUTINE_NAME: string }>(`
-        SELECT ROUTINE_NAME
+      const filter = type === "function" ? "= 'FUNCTION'" : type === "procedure" ? "= 'PROCEDURE'" : "IN ('PROCEDURE', 'FUNCTION')";
+      const { recordset } = await request.query<{ ROUTINE_NAME: string; DATA_TYPE?: string }>(`
+        SELECT ROUTINE_NAME${summary && type === "function" ? ", DATA_TYPE" : ""}
         FROM INFORMATION_SCHEMA.ROUTINES
-        WHERE ROUTINE_SCHEMA = @schema
-          ${typeFilter}
+        WHERE ROUTINE_SCHEMA = @schema AND ROUTINE_TYPE ${filter}
         ORDER BY ROUTINE_NAME
       `);
-      return recordset.map((row) => row.ROUTINE_NAME);
+      return recordset;
     });
+  }
+
+  async getStoredProcedures(schema?: string, type?: RoutineSummary["type"]): Promise<string[]> {
+    return (await this.listRoutines(schema, type, false)).map(row => row.ROUTINE_NAME);
+  }
+
+  async getRoutineSummaries(schema: string, type: RoutineSummary["type"]): Promise<RoutineSummary[]> {
+    const rows = await this.listRoutines(schema, type, true);
+    return rows.map(row => ({ name: row.ROUTINE_NAME, type, language: "sql", return_type: row.DATA_TYPE }));
   }
 
   async getStoredProcedureDetail(procedureName: string, schema?: string): Promise<StoredProcedure> {

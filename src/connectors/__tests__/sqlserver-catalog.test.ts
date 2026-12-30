@@ -86,6 +86,17 @@ describe("SQL Server catalog", () => {
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
   });
 
+  it("fetches function summaries with one bound request and no definition or parameter reads", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({ ROUTINE_NAME: "f" + i, DATA_TYPE: "decimal" }));
+    const { connector, requests } = await catalog(rows);
+    const summaries = await connector.getRoutineSummaries("販売", "function");
+    expect(summaries).toHaveLength(100);
+    expect(summaries[0]).toEqual({ name: "f0", type: "function", language: "sql", return_type: "decimal" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ROUTINE_TYPE = 'FUNCTION'"));
+  });
+
   it("keeps INCLUDE columns separate from ordered key columns", async () => {
     const pk = { index_name: "PK_orders", is_unique: true, is_primary_key: true, is_included: 0 };
     const cover = { index_name: "ix_cover", is_unique: false, is_primary_key: false };
