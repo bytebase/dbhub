@@ -1,5 +1,37 @@
 import type { TableIndex } from "./interface.js";
 
+/**
+ * Group the rows of a catalog read for several relations, keyed by each name
+ * as the caller gave it. Values keep the order the rows arrived in, and a
+ * name with no rows is left out. `fold` is how the catalog spells a name
+ * where the engine folds case.
+ */
+export function keyByRequested<Row extends { table_name: string }, Value>(
+  rows: readonly Row[],
+  names: readonly string[],
+  value: (row: Row) => Value,
+  fold: (name: string) => string = (name) => name
+): Map<string, Value[]> {
+  const groups = new Map<string, Value[]>();
+  for (const row of rows) {
+    const values = groups.get(row.table_name);
+    if (values) values.push(value(row));
+    else groups.set(row.table_name, [value(row)]);
+  }
+
+  // A single name can match a spelling no rule here predicts: another casing
+  // on a case-insensitive server, or a name longer than the server keeps.
+  if (names.length === 1 && groups.size === 1) {
+    return new Map([[names[0], groups.values().next().value!]]);
+  }
+  const requested = new Map<string, Value[]>();
+  for (const name of names) {
+    const values = groups.get(fold(name));
+    if (values) requested.set(name, values);
+  }
+  return requested;
+}
+
 export interface RelationRow {
   TABLE_NAME: string;
   TABLE_TYPE: string;

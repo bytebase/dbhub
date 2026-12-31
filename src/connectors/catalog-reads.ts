@@ -1,4 +1,5 @@
 import type { TableColumn } from "./interface.js";
+import { keyByRequested } from "./introspection-utils.js";
 
 /**
  * The catalog reads that take a schema and relation names and answer per
@@ -65,22 +66,6 @@ export async function readCatalog<Value>(
   if (!names.length) return new Map();
   if ("read" in entry) return entry.read(schema, names);
 
-  const groups = new Map<string, Value[]>();
-  for (const row of await runner.run(entry.sql, schema, names)) {
-    const values = groups.get(row.table_name);
-    if (values) values.push(entry.value(row));
-    else groups.set(row.table_name, [entry.value(row)]);
-  }
-
-  // A single name can match a spelling no rule here predicts: another casing
-  // on a case-insensitive server, or a name longer than the server keeps.
-  if (names.length === 1 && groups.size === 1) {
-    return new Map([[names[0], groups.values().next().value!]]);
-  }
-  const requested = new Map<string, Value[]>();
-  for (const name of names) {
-    const values = groups.get(runner.fold?.(name) ?? name);
-    if (values) requested.set(name, values);
-  }
-  return requested;
+  const rows = await runner.run(entry.sql, schema, names);
+  return keyByRequested(rows, names, entry.value, runner.fold);
 }
