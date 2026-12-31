@@ -13,8 +13,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { readCatalog, type CatalogRunner, type EngineCatalog } from "../catalog-reads.js";
-import { groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -65,14 +64,14 @@ const VISIBLE_COLUMN_COUNT = `(
 
 // information_schema supplies column visibility except on materialized views,
 // where only columns with a SELECT grant are visible.
-const visibleColumns = (columns: string, schema: string) => `FROM pg_catalog.pg_class c
+const visibleColumns = (columns: string) => `FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
 LEFT JOIN ${columns} col
   ON col.table_schema = n.nspname
   AND col.table_name = c.relname
   AND col.ordinal_position = a.attnum
-WHERE n.nspname = ${schema}
+WHERE n.nspname = $1
   AND a.attnum > 0 AND NOT a.attisdropped
   AND (col.column_name IS NOT NULL
     OR (c.relkind = 'm' AND has_column_privilege(c.oid, a.attnum, 'SELECT')))`;
@@ -81,47 +80,13 @@ JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
 JOIN pg_catalog.pg_index ix ON ix.indrelid = t.oid
 JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid`;
 
-/** This engine's query for each declared catalog read. */
-const CATALOG = {
-  columns: {
-    // Joined a row at a time, the view is read again for every attribute of a few
-    // relations. Read once for the relations asked for, any number of them plans alike.
-    sql: ({ schema, inNames }) => `
-      WITH requested AS MATERIALIZED (
-        SELECT table_schema, table_name, ordinal_position, column_name, data_type, is_nullable, column_default
-        FROM information_schema.columns
-        WHERE table_schema = ${schema} AND table_name ${inNames}
-      )
-      SELECT
-        c.relname AS table_name,
-        a.attname AS column_name,
-        CASE
-          WHEN col.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(a.atttypid, a.atttypmod)
-          ELSE COALESCE(col.data_type, format_type(a.atttypid, NULL))
-        END AS data_type,
-        COALESCE(col.is_nullable, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END) AS is_nullable,
-        col.column_default,
-        col_description(c.oid, a.attnum) AS description
-      ${visibleColumns("requested", schema)} AND c.relname ${inNames}
-      ORDER BY c.relname, a.attnum`,
-    value: ({ table_name: _, ...column }) => column as TableColumn,
-  },
-  columnNames: {
-    sql: ({ schema, inNames }) => `
-      SELECT c.relname AS table_name, a.attname AS name
-      ${visibleColumns("information_schema.columns", schema)} AND c.relname ${inNames}
-      ORDER BY c.relname, a.attnum`,
-    value: (row) => row.name,
-  },
-  indexNames: {
-    sql: ({ schema, inNames }) => `
-      SELECT t.relname AS table_name, i.relname AS name
-      ${INDEX_RELATIONS}
-      WHERE t.relkind IN ('r','p','m') AND ns.nspname = ${schema} AND t.relname ${inNames}
-      ORDER BY t.relname, i.relname`,
-    value: (row) => row.name,
-  },
-} satisfies EngineCatalog;
+// Joined a row at a time, the view is read again for every attribute of a few
+// relations. Read once for the relations asked for, any number of them plans alike.
+const REQUESTED_COLUMNS = `WITH requested AS MATERIALIZED (
+  SELECT table_schema, table_name, ordinal_position, column_name, data_type, is_nullable, column_default
+  FROM information_schema.columns
+  WHERE table_schema = $1 AND table_name = ANY($2::name[])
+)`;
 
 // Match the visible overload using PostgreSQL's own specific_name builder.
 const ROUTINE_FIELDS = `r.external_language AS language,
@@ -334,14 +299,6 @@ export class PostgresConnector implements Connector {
     return this.withCatalogClient(async (client) => (await client.query<Row>(text, values)).rows);
   }
 
-  /** How a declared catalog read is bound and run here. */
-  private readonly catalogRunner: CatalogRunner = {
-    run: (sql, schema, names) => this.catalogRows(
-      sql({ schema: "$1", inNames: "= ANY($2::name[])" }),
-      [schema || this.defaultSchema, names]
-    ),
-  };
-
   async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
     if (!schemas.length) return new Map();
     const rows = await this.catalogRows<{ table_schema: string; table_count: number }>(
@@ -440,7 +397,15 @@ export class PostgresConnector implements Connector {
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return readCatalog(this.catalogRunner, CATALOG.indexNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    const rows = await this.catalogRows<{ table_name: string; name: string }>(
+      `SELECT t.relname AS table_name, i.relname AS name
+       ${INDEX_RELATIONS}
+       WHERE t.relkind IN ('r','p','m') AND ns.nspname = $1 AND t.relname = ANY($2::name[])
+       ORDER BY t.relname, i.relname`,
+      [schema || this.defaultSchema, tables]
+    );
+    return keyByRequested(rows, tables, (row) => row.name);
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
@@ -482,11 +447,35 @@ export class PostgresConnector implements Connector {
   }
 
   async getColumnNames(schema: string, tables: readonly string[]) {
-    return readCatalog(this.catalogRunner, CATALOG.columnNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    const rows = await this.catalogRows<{ table_name: string; name: string }>(
+      `SELECT c.relname AS table_name, a.attname AS name
+       ${visibleColumns("information_schema.columns")} AND c.relname = ANY($2::name[])
+       ORDER BY c.relname, a.attnum`,
+      [schema || this.defaultSchema, tables]
+    );
+    return keyByRequested(rows, tables, (row) => row.name);
   }
 
   async getColumns(schema: string, relations: readonly string[]) {
-    return readCatalog(this.catalogRunner, CATALOG.columns, schema, relations);
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const rows = await this.catalogRows<TableColumn & { table_name: string }>(
+      `${REQUESTED_COLUMNS}
+       SELECT
+         c.relname AS table_name,
+         a.attname AS column_name,
+         CASE
+           WHEN col.data_type IN ('ARRAY', 'USER-DEFINED') THEN format_type(a.atttypid, a.atttypmod)
+           ELSE COALESCE(col.data_type, format_type(a.atttypid, NULL))
+         END AS data_type,
+         COALESCE(col.is_nullable, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END) AS is_nullable,
+         col.column_default,
+         col_description(c.oid, a.attnum) AS description
+       ${visibleColumns("requested")} AND c.relname = ANY($2::name[])
+       ORDER BY c.relname, a.attnum`,
+      [schema || this.defaultSchema, relations]
+    );
+    return keyByRequested(rows, relations, ({ table_name: _, ...column }): TableColumn => column);
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
