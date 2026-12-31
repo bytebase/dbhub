@@ -147,21 +147,10 @@ describe('search_objects', () => {
       expect(db.getTables.mock.calls).toEqual([['a'], ['b'], ['c']]);
     });
 
-    it.each(['summary', 'full'] as const)('batches schema counts for the filtered %s page', async detail_level => {
-      db.getSchemas.mockResolvedValue(['other', 'public', 'private', 'prod']);
-      db.getTableCounts = vi.fn().mockResolvedValue(new Map([['public', 3]]));
-      const data = await search({ object_type: 'schema', pattern: 'p%', detail_level, limit: 2 });
-      expect(data.truncated).toBe(true);
-      expect(data.results).toEqual([{ name: 'public', table_count: 3 }, { name: 'private', table_count: 0 }]);
-      expect(db.getTableCounts).toHaveBeenCalledExactlyOnceWith(['public', 'private']);
-      expect(db.getTables).not.toHaveBeenCalled();
-    });
-
-    it('skips schema counts for names and retries individually on catalog errors', async () => {
-      db.getTableCounts = vi.fn().mockRejectedValue(new Error('denied'));
+    it('counts tables only when a schema is listed with details', async () => {
       await search({ object_type: 'schema' });
       await search({ object_type: 'schema', pattern: 'missing', detail_level: 'summary' });
-      expect(db.getTableCounts).not.toHaveBeenCalled();
+      expect(db.getTables).not.toHaveBeenCalled();
       const data = await search({ object_type: 'schema', detail_level: 'summary' });
       expect(data.results).toEqual([{ name: 'public', table_count: 2 }]);
       expect(db.getTables).toHaveBeenCalledExactlyOnceWith('public');
@@ -260,44 +249,7 @@ describe('search_objects', () => {
       expect(db.getTableIndexes).toHaveBeenCalledTimes(table && detail_level === 'full' ? 1 : 0);
     });
 
-    it.each(['summary', 'full'] as const)('uses combined metadata for %s tables only', async detail_level => {
-      const full = detail_level === 'full';
-      db.getTableMetadata = vi.fn().mockResolvedValue({ rowCount: null, comment: 'Users', indexes: [primary] });
-      db.getTableComment = vi.fn().mockResolvedValue('View');
-      const data = await search({ object_type: 'table', detail_level, limit: 1 });
-      expect(data.results).toEqual([{
-        name: 'users', schema: 'public', column_count: 2, row_count: null, comment: 'Users',
-        ...(full ? { columns, indexes: [indexes[0]] } : {}),
-      }]);
-      expect(db.getTableComment).not.toHaveBeenCalled();
-      await search({ object_type: 'view', detail_level });
-      expect(db.getTableMetadata).toHaveBeenCalledExactlyOnceWith('users', 'public', full);
-      expect(db.getTableComment).toHaveBeenCalledWith('active_users', 'public');
-      expect(db.getTableIndexes).not.toHaveBeenCalled();
-      expect(db.executeSQL).not.toHaveBeenCalled();
-    });
-
-    it('skips the column lookup only when the summary includes a native count', async () => {
-      db.getTableMetadata = vi.fn().mockResolvedValue({ columnCount: 3, rowCount: 50, comment: null, indexes: [] });
-      const args = { object_type: 'table', pattern: 'users' } as const;
-      const summary = await search({ ...args, detail_level: 'summary' });
-      expect(summary.results[0]).toMatchObject({ column_count: 3, row_count: 50 });
-      expect(db.getTableSchema).not.toHaveBeenCalled();
-      const full = await search({ ...args, detail_level: 'full' });
-      expect(full.results[0]).toMatchObject({ column_count: 2, columns });
-      expect(db.getTableSchema).toHaveBeenCalledTimes(1);
-    });
-
-    it('reports a failed index lookup without retrying the same read', async () => {
-      db.getTableMetadata = vi.fn().mockRejectedValue(new Error('indexes denied'));
-      const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
-      expect(data.results).toEqual([{ name: 'users', schema: 'public', error: 'Unable to fetch full details: indexes denied' }]);
-      expect(db.getTableIndexes).not.toHaveBeenCalled();
-      expect(db.getTableSchema).not.toHaveBeenCalled();
-    });
-
-    it('keeps readable fields when the combined metadata lookup fails', async () => {
-      db.getTableMetadata = vi.fn().mockResolvedValue(null);
+    it('keeps readable fields when the comment lookup fails', async () => {
       db.getTableComment = vi.fn().mockRejectedValue(new Error('access denied'));
       db.getTableRowCount = vi.fn().mockResolvedValue(12);
       const data = await search({ object_type: 'table', detail_level: 'full', limit: 1 });
@@ -326,7 +278,7 @@ describe('search_objects', () => {
   });
 
   describe('columns and indexes', () => {
-    it('lists MongoDB collections once per column search, with views last', async () => {
+    it('searches MongoDB collections before views, leaving out system collections', async () => {
       const { MongoDBConnector } = await import('../../connectors/mongodb/index.js');
       const mongo = new MongoDBConnector();
       const listCollections = vi.fn(() => ({ toArray: async () => [
@@ -336,11 +288,8 @@ describe('search_objects', () => {
       Object.assign(mongo, { defaultDatabase: 'shop', client: { db: () => ({ listCollections }) } });
       vi.spyOn(mongo, 'getTableSchema').mockResolvedValue([id]);
       const run = handlerFor(mongo);
-      for (const count of [1, 2]) {
-        const { data } = parseToolResponse(await run({ object_type: 'column' }, null));
-        expect(data.results).toEqual(['events', 'users', 'active'].map(table => ({ name: 'id', table, schema: 'shop' })));
-        expect(listCollections).toHaveBeenCalledTimes(count);
-      }
+      const { data } = parseToolResponse(await run({ object_type: 'column' }, null));
+      expect(data.results).toEqual(['events', 'users', 'active'].map(table => ({ name: 'id', table, schema: 'shop' })));
     });
 
     it('searches table columns before view columns', async () => {
@@ -361,16 +310,17 @@ describe('search_objects', () => {
       expect(data.results).toEqual([{ name: 'user_id', table: 'orders', schema: 'public' }]);
     });
 
-    it('reads column names in table then view order and leaves detailed reads alone', async () => {
-      db.getColumnNames = vi.fn().mockResolvedValue(new Map([
-        ['active_users', ['id']], ['users', ['z', 'id']],
-      ]));
+    it('reads column names for every relation at once, in table then view order', async () => {
+      const z = { ...id, column_name: 'z' };
+      db.getColumns = vi.fn().mockResolvedValue(new Map([['active_users', [id]], ['users', [z, id]]]));
       const data = await search({ object_type: 'column' });
-      expect(data.results.map((row: { name: string }) => row.name)).toEqual(['z', 'id', 'id']);
+      expect(data.results).toEqual([
+        { name: 'z', table: 'users', schema: 'public' },
+        { name: 'id', table: 'users', schema: 'public' },
+        { name: 'id', table: 'active_users', schema: 'public' },
+      ]);
+      expect(db.getColumns).toHaveBeenCalledExactlyOnceWith('public', ['users', 'orders', 'active_users']);
       expect(db.getTableSchema).not.toHaveBeenCalled();
-      await search({ object_type: 'column', detail_level: 'full' });
-      expect(db.getColumnNames).toHaveBeenCalledExactlyOnceWith('public', ['users', 'orders', 'active_users']);
-      expect(db.getTableSchema).toHaveBeenCalledTimes(3);
     });
 
     it('batches names in discovery order and stops after the truncation probe', async () => {
@@ -392,18 +342,6 @@ describe('search_objects', () => {
       expect(data.results).toEqual([{ name: 'orders_pkey', table: 'orders', schema: 'public' }]);
       await search({ object_type: 'index', detail_level: 'summary' });
       expect(db.getIndexNames).toHaveBeenCalledOnce();
-    });
-
-    it('uses index names only for names searches', async () => {
-      db.getTableIndexNames = vi.fn().mockResolvedValue(['a', 'idx_a', 'idx_b']);
-      const args = { object_type: 'index', schema: 'public', table: 'users' } as const;
-      const data = await search({ ...args, pattern: 'idx%', limit: 1 });
-      expect(data.results).toEqual([{ name: 'idx_a', table: 'users', schema: 'public' }]);
-      expect(data.truncated).toBe(true);
-      expect(db.getTableIndexes).not.toHaveBeenCalled();
-      await search({ ...args, detail_level: 'summary' });
-      expect(db.getTableIndexNames).toHaveBeenCalledExactlyOnceWith('users', 'public');
-      expect(db.getTableIndexes).toHaveBeenCalledExactlyOnceWith('users', 'public');
     });
 
     it('searches indexes across tables only', async () => {
@@ -483,9 +421,8 @@ describe('search_objects', () => {
       expect(getColumns.mock.calls).toEqual([['public', ['users']]]);
     });
 
-    it('leaves names searches and index searches to their own reads', async () => {
+    it('leaves index searches and table summaries to their own reads', async () => {
       const getColumns = readColumns();
-      await search({ object_type: 'column' });
       await search({ object_type: 'index', detail_level: 'full' });
       await search({ object_type: 'table', detail_level: 'summary' });
       expect(getColumns).not.toHaveBeenCalled();

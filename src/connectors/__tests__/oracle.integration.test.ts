@@ -223,16 +223,6 @@ describe('Oracle Connector Integration Tests', () => {
     }
   });
 
-  it('reads table comments, estimates and indexes together', async () => {
-    const { connector } = oracleTest;
-    const schema = (await connector.getDefaultSchema!())!;
-    expect(await connector.getTableMetadata!('users', schema, true)).toEqual({
-      comment: 'Application users',
-      rowCount: await connector.getTableRowCount!('users', schema),
-      indexes: await connector.getTableIndexes('users', schema),
-    });
-  });
-
   it('times out only the stalled login when two pools connect to the same endpoint', async () => {
     const proxy = await stallingProxy(oracleTest.connectionString, 1, { count: 1 });
     const stalled = new OracleConnector();
@@ -266,9 +256,7 @@ describe('Oracle Connector Integration Tests', () => {
       const columns = await oracleTest.connector.getTableSchema('users');
       expect(columns.map((c) => c.column_name)).toEqual(['ID', 'NAME', 'EMAIL', 'AGE']);
       // A quoted mixed-case name is taken as spelled, so it is another relation, and there is none
-      expect(await oracleTest.connector.getColumnNames!('test', ['users', 'Users'])).toEqual(
-        new Map([['users', columns.map(column => column.column_name)]])
-      );
+      expect(await oracleTest.connector.getColumns!('test', ['users', 'Users'])).toEqual(new Map([['users', columns]]));
       expect(await oracleTest.connector.getColumns!('test', ['Users'])).toEqual(new Map());
     });
 
@@ -294,9 +282,6 @@ describe('Oracle Connector Integration Tests', () => {
     it('lists views separately from tables', async () => {
       expect(await oracleTest.connector.getViews()).toContain('ACTIVE_USERS');
       expect(await oracleTest.connector.getTables()).not.toContain('ACTIVE_USERS');
-      expect(await oracleTest.connector.getTablesAndViews!('test')).toEqual({
-        tables: await oracleTest.connector.getTables(), views: await oracleTest.connector.getViews(),
-      });
     });
 
     it('reports the connected user as the default schema', async () => {

@@ -38,7 +38,7 @@ export interface DatabaseTestConfig {
   sessionState: SessionStateCase[];
   /**
    * What createCatalogContractTests reads on this engine. Set for an engine
-   * that has the batched catalog reads (getColumns, getColumnNames, getIndexNames).
+   * that has the batched catalog reads (getColumns, getIndexNames).
    */
   catalog?: CatalogContractConfig;
 }
@@ -303,13 +303,6 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
         expect(columns.get(view)!.length).toBeGreaterThan(0);
       });
 
-      it('reads column names in the order of the details', async () => {
-        expect(await this.connector.getColumnNames!(schema, [view, missing, table])).toEqual(new Map([
-          [table, await columnNames(table)],
-          [view, await columnNames(view)],
-        ]));
-      });
-
       it('reads index names, leaving out a relation that has none', async () => {
         const names = sorted(await this.connector.getIndexNames!(schema, [table, missing]));
         expect(names).toEqual(new Map([[table, await indexNames(table)]]));
@@ -318,14 +311,12 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
 
       it('answers no names with an empty map', async () => {
         expect(await this.connector.getColumns!(schema, [])).toEqual(new Map());
-        expect(await this.connector.getColumnNames!(schema, [])).toEqual(new Map());
         expect(await this.connector.getIndexNames!(schema, [])).toEqual(new Map());
       });
 
       it('leaves out a relation that is not there, alone or in a group', async () => {
         for (const names of [[missing], [missing, `${missing}_2`]]) {
           expect(await this.connector.getColumns!(schema, names)).toEqual(new Map());
-          expect(await this.connector.getColumnNames!(schema, names)).toEqual(new Map());
           expect(await this.connector.getIndexNames!(schema, names)).toEqual(new Map());
         }
       });
@@ -337,9 +328,6 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
           try {
             expect(await this.connector.getColumns!(schema, [requested])).toEqual(
               new Map([[requested, await this.connector.getTableSchema(stored, schema)]])
-            );
-            expect(await this.connector.getColumnNames!(schema, [requested])).toEqual(
-              new Map([[requested, await columnNames(stored)]])
             );
             expect(sorted(await this.connector.getIndexNames!(schema, [requested]))).toEqual(
               new Map([[requested, await indexNames(stored)]])

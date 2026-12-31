@@ -518,9 +518,9 @@ describe('SQL Server Connector Integration Tests', () => {
 
       expect(await connector.getTables('销售')).toEqual(['客户']);
       expect(await connector.getViews('销售')).toEqual(['视图']);
-      expect(await connector.getColumnNames!('销售', ['客户', '视图'])).toEqual(
-        new Map([['客户', ['id', '名称']], ['视图', ['id']]])
-      );
+      expect([...(await connector.getColumns!('销售', ['客户', '视图']))].map(
+        ([relation, columns]) => [relation, columns.map((c) => c.column_name)]
+      )).toEqual([['客户', ['id', '名称']], ['视图', ['id']]]);
       expect(await connector.getRelationSummaries!('销售', 'view')).toEqual([{ name: '视图', column_count: 1 }]);
       expect((await connector.getTableSchema('客户', '销售')).map((c) => c.column_name)).toEqual(['id', '名称']);
       expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
@@ -528,7 +528,6 @@ describe('SQL Server Connector Integration Tests', () => {
       expect(await connector.getRelationSummaries!('销售', 'table')).toEqual([
         { name: '客户', column_count: 2, comment: '客户表' },
       ]);
-      expect(await connector.getTableCounts!(['销售', 'missing'])).toEqual(new Map([['销售', 1]]));
       expect(await connector.getStoredProcedures('销售')).toEqual(['过程']);
       expect(await connector.getRoutineSummaries!('销售', 'procedure')).toEqual([
         { name: '过程', type: 'procedure', language: 'sql' },

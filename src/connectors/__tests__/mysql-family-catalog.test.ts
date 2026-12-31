@@ -37,15 +37,6 @@ describe("MySQL and MariaDB catalog", () => {
     expect(await catalog.getTableComment(query, "items")).toBe(expected);
   });
 
-  it("reads only column names in ordinal order with a bound batch", async () => {
-    const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
-      { table_name: "items", name: "z" }, { table_name: "items", name: "a" },
-    ]);
-    expect(await catalog.getColumnNames(query, "shop", [])).toEqual(new Map());
-    expect(await catalog.getColumnNames(query, "shop", ["items", "x'y"])).toEqual(new Map([["items", ["z", "a"]]]));
-    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"), ["shop", "items", "x'y"]);
-  });
-
   it("reads column details for a bound batch, keyed by table in ordinal order", async () => {
     const column = { data_type: "int", is_nullable: "NO", column_default: null };
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
@@ -106,14 +97,13 @@ describe("MySQL and MariaDB catalog", () => {
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("'BASE TABLE', 'SYSTEM VERSIONED'"), ["shop"]);
   });
 
-  it("gets tables, including system-versioned ones, and views in one query", async () => {
+  it("lists system-versioned tables as tables", async () => {
     const query = vi.fn<MySQLFamilyQuery>().mockResolvedValue([
-      { TABLE_NAME: "accounts", TABLE_TYPE: "VIEW" },
       { TABLE_NAME: "history", TABLE_TYPE: "SYSTEM VERSIONED" },
       { TABLE_NAME: "users", TABLE_TYPE: "BASE TABLE" },
     ]);
-    expect(await catalog.getTablesAndViews(query, "shop")).toEqual({ tables: ["history", "users"], views: ["accounts"] });
-    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("'BASE TABLE', 'SYSTEM VERSIONED', 'VIEW'"), ["shop"]);
+    expect(await catalog.getTables(query, "shop")).toEqual(["history", "users"]);
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("'BASE TABLE', 'SYSTEM VERSIONED'"), ["shop"]);
   });
 
   it("logs and rethrows failed lookups but silently omits unavailable comments", async () => {

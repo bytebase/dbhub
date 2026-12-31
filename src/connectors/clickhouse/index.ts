@@ -15,7 +15,7 @@ import type {
   HealthCheckResult,
 } from "../interface.js";
 import { getDefaultPortForType } from "../databases.js";
-import { groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
+import { keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -252,12 +252,11 @@ export class ClickHouseConnector implements Connector {
     return this.defaultDatabase;
   }
 
-  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+  private listRelations(kind: "tables" | "views", schema?: string) {
     // Materialized views belong with views. Only tables exclude temporary objects.
     const filter = {
       tables: TABLE_FILTER,
       views: VIEW_FILTER,
-      both: `(is_temporary = 0 OR engine IN ${VIEW_ENGINES})`,
     }[kind];
     return this.catalog<RelationRow>(
       `SELECT name AS TABLE_NAME, if(engine IN ${VIEW_ENGINES}, 'VIEW', 'BASE TABLE') AS TABLE_TYPE
@@ -302,21 +301,6 @@ export class ClickHouseConnector implements Connector {
     }));
   }
 
-  async getTablesAndViews(schema?: string) {
-    return groupRelations(await this.listRelations("both", schema));
-  }
-
-  async getColumnNames(schema: string, tables: readonly string[]) {
-    if (!tables.length) return new Map<string, string[]>();
-    const rows = await this.catalog<{ table_name: string; name: string }>(
-      `SELECT table AS table_name, name FROM system.columns
-       WHERE database = {database:String} AND table IN {tables:Array(String)}
-       ORDER BY table, position`,
-      { database: this.databaseOrDefault(schema), tables }
-    );
-    return keyByRequested(rows, tables, (row) => row.name);
-  }
-
   async getColumns(schema: string, relations: readonly string[]) {
     if (!relations.length) return new Map<string, TableColumn[]>();
     const rows = await this.catalog<{
@@ -356,20 +340,6 @@ export class ClickHouseConnector implements Connector {
       return null;
     }
     return kind === "DEFAULT" ? expression : `${kind} ${expression}`.trim();
-  }
-
-  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    const fields = includeIndexes ? "comment, total_rows, primary_key, sorting_key" : "comment, total_rows";
-    const [table, skipping] = await Promise.all([
-      this.tableFields(tableName, schema, fields).catch(() => null),
-      includeIndexes ? this.skippingIndexes(tableName, schema) : [],
-    ]);
-    if (!table) return null;
-    return {
-      comment: table.comment,
-      rowCount: table.rowCount,
-      indexes: includeIndexes ? this.tableIndexes(table.primary_key, table.sorting_key, skipping) : [],
-    };
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {

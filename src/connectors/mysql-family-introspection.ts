@@ -1,5 +1,5 @@
 import type { RelationSummary, RoutineSummary, TableColumn, TableIndex, StoredProcedure } from "./interface.js";
-import { groupIndexColumns, groupRelations, keyByRequested, type RelationRow } from "./introspection-utils.js";
+import { groupIndexColumns, keyByRequested, type RelationRow } from "./introspection-utils.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 
 /**
@@ -44,7 +44,6 @@ const RELATION_FILTERS = {
   // MariaDB reports a table created WITH SYSTEM VERSIONING as 'SYSTEM VERSIONED'.
   tables: "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')",
   views: "TABLE_TYPE = 'VIEW'",
-  both: "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')",
 };
 
 function listRelations(query: MySQLFamilyQuery, kind: keyof typeof RELATION_FILTERS, schema?: string): Promise<RelationRow[]> {
@@ -67,25 +66,8 @@ export async function getViews(query: MySQLFamilyQuery, schema?: string): Promis
   return (await listRelations(query, "views", schema)).map(row => row.TABLE_NAME);
 }
 
-export async function getTablesAndViews(query: MySQLFamilyQuery, schema?: string) {
-  return groupRelations(await listRelations(query, "both", schema));
-}
-
 /** One `?` per name, bound once and in order after the schema. */
 const placeholders = (names: readonly string[]) => names.map(() => "?").join(", ");
-
-export async function getColumnNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
-  if (!tables.length) return new Map<string, string[]>();
-  const { schemaSql, params } = catalogScope(schema, ...tables);
-  const rows = await query(
-    `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
-     FROM INFORMATION_SCHEMA.COLUMNS
-     WHERE TABLE_SCHEMA = ${schemaSql} AND TABLE_NAME IN (${placeholders(tables)})
-     ORDER BY TABLE_NAME, ORDINAL_POSITION`,
-    params
-  );
-  return keyByRequested(rows, tables, (row): string => row.name);
-}
 
 export async function getIndexNames(query: MySQLFamilyQuery, schema: string, tables: readonly string[]) {
   if (!tables.length) return new Map<string, string[]>();

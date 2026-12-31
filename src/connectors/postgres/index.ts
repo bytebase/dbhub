@@ -13,7 +13,7 @@ import type {
   ConnectorConfig,
   HealthCheckResult,
 } from "../interface.js";
-import { groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
+import { keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { DATABASES } from "../databases.js";
 import { connectionMetrics, toNullableNumber } from "../health-check-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -299,18 +299,6 @@ export class PostgresConnector implements Connector {
     return this.withCatalogClient(async (client) => (await client.query<Row>(text, values)).rows);
   }
 
-  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
-    if (!schemas.length) return new Map();
-    const rows = await this.catalogRows<{ table_schema: string; table_count: number }>(
-      `SELECT table_schema, count(*)::int AS table_count
-       FROM information_schema.tables
-       WHERE table_schema = ANY($1::name[]) AND table_type IN ('BASE TABLE', 'FOREIGN')
-       GROUP BY table_schema`,
-      [schemas]
-    );
-    return new Map(rows.map(row => [row.table_schema, row.table_count]));
-  }
-
   async getSchemas(): Promise<string[]> {
     const rows = await this.catalogRows<{ schema_name: string }>(`
       SELECT schema_name
@@ -325,12 +313,11 @@ export class PostgresConnector implements Connector {
     return rows.map((row) => row.schema_name);
   }
 
-  private relationSql(kind: "tables" | "views" | "both") {
+  private relationSql(kind: "tables" | "views") {
     // FOREIGN tables have discoverable columns too (#418).
     const types = {
       tables: "'BASE TABLE', 'FOREIGN'",
       views: "'VIEW'",
-      both: "'BASE TABLE', 'FOREIGN', 'VIEW'",
     };
     // information_schema omits materialized views. As for ordinary views, a
     // grant on a single column is enough to make one discoverable.
@@ -349,7 +336,7 @@ export class PostgresConnector implements Connector {
        ${materialized}`;
   }
 
-  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
+  private listRelations(kind: "tables" | "views", schema?: string) {
     return this.catalogRows<RelationRow>(
       `${this.relationSql(kind)} ORDER BY "TABLE_NAME"`,
       [schema || this.defaultSchema]
@@ -385,15 +372,6 @@ export class PostgresConnector implements Connector {
       ...(table ? { row_count: rowEstimate(count) } : {}),
       ...(comment ? { comment } : {}),
     }));
-  }
-
-  async getTablesAndViews(schema?: string) {
-    try {
-      return groupRelations(await this.listRelations("both", schema));
-    } catch {
-      // Column search can still list tables when the view catalog is restricted.
-      return { tables: await this.getTables(schema), views: [] };
-    }
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
@@ -446,17 +424,6 @@ export class PostgresConnector implements Connector {
     }));
   }
 
-  async getColumnNames(schema: string, tables: readonly string[]) {
-    if (!tables.length) return new Map<string, string[]>();
-    const rows = await this.catalogRows<{ table_name: string; name: string }>(
-      `SELECT c.relname AS table_name, a.attname AS name
-       ${visibleColumns("information_schema.columns")} AND c.relname = ANY($2::name[])
-       ORDER BY c.relname, a.attnum`,
-      [schema || this.defaultSchema, tables]
-    );
-    return keyByRequested(rows, tables, (row) => row.name);
-  }
-
   async getColumns(schema: string, relations: readonly string[]) {
     if (!relations.length) return new Map<string, TableColumn[]>();
     const rows = await this.catalogRows<TableColumn & { table_name: string }>(
@@ -482,26 +449,10 @@ export class PostgresConnector implements Connector {
     return (await this.getColumns(schema ?? "", [tableName])).get(tableName) ?? [];
   }
 
-  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    const stats = await this.tableStats(tableName, schema, includeIndexes ? "full" : "summary").catch(() => null);
-    if (!stats) return null;
-    const indexes = includeIndexes ? await this.getTableIndexes(tableName, schema) : [];
-    return { ...stats, indexes };
-  }
-
   async getTableRowCount(tableName: string, schema?: string): Promise<number | null> {
-    return (await this.tableStats(tableName, schema, "count")).rowCount;
-  }
-
-  private async tableStats(tableName: string, schema: string | undefined, level: "count" | "summary" | "full") {
-    // Match getTableSchema's column grants. Materialized views are absent
-    // from information_schema.columns, so leave those to the detail reader.
-    const columnCount = level === "summary" ? `
-          CASE WHEN c.relkind <> 'm' THEN ${VISIBLE_COLUMN_COUNT} END AS column_count,` : "";
-    const rows = await this.catalogRows<{ count: string | null; comment?: string | null; column_count?: number | null }>(
+    const rows = await this.catalogRows<{ count: string | null }>(
       `
-        SELECT ${level !== "count" ? "pg_catalog.obj_description(c.oid) AS comment," : ""}${columnCount}
-          ${ROW_ESTIMATE} as count
+        SELECT ${ROW_ESTIMATE} as count
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relname = $1
@@ -510,12 +461,7 @@ export class PostgresConnector implements Connector {
       `,
       [tableName, schema || this.defaultSchema]
     );
-
-    return {
-      rowCount: rowEstimate(rows[0]?.count),
-      comment: rows[0]?.comment || null,
-      columnCount: rows[0]?.column_count ?? undefined,
-    };
+    return rowEstimate(rows[0]?.count);
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {

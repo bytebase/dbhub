@@ -344,9 +344,6 @@ describe('PostgreSQL Connector Integration Tests', () => {
         expect(await postgresTest.connector.getRelationSummaries!('public', 'table')).toContainEqual({
           name: 'measurements', comment: 'Partitioned readings', column_count: 2, row_count: 30,
         });
-        expect(await postgresTest.connector.getTableMetadata!('measurements', 'public', false)).toEqual({
-          rowCount: 30, columnCount: 2, comment: 'Partitioned readings', indexes: [],
-        });
         expect(results.map((r: { name: string; row_count: number | null }) => [r.name, r.row_count])).toEqual([
           ['measurements', 30],
           ['measurements_2024', 20],
@@ -550,18 +547,6 @@ describe('PostgreSQL Connector Integration Tests', () => {
       expect(result.resultSets.at(-1)!.rows).toEqual([{ d: '01/03/2024', span: 'P1DT2H' }]);
     });
 
-    it('includes indexes only for full table metadata and preserves unknown counts', async () => {
-      const { connector } = postgresTest;
-      const summary = await connector.getTableMetadata!('users', 'public', false);
-      expect(summary).toMatchObject({ comment: 'Application users', indexes: [] });
-      expect(await connector.getTableMetadata!('users', 'public', true)).toEqual({
-        rowCount: summary?.rowCount, comment: summary?.comment, indexes: await connector.getTableIndexes('users'),
-      });
-      expect(await connector.getTableMetadata!('missing', 'public', false)).toEqual({
-        rowCount: null, comment: null, indexes: [],
-      });
-    });
-
     it('should return comment for views via getTableComment', async () => {
       const comment = await postgresTest.connector.getTableComment!('active_users');
       expect(comment).toBe('Users aged 25 or older');
@@ -581,9 +566,6 @@ describe('PostgreSQL Connector Integration Tests', () => {
         { name: 'user_ages', column_count: 3 },
       ]);
       expect(await connector.getTables()).not.toContain('user_ages');
-      expect(await connector.getTablesAndViews!()).toEqual({
-        tables: await connector.getTables(), views: ['active_users', 'user_ages'],
-      });
 
       const column = { is_nullable: 'YES', column_default: null, description: null };
       expect(await connector.getTableSchema('user_ages')).toEqual([
@@ -624,9 +606,7 @@ describe('PostgreSQL Connector Integration Tests', () => {
       await withRole('no_reports', async (limited) => {
         expect(await limited.getViews('reports')).toEqual([]);
         expect(await limited.getRelationSummaries('reports', 'view')).toEqual([]);
-        expect(await limited.getTablesAndViews!('reports')).toEqual({ tables: [], views: [] });
         expect(await limited.getTableSchema('payroll', 'reports')).toEqual([]);
-        expect(await limited.getColumnNames('reports', ['payroll'])).toEqual(new Map());
         expect(await limited.getColumns('reports', ['payroll'])).toEqual(new Map());
       });
       expect(await connector.getViews('reports')).toEqual(['payroll']);
@@ -650,18 +630,13 @@ describe('PostgreSQL Connector Integration Tests', () => {
 
         expect(await limited.getViews('staffing')).toEqual(['headcount']);
         expect(await limited.getRelationSummaries('staffing', 'view')).toEqual([{ name: 'headcount', column_count: 1 }]);
-        expect(await limited.getTablesAndViews!('staffing')).toEqual({ tables: ['teams'], views: ['headcount'] });
+        expect(await limited.getTables('staffing')).toEqual(['teams']);
         expect(await limited.getRelationSummaries('staffing', 'table')).toEqual([
           { name: 'teams', column_count: 1, row_count: null },
         ]);
-        expect(await limited.getTableMetadata('teams', 'staffing', false)).toMatchObject({ columnCount: 1 });
         expect(await limited.getTableSchema('teams', 'staffing')).toEqual([
           { column_name: 'team_id', data_type: 'integer', is_nullable: 'NO', column_default: '7', description: null },
         ]);
-        expect(await limited.getTableCounts(['staffing'])).toEqual(new Map([['staffing', 1]]));
-        expect(await limited.getColumnNames('staffing', ['teams', 'headcount'])).toEqual(
-          new Map([['teams', ['team_id']], ['headcount', ['team_id']]])
-        );
         const columns = await limited.getTableSchema('headcount', 'staffing');
         expect(columns.map((c) => c.column_name)).toEqual(['team_id']);
         // A group of relations shows what each shows alone, and leaves out one that is not there
@@ -682,9 +657,6 @@ describe('PostgreSQL Connector Integration Tests', () => {
       const summaries = await postgresTest.connector.getRelationSummaries!('public', 'table');
       expect(summaries?.map(row => row.name)).toEqual(tables);
       expect(summaries).toContainEqual({ name: 'remote_users', column_count: 4, row_count: null, comment: 'Users on a remote server' });
-      expect(await postgresTest.connector.getTableCounts!(['public', 'missing'])).toEqual(
-        new Map([['public', tables.length]])
-      );
 
       const views = await postgresTest.connector.getViews();
       expect(views).not.toContain('remote_users');

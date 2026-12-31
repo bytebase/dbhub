@@ -942,18 +942,6 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements[1].body).toMatch(/engine IN \('View', 'MaterializedView'/);
     });
 
-    it('reads only column names in one request for a batch of tables', async () => {
-      await connect();
-      const tables = Array.from({ length: 100 }, (_, i) => 't' + i);
-      catalog({ 'system.columns': tables.map(table_name => ({ table_name, name: 'id' })) });
-      const names = await connector.getColumnNames('logs', tables);
-      expect(names.size).toBe(100);
-      expect(names.get('t99')).toEqual(['id']);
-      expect(fake.statements).toHaveLength(1);
-      expect(fake.statements[0].params.get('param_tables')).toContain('t99');
-      expect(fake.statements[0].body).not.toMatch(/default_expression|comment|type/);
-    });
-
     it('reads counts and comments together in one table summary request', async () => {
       await connect();
       catalog({ 'system.tables': [
@@ -978,19 +966,6 @@ describe('ClickHouseConnector', () => {
       expect(fake.statements).toHaveLength(1);
       expect(fake.statements[0].body).not.toContain('total_rows');
       expect(fake.statements[0].body).toContain('MaterializedView');
-    });
-
-    it('discovers tables and views together in one request', async () => {
-      await connect();
-      catalog({ 'system.tables': [
-        { TABLE_NAME: 'a_view', TABLE_TYPE: 'VIEW' },
-        { TABLE_NAME: 'events', TABLE_TYPE: 'BASE TABLE' },
-        { TABLE_NAME: 'summary', TABLE_TYPE: 'VIEW' },
-      ] });
-      expect(await connector.getTablesAndViews('logs')).toEqual({ tables: ['events'], views: ['a_view', 'summary'] });
-      expect(fake.statements).toHaveLength(1);
-      expect(fake.statements[0].params.get('param_database')).toBe('logs');
-      expect(fake.statements[0].body).toContain('is_temporary = 0 OR engine IN');
     });
 
     it('maps columns: nullability from the type, computed defaults with their keyword', async () => {
@@ -1075,36 +1050,6 @@ describe('ClickHouseConnector', () => {
 
       catalog({ 'system.tables': [{ primary_key: '', sorting_key: '' }] });
       expect(await connector.getTableIndexes('log')).toEqual([]);
-    });
-
-    it.each([false, true])('reads table metadata from one system.tables row (indexes %s)', async full => {
-      await connect();
-      catalog({
-        'system.tables': [{ comment: 'Raw events', total_rows: '0', primary_key: 'id', sorting_key: 'id' }],
-        'system.data_skipping_indices': [{ name: 'idx_url', expr: 'lower(url)' }],
-      });
-      const metadata = await connector.getTableMetadata('events', 'logs', full);
-      expect(metadata).toMatchObject({ comment: 'Raw events', rowCount: 0 });
-      expect(metadata?.indexes.map(index => index.index_name)).toEqual(full ? ['PRIMARY KEY', 'idx_url'] : []);
-      const queries = fake.statements.filter(({ body }) => body.includes('system.tables'));
-      expect(queries).toHaveLength(1);
-      expect(queries[0].body).toContain(full
-        ? 'SELECT comment, total_rows, primary_key, sorting_key FROM system.tables'
-        : 'SELECT comment, total_rows FROM system.tables');
-      expect(fake.statements).toHaveLength(full ? 2 : 1);
-      for (const { params } of fake.statements) {
-        expect(params.get('param_database')).toBe('logs');
-        expect(params.get('param_table')).toBe('events');
-      }
-    });
-
-    it('only falls back for a failed combined table read', async () => {
-      await connect();
-      const denied = { status: 500, body: 'Code: 497. DB::Exception: access denied' };
-      fake.respond = ({ body }) => body.includes('system.tables') ? denied : { body: '' };
-      expect(await connector.getTableMetadata('events', 'logs', true)).toBeNull();
-      fake.respond = () => denied;
-      await expect(connector.getTableMetadata('events', 'logs', true)).rejects.toThrow(/access denied/);
     });
 
     it('reads row counts and comments, with null where the engine tracks none', async () => {
