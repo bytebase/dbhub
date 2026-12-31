@@ -46,8 +46,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { readCatalog as readDeclaredCatalog, type CatalogRunner, type EngineCatalog } from "../catalog-reads.js";
-import { groupRelations } from "../introspection-utils.js";
+import { groupRelations, keyByRequested } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -623,46 +622,29 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  /** This engine's query for each declared catalog read. The schema is `$1`, which CATALOG_SCOPE reads. */
-  private static readonly CATALOG = {
-    columns: {
-      sql: ({ inNames }) => `
-        SELECT table_name, column_name, data_type, is_nullable, column_default, comment
-        FROM duckdb_columns()
-        WHERE ${CATALOG_SCOPE} AND table_name ${inNames}
-        ORDER BY table_name, column_index`,
-      value: (row): TableColumn => ({
-        column_name: String(row.column_name),
-        data_type: String(row.data_type),
-        is_nullable: row.is_nullable ? "YES" : "NO",
-        column_default: (row.column_default as string | null) ?? null,
-        description: (row.comment as string | null) || null,
-      }),
-    },
-    columnNames: {
-      sql: ({ inNames }) => `
-        SELECT table_name, column_name FROM duckdb_columns()
-        WHERE ${CATALOG_SCOPE} AND table_name ${inNames}
-        ORDER BY table_name, column_index`,
-      value: (row) => String(row.column_name),
-    },
-    indexNames: {
-      sql: ({ inNames }) => DuckDBConnector.indexSql(inNames, true),
-      value: (row) => String(row.index_name),
-    },
-  } satisfies EngineCatalog;
-
-  /** How a declared catalog read is bound and run here: one queued query, a numbered parameter per name. */
-  private readonly catalogRunner: CatalogRunner = {
-    run: (sql, schema, names) => this.serialize(async () => {
-      const inNames = `IN (${names.map((_, i) => `$${i + 2}`).join(", ")})`;
-      const rows = await this.query(sql({ schema: "$1", inNames }), [schema || null, ...names]);
+  /** Run a catalog query for these relations: `$1` is the schema, then a numbered parameter per name. */
+  private relationRows(sql: (filter: string) => string, schema: string, relations: readonly string[]) {
+    return this.serialize(async () => {
+      const filter = `IN (${relations.map((_, i) => `$${i + 2}`).join(", ")})`;
+      const rows = await this.query(sql(filter), [schema || null, ...relations]);
       return rows.map((row) => ({ ...row, table_name: String(row.table_name) }));
-    }),
-  };
+    });
+  }
 
   async getColumns(schema: string, relations: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, DuckDBConnector.CATALOG.columns, schema, relations);
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const rows = await this.relationRows((filter) => `
+      SELECT table_name, column_name, data_type, is_nullable, column_default, comment
+      FROM duckdb_columns()
+      WHERE ${CATALOG_SCOPE} AND table_name ${filter}
+      ORDER BY table_name, column_index`, schema, relations);
+    return keyByRequested(rows, relations, (row: Record<string, unknown>): TableColumn => ({
+      column_name: String(row.column_name),
+      data_type: String(row.data_type),
+      is_nullable: row.is_nullable ? "YES" : "NO",
+      column_default: (row.column_default as string | null) ?? null,
+      description: (row.comment as string | null) || null,
+    }));
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
@@ -670,11 +652,18 @@ export class DuckDBConnector implements Connector {
   }
 
   async getColumnNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, DuckDBConnector.CATALOG.columnNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    const rows = await this.relationRows((filter) => `
+      SELECT table_name, column_name FROM duckdb_columns()
+      WHERE ${CATALOG_SCOPE} AND table_name ${filter}
+      ORDER BY table_name, column_index`, schema, tables);
+    return keyByRequested(rows, tables, (row: Record<string, unknown>) => String(row.column_name));
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, DuckDBConnector.CATALOG.indexNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    const rows = await this.relationRows((filter) => DuckDBConnector.indexSql(filter, true), schema, tables);
+    return keyByRequested(rows, tables, (row: Record<string, unknown>) => String(row.index_name));
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {

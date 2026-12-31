@@ -37,8 +37,8 @@ export interface DatabaseTestConfig {
    */
   sessionState: SessionStateCase[];
   /**
-   * What createCatalogContractTests reads on this engine. Set once the
-   * engine's batched catalog reads are declared (see catalog-reads.ts).
+   * What createCatalogContractTests reads on this engine. Set for an engine
+   * that has the batched catalog reads (getColumns, getColumnNames, getIndexNames).
    */
   catalog?: CatalogContractConfig;
 }
