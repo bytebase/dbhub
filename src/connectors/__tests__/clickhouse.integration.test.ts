@@ -784,15 +784,10 @@ describe('ClickHouse Connector Integration Tests', () => {
       const tables = await clickhouseTest.connector.getTables();
       expect(tables).toContain('events_per_day');
       expect(tables).not.toContain('events_per_day_mv');
-      expect(await clickhouseTest.connector.getTablesAndViews!()).toEqual({ tables, views });
     });
 
     it('should describe columns with nullability from the type and computed defaults', async () => {
       const columns = await clickhouseTest.connector.getTableSchema('events');
-      const names = await clickhouseTest.connector.getColumnNames!(APP_DATABASE, ['events', 'active_users']);
-      expect(names.get('events')).toEqual(columns.map(column => column.column_name));
-      const view = await clickhouseTest.connector.getTableSchema('active_users');
-      expect(names.get('active_users')).toEqual(view.map(column => column.column_name));
       const byName = Object.fromEntries(columns.map((column) => [column.column_name, column]));
 
       expect(columns.map((column) => column.column_name)).toEqual([

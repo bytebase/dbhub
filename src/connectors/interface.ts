@@ -256,9 +256,6 @@ export interface Connector {
    */
   getSchemas(): Promise<string[]>;
 
-  /** Count visible tables for the requested schemas. An omitted schema has no tables. */
-  getTableCounts?(schemas: readonly string[]): Promise<ReadonlyMap<string, number>>;
-
   /**
    * Get the schema that searches should default to when no schema is specified.
    *
@@ -297,9 +294,6 @@ export interface Connector {
   /** List summary metadata in name order, or return null for an unsupported kind. */
   getRelationSummaries?(schema: string, type: "table" | "view"): Promise<RelationSummary[] | null>;
 
-  /** Discover both in one request when they share a catalog. */
-  getTablesAndViews?(schema?: string): Promise<{ tables: string[]; views: string[] }>;
-
   /**
    * Get schema information for a specific table
    * @param tableName The name of the table to get schema information for
@@ -318,9 +312,6 @@ export interface Connector {
    */
   getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]>;
 
-  /** Visible column names in ordinal order, keyed by table or view. */
-  getColumnNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
-
   /**
    * Visible columns in ordinal order, keyed by each table or view name as requested.
    * A missing key has none. Only for engines whose catalog reads many relations in one query.
@@ -329,9 +320,6 @@ export interface Connector {
 
   /** Names in catalog order for a batch of tables. Missing keys have no indexes. */
   getIndexNames?(schema: string, tables: readonly string[]): Promise<Map<string, string[]>>;
-
-  /** List index names when fetching their key columns would take extra reads. */
-  getTableIndexNames?(tableName: string, schema?: string): Promise<string[]>;
 
   /**
    * Get stored procedures/functions in the database or in a specific schema
@@ -353,17 +341,6 @@ export interface Connector {
    * @returns Promise with stored procedure details
    */
   getStoredProcedureDetail(procedureName: string, schema?: string, routineType?: StoredProcedure["procedure_type"]): Promise<StoredProcedure>;
-
-  /**
-   * Return null to retry optional catalog fields individually. A failed
-   * index lookup rejects because full details require those same indexes.
-   */
-  getTableMetadata?(tableName: string, schema: string, includeIndexes: boolean): Promise<{
-    columnCount?: number;
-    rowCount: number | null;
-    comment: string | null;
-    indexes: TableIndex[];
-  } | null>;
 
   /**
    * Get estimated row count for a table using database statistics.

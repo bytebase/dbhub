@@ -329,10 +329,6 @@ export class SQLiteConnector implements Connector {
     return this.relations(schema, "view").views;
   }
 
-  async getTablesAndViews(schema?: string) {
-    return this.relations(schema);
-  }
-
   private tableList(schema?: string) {
     return this.queryAll<SQLiteTableListRow>(`PRAGMA ${this.schemaPrefix(schema ?? "main")}table_list`);
   }
@@ -383,15 +379,7 @@ export class SQLiteConnector implements Connector {
     return { tables, views };
   }
 
-  async getTableIndexNames(tableName: string, schema?: string): Promise<string[]> {
-    return this.readIndexes(tableName, schema, false).map((index) => index.index_name);
-  }
-
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
-    return this.readIndexes(tableName, schema, true);
-  }
-
-  private readIndexes(tableName: string, schema: string | undefined, includeColumns: boolean): TableIndex[] {
     this.requireDatabase();
 
     // The schema is the name of a database on the connection (main or attached)
@@ -413,11 +401,9 @@ export class SQLiteConnector implements Connector {
       // Get the key columns of this index. A key that is an expression
       // (`lower(name)`) has no name, and SQLite reports its text nowhere but in
       // the index's CREATE statement.
-      const indexDetailRows = includeColumns
-        ? this.queryAll<{ name: string | null }>(
-            `PRAGMA ${schemaPrefix}index_info(${quoteIdentifier(indexListRow.name, "sqlite")})`
-          )
-        : [];
+      const indexDetailRows = this.queryAll<{ name: string | null }>(
+        `PRAGMA ${schemaPrefix}index_info(${quoteIdentifier(indexListRow.name, "sqlite")})`
+      );
 
       results.push({
         index_name: indexListRow.name,

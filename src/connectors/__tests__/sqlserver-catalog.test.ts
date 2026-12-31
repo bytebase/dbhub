@@ -99,27 +99,6 @@ describe("SQL Server catalog", () => {
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: expected });
   });
 
-  it("counts tables in one request with each schema bound as Unicode", async () => {
-    const schemas = Array.from({ length: 100 }, (_, i) => `販売'${i}`);
-    const { connector, requests } = await catalog([{ TABLE_SCHEMA: schemas[0], table_count: 2 }]);
-    expect(await connector.getTableCounts([])).toEqual(new Map());
-    expect(await connector.getTableCounts(schemas)).toEqual(new Map([[schemas[0], 2]]));
-    expect(requests).toHaveLength(1);
-    schemas.forEach((value, i) => {
-      expect(requests[0].parameters[`schema${i}`]).toMatchObject({ type: sql.NVarChar, value });
-    });
-    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("@schema99"));
-  });
-
-  it("gets tables and views in one request with a bound schema", async () => {
-    const { connector, requests } = await catalog([
-      { TABLE_NAME: "active", TABLE_TYPE: "VIEW" }, { TABLE_NAME: "users", TABLE_TYPE: "BASE TABLE" },
-    ]);
-    expect(await connector.getTablesAndViews("販売")).toEqual({ tables: ["users"], views: ["active"] });
-    expect(requests).toHaveLength(1);
-    expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
-  });
-
   it("fetches function summaries with one bound request and no definition or parameter reads", async () => {
     const rows = Array.from({ length: 100 }, (_, i) => ({ ROUTINE_NAME: "f" + i, DATA_TYPE: "decimal" }));
     const { connector, requests } = await catalog(rows);
@@ -129,17 +108,6 @@ describe("SQL Server catalog", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0].parameters.schema).toMatchObject({ type: sql.NVarChar, value: "販売" });
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ROUTINE_TYPE = 'FUNCTION'"));
-  });
-
-  it("reads only column names in ordinal order using bound Unicode filters", async () => {
-    const { connector, requests } = await catalog([
-      { table_name: "客户", name: "z" }, { table_name: "客户", name: "a" },
-    ]);
-    expect(await connector.getColumnNames("销售", [])).toEqual(new Map());
-    expect(await connector.getColumnNames("销售", ["客户", "x'y"])).toEqual(new Map([["客户", ["z", "a"]]]));
-    expect(requests).toHaveLength(1);
-    expect(requests[0].parameters.table1).toMatchObject({ type: sql.NVarChar, value: "x'y" });
-    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ORDER BY TABLE_NAME, ORDINAL_POSITION"));
   });
 
   it("reads column details for a bound batch, keyed by table in ordinal order", async () => {

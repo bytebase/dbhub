@@ -161,35 +161,6 @@ describe('OracleConnector session tags', () => {
     expect(sql).toContain('ORDER BY c.table_name, c.column_id');
   });
 
-  it('reads names without fetching column types, comments or defaults', async () => {
-    const { connector, connection } = await connectRecording();
-    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
-      { table_name: 'ORDERS', name: 'ID' }, { table_name: 'LineItems', name: 'Amount' },
-    ] });
-    expect(await connector.getColumnNames('sales', [])).toEqual(new Map());
-    expect(await connector.getColumnNames('sales', ['orders', 'LineItems'])).toEqual(
-      new Map([['orders', ['ID']], ['LineItems', ['Amount']]])
-    );
-    expect(connection.action).toBe('getColumnNames');
-    expect(connection.execute).toHaveBeenCalledOnce();
-    const [sql, binds] = connection.execute.mock.calls[0];
-    expect(binds).toEqual({ schema: 'SALES', t0: 'ORDERS', t1: 'LineItems' });
-    expect(sql).not.toMatch(/data_default|data_type|all_col_comments/i);
-  });
-
-  it('lists tables and views with one tagged catalog read', async () => {
-    const { connector, connection, pool } = await connectRecording();
-    pool.getConnection.mockClear();
-    connection.execute.mockClear().mockResolvedValueOnce({ rows: [
-      { TABLE_NAME: 'ACTIVE', TABLE_TYPE: 'VIEW' }, { TABLE_NAME: 'USERS', TABLE_TYPE: 'TABLE' },
-    ] });
-    expect(await connector.getTablesAndViews('sales')).toEqual({ tables: ['USERS'], views: ['ACTIVE'] });
-    expect(pool.getConnection).toHaveBeenCalledTimes(1);
-    expect(connection.action).toBe('getTablesAndViews');
-    expect(connection.execute).toHaveBeenCalledTimes(1);
-    expect(connection.execute.mock.calls[0][1]).toEqual({ schema: 'SALES' });
-  });
-
   it('reads table summaries in one tagged query without column defaults', async () => {
     const { connector, connection } = await connectRecording();
     connection.execute.mockClear().mockResolvedValueOnce({ rows: [
@@ -216,36 +187,6 @@ describe('OracleConnector session tags', () => {
     expect(connection.execute.mock.calls[0][0]).toContain('all_views');
     expect(connection.execute.mock.calls[0][0]).not.toContain('num_rows');
     expect(connection.execute.mock.calls[0][1]).toEqual({ schema: 'SALES' });
-  });
-
-  it('keeps tables when the view catalog is inaccessible', async () => {
-    const { connector, connection } = await connectRecording();
-    connection.execute.mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce({ rows: [{ TABLE_NAME: 'USERS' }] });
-    expect(await connector.getTablesAndViews()).toEqual({ tables: ['USERS'], views: [] });
-  });
-
-  it.each([false, true])('reads metadata in one session (indexes: %s)', async (full) => {
-    const { connector, connection, pool } = await connectRecording();
-    pool.getConnection.mockClear();
-    connection.execute.mockClear().mockResolvedValueOnce({ rows: [{ NUM_ROWS: full ? 0 : null, COMMENTS: 'Sales' }] });
-    expect(await connector.getTableMetadata('OrderItems', 'sales', full)).toEqual({
-      rowCount: full ? 0 : null, comment: 'Sales', indexes: [],
-    });
-    expect(pool.getConnection).toHaveBeenCalledTimes(1);
-    expect(connection.action).toBe('getTableMetadata');
-    expect(connection.execute).toHaveBeenCalledTimes(full ? 2 : 1);
-    expect(connection.execute.mock.calls[0][0]).toContain('LEFT JOIN all_tab_comments');
-    for (const [, binds] of connection.execute.mock.calls) {
-      expect(binds).toEqual({ schema: 'SALES', table_name: 'OrderItems' });
-    }
-  });
-
-  it('allows field fallback only when the combined stats query fails', async () => {
-    const { connector, connection } = await connectRecording();
-    connection.execute.mockRejectedValueOnce(new Error('stats denied'));
-    expect(await connector.getTableMetadata('items', 'sales', true)).toBeNull();
-    connection.execute.mockResolvedValueOnce({ rows: [] }).mockRejectedValueOnce(new Error('indexes denied'));
-    await expect(connector.getTableMetadata('items', 'sales', true)).rejects.toThrow('indexes denied');
   });
 
   it('reads the routine type, arguments and source on one tagged session', async () => {

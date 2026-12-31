@@ -37,14 +37,6 @@ export interface RelationRow {
   TABLE_TYPE: string;
 }
 
-/** Keep catalog order within each group for table-first column searches. */
-export function groupRelations(rows: RelationRow[]) {
-  const tables: string[] = [];
-  const views: string[] = [];
-  for (const row of rows) (row.TABLE_TYPE === "VIEW" ? views : tables).push(row.TABLE_NAME);
-  return { tables, views };
-}
-
 /**
  * One row of a catalog query that lists an index a column at a time.
  */

@@ -224,7 +224,7 @@ export class MongoDBConnector implements CommandConnector {
     return this.defaultDatabase ?? null;
   }
 
-  async getTablesAndViews(schema?: string) {
+  private async listCollections(schema?: string) {
     const collections = await this.db(schema)
       .listCollections({}, { nameOnly: true, authorizedCollections: true, ...this.timeoutOptions })
       .toArray();
@@ -239,11 +239,11 @@ export class MongoDBConnector implements CommandConnector {
 
   /** Collections, time-series collections included. */
   async getTables(schema?: string): Promise<string[]> {
-    return (await this.getTablesAndViews(schema)).tables;
+    return (await this.listCollections(schema)).tables;
   }
 
   async getViews(schema?: string): Promise<string[]> {
-    return (await this.getTablesAndViews(schema)).views;
+    return (await this.listCollections(schema)).views;
   }
 
   /**

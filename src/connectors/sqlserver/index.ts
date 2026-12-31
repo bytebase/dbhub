@@ -14,7 +14,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -187,20 +187,6 @@ export class SQLServerConnector implements Connector {
     }
   }
 
-  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
-    if (!schemas.length) return new Map();
-    return this.readCatalog("table counts", null, async (request) => {
-      const names = bindNames(request, "schema", schemas);
-      const { recordset } = await request.query<{ TABLE_SCHEMA: string; table_count: number }>(`
-        SELECT TABLE_SCHEMA, COUNT(*) AS table_count
-        FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA IN (${names})
-        GROUP BY TABLE_SCHEMA
-      `);
-      return new Map(recordset.map(row => [row.TABLE_SCHEMA, row.table_count]));
-    });
-  }
-
   async getSchemas(): Promise<string[]> {
     return this.readCatalog("schemas", null, async (request) => {
       const { recordset } = await request.query<{ SCHEMA_NAME: string }>(`
@@ -241,16 +227,11 @@ export class SQLServerConnector implements Connector {
     });
   }
 
-  async getTablesAndViews(schema?: string) {
-    return groupRelations(await this.listRelations("both", schema));
-  }
-
-  private listRelations(kind: "tables" | "views" | "both", schema?: string): Promise<RelationRow[]> {
+  private listRelations(kind: "tables" | "views", schema?: string): Promise<RelationRow[]> {
     return this.readCatalog(kind, { schema }, async (request) => {
       const filter = {
         tables: "TABLE_TYPE = 'BASE TABLE'",
         views: "TABLE_TYPE = 'VIEW'",
-        both: "TABLE_TYPE IN ('BASE TABLE', 'VIEW')",
       }[kind];
       const { recordset } = await request.query<RelationRow>(`
         SELECT TABLE_NAME, TABLE_TYPE
@@ -259,19 +240,6 @@ export class SQLServerConnector implements Connector {
         ORDER BY TABLE_NAME
       `);
       return recordset;
-    });
-  }
-
-  async getColumnNames(schema: string, tables: readonly string[]) {
-    if (!tables.length) return new Map<string, string[]>();
-    return this.readCatalog("column names", { schema }, async (request) => {
-      const { recordset } = await request.query<{ table_name: string; name: string }>(`
-        SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
-        FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = @schema AND TABLE_NAME IN (${bindNames(request, "table", tables)})
-        ORDER BY TABLE_NAME, ORDINAL_POSITION
-      `);
-      return keyByRequested(recordset, tables, (row) => row.name);
     });
   }
 

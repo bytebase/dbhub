@@ -17,7 +17,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { groupIndexColumns, groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
@@ -440,11 +440,9 @@ export class OracleConnector implements Connector {
     return this.defaultSchema || null;
   }
 
-  private listRelations(kind: "tables" | "views" | "both", schema?: string) {
-    const action = { tables: "getTables", views: "getViews", both: "getTablesAndViews" } as const;
-    const sql = kind === "tables" ? TABLES_SQL : kind === "views" ? VIEWS_SQL : `${TABLES_SQL} UNION ALL ${VIEWS_SQL}`;
-    return this.readCatalog(action[kind], kind, (query) =>
-      query<RelationRow>(`${sql} ORDER BY table_name`, { schema: this.schemaOrDefault(schema) })
+  private listRelations(kind: "tables" | "views", schema?: string) {
+    return this.readCatalog(kind === "tables" ? "getTables" : "getViews", kind, (query) =>
+      query<RelationRow>(`${kind === "tables" ? TABLES_SQL : VIEWS_SQL} ORDER BY table_name`, { schema: this.schemaOrDefault(schema) })
     );
   }
 
@@ -481,15 +479,6 @@ export class OracleConnector implements Connector {
         ...(row.COMMENTS ? { comment: row.COMMENTS } : {}),
       }));
     });
-  }
-
-  async getTablesAndViews(schema?: string) {
-    try {
-      return groupRelations(await this.listRelations("both", schema));
-    } catch {
-      // Keep table columns available if access to the view catalog is restricted.
-      return { tables: await this.getTables(schema), views: [] };
-    }
   }
 
   async getColumns(schema: string, relations: readonly string[]) {
@@ -581,31 +570,19 @@ export class OracleConnector implements Connector {
     return type;
   }
 
-  async getColumnNames(schema: string, tables: readonly string[]) {
-    return this.memberNames(schema, tables, "column");
-  }
-
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return this.memberNames(schema, tables, "index");
-  }
-
-  private async memberNames(schema: string, tables: readonly string[], kind: "column" | "index") {
     if (!tables.length) return new Map<string, string[]>();
-    const action = kind === "column" ? "getColumnNames" : "getIndexNames";
-    return this.readCatalog(action, `${kind} names`, async (query) => {
+    return this.readCatalog("getIndexNames", "index names", async (query) => {
       const { filter, binds } = this.relationFilter(schema, tables);
-      const sql = kind === "column" ?
-        `SELECT table_name AS "table_name", column_name AS "name"
-         FROM all_tab_columns
-         WHERE owner = :schema AND table_name ${filter}
-         ORDER BY table_name, column_id` :
+      const rows = await query<{ table_name: string; name: string }>(
         `SELECT i.table_name AS "table_name", i.index_name AS "name"
          FROM all_indexes i
          WHERE i.table_owner = :schema AND i.table_name ${filter}
            AND EXISTS (SELECT 1 FROM all_ind_columns ic
                        WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
-         ORDER BY i.table_name, i.index_name`;
-      const rows = await query<{ table_name: string; name: string }>(sql, binds);
+         ORDER BY i.table_name, i.index_name`,
+        binds
+      );
       // A caller can spell an unquoted identifier in lower case.
       return keyByRequested(rows, tables, (row) => row.name, OracleConnector.foldIdentifier);
     });
@@ -678,26 +655,6 @@ export class OracleConnector implements Connector {
       return columnName;
     }
     return /^"([^"]+)"$/.exec(text)?.[1] ?? text;
-  }
-
-  async getTableMetadata(tableName: string, schema: string, includeIndexes: boolean) {
-    return this.readCatalog("getTableMetadata", `metadata for table ${tableName}`, async (query) => {
-      const binds = this.tableBinds(tableName, schema);
-      const rows = await query<{ NUM_ROWS: number | null; COMMENTS: string | null }>(
-        `SELECT t.num_rows, c.comments
-         FROM all_tables t
-         LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name
-         WHERE t.owner = :schema AND t.table_name = :table_name`,
-        binds
-      ).catch(() => null);
-      if (!rows) return null;
-      const [row] = rows;
-      return {
-        rowCount: row?.NUM_ROWS == null ? null : Number(row.NUM_ROWS),
-        comment: row?.COMMENTS || null,
-        indexes: includeIndexes ? await this.readIndexes(query, binds) : [],
-      };
-    });
   }
 
   async getTableComment(tableName: string, schema?: string): Promise<string | null> {

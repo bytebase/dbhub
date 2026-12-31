@@ -266,10 +266,10 @@ export abstract class MySQLFamilyIntegrationTest<
           const views = await this.connector.getRelationSummaries!('testdb', 'view');
           expect(views?.map(row => row.name)).toEqual(await this.connector.getViews('testdb'));
           expect(views).toContainEqual({ name: 'adult_users', column_count: 1 });
-          const names = await this.connector.getColumnNames!('testdb', ['users', 'adult_users']);
-          expect(names).toEqual(new Map([
+          const columns = await this.connector.getColumns!('testdb', ['users', 'adult_users']);
+          expect([...columns].map(([relation, list]) => [relation, list.map(column => column.column_name)])).toEqual([
             ['users', ['id', 'name', 'email', 'age']], ['adult_users', ['name']],
-          ]));
+          ]);
           const tables = await this.connector.getRelationSummaries!('testdb', 'table');
           expect(tables?.map(row => row.name)).toEqual(await this.connector.getTables('testdb'));
           expect(tables).toContainEqual({ name: 'users', column_count: 4, comment: 'Application users' });

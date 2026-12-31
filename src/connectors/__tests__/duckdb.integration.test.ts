@@ -343,25 +343,6 @@ describe("DuckDB Connector Integration Tests", () => {
       ]);
     });
 
-    it("reads column names in ordinal order for selected tables and views in one query", async () => {
-      const c = await open("duckdb:///:memory:", `
-        CREATE TABLE "a'b" (z INT, a VARCHAR);
-        CREATE TABLE omitted (a INT);
-        CREATE VIEW v AS SELECT a, z FROM "a'b";
-      `);
-      const { DuckDBConnection } = await import("@duckdb/node-api");
-      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
-      try {
-        expect(await c.getColumnNames("main", [])).toEqual(new Map());
-        expect(await c.getColumnNames("main", ["a'b", "v"])).toEqual(new Map([
-          ["a'b", ["z", "a"]], ["v", ["a", "z"]],
-        ]));
-        expect(query).toHaveBeenCalledOnce();
-      } finally {
-        query.mockRestore();
-      }
-    });
-
     it("reads column details for selected tables and views in one query, as it reads each alone", async () => {
       const c = await open("duckdb:///:memory:", `
         CREATE TABLE "a'b" (z INT NOT NULL DEFAULT 7, a VARCHAR);
@@ -399,16 +380,6 @@ describe("DuckDB Connector Integration Tests", () => {
       expect((await c.getStoredProcedureDetail("two_rows")).return_type).toBe("TABLE");
     });
 
-    it("counts only tables in the selected schemas of the current database", async () => {
-      const c = await open("duckdb:///:memory:", `
-        CREATE SCHEMA "a'b"; CREATE TABLE "a'b".one(i INT); CREATE TABLE "a'b".two(i INT);
-        CREATE VIEW "a'b".v AS SELECT 1; CREATE TABLE other(i INT);
-        ATTACH ':memory:' AS aux; CREATE TABLE aux.extra(i INT)
-      `);
-      expect(await c.getTableCounts(["a'b"])).toEqual(new Map([["a'b", 2]]));
-      expect(await c.getTableCounts(["main", "a'b"])).toEqual(new Map([["main", 1], ["a'b", 2]]));
-    });
-
     it("lists schemas of the current database and scopes tables to them", async () => {
       const c = await open("duckdb:///:memory:", "CREATE SCHEMA s2; CREATE TABLE s2.inner_t(x INT); CREATE TABLE top_t(x INT)");
       expect(await c.getSchemas()).toEqual(["main", "s2"]);
@@ -434,7 +405,6 @@ describe("DuckDB Connector Integration Tests", () => {
 
       expect(await c.getTables(schema)).toEqual(["items"]);
       expect(await c.getViews(schema)).toEqual(["stock"]);
-      expect(await c.getTablesAndViews(schema)).toEqual({ tables: ["items"], views: ["stock"] });
       expect((await c.getTableSchema("items", schema)).map((col) => col.column_name)).toEqual(["code"]);
       expect(await c.getTableIndexes("items", schema)).toMatchObject([{ column_names: ["code"], is_primary: true }]);
       expect(await c.getTableComment("items", schema)).toBe("Stock");
@@ -455,22 +425,7 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
-    it("lists tables and views in name order with one catalog query", async () => {
-      const c = await open("duckdb:///:memory:", `
-        CREATE TABLE z(id INT); CREATE TABLE b(id INT);
-        CREATE VIEW c AS SELECT * FROM z; CREATE VIEW a AS SELECT * FROM b
-      `);
-      const { DuckDBConnection } = await import("@duckdb/node-api");
-      const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
-      try {
-        expect(await c.getTablesAndViews()).toEqual({ tables: ["b", "z"], views: ["a", "c"] });
-        expect(query).toHaveBeenCalledTimes(1);
-      } finally {
-        query.mockRestore();
-      }
-    });
-
-    it("reads an estimate and comment together and adds indexes only for full details", async () => {
+    it("summarizes tables and views with one catalog query each", async () => {
       const c = await open("duckdb:///:memory:", `
         CREATE TABLE items(id INTEGER PRIMARY KEY, copy INTEGER GENERATED ALWAYS AS (id));
         COMMENT ON TABLE items IS 'Stock';
@@ -480,11 +435,6 @@ describe("DuckDB Connector Integration Tests", () => {
       const { DuckDBConnection } = await import("@duckdb/node-api");
       const query = vi.spyOn(DuckDBConnection.prototype, "runAndReadAll");
       try {
-        const summary = await c.getTableMetadata("items", "main", false);
-        expect(summary).toEqual({ columnCount: 2, rowCount: 0, comment: "Stock", indexes: [] });
-        expect(query).toHaveBeenCalledTimes(1);
-        expect(query.mock.calls[0][0]).not.toContain("duckdb_views");
-        query.mockClear();
         expect(await c.getRelationSummaries("main", "table")).toEqual([
           { name: "items", column_count: 2, row_count: 0, comment: "Stock" },
         ]);
@@ -492,10 +442,8 @@ describe("DuckDB Connector Integration Tests", () => {
           { name: "inventory", column_count: 2, comment: "Inventory" },
         ]);
         expect(query).toHaveBeenCalledTimes(2);
-        expect(await c.getTableMetadata("items", "main", true)).toEqual({
-          ...summary, indexes: await c.getTableIndexes("items"),
-        });
-        expect(await c.getTableMetadata("missing", "main", false)).toEqual({ rowCount: null, comment: null, indexes: [] });
+        expect(await c.getTableRowCount("missing", "main")).toBeNull();
+        expect(await c.getTableComment("items")).toBe("Stock");
         expect(await c.getTableComment("inventory")).toBe("Inventory");
       } finally {
         query.mockRestore();

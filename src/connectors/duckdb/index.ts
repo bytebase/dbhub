@@ -46,7 +46,7 @@ import type {
   ExecuteOptions,
   ConnectorConfig,
 } from "../interface.js";
-import { groupRelations, keyByRequested } from "../introspection-utils.js";
+import { keyByRequested } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { MASK } from "../../utils/credential-redaction.js";
 import { assertDSNScheme } from "../../utils/dsn-obfuscate.js";
@@ -556,20 +556,6 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  async getTableCounts(schemas: readonly string[]): Promise<Map<string, number>> {
-    if (!schemas.length) return new Map();
-    return this.serialize(async () => {
-      const rows = await this.query(
-        `SELECT schema_name, count(*) AS table_count FROM duckdb_tables()
-         WHERE database_name = current_database() AND NOT internal
-           AND schema_name IN (${schemas.map((_, i) => `$${i + 1}`).join(", ")})
-         GROUP BY schema_name`,
-        [...schemas]
-      );
-      return new Map(rows.map((row) => [String(row.schema_name), Number(row.table_count)]));
-    });
-  }
-
   /** Keep multi-query lookups together so a queued USE or SET schema cannot split them. */
   private readCatalog<T>(
     { schema, name }: { schema?: string; name?: string },
@@ -610,18 +596,6 @@ export class DuckDBConnector implements Connector {
     });
   }
 
-  async getTablesAndViews(schema?: string) {
-    return this.readCatalog({ schema }, async (query) => {
-      const rows = await query(
-        `SELECT name, 'TABLE' AS kind FROM (${LIST_NAME_QUERIES.tables})
-         UNION ALL
-         SELECT name, 'VIEW' AS kind FROM (${LIST_NAME_QUERIES.views})
-         ORDER BY name`
-      );
-      return groupRelations(rows.map((row) => ({ TABLE_NAME: String(row.name), TABLE_TYPE: String(row.kind) })));
-    });
-  }
-
   /** Run a catalog query for these relations: `$1` is the schema, then a numbered parameter per name. */
   private relationRows(sql: (filter: string) => string, schema: string, relations: readonly string[]) {
     return this.serialize(async () => {
@@ -649,15 +623,6 @@ export class DuckDBConnector implements Connector {
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
     return (await this.getColumns(schema ?? "", [tableName])).get(tableName) ?? [];
-  }
-
-  async getColumnNames(schema: string, tables: readonly string[]) {
-    if (!tables.length) return new Map<string, string[]>();
-    const rows = await this.relationRows((filter) => `
-      SELECT table_name, column_name FROM duckdb_columns()
-      WHERE ${CATALOG_SCOPE} AND table_name ${filter}
-      ORDER BY table_name, column_index`, schema, tables);
-    return keyByRequested(rows, tables, (row: Record<string, unknown>) => String(row.column_name));
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
@@ -710,23 +675,6 @@ export class DuckDBConnector implements Connector {
          WHERE ${CATALOG_SCOPE} AND view_name = $2`
       );
       return (rows[0]?.comment as string | null) || null;
-    });
-  }
-
-  async getTableMetadata(tableName: string, schema: string | undefined, includeIndexes: boolean) {
-    return this.readCatalog({ schema, name: tableName }, async (query) => {
-      const rows = await query(
-        `SELECT estimated_size, column_count, comment FROM duckdb_tables()
-         WHERE ${CATALOG_SCOPE} AND table_name = $2`
-      ).catch(() => null);
-      if (!rows) return null;
-      const [table] = rows;
-      return {
-        columnCount: table?.column_count == null ? undefined : Number(table.column_count),
-        rowCount: table?.estimated_size == null ? null : Number(table.estimated_size),
-        comment: (table?.comment as string | null) || null,
-        indexes: includeIndexes ? await this.tableIndexes(query) : [],
-      };
     });
   }
 

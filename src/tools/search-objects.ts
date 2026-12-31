@@ -138,19 +138,13 @@ async function tableOrViewDetails(
   const isTable = search.object_type === "table";
   const full = search.detail_level === "full";
   try {
+    const columns = knownColumns ?? await connector.getTableSchema(name, schema);
     // Some engines reject index lookups on views. Never count their rows either.
-    // Fall back to individual lookups if only some catalog fields are readable.
-    const metadata = isTable ? await connector.getTableMetadata?.(name, schema, full) : null;
-    const count = full ? undefined : metadata?.columnCount;
-    const columns = count === undefined ? knownColumns ?? await connector.getTableSchema(name, schema) : [];
-    const { indexes, rowCount, comment } = metadata ?? {
-      indexes: full && isTable ? await connector.getTableIndexes(name, schema) : [],
-      rowCount: isTable ? await getTableRowCount(connector, name, schema) : undefined,
-      comment: await connector.getTableComment?.(name, schema).catch(() => null),
-    };
+    const indexes = full && isTable ? await connector.getTableIndexes(name, schema) : [];
+    const comment = await connector.getTableComment?.(name, schema).catch(() => null);
     return {
-      column_count: count ?? columns.length,
-      row_count: rowCount,
+      column_count: columns.length,
+      row_count: isTable ? await getTableRowCount(connector, name, schema) : undefined,
       ...(comment ? { comment } : {}),
       ...(full ? { columns: columns.map(columnDetails), indexes: indexes.map(indexDetails) } : {}),
     };
@@ -181,11 +175,7 @@ async function tablesForSearch(connector: Connector, schema: string, search: Sea
   if (search.table) return [search.table];
   if (search.object_type === "index") return connector.getTables(schema);
 
-  // Include view columns when supported, after the table columns.
-  if (connector.getTablesAndViews) {
-    const { tables, views } = await connector.getTablesAndViews(schema);
-    return [...tables, ...views];
-  }
+  // View columns come after the table columns. Tables stay searchable when views cannot be listed.
   const [tables, views] = await Promise.all([
     connector.getTables(schema),
     Promise.resolve(connector.getViews(schema)).catch(() => []),
@@ -208,8 +198,7 @@ async function searchColumnsAndIndexes(
   const detailed = search.detail_level !== "names";
   type Members = Map<string, (string | TableColumn)[]>;
   const batch: ((schema: string, tables: readonly string[]) => Promise<Members>) | undefined =
-    search.object_type === "index" ? (detailed ? undefined : connector.getIndexNames)
-      : detailed ? connector.getColumns : connector.getColumnNames;
+    search.object_type === "index" ? (detailed ? undefined : connector.getIndexNames) : connector.getColumns;
   let names: Members | undefined;
   let nextBatch = 0;
   for (const [i, table] of tables.entries()) {
@@ -224,9 +213,7 @@ async function searchColumnsAndIndexes(
         ? names.get(table) ?? []
         : search.object_type === "column"
           ? await connector.getTableSchema(table, schema)
-          : search.detail_level === "names" && connector.getTableIndexNames
-            ? await connector.getTableIndexNames(table, schema)
-            : await connector.getTableIndexes(table, schema);
+          : await connector.getTableIndexes(table, schema);
       for (const member of members) {
         const name = typeof member === "string" ? member : "column_name" in member ? member.column_name : member.index_name;
         if (!pattern.test(name)) continue;
@@ -274,10 +261,8 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
     const names = schemas.filter((name) => pattern.test(name)).slice(0, limit);
     if (level === "names" || !names.length) return names.map((name) => ({ name }));
     // Only count the page, excluding the extra match used to detect truncation.
-    const counts = await connector.getTableCounts?.(names.slice(0, search.limit)).catch(() => null);
     return Promise.all(names.map(async (name, index) => {
       if (index === search.limit) return { name };
-      if (counts) return { name, table_count: counts.get(name) ?? 0 };
       try {
         return { name, table_count: (await connector.getTables(name)).length };
       } catch (error) {

@@ -402,15 +402,6 @@ describe("SQLite Connector Integration Tests", () => {
         ]);
 
         const mixed = await indexes("idx_mixed");
-        const reads = vi.spyOn(sqliteTest.connector as any, "queryAll");
-        try {
-          expect(await sqliteTest.connector.getTableIndexNames!("idx_mixed", "main")).toEqual(
-            mixed.map(index => index.index_name)
-          );
-          expect(reads).toHaveBeenCalledTimes(2); // index_list and table_info for the rowid alias
-        } finally {
-          reads.mockRestore();
-        }
         expect(mixed.map((index) => [index.index_name, index.is_primary]).sort()).toEqual([
           ["PRIMARY KEY", true],
           ["idx_mixed_name", false],
@@ -596,7 +587,6 @@ describe("SQLite Connector Integration Tests", () => {
         expect(await connector.getSchemas()).toContain("");
         expect(await connector.getTables("")).toEqual(["areas", "users"]);
         expect(await connector.getViews("")).toEqual(["codes"]);
-        expect(await connector.getTablesAndViews!("")).toEqual({ tables: ["areas", "users"], views: ["codes"] });
         // main has a table named users too
         expect((await connector.getTableSchema("users", "")).map((column) => column.column_name)).toEqual(["code"]);
         expect((await connector.getTableIndexes("users", "")).map((index) => index.index_name)).toEqual(["users_code"]);
