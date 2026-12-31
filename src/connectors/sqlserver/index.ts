@@ -14,8 +14,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { readCatalog as readDeclaredCatalog, type CatalogRow, type CatalogRunner, type EngineCatalog } from "../catalog-reads.js";
-import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { sqlServerCredentials } from "./auth.js";
 import { sqlServerOptions } from "./options.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
@@ -47,54 +46,6 @@ function bindNames(request: sql.Request, prefix: "schema" | "table", names: read
     return `@${key}`;
   }).join(", ");
 }
-
-/** This engine's query for each declared catalog read. */
-const CATALOG = {
-  columns: {
-    sql: ({ schema, inNames }) => `
-      SELECT c.TABLE_NAME as     table_name,
-             c.COLUMN_NAME as    column_name,
-             c.DATA_TYPE as      data_type,
-             c.IS_NULLABLE as    is_nullable,
-             c.COLUMN_DEFAULT as column_default,
-             ep.value as         description
-      FROM INFORMATION_SCHEMA.COLUMNS c
-      LEFT JOIN sys.columns sc
-        ON sc.name = c.COLUMN_NAME
-        AND sc.object_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME))
-      LEFT JOIN sys.extended_properties ep
-        ON ep.major_id = sc.object_id
-        AND ep.minor_id = sc.column_id
-        AND ep.name = 'MS_Description'
-      WHERE c.TABLE_NAME ${inNames}
-        AND c.TABLE_SCHEMA = ${schema}
-      ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION`,
-    value: ({ table_name: _, ...column }) => ({ ...column, description: column.description || null }) as TableColumn,
-  },
-  columnNames: {
-    sql: ({ schema, inNames }) => `
-      SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME ${inNames}
-      ORDER BY TABLE_NAME, ORDINAL_POSITION`,
-    value: (row) => row.name,
-  },
-  indexNames: {
-    sql: ({ schema, inNames }) => `
-      SELECT t.name AS table_name, i.name AS name
-      FROM sys.indexes i
-      JOIN sys.tables t ON i.object_id = t.object_id
-      JOIN sys.schemas s ON t.schema_id = s.schema_id
-      WHERE s.name = ${schema} AND t.name ${inNames}
-        AND EXISTS (
-          SELECT 1 FROM sys.index_columns ic
-          JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-          WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
-        )
-      ORDER BY t.name, i.name`,
-    value: (row) => row.name,
-  },
-} satisfies EngineCatalog;
 
 interface CatalogNames {
   schema?: string;
@@ -312,21 +263,36 @@ export class SQLServerConnector implements Connector {
   }
 
   async getColumnNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner("column names"), CATALOG.columnNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    return this.readCatalog("column names", { schema }, async (request) => {
+      const { recordset } = await request.query<{ table_name: string; name: string }>(`
+        SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = @schema AND TABLE_NAME IN (${bindNames(request, "table", tables)})
+        ORDER BY TABLE_NAME, ORDINAL_POSITION
+      `);
+      return keyByRequested(recordset, tables, (row) => row.name);
+    });
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner("index names"), CATALOG.indexNames, schema, tables);
-  }
-
-  /** How a declared catalog read is bound and run here. `target` names the read in an error. */
-  private catalogRunner(target: string): CatalogRunner {
-    return {
-      run: (sql, schema, names) => this.readCatalog(target, { schema }, async (request) => {
-        const inNames = `IN (${bindNames(request, "table", names)})`;
-        return (await request.query<CatalogRow>(sql({ schema: "@schema", inNames }))).recordset;
-      }),
-    };
+    if (!tables.length) return new Map<string, string[]>();
+    return this.readCatalog("index names", { schema }, async (request) => {
+      const { recordset } = await request.query<{ table_name: string; name: string }>(`
+        SELECT t.name AS table_name, i.name AS name
+        FROM sys.indexes i
+        JOIN sys.tables t ON i.object_id = t.object_id
+        JOIN sys.schemas s ON t.schema_id = s.schema_id
+        WHERE s.name = @schema AND t.name IN (${bindNames(request, "table", tables)})
+          AND EXISTS (
+            SELECT 1 FROM sys.index_columns ic
+            JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+            WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+          )
+        ORDER BY t.name, i.name
+      `);
+      return keyByRequested(recordset, tables, (row) => row.name);
+    });
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {
@@ -375,8 +341,34 @@ export class SQLServerConnector implements Connector {
   }
 
   async getColumns(schema: string, relations: readonly string[]) {
+    if (!relations.length) return new Map<string, TableColumn[]>();
     const target = relations.length === 1 ? `schema for table ${relations[0]}` : "table schemas";
-    return readDeclaredCatalog(this.catalogRunner(target), CATALOG.columns, schema, relations);
+    return this.readCatalog(target, { schema }, async (request) => {
+      const { recordset } = await request.query<TableColumn & { table_name: string }>(`
+        SELECT c.TABLE_NAME as     table_name,
+               c.COLUMN_NAME as    column_name,
+               c.DATA_TYPE as      data_type,
+               c.IS_NULLABLE as    is_nullable,
+               c.COLUMN_DEFAULT as column_default,
+               ep.value as         description
+        FROM INFORMATION_SCHEMA.COLUMNS c
+        LEFT JOIN sys.columns sc
+          ON sc.name = c.COLUMN_NAME
+          AND sc.object_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME))
+        LEFT JOIN sys.extended_properties ep
+          ON ep.major_id = sc.object_id
+          AND ep.minor_id = sc.column_id
+          AND ep.name = 'MS_Description'
+        WHERE c.TABLE_NAME IN (${bindNames(request, "table", relations)})
+          AND c.TABLE_SCHEMA = @schema
+        ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+      `);
+      return keyByRequested(
+        recordset,
+        relations,
+        ({ table_name: _, ...column }): TableColumn => ({ ...column, description: column.description || null })
+      );
+    });
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {

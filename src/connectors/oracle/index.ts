@@ -17,8 +17,7 @@ import type {
 } from "../interface.js";
 import { DATABASES } from "../databases.js";
 import { cacheFromReads, connectionMetrics } from "../health-check-utils.js";
-import { readCatalog as readDeclaredCatalog, type CatalogRow, type CatalogRunner, type EngineCatalog } from "../catalog-reads.js";
-import { groupIndexColumns, groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupIndexColumns, groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { toTimeoutMs } from "../../utils/timeout.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../../utils/safe-url.js";
 import { readSslMode } from "../../utils/dsn-ssl.js";
@@ -390,13 +389,17 @@ export class OracleConnector implements Connector {
     return { schema: this.schemaOrDefault(schema), table_name: OracleConnector.foldIdentifier(tableName) };
   }
 
-  private relationBinds(schema: string | undefined, relations: readonly string[]) {
+  /** The filter on a relation name column, with its binds. One relation keeps the equality on the indexed column. */
+  private relationFilter(schema: string | undefined, relations: readonly string[]) {
+    if (relations.length === 1) {
+      return { filter: "= :table_name", binds: this.tableBinds(relations[0], schema) };
+    }
     const binds: Record<string, string> = { schema: this.schemaOrDefault(schema) };
     const slots = relations.map((relation, i) => {
       binds[`t${i}`] = OracleConnector.foldIdentifier(relation);
       return `:t${i}`;
     });
-    return { slots: slots.join(", "), binds };
+    return { filter: `IN (${slots.join(", ")})`, binds };
   }
 
   /** Run a search_objects lookup on one tagged session. A null target marks optional metadata. */
@@ -489,87 +492,61 @@ export class OracleConnector implements Connector {
     }
   }
 
-  /** This engine's query for each declared catalog read. */
-  private static readonly CATALOG = {
-    columns: {
-      sql: ({ schema, inNames }) => `
-        SELECT c.table_name AS "table_name",
-               c.column_name,
-               c.data_type,
-               c.data_length,
-               c.char_length,
-               c.data_precision,
-               c.data_scale,
-               c.nullable,
-               c.data_default,
-               cc.comments AS description
-        FROM all_tab_columns c
-        LEFT JOIN all_col_comments cc
-          ON cc.owner = c.owner
-         AND cc.table_name = c.table_name
-         AND cc.column_name = c.column_name
-        WHERE c.owner = ${schema}
-          AND c.table_name ${inNames}
-        ORDER BY c.table_name, c.column_id`,
-      value: ({ DATA_TYPE, DATA_LENGTH, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, ...row }): TableColumn => ({
-        column_name: row.COLUMN_NAME,
-        data_type: OracleConnector.formatDataType({ DATA_TYPE, DATA_LENGTH, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE }),
-        is_nullable: row.NULLABLE === "Y" ? "YES" : "NO",
-        // DATA_DEFAULT is a LONG that keeps the DDL's trailing whitespace.
-        column_default: row.DATA_DEFAULT?.trim() || null,
-        description: row.DESCRIPTION || null,
-      }),
-    },
-    columnNames: {
-      sql: ({ schema, inNames }) => `
-        SELECT table_name AS "table_name", column_name AS "name"
-        FROM all_tab_columns
-        WHERE owner = ${schema} AND table_name ${inNames}
-        ORDER BY table_name, column_id`,
-      value: (row) => row.name,
-    },
-    indexNames: {
-      sql: ({ schema, inNames }) => `
-        SELECT i.table_name AS "table_name", i.index_name AS "name"
-        FROM all_indexes i
-        WHERE i.table_owner = ${schema} AND i.table_name ${inNames}
-          AND EXISTS (SELECT 1 FROM all_ind_columns ic
-                      WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
-        ORDER BY i.table_name, i.index_name`,
-      value: (row) => row.name,
-    },
-  } satisfies EngineCatalog;
-
-  /**
-   * How a declared catalog read is bound and run here: on a session tagged
-   * with `action`, under the name `target` in an error. A caller can spell an
-   * unquoted identifier in lower case, so names are folded as the catalog has them.
-   */
-  private catalogRunner(action: keyof Connector, target: string): CatalogRunner {
-    return {
-      fold: OracleConnector.foldIdentifier,
-      run: (sql, schema, names) => this.readCatalog(action, target, (query) => {
-        // One relation keeps the equality on the indexed column.
-        if (names.length === 1) {
-          return query<CatalogRow>(sql({ schema: ":schema", inNames: "= :table_name" }), this.tableBinds(names[0], schema));
-        }
-        const { slots, binds } = this.relationBinds(schema, names);
-        return query<CatalogRow>(sql({ schema: ":schema", inNames: `IN (${slots})` }), binds);
-      }),
-    };
-  }
-
   async getColumns(schema: string, relations: readonly string[]) {
     return this.readColumns("getColumns", schema, relations);
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
-    return (await this.readColumns("getTableSchema", schema ?? "", [tableName])).get(tableName) ?? [];
+    return (await this.readColumns("getTableSchema", schema, [tableName])).get(tableName) ?? [];
   }
 
-  private readColumns(action: "getColumns" | "getTableSchema", schema: string, relations: readonly string[]) {
+  private async readColumns(action: "getColumns" | "getTableSchema", schema: string | undefined, relations: readonly string[]) {
+    if (!relations.length) return new Map<string, TableColumn[]>();
     const target = relations.length === 1 ? `schema for table ${relations[0]}` : "table schemas";
-    return readDeclaredCatalog(this.catalogRunner(action, target), OracleConnector.CATALOG.columns, schema, relations);
+    return this.readCatalog(action, target, async (query) => {
+      const { filter, binds } = this.relationFilter(schema, relations);
+      const rows = await query<{
+        table_name: string;
+        COLUMN_NAME: string;
+        DATA_TYPE: string;
+        DATA_LENGTH: number | null;
+        CHAR_LENGTH: number | null;
+        DATA_PRECISION: number | null;
+        DATA_SCALE: number | null;
+        NULLABLE: string;
+        DATA_DEFAULT: string | null;
+        DESCRIPTION: string | null;
+      }>(
+        `SELECT c.table_name AS "table_name",
+                c.column_name,
+                c.data_type,
+                c.data_length,
+                c.char_length,
+                c.data_precision,
+                c.data_scale,
+                c.nullable,
+                c.data_default,
+                cc.comments AS description
+         FROM all_tab_columns c
+         LEFT JOIN all_col_comments cc
+           ON cc.owner = c.owner
+          AND cc.table_name = c.table_name
+          AND cc.column_name = c.column_name
+         WHERE c.owner = :schema
+           AND c.table_name ${filter}
+         ORDER BY c.table_name, c.column_id`,
+        binds
+      );
+      // A caller can spell an unquoted identifier in lower case.
+      return keyByRequested(rows, relations, (row): TableColumn => ({
+        column_name: row.COLUMN_NAME,
+        data_type: OracleConnector.formatDataType(row),
+        is_nullable: row.NULLABLE === "Y" ? "YES" : "NO",
+        // DATA_DEFAULT is a LONG that keeps the DDL's trailing whitespace.
+        column_default: row.DATA_DEFAULT?.trim() || null,
+        description: row.DESCRIPTION || null,
+      }), OracleConnector.foldIdentifier);
+    });
   }
 
   /**
@@ -605,15 +582,33 @@ export class OracleConnector implements Connector {
   }
 
   async getColumnNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(
-      this.catalogRunner("getColumnNames", "column names"), OracleConnector.CATALOG.columnNames, schema, tables
-    );
+    return this.memberNames(schema, tables, "column");
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(
-      this.catalogRunner("getIndexNames", "index names"), OracleConnector.CATALOG.indexNames, schema, tables
-    );
+    return this.memberNames(schema, tables, "index");
+  }
+
+  private async memberNames(schema: string, tables: readonly string[], kind: "column" | "index") {
+    if (!tables.length) return new Map<string, string[]>();
+    const action = kind === "column" ? "getColumnNames" : "getIndexNames";
+    return this.readCatalog(action, `${kind} names`, async (query) => {
+      const { filter, binds } = this.relationFilter(schema, tables);
+      const sql = kind === "column" ?
+        `SELECT table_name AS "table_name", column_name AS "name"
+         FROM all_tab_columns
+         WHERE owner = :schema AND table_name ${filter}
+         ORDER BY table_name, column_id` :
+        `SELECT i.table_name AS "table_name", i.index_name AS "name"
+         FROM all_indexes i
+         WHERE i.table_owner = :schema AND i.table_name ${filter}
+           AND EXISTS (SELECT 1 FROM all_ind_columns ic
+                       WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name)
+         ORDER BY i.table_name, i.index_name`;
+      const rows = await query<{ table_name: string; name: string }>(sql, binds);
+      // A caller can spell an unquoted identifier in lower case.
+      return keyByRequested(rows, tables, (row) => row.name, OracleConnector.foldIdentifier);
+    });
   }
 
   async getTableIndexes(tableName: string, schema?: string): Promise<TableIndex[]> {

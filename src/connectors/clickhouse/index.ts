@@ -15,14 +15,7 @@ import type {
   HealthCheckResult,
 } from "../interface.js";
 import { getDefaultPortForType } from "../databases.js";
-import {
-  readCatalog as readDeclaredCatalog,
-  type CatalogRow,
-  type CatalogRunner,
-  type CatalogSlots,
-  type EngineCatalog,
-} from "../catalog-reads.js";
-import { groupRelations, type RelationRow } from "../introspection-utils.js";
+import { groupRelations, keyByRequested, type RelationRow } from "../introspection-utils.js";
 import { computeHitRatioPct } from "../health-check-utils.js";
 import { getApplicationName } from "../../utils/app-identity.js";
 import { SafeURL, bracketIPv6 } from "../../utils/safe-url.js";
@@ -100,15 +93,6 @@ const NO_REQUEST_TIMEOUT_MS = 2_147_483_647;
 const VIEW_ENGINES = "('View', 'MaterializedView', 'LiveView', 'WindowView')";
 const VIEW_FILTER = `engine IN ${VIEW_ENGINES}`;
 const TABLE_FILTER = `engine NOT IN ${VIEW_ENGINES} AND is_temporary = 0`;
-
-/** The half of a table's index names that has a row per index. Its keys come from system.tables. */
-const SKIPPING_INDEX_NAMES = {
-  sql: ({ schema, inNames }: CatalogSlots) => `
-    SELECT table AS table_name, name FROM system.data_skipping_indices
-    WHERE database = ${schema} AND table ${inNames}
-    ORDER BY table, name`,
-  value: (row: CatalogRow): string => row.name,
-};
 
 /**
  * The `system.metrics` gauges that count client connections, one per protocol.
@@ -322,47 +306,40 @@ export class ClickHouseConnector implements Connector {
     return groupRelations(await this.listRelations("both", schema));
   }
 
-  /** This engine's answer for each declared catalog read. */
-  private readonly catalogReads = {
-    columns: {
-      sql: ({ schema, inNames }) => `
-        SELECT table AS table_name, name, type, default_kind, default_expression, comment FROM system.columns
-        WHERE database = ${schema} AND table ${inNames}
-        ORDER BY table, position`,
-      value: (row): TableColumn => ({
-        column_name: row.name,
-        data_type: row.type,
-        // Nullability is part of the type: Nullable(T), or LowCardinality(Nullable(T)).
-        is_nullable: /^(?:LowCardinality\()?Nullable\(/.test(row.type) ? "YES" : "NO",
-        column_default: ClickHouseConnector.formatDefault(row.default_kind, row.default_expression),
-        description: row.comment || null,
-      }),
-    },
-    columnNames: {
-      sql: ({ schema, inNames }) => `
-        SELECT table AS table_name, name FROM system.columns
-        WHERE database = ${schema} AND table ${inNames}
-        ORDER BY table, position`,
-      value: (row) => row.name,
-    },
-    // A table's keys and its skipping indexes are in two system tables.
-    indexNames: { read: (schema, names) => this.readIndexNames(schema, names) },
-  } satisfies EngineCatalog;
-
-  /** How a declared catalog read is bound and run here. */
-  private readonly catalogRunner: CatalogRunner = {
-    run: (sql, schema, names) => this.catalog<CatalogRow>(
-      sql({ schema: "{database:String}", inNames: "IN {tables:Array(String)}" }),
-      { database: this.databaseOrDefault(schema), tables: names }
-    ),
-  };
-
   async getColumnNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, this.catalogReads.columnNames, schema, tables);
+    if (!tables.length) return new Map<string, string[]>();
+    const rows = await this.catalog<{ table_name: string; name: string }>(
+      `SELECT table AS table_name, name FROM system.columns
+       WHERE database = {database:String} AND table IN {tables:Array(String)}
+       ORDER BY table, position`,
+      { database: this.databaseOrDefault(schema), tables }
+    );
+    return keyByRequested(rows, tables, (row) => row.name);
   }
 
   async getColumns(schema: string, relations: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, this.catalogReads.columns, schema, relations);
+    if (!relations.length) return new Map<string, TableColumn[]>();
+    const rows = await this.catalog<{
+      table_name: string;
+      name: string;
+      type: string;
+      default_kind: string;
+      default_expression: string;
+      comment: string;
+    }>(
+      `SELECT table AS table_name, name, type, default_kind, default_expression, comment FROM system.columns
+       WHERE database = {database:String} AND table IN {tables:Array(String)}
+       ORDER BY table, position`,
+      { database: this.databaseOrDefault(schema), tables: relations }
+    );
+    return keyByRequested(rows, relations, (row): TableColumn => ({
+      column_name: row.name,
+      data_type: row.type,
+      // Nullability is part of the type: Nullable(T), or LowCardinality(Nullable(T)).
+      is_nullable: /^(?:LowCardinality\()?Nullable\(/.test(row.type) ? "YES" : "NO",
+      column_default: ClickHouseConnector.formatDefault(row.default_kind, row.default_expression),
+      description: row.comment || null,
+    }));
   }
 
   async getTableSchema(tableName: string, schema?: string): Promise<TableColumn[]> {
@@ -396,18 +373,23 @@ export class ClickHouseConnector implements Connector {
   }
 
   async getIndexNames(schema: string, tables: readonly string[]) {
-    return readDeclaredCatalog(this.catalogRunner, this.catalogReads.indexNames, schema, tables);
-  }
-
-  private async readIndexNames(schema: string, tables: readonly string[]) {
-    const [keys, names] = await Promise.all([
+    if (!tables.length) return new Map<string, string[]>();
+    // A table's keys and its skipping indexes are in two system tables.
+    const params = { database: this.databaseOrDefault(schema), tables };
+    const [keys, skipping] = await Promise.all([
       this.catalog<{ name: string; primary_key: string; sorting_key: string }>(
         `SELECT name, primary_key, sorting_key FROM system.tables
          WHERE database = {database:String} AND name IN {tables:Array(String)}`,
-        { database: this.databaseOrDefault(schema), tables }
+        params
       ),
-      readDeclaredCatalog(this.catalogRunner, SKIPPING_INDEX_NAMES, schema, tables),
+      this.catalog<{ table_name: string; name: string }>(
+        `SELECT table AS table_name, name FROM system.data_skipping_indices
+         WHERE database = {database:String} AND table IN {tables:Array(String)}
+         ORDER BY table, name`,
+        params
+      ),
     ]);
+    const names = keyByRequested(skipping, tables, (row) => row.name);
     for (const { name, primary_key, sorting_key } of keys) {
       const keyNames = this.tableIndexes(primary_key, sorting_key, []).map(index => index.index_name);
       if (keyNames.length) names.set(name, keyNames.concat(names.get(name) ?? []));
