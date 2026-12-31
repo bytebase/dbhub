@@ -515,16 +515,25 @@ describe('SQL Server Connector Integration Tests', () => {
           @level0type = N'SCHEMA', @level0name = N'销售',
           @level1type = N'TABLE',  @level1name = N'客户'
       `);
+      await execute(`
+        EXEC sp_addextendedproperty
+          @name = N'MS_Description', @value = N'客户视图',
+          @level0type = N'SCHEMA', @level0name = N'销售',
+          @level1type = N'VIEW',   @level1name = N'视图'
+      `);
 
       expect(await connector.getTables('销售')).toEqual(['客户']);
       expect(await connector.getViews('销售')).toEqual(['视图']);
       expect([...(await connector.getColumns!('销售', ['客户', '视图']))].map(
         ([relation, columns]) => [relation, columns.map((c) => c.column_name)]
       )).toEqual([['客户', ['id', '名称']], ['视图', ['id']]]);
-      expect(await connector.getRelationSummaries!('销售', 'view')).toEqual([{ name: '视图', column_count: 1 }]);
+      expect(await connector.getRelationSummaries!('销售', 'view')).toEqual([
+        { name: '视图', column_count: 1, comment: '客户视图' },
+      ]);
       expect((await connector.getTableSchema('客户', '销售')).map((c) => c.column_name)).toEqual(['id', '名称']);
       expect((await connector.getTableIndexes('客户', '销售')).map((i) => i.index_name)).toEqual(['主键']);
       expect(await connector.getTableComment!('客户', '销售')).toBe('客户表');
+      expect(await connector.getTableComment!('视图', '销售')).toBe('客户视图');
       expect(await connector.getRelationSummaries!('销售', 'table')).toEqual([
         { name: '客户', column_count: 2, comment: '客户表' },
       ]);

@@ -207,18 +207,17 @@ export class SQLServerConnector implements Connector {
   }
 
   async getRelationSummaries(schema: string, type: "table" | "view"): Promise<RelationSummary[]> {
-    const table = type === "table";
     return this.readCatalog(`${type} summaries`, { schema }, async (request) => {
       const { recordset } = await request.query<{ name: string; column_count: number; comment?: string | null }>(`
         SELECT v.TABLE_NAME AS name,
                (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
-                WHERE c.TABLE_SCHEMA = v.TABLE_SCHEMA AND c.TABLE_NAME = v.TABLE_NAME) AS column_count
-               ${table ? ", ep.value AS comment" : ""}
+                WHERE c.TABLE_SCHEMA = v.TABLE_SCHEMA AND c.TABLE_NAME = v.TABLE_NAME) AS column_count,
+               ep.value AS comment
         FROM INFORMATION_SCHEMA.TABLES v
-        ${table ? `LEFT JOIN sys.extended_properties ep
+        LEFT JOIN sys.extended_properties ep
           ON ep.class = 1 AND ep.minor_id = 0 AND ep.name = 'MS_Description'
-          AND ep.major_id = OBJECT_ID(QUOTENAME(v.TABLE_SCHEMA) + '.' + QUOTENAME(v.TABLE_NAME))` : ""}
-        WHERE v.TABLE_SCHEMA = @schema AND v.TABLE_TYPE = '${table ? "BASE TABLE" : "VIEW"}'
+          AND ep.major_id = OBJECT_ID(QUOTENAME(v.TABLE_SCHEMA) + '.' + QUOTENAME(v.TABLE_NAME))
+        WHERE v.TABLE_SCHEMA = @schema AND v.TABLE_TYPE = '${type === "table" ? "BASE TABLE" : "VIEW"}'
         ORDER BY v.TABLE_NAME
       `);
       return recordset.map(({ name, column_count, comment }) => ({
@@ -350,11 +349,12 @@ export class SQLServerConnector implements Connector {
       const { recordset } = await request.query<{ table_comment: string | null }>(`
         SELECT ep.value as table_comment
         FROM sys.extended_properties ep
-        JOIN sys.tables t ON ep.major_id = t.object_id
-        JOIN sys.schemas s ON t.schema_id = s.schema_id
-        WHERE ep.minor_id = 0
+        JOIN sys.objects o ON ep.major_id = o.object_id AND o.type IN ('U', 'V')
+        JOIN sys.schemas s ON o.schema_id = s.schema_id
+        WHERE ep.class = 1
+          AND ep.minor_id = 0
           AND ep.name = 'MS_Description'
-          AND t.name = @tableName
+          AND o.name = @tableName
           AND s.name = @schema
       `);
       return recordset[0]?.table_comment || null;

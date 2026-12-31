@@ -41,6 +41,18 @@ describe("SQL Server catalog", () => {
     expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("v.TABLE_TYPE = 'VIEW'"));
   });
 
+  it("returns the comment of a view that has one", async () => {
+    const { connector } = await catalog([
+      { name: "a", column_count: 2, comment: "Open orders" },
+      { name: "b", column_count: 1, comment: null },
+    ]);
+    expect(await connector.getRelationSummaries("販売", "view")).toEqual([
+      { name: "a", column_count: 2, comment: "Open orders" },
+      { name: "b", column_count: 1 },
+    ]);
+    expect(sql.Request.prototype.query).toHaveBeenCalledWith(expect.stringContaining("ep.value AS comment"));
+  });
+
   it("gets table counts and optional comments in one request without estimating row counts", async () => {
     const { connector, requests } = await catalog([
       { name: "a", column_count: 2, comment: "Items" },
