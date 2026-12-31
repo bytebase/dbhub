@@ -58,6 +58,8 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
           nullDate: "NULL::DATE",
         },
       },
+      // The catalog is searched by the stored spelling, so no other one finds a table.
+      catalog: { schema: "main", table: "users", view: "name_list" },
       sessionState: [
         {
           state: "a setting",
@@ -113,6 +115,7 @@ class DuckDBIntegrationTest extends IntegrationTestBase<DuckDBTestFile> {
         total DECIMAL(10,2),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE VIEW IF NOT EXISTS name_list AS SELECT id, name FROM users;
       `,
       {}
     );
