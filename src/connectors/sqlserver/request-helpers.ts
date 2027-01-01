@@ -1,4 +1,4 @@
-import sql, { ISqlType } from "mssql";
+import sql from "mssql";
 import type { DatabaseMessage } from "../interface.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { findSqlServerWord, hasBlockedCall } from "../../utils/allowed-keywords.js";
@@ -8,6 +8,14 @@ import {
   sqlServerPassThroughKeywords,
 } from "../../utils/read-only-rules.js";
 
+/**
+ * Request-level helpers shared by the SQL Server connector's execution paths
+ * (executeSQL / executeReadOnly in index.ts and the EXPLAIN emulation in
+ * explain.ts), kept in one place so the paths cannot drift in how they bind
+ * parameters, which read-only escapes they reject, or how a read-only
+ * transaction is rolled back.
+ */
+
 /** Keep ASCII on VARCHAR for index seeks. Other text may be lost in the database code page. */
 function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
   return /[^\x00-\x7f]/.test(value) ? sql.NVarChar : sql.VarChar;
@@ -16,45 +24,6 @@ function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
 function numberType(value: number): typeof sql.Int | typeof sql.BigInt | typeof sql.Float {
   if (!Number.isInteger(value)) return sql.Float;
   return value >= -2147483648 && value <= 2147483647 ? sql.Int : sql.BigInt;
-}
-
-/**
- * Check if a SQL Server type is DECIMAL, NUMERIC, or MONEY
- * These types can lose precision when converted through JavaScript Number
- */
-export function isPrecisionSensitiveType(type: ISqlType | undefined): boolean {
-  if (!type) return false;
-  const typeName = type.toString().toUpperCase();
-  return typeName.includes('DECIMAL') || typeName.includes('NUMERIC') || typeName === 'MONEY';
-}
-
-/**
- * Get the SQL Server type for a value, preserving precision for DECIMAL/NUMERIC/MONEY
- * JavaScript Number loses precision for values > 2^53, so we return as string for these types
- */
-export function getSqlTypeForValue(
-  value: unknown,
-  type: ISqlType | undefined
-): [ISqlType, unknown] {
-  if (typeof value === "number") {
-    if (isPrecisionSensitiveType(type)) {
-      // Preserve precision by returning as string
-      // JavaScript Number loses precision for values > 2^53
-      const stringValue = String(value);
-      return [sql.NVarChar, stringValue];
-    }
-    // Regular number - use existing logic
-    return [numberType(value), value];
-  }
-  if (typeof value === "boolean") {
-    return [sql.Bit, value];
-  }
-  if (value == null) {
-    return [sql.VarChar, value];
-  }
-  // For strings and other types, use existing logic
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  return [textType(text), text];
 }
 
 /**
@@ -68,9 +37,16 @@ export function getSqlTypeForValue(
 export function bindParameters(request: sql.Request, parameters?: unknown[]): void {
   parameters?.forEach((value, index) => {
     const name = `p${index + 1}`;
-    // Get the SQL Server type for this value, preserving precision for DECIMAL/NUMERIC/MONEY
-    const [sqlType, sqlValue] = getSqlTypeForValue(value, request.parameters?.p1?.type);
-    request.input(name, sqlType, sqlValue);
+    if (typeof value === "number") {
+      request.input(name, numberType(value), value);
+    } else if (typeof value === "boolean") {
+      request.input(name, sql.Bit, value);
+    } else if (value == null) {
+      request.input(name, sql.VarChar, value);
+    } else {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      request.input(name, textType(text), text);
+    }
   });
 }
 

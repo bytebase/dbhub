@@ -31,15 +31,12 @@ import {
   assertNoReadOnlyEscapes,
   bindParameters,
   collectInfoMessages,
-  getSqlTypeForValue,
-  isPrecisionSensitiveType,
   reportedErrorMessage,
   runOnOwnConnection,
   runRolledBack,
 } from "./request-helpers.js";
-
-export { getSqlTypeForValue, isPrecisionSensitiveType }
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
+import "./exact-decimals.js";
 
 const DEFAULT_SCHEMA = "dbo";
 
