@@ -65,16 +65,20 @@ function trimSemicolon(sql: string): { sql: string; semicolon: "" | ";" } {
     : { sql: trimmed, semicolon: "" };
 }
 
+/** Mark where quoted names start, to distinguish t."id" LIMIT 5 from t. limit. */
+function markQuotes(sql: string, blanked: string, dialect?: SqlConnectorType): string {
+  const chars = blanked.split("");
+  for (const { start } of quotedRanges(sql, dialect)) chars[start] = '"';
+  return chars.join("");
+}
+
 /**
  * A SELECT INTO writes its rows, so a LIMIT could cut what it writes.
- * Keep a marker for quoted names to distinguish t."id" INTO from t. into.
  * T-SQL also allows a separate INSERT INTO or MERGE INTO without a semicolon.
  */
 function hasSelectInto(sql: string, blanked: string, dialect?: SqlConnectorType): boolean {
   if (!/into/i.test(blanked)) return false;
-  const chars = blanked.split("");
-  for (const { start } of quotedRanges(sql, dialect)) chars[start] = '"';
-  const text = chars.join("");
+  const text = markQuotes(sql, blanked, dialect);
   // Digits can end a number (1.0INTO, 1e5INTO) or belong to a name (col1into).
   const into =
     /\(|\)|(?:(?<=(?<![\w$@#.:?\u0080-\uFFFF])(?:\d+(?:\.\d*)?|\.\d+)e\d+)|(?<![a-z_$@#:\u0080-\uFFFF]\d*|(?<!(?<![\w$@#\u0080-\uFFFF])\d+)\.\s*))into(?![\w$\u0080-\uFFFF])/gi;
@@ -168,7 +172,7 @@ function wrapSelect(body: string, cap: number, tail: string): MaxRowsRewrite {
 }
 
 function findLimit(sql: string, text: string, dialect?: SqlConnectorType): TopLevelClause | null {
-  const blanked = blankEnclosingParens(text);
+  const blanked = blankEnclosingParens(markQuotes(sql, text, dialect));
   // SQL identifiers can include $ and non-ASCII characters that JS \b treats as delimiters.
   // SQLite also skips a BOM at the start of a token. Match it only after
   // the identifier boundary so x\uFEFFlimit stays a single identifier.
