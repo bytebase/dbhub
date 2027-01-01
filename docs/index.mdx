@@ -100,6 +100,21 @@ codex plugin add dbhub@dbhub
 
 </Tab>
 
+<Tab title="OpenCode">
+
+```bash
+export DBHUB_DSN="postgres://user:pass@localhost/db"
+opencode service restart
+opencode plugin add 'github:bytebase/dbhub#main::path:plugin'
+```
+
+<div className="not-prose dbhub-install-next">
+  <span>Set your DSN, restart the background server, then check <code>/mcps</code>.</span>
+  <a href="/docs/opencode-plugin">Setup guide <span aria-hidden="true">→</span></a>
+</div>
+
+</Tab>
+
 <Tab title="VS Code">
 
 <div className="not-prose dbhub-client-install">

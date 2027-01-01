@@ -101,6 +101,12 @@ codex plugin marketplace add bytebase/dbhub
 codex plugin add dbhub@dbhub
 ```
 
+For OpenCode, install the [plugin](https://dbhub.ai/docs/opencode-plugin) (reads the connection string from `DBHUB_DSN`):
+
+```bash
+opencode plugin add 'github:bytebase/dbhub#main::path:plugin'
+```
+
 Also available as:
 
 - [Docker image](https://dbhub.ai/docs/installation#docker)

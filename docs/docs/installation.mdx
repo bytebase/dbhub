@@ -92,6 +92,10 @@ The [Claude Code Plugin](/docs/claude-code-plugin) registers the DBHub MCP serve
 
 The [Codex Plugin](/docs/codex-plugin) registers the DBHub MCP server in Codex with two commands and adds `dbhub:setup` and `dbhub:explore` skills. The connection string is read from the `DBHUB_DSN` environment variable. Read-only by design, like the MCP Bundle.
 
+## OpenCode Plugin
+
+The [OpenCode Plugin](/docs/opencode-plugin) registers the DBHub MCP server in [OpenCode](https://opencode.ai) with one install command and adds `dbhub-setup` and `dbhub-explore` skills. The connection string is read from the `DBHUB_DSN` environment variable. Read-only by design, like the MCP Bundle.
+
 ## Docker
 
 <Tabs>
@@ -773,6 +777,66 @@ The Codex CLI, desktop app, and IDE extension share the same MCP configuration.
 
 **References:**
 - [Codex MCP Documentation](https://learn.chatgpt.com/docs/extend/mcp)
+
+### OpenCode
+
+<Note>
+Prefer a one-command, read-only install that adds setup and schema-exploration skills? Use the [OpenCode Plugin](/docs/opencode-plugin). The manual registration below gives full control over flags, transports, and TOML configs.
+</Note>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    # Connect to a local database over stdio
+    opencode mcp add dbhub --global -- npx -y @bytebase/dbhub@latest --transport stdio --dsn "postgres://user:password@localhost:5432/dbname"
+
+    # Or use demo mode for testing
+    opencode mcp add dbhub -- npx -y @bytebase/dbhub@latest --transport stdio --demo
+    ```
+
+    Pass `--global` to make the server available in every project; omit it to write the server to the current project's `opencode.jsonc`.
+  </Tab>
+
+  <Tab title="Config File">
+    For multi-database setups or write access, point DBHub at your own [TOML config](/docs/config/toml):
+
+    ```jsonc opencode.jsonc
+    {
+      "$schema": "https://opencode.ai/config.json",
+      "mcp": {
+        "servers": {
+          "dbhub": {
+            "type": "local",
+            "command": [
+              "npx",
+              "-y",
+              "@bytebase/dbhub@latest",
+              "--transport",
+              "stdio",
+              "--config",
+              "/path/to/dbhub.toml"
+            ],
+            "environment": {
+              "DBHUB_DSN": "{env:DBHUB_DSN}"
+            }
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+
+  <Tab title="Verification">
+    ```bash
+    opencode mcp list
+    ```
+
+    Inside OpenCode, run `/mcps` to check the `dbhub` server state and its tools (`execute_sql` and `search_objects` by default).
+  </Tab>
+</Tabs>
+
+**References:**
+- [OpenCode MCP Documentation](https://opencode.ai/docs/mcp-servers)
 
 ### Dify
 

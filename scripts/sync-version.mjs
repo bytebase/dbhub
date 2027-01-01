@@ -29,6 +29,7 @@ function updateRegistry(server, file) {
 const targets = {
   "plugin/.claude-plugin/plugin.json": setVersion,
   "plugin/.codex-plugin/plugin.json": setVersion,
+  "plugin/package.json": setVersion,
   "plugin/.mcp.json": pinServer,
   "plugin/mcp.codex.json": pinServer,
   "server.json": updateRegistry,

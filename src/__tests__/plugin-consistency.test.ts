@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { readOpenCodePluginData } from "../../plugin/opencode-data.js";
+import openCodePlugin from "../../plugin/opencode.js";
 
 /**
- * The Claude Code / Codex plugin (plugin/) is source-distributed — marketplaces read
+ * The Claude Code / Codex / OpenCode plugin (plugin/) is source-distributed — marketplaces read
  * it straight from git, so no build step can stamp versions or copy shared
  * assets the way scripts/build-mcpb.mjs does for the MCPB bundle. These tests
  * enforce by CI what stamping enforces by construction.
@@ -129,7 +131,11 @@ describe("Codex plugin consistency", () => {
 });
 
 describe("release version sync", () => {
-  const manifests = ["plugin/.claude-plugin/plugin.json", "plugin/.codex-plugin/plugin.json"];
+  const manifests = [
+    "plugin/.claude-plugin/plugin.json",
+    "plugin/.codex-plugin/plugin.json",
+    "plugin/package.json",
+  ];
   const servers = ["plugin/.mcp.json", "plugin/mcp.codex.json"];
   const targets = [...manifests, ...servers, "server.json"];
 
@@ -163,6 +169,114 @@ describe("release version sync", () => {
       execFileSync("git", ["diff", "--exit-code"], { cwd, env });
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OpenCode plugin consistency", () => {
+  const pkg = readJson("package.json");
+  const opencodePkg = readJson("plugin/package.json");
+  const pluginRoot = path.join(repoRoot, "plugin");
+  const data = readOpenCodePluginData(pluginRoot, { DBHUB_DSN: "sqlite:///:memory:" });
+
+  it("plugin package version matches package.json", () => {
+    expect(opencodePkg.version).toBe(pkg.version);
+  });
+
+  it("exports the OpenCode entry, ships the bundled assets, and depends on @opencode/plugin", () => {
+    expect(opencodePkg.type).toBe("module");
+    expect(opencodePkg.exports["."]).toBe("./opencode.ts");
+    expect(opencodePkg.dependencies["@opencode/plugin"]).toBeTruthy();
+    expect(opencodePkg.files).toEqual(
+      expect.arrayContaining(["opencode.ts", "opencode-data.ts", "dbhub.toml", "skills"])
+    );
+    expect(fs.existsSync(path.join(pluginRoot, opencodePkg.exports["."]))).toBe(true);
+  });
+
+  it("entry registers the dbhub server and both skills through OpenCode transforms", async () => {
+    const originalDsn = process.env.DBHUB_DSN;
+    process.env.DBHUB_DSN = "sqlite:///:memory:";
+    try {
+      let mcpName: string | undefined;
+      let mcpConfig: unknown;
+      const registeredSkills: Array<{
+        id: string;
+        name: string;
+        description?: string;
+        path: string;
+        content: string;
+      }> = [];
+
+      await openCodePlugin.setup({
+        mcp: {
+          transform: async (callback) => {
+            callback({
+              set: (name, config) => {
+                mcpName = name;
+                mcpConfig = config;
+              },
+            });
+          },
+        },
+        skill: {
+          transform: async (callback) => {
+            callback({ add: (skill) => registeredSkills.push(skill) });
+          },
+        },
+      });
+
+      expect(openCodePlugin.id).toBe("dbhub");
+      expect(mcpName).toBe("dbhub");
+      expect(mcpConfig).toEqual(data.mcp);
+      expect(registeredSkills.map((skill) => [skill.id, skill.name])).toEqual([
+        ["dbhub-setup", "DBHub Setup"],
+        ["dbhub-explore", "DBHub Explore"],
+      ]);
+    } finally {
+      if (originalDsn === undefined) delete process.env.DBHUB_DSN;
+      else process.env.DBHUB_DSN = originalDsn;
+    }
+  });
+
+  it("registers a local dbhub server pinned to the plugin version with the bundled read-only config", () => {
+    expect(data.mcp).toEqual({
+      type: "local",
+      command: [
+        "npx",
+        "-y",
+        `@bytebase/dbhub@${pkg.version}`,
+        "--transport",
+        "stdio",
+        "--config",
+        path.join(pluginRoot, "dbhub.toml"),
+      ],
+      environment: { DBHUB_DSN: "sqlite:///:memory:" },
+      timeout: { startup: 120_000 },
+    });
+  });
+
+  it("omits DBHUB_DSN when it is unset", () => {
+    expect(readOpenCodePluginData(pluginRoot, {}).mcp.environment).toBeUndefined();
+  });
+
+  it("forwards a DSN with spaces and special characters verbatim", () => {
+    const dsn = "sqlite:///tmp/my db $HOME?.db";
+    expect(readOpenCodePluginData(pluginRoot, { DBHUB_DSN: dsn }).mcp.environment).toEqual({
+      DBHUB_DSN: dsn,
+    });
+  });
+
+  it("registers both shared SKILL.md files with frontmatter stripped", () => {
+    expect(data.skills.map((s) => [s.id, s.name])).toEqual([
+      ["dbhub-setup", "DBHub Setup"],
+      ["dbhub-explore", "DBHub Explore"],
+    ]);
+    for (const skill of data.skills) {
+      expect(skill.description).toBeTruthy();
+      expect(skill.path.startsWith(pluginRoot)).toBe(true);
+      expect(skill.content.startsWith("---")).toBe(false);
+      expect(skill.content.trim().length).toBeGreaterThan(0);
+      expect(fs.existsSync(skill.path)).toBe(true);
     }
   });
 });

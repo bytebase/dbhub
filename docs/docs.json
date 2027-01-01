@@ -21,7 +21,8 @@
         "pages": [
           "docs/mcpb",
           "docs/claude-code-plugin",
-          "docs/codex-plugin"
+          "docs/codex-plugin",
+          "docs/opencode-plugin"
         ]
       },
       "docs/quickstart",
@@ -106,6 +107,10 @@
     {
       "source": "/codex-plugin",
       "destination": "/docs/codex-plugin"
+    },
+    {
+      "source": "/opencode-plugin",
+      "destination": "/docs/opencode-plugin"
     },
     {
       "source": "/quickstart",

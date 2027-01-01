@@ -1,0 +1,17 @@
+{
+  "name": "dbhub-opencode-plugin",
+  "version": "2.9.0",
+  "type": "module",
+  "exports": {
+    ".": "./opencode.ts"
+  },
+  "files": [
+    "opencode.ts",
+    "opencode-data.ts",
+    "dbhub.toml",
+    "skills"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.6.4"
+  }
+}

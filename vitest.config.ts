@@ -1,4 +1,9 @@
-import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
+
+const opencodePluginStub = fileURLToPath(
+  new URL("./src/__tests__/fixtures/opencode-plugin.ts", import.meta.url)
+);
 
 export default defineConfig({
   test: {
@@ -12,6 +17,11 @@ export default defineConfig({
     // Define separate projects for unit and integration tests
     projects: [
       {
+        resolve: {
+          alias: {
+            "@opencode/plugin": opencodePluginStub,
+          },
+        },
         test: {
           name: 'unit',
           include: ['src/**/*.test.ts', 'frontend/src/**/*.test.ts'],
