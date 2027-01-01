@@ -444,7 +444,8 @@ export class SQLiteConnector implements Connector {
     // NOT NULL (https://www.sqlite.org/lang_createtable.html#the_primary_key).
     // A rowid alias replaces NULL with a new rowid. An inline INTEGER PRIMARY
     // KEY DESC looks the same in table_xinfo but has a separate primary key
-    // index. An unrelated UNIQUE index on a rowid alias has origin 'u'.
+    // index. An unrelated UNIQUE index on a rowid alias has origin 'u'. WITHOUT
+    // ROWID and STRICT tables already report notnull=1 for their key columns.
     const pk = rows.filter((row) => row.pk > 0);
     const isRowidAlias =
       pk.length === 1 &&
