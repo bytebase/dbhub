@@ -8,6 +8,16 @@ import {
   sqlServerPassThroughKeywords,
 } from "../../utils/read-only-rules.js";
 
+/** Keep ASCII on VARCHAR for index seeks. Other text may be lost in the database code page. */
+function textType(value: string): typeof sql.VarChar | typeof sql.NVarChar {
+  return /[^\x00-\x7f]/.test(value) ? sql.NVarChar : sql.VarChar;
+}
+
+function numberType(value: number): typeof sql.Int | typeof sql.BigInt | typeof sql.Float {
+  if (!Number.isInteger(value)) return sql.Float;
+  return value >= -2147483648 && value <= 2147483647 ? sql.Int : sql.BigInt;
+}
+
 /**
  * Check if a SQL Server type is DECIMAL, NUMERIC, or MONEY
  * These types can lose precision when converted through JavaScript Number
@@ -34,8 +44,7 @@ export function getSqlTypeForValue(
       return [sql.NVarChar, stringValue];
     }
     // Regular number - use existing logic
-    if (!Number.isInteger(value)) return sql.Float;
-    return value >= -2147483648 && value <= 2147483647 ? sql.Int : sql.BigInt;
+    return [numberType(value), value];
   }
   if (typeof value === "boolean") {
     return [sql.Bit, value];
@@ -45,7 +54,7 @@ export function getSqlTypeForValue(
   }
   // For strings and other types, use existing logic
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return [sql.NVarChar, text];
+  return [textType(text), text];
 }
 
 /**
