@@ -223,14 +223,15 @@ describe("SQLite Connector Integration Tests", () => {
         ],
       });
       try {
-        const response = await liveToolHandler(manager, "lite", "search_objects")(
-          { object_type: "table", pattern: "users", detail_level: "summary" },
-          null
-        );
-        expect(JSON.parse(response.content[0].text).data.results).toMatchObject([
-          { name: "users", schema: "main", column_count: 1, row_count: 1 },
-          { name: "users", schema: "", column_count: 2, row_count: 2 },
-        ]);
+        const search = liveToolHandler(manager, "lite", "search_objects");
+        // "summary" counts the columns in one read per schema, "full" reads each table on its own.
+        for (const detail_level of ["summary", "full"]) {
+          const response = await search({ object_type: "table", pattern: "users", detail_level }, null);
+          expect(JSON.parse(response.content[0].text).data.results, detail_level).toMatchObject([
+            { name: "users", schema: "main", column_count: 1, row_count: 1 },
+            { name: "users", schema: "", column_count: 2, row_count: 2 },
+          ]);
+        }
       } finally {
         await manager.disconnect();
       }
