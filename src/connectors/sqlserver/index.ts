@@ -31,6 +31,8 @@ import {
   assertNoReadOnlyEscapes,
   bindParameters,
   collectInfoMessages,
+  getSqlTypeForValue,
+  isPrecisionSensitiveType,
   reportedErrorMessage,
   runOnOwnConnection,
   runRolledBack,
