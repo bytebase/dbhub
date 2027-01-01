@@ -1,4 +1,4 @@
-import sql from "mssql";
+import sql, { ISqlType } from "mssql";
 import type { DatabaseMessage } from "../interface.js";
 import { stripCommentsAndStrings } from "../../utils/sql-parser.js";
 import { findSqlServerWord, hasBlockedCall } from "../../utils/allowed-keywords.js";
@@ -22,7 +22,7 @@ function numberType(value: number): typeof sql.Int | typeof sql.BigInt | typeof 
  * Check if a SQL Server type is DECIMAL, NUMERIC, or MONEY
  * These types can lose precision when converted through JavaScript Number
  */
-export function isPrecisionSensitiveType(type: sql.BaseType | undefined): boolean {
+export function isPrecisionSensitiveType(type: ISqlType | undefined): boolean {
   if (!type) return false;
   const typeName = type.toString().toUpperCase();
   return typeName.includes('DECIMAL') || typeName.includes('NUMERIC') || typeName === 'MONEY';
@@ -34,8 +34,8 @@ export function isPrecisionSensitiveType(type: sql.BaseType | undefined): boolea
  */
 export function getSqlTypeForValue(
   value: unknown,
-  type: sql.BaseType | undefined
-): [sql.BaseType, unknown] {
+  type: ISqlType | undefined
+): [ISqlType, unknown] {
   if (typeof value === "number") {
     if (isPrecisionSensitiveType(type)) {
       // Preserve precision by returning as string
