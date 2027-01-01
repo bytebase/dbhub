@@ -36,6 +36,7 @@ import {
   runRolledBack,
 } from "./request-helpers.js";
 import { explainAnalyzeQuery, explainQuery, parseExplainPrefix } from "./explain.js";
+import "./exact-decimals.js";
 
 const DEFAULT_SCHEMA = "dbo";
 

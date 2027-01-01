@@ -204,6 +204,8 @@ A value without a timezone is returned as stored: it is never converted to an in
 
 The integer row also applies inside PostgreSQL `json` and `jsonb` and MySQL/MariaDB `JSON` columns: `{"id": 9007199254740993}` is returned as `{"id": "9007199254740993"}`.
 
+SQL Server `decimal`, `numeric`, `money` and `smallmoney` are returned as strings with every digit and the stored scale, for example `"1234567890123456.78"` and `"1.10"`.
+
 These types do not follow the table yet:
 
 | Database | Types | Returned as |

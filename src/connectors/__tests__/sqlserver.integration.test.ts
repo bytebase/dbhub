@@ -497,6 +497,25 @@ describe('SQL Server Connector Integration Tests', () => {
       expect(schemas.filter((name) => name.startsWith('db_'))).toEqual([]);
     });
 
+    it('keeps DECIMAL, NUMERIC and MONEY values exact', async () => {
+      const result = await execute(`
+        SELECT CAST('9007199254740993' AS DECIMAL(20,0)) AS n,
+               CAST('1234567890123456.78' AS DECIMAL(18,2)) AS amount,
+               CAST('0.1234567890123456789' AS NUMERIC(38,19)) AS numeric_amount,
+               CAST('900719925474.0993' AS MONEY) AS money_amount,
+               CAST('1.10' AS DECIMAL(10,2)) AS small_amount,
+               CAST(NULL AS DECIMAL(18,2)) AS missing
+      `);
+      expect(result.resultSets[0].rows[0]).toEqual({
+        n: '9007199254740993',
+        amount: '1234567890123456.78',
+        numeric_amount: '0.1234567890123456789',
+        money_amount: '900719925474.0993',
+        small_amount: '1.10',
+        missing: null,
+      });
+    });
+
     it('should report connection pool state and buffer cache hit ratio via getHealthCheck', async () => {
       // The sa test user has VIEW SERVER STATE, so both sections are visible.
       const { notes } = await sqlServerTest.checkHealth();
