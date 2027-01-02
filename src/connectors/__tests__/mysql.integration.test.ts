@@ -5,7 +5,13 @@ import { MySQLConnector, requiredStatement, setUpEveryConnection } from '../mysq
 import { LoginDeadline } from '../mysql/login-deadline.js';
 import { MySQLFamilyIntegrationTest, expectProgramNameAttribute } from './shared/mysql-family-suite.js';
 import { settle } from './shared/query-timeout-helpers.js';
-import { clientClosedConnections, settleWatchingRejections, stallingProxy } from './shared/connect-stall.js';
+import {
+  clientClosedConnections,
+  clientSocketsTo,
+  settleWatchingRejections,
+  stallingProxy,
+  stillOpen,
+} from './shared/connect-stall.js';
 import { classifyConnectionError } from '../../utils/error-classifier.js';
 import type { Connector, ConnectorConfig } from '../interface.js';
 
@@ -18,6 +24,13 @@ class MySQLIntegrationTest extends MySQLFamilyIntegrationTest<StartedMySqlContai
       // trigger or function; the suite's user is an ordinary one.
       .withCommand(['--log-bin-trust-function-creators=1'])
       .start();
+  }
+
+  // The suite's account logs in with caching_sha2_password and most of the
+  // suite connects without TLS, where mysql2 fetches the server's RSA key only
+  // when told to. The refusal has its own tests below.
+  protected connectionUri(): string {
+    return `${this.container.getConnectionUri()}?allowPublicKeyRetrieval=true`;
   }
 
   createConnector(): Connector {
@@ -35,6 +48,71 @@ describe('MySQL Connector Integration Tests', () => {
   // Everything shared with MariaDB, including the common connector tests.
   mysqlTest.createFamilyTests({
     collation: 'utf8mb4_0900_ai_ci',
+  });
+
+  // Without TLS, caching_sha2_password sends the password encrypted with the
+  // server's RSA key, which the client has to ask the server for. Nothing
+  // vouches for that key, so mysql2 (3.26.0 and later) asks only when told to.
+  describe('a login that needs the server\'s public key', () => {
+    // The server remembers a password once it has checked it in full, and
+    // answers later logins without its key: each case gets an account it has
+    // not seen.
+    const newAccount = async (user: string): Promise<string> => {
+      const { hostname, port, host } = new URL(mysqlTest.connectionString);
+      const root = await mysql.createConnection({
+        host: hostname,
+        port: Number(port),
+        user: 'root',
+        password: 'rootpass',
+        ssl: { rejectUnauthorized: false },
+      });
+      try {
+        await root.query(`CREATE USER '${user}'@'%' IDENTIFIED WITH caching_sha2_password BY 'pk-secret'`);
+        await root.query(`GRANT SELECT ON testdb.* TO '${user}'@'%'`);
+      } finally {
+        await root.end();
+      }
+      return `mysql://${user}:pk-secret@${host}/testdb`;
+    };
+
+    it('is refused without TLS, with what to set on the source', async () => {
+      const dsn = await newAccount('pk_refused');
+      const sockets = clientSocketsTo(Number(new URL(dsn).port));
+
+      const { result, unhandled } = await settleWatchingRejections(() => new MySQLConnector().connect(dsn));
+
+      expect(result.error).toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' });
+      expect(result.error.message).toContain('sslmode=verify-full');
+      expect(result.error.message).toContain('sslmode=require');
+      expect(result.error.message).toContain('allowPublicKeyRetrieval=true');
+      // Neither a wrong password nor a server that is not there: the caller
+      // gets the message, which is the advice.
+      expect(classifyConnectionError(result.error, 'mysql', 'test')).toBeNull();
+      expect(unhandled).toEqual([]);
+      expect(sockets.size).toBeGreaterThan(0);
+      expect(stillOpen(sockets)).toBe(0);
+    });
+
+    it.each([
+      ['pk_allowed', 'allowPublicKeyRetrieval=true', false],
+      ['pk_tls', 'sslmode=require', true],
+    ])('goes through for %s with %s', async (user, option, encrypted) => {
+      const dsn = await newAccount(user);
+      const connector = new MySQLConnector();
+      try {
+        await connector.connect(`${dsn}?${option}`);
+
+        const { resultSets } = await connector.executeSQL(
+          "SELECT CURRENT_USER() AS account, variable_value AS cipher FROM performance_schema.session_status WHERE variable_name = 'Ssl_cipher'",
+          {}
+        );
+        const [row] = resultSets[0].rows as { account: string; cipher: string }[];
+        expect(row.account).toBe(`${user}@%`);
+        expect(row.cipher !== '').toBe(encrypted);
+      } finally {
+        await connector.disconnect();
+      }
+    });
   });
 
   // mysql2 has no timer once a connection is open. The shared contract checks
@@ -75,7 +153,7 @@ describe('MySQL Connector Integration Tests', () => {
     it.each<[string, string, (connector: MySQLConnector) => Promise<unknown>]>([
       ['executeSQL', '', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
       ['getSchemas', '', (connector) => connector.getSchemas()],
-      ['executeSQL over TLS', '?sslmode=require', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
+      ['executeSQL over TLS', '&sslmode=require', (connector) => connector.executeSQL('SELECT 1 AS one', {})],
     ])("ends a pool connection's login that is never answered, and %s then gets a new one", async (_name, tls, call) => {
       // connect()'s own connection goes through, the pool's first one stalls
       // at its login, and every one after that goes through.
@@ -177,7 +255,7 @@ describe('MySQL Connector Integration Tests', () => {
     it('keeps a connection that logged in over TLS past the login deadline', async () => {
       const connector = new MySQLConnector();
       try {
-        await connector.connect(`${mysqlTest.connectionString}?sslmode=require`, undefined, {
+        await connector.connect(`${mysqlTest.connectionString}&sslmode=require`, undefined, {
           connectionTimeoutSeconds: 1,
           poolMaxConnections: 1,
         });
@@ -207,7 +285,7 @@ describe('MySQL Connector Integration Tests', () => {
     // is negotiating (see above).
     it.each([
       ['', ''],
-      [' over TLS', '?sslmode=require'],
+      [' over TLS', '&sslmode=require'],
     ])('fails the connect at connection_timeout when the login%s is never answered', async (_name, tls) => {
       const proxy = await stallingProxy(`${mysqlTest.connectionString}${tls}`, 0);
       try {

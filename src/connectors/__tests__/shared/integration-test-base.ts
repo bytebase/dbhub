@@ -167,6 +167,11 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
   abstract createConnector(): Connector;
   abstract setupTestData(connector: Connector): Promise<void>;
 
+  /** The DSN the suite connects with: the container's, unless an engine needs an option on it. */
+  protected connectionUri(): string {
+    return this.container.getConnectionUri();
+  }
+
   /**
    * Setup method to be called in beforeAll
    */
@@ -176,7 +181,7 @@ export abstract class IntegrationTestBase<TContainer extends TestContainer> {
     this.container = await this.createContainer();
     console.log('Container started, getting connection details...');
 
-    this.connectionString = this.container.getConnectionUri();
+    this.connectionString = this.connectionUri();
     console.log('Connection URI:', this.connectionString);
 
     this.connector = this.createConnector();
