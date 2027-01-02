@@ -159,11 +159,8 @@ function decodeValue(value: unknown, path: string): unknown {
   if (keys.length === 1 && Object.prototype.hasOwnProperty.call(WRAPPERS, keys[0])) {
     return decodeWrapper(keys[0], value, path);
   }
-  const decoded: Record<string, unknown> = {};
-  for (const key of keys) {
-    decoded[key] = decodeValue(value[key], path ? `${path}.${key}` : key);
-  }
-  return decoded;
+  // Object.fromEntries defines own properties so a field named __proto__ stays a field.
+  return Object.fromEntries(keys.map((key) => [key, decodeValue(value[key], path ? `${path}.${key}` : key)]));
 }
 
 /**
@@ -172,11 +169,7 @@ function decodeValue(value: unknown, path: string): unknown {
  * path, for a wrapper whose value does not parse.
  */
 export function decodeCommand(command: Record<string, unknown>): Record<string, unknown> {
-  const decoded: Record<string, unknown> = {};
-  for (const key of Object.keys(command)) {
-    decoded[key] = decodeValue(command[key], key);
-  }
-  return decoded;
+  return Object.fromEntries(Object.keys(command).map((key) => [key, decodeValue(command[key], key)]));
 }
 
 function exactInt64(value: bigint): unknown {
@@ -216,11 +209,8 @@ function replaceInt64s(value: unknown): unknown {
     return new BSON.Code(value.code, replaceInt64s(value.scope) as BSON.Document);
   }
   if (isPlainObject(value)) {
-    const replaced: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      replaced[key] = replaceInt64s(value[key]);
-    }
-    return replaced;
+    // Object.fromEntries defines own properties so a field named __proto__ stays a field.
+    return Object.fromEntries(Object.keys(value).map((key) => [key, replaceInt64s(value[key])]));
   }
   // Other BSON values (ObjectId, Binary, Decimal128, ...) and Dates hold no Int64.
   return value;
