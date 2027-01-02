@@ -633,6 +633,11 @@ describe("top-level LIMIT and FETCH clauses", () => {
     [undefined, "SELECT 1_000. LIMIT "],
     ["mysql", "SELECT a.id, b.id, a.limit FROM a JOIN b ON a.id = b.a_id LIMIT "],
     ["sqlite", "SELECT fetch first, first FROM t LIMIT "],
+    // The dot belongs to the quoted name, not to LIMIT.
+    ["sqlite", 'SELECT * FROM t ORDER BY t."id" LIMIT '],
+    ["sqlite", "SELECT * FROM t ORDER BY t.`id`LIMIT "],
+    ["sqlite", "SELECT * FROM t ORDER BY t. /* key */ [id] LIMIT "],
+    ["postgres", 'SELECT * FROM t ORDER BY t."id" LIMIT '],
   ])("tightens the literal count on %s: %s", (dialect, prefix) => {
     const sql = `${prefix}200`;
     expect(limitRows(sql, 100, dialect)).toEqual({
