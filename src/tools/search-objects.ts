@@ -1,6 +1,8 @@
 import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
 import { isSqlConnectorType, type Connector, type RelationSummary, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
+import { isPublicKeyRefusal } from "../connectors/mysql/options.js";
+import { connectionFailure } from "../utils/error-classifier.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
 import { formatSearchObjectsCall, SEARCH_DEFAULTS as DEFAULTS, SEARCH_DETAIL_LEVELS, SEARCH_LIMIT, SEARCH_OBJECT_TYPES } from "./search-options.js";
@@ -100,9 +102,54 @@ async function getTableRowCount(connector: Connector, tableName: string, schemaN
     const result = await connector.executeSQL(`SELECT COUNT(*) as count FROM ${table}`, { maxRows: 1, readonly: true });
     const row = result.resultSets[0]?.rows[0];
     return row ? Number(row.count || row.COUNT || 0) : null;
-  } catch {
+  } catch (error) {
+    rethrowConnectionFailure(connector, error);
     return null;
   }
+}
+
+/**
+ * The fallbacks below are for a catalog read the server refused: a view it
+ * will not list, a table or a schema this user may not see. A source that
+ * cannot be reached, or that no longer takes this login, answers nothing at
+ * all, and going on without it would report a database that has tables as an
+ * empty one. That is the call's error, not something to leave out.
+ */
+function rethrowConnectionFailure(connector: Connector, error: unknown): void {
+  const failure = connectionFailure(error, connector.id);
+  if (failure && !isMongodbRefusal(connector, failure, error)) {
+    throw error;
+  }
+  // A MySQL login that did not happen. It is left unclassified so that its
+  // message, which says what to set on the source, reaches the caller.
+  if (isPublicKeyRefusal(error)) {
+    throw error;
+  }
+}
+
+/** MongoDB's AuthenticationFailed, which only a login gets. */
+const MONGODB_LOGIN_FAILED = 18;
+
+/**
+ * MongoDB refuses a command on a database this user may not read with an
+ * error the classifier takes for a failed login: Unauthorized, or on Atlas
+ * AtlasError, which a failed login there carries as well. That database is
+ * one to skip. Only AuthenticationFailed is a login and nothing else.
+ */
+function isMongodbRefusal(connector: Connector, failure: string, error: unknown): boolean {
+  return (
+    connector.id === "mongodb" &&
+    failure === "AUTH_FAILED" &&
+    (error as { code?: unknown } | null)?.code !== MONGODB_LOGIN_FAILED
+  );
+}
+
+/** `value` in place of a catalog read the server refused. */
+function unlessConnectionFailed<T>(connector: Connector, value: T): (error: unknown) => T {
+  return (error) => {
+    rethrowConnectionFailure(connector, error);
+    return value;
+  };
 }
 
 // Redis has a single schema. Skipping a failed SCAN or HSCAN would make it look empty.
@@ -110,6 +157,12 @@ function rethrowSampleFailure(connector: Connector, search: Search, error: unkno
   if (connector.id === "redis" && ["schema", "table", "column"].includes(search.object_type)) {
     throw error;
   }
+}
+
+/** What no fallback may go on without. */
+function rethrowUnskippable(connector: Connector, search: Search, error: unknown): void {
+  rethrowSampleFailure(connector, search, error);
+  rethrowConnectionFailure(connector, error);
 }
 
 function columnDetails(column: TableColumn) {
@@ -141,7 +194,7 @@ async function tableOrViewDetails(
     const columns = knownColumns ?? await connector.getTableSchema(name, schema);
     // Some engines reject index lookups on views. Never count their rows either.
     const indexes = full && isTable ? await connector.getTableIndexes(name, schema) : [];
-    const comment = await connector.getTableComment?.(name, schema).catch(() => null);
+    const comment = await connector.getTableComment?.(name, schema).catch(unlessConnectionFailed(connector, null));
     return {
       column_count: columns.length,
       row_count: isTable ? await getTableRowCount(connector, name, schema) : undefined,
@@ -149,7 +202,7 @@ async function tableOrViewDetails(
       ...(full ? { columns: columns.map(columnDetails), indexes: indexes.map(indexDetails) } : {}),
     };
   } catch (error) {
-    rethrowSampleFailure(connector, search, error);
+    rethrowUnskippable(connector, search, error);
     return full
       ? { error: `Unable to fetch full details: ${(error as Error).message}` }
       : { column_count: null, row_count: isTable ? null : undefined };
@@ -167,6 +220,7 @@ async function routineDetails(connector: Connector, schema: string, name: string
       definition: full ? details.definition : undefined,
     };
   } catch (error) {
+    rethrowConnectionFailure(connector, error);
     return { error: `Unable to fetch details: ${(error as Error).message}` };
   }
 }
@@ -178,7 +232,7 @@ async function tablesForSearch(connector: Connector, schema: string, search: Sea
   // View columns come after the table columns. Tables stay searchable when views cannot be listed.
   const [tables, views] = await Promise.all([
     connector.getTables(schema),
-    Promise.resolve(connector.getViews(schema)).catch(() => []),
+    Promise.resolve(connector.getViews(schema)).catch(unlessConnectionFailed(connector, [])),
   ]);
   return [...tables, ...(views ?? [])];
 }
@@ -206,7 +260,7 @@ async function searchColumnsAndIndexes(
       // Details read 1 table, then 10, then groups of 100: a search that fills its page early reads little more than it needs.
       nextBatch += !detailed ? TABLE_BATCH_SIZE : i === 0 ? 1 : i === 1 ? 10 : TABLE_BATCH_SIZE;
       // A failed batch falls back to individual lookups so one inaccessible table cannot hide the rest.
-      names = await batch.call(connector, schema, tables.slice(i, nextBatch)).catch(() => undefined);
+      names = await batch.call(connector, schema, tables.slice(i, nextBatch)).catch(unlessConnectionFailed(connector, undefined));
     }
     try {
       const members = names
@@ -227,7 +281,7 @@ async function searchColumnsAndIndexes(
       }
     } catch (error) {
       // A table can be inaccessible even if the rest of its schema is readable.
-      rethrowSampleFailure(connector, search, error);
+      rethrowUnskippable(connector, search, error);
     }
   }
   return results;
@@ -266,7 +320,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
       try {
         return { name, table_count: (await connector.getTables(name)).length };
       } catch (error) {
-        rethrowSampleFailure(connector, search, error);
+        rethrowUnskippable(connector, search, error);
         return { name, table_count: 0 };
       }
     }));
@@ -284,10 +338,10 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
 
       let entries: string[] | RelationSummary[] | RoutineSummary[];
       if (type === "table" || type === "view") {
-        const summaries = level === "summary" ? await connector.getRelationSummaries?.(schema, type).catch(() => null) : null;
+        const summaries = level === "summary" ? await connector.getRelationSummaries?.(schema, type).catch(unlessConnectionFailed(connector, null)) : null;
         entries = summaries ?? await (type === "table" ? connector.getTables(schema) : connector.getViews(schema));
       } else {
-        const summaries = level === "summary" ? await connector.getRoutineSummaries?.(schema, type).catch(() => null) : null;
+        const summaries = level === "summary" ? await connector.getRoutineSummaries?.(schema, type).catch(unlessConnectionFailed(connector, null)) : null;
         entries = summaries ?? await connector.getStoredProcedures(schema, type);
       }
 
@@ -297,7 +351,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
         const page = entries.map(entry => typeof entry === "string" ? entry : entry.name)
           .filter(name => pattern.test(name)).slice(0, search.limit - results.length);
         // A failed read leaves each result to its own lookup, which reports the failure.
-        if (page.length) columns = await connector.getColumns(schema, page).catch(() => undefined);
+        if (page.length) columns = await connector.getColumns(schema, page).catch(unlessConnectionFailed(connector, undefined));
       }
 
       for (const entry of entries) {
@@ -319,7 +373,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
       }
     } catch (error) {
       // Skip inaccessible schemas.
-      rethrowSampleFailure(connector, search, error);
+      rethrowUnskippable(connector, search, error);
     }
   }
   return results;
