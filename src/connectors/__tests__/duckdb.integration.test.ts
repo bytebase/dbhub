@@ -366,6 +366,20 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
+    it.each([
+      ["a comma", "'a,b'"],
+      ["a doubled quote", "'it''s'"],
+      ["a backslash", "'a\\b'"],
+    ])("keeps a string literal with %s inside its index key", async (_, literal) => {
+      const c = await open(
+        "duckdb:///:memory:",
+        `CREATE TABLE contacts(email VARCHAR, id INTEGER);
+         CREATE INDEX ix_email ON contacts(coalesce(email, ${literal}), id)`
+      );
+      const [index] = await c.getTableIndexes("contacts");
+      expect(index.column_names).toEqual([`COALESCE(email, ${literal})`, "id"]);
+    });
+
     it("reports macros as functions", async () => {
       const c = await open("duckdb:///:memory:", "CREATE MACRO add1(a) AS a + 1; CREATE MACRO two_rows() AS TABLE SELECT 1 UNION ALL SELECT 2");
       expect(await c.getStoredProcedures(undefined, "function")).toEqual(["add1", "two_rows"]);
