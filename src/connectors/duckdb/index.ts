@@ -178,8 +178,15 @@ export function parseIndexExpressions(expressions: string | null): string[] {
   let depth = 0;
   let quote: string | null = null;
   let current = "";
-  for (const ch of inner) {
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
     if (quote) {
+      // DuckDB escapes quotes and backslashes in a list string. Keep the
+      // quote inside the key and normalize it to the doubled form below.
+      if (quote === "'" && ch === "\\" && (inner[i + 1] === "'" || inner[i + 1] === "\\")) {
+        current += inner[++i] === "'" ? "''" : "\\";
+        continue;
+      }
       current += ch;
       if (ch === quote) quote = null;
     } else if (ch === '"' || ch === "'") {
