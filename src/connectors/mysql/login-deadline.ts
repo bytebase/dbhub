@@ -71,13 +71,9 @@ export class LoginDeadline {
     return socket;
   }
 
-  /**
-   * The login on a connection's `stream` is done. That is the socket opened
-   * here, over TLS too: mysql2 keeps it as the connection's stream and runs
-   * the TLS session on top.
-   */
+  /** The login on a connection's `stream` is done. */
   loggedIn(stream: net.Socket): void {
-    this.settle(stream);
+    this.settle(this.socketOf(stream));
   }
 
   /**
@@ -86,11 +82,22 @@ export class LoginDeadline {
    * them: until then the connection has `timeoutMs`.
    */
   settingUp(stream: net.Socket): () => void {
+    const socket = this.socketOf(stream);
     // Only a socket opened here: there is no closing anything else.
-    if (this.sockets.has(stream)) {
-      this.limit(stream, () => this.outOfTime("Logged in, but the server did not answer the session setup"));
+    if (this.sockets.has(socket)) {
+      this.limit(socket, () => this.outOfTime("Logged in, but the server did not answer the session setup"));
     }
-    return () => this.settle(stream);
+    return () => this.settle(socket);
+  }
+
+  /**
+   * The socket a connection's `stream` runs on. Over TLS, mysql2 up to 3.14.3
+   * keeps the socket as the stream, and later versions put the TLS session in
+   * its place. Node has the socket under a session in `_parent`, which its
+   * typings leave out.
+   */
+  private socketOf(stream: net.Socket & { _parent?: net.Socket | null }): net.Socket {
+    return stream._parent ?? stream;
   }
 
   /** Destroy `socket` with `error()` unless it is settled within `timeoutMs`. */

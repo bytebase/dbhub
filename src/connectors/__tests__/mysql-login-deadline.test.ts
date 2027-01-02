@@ -1,4 +1,5 @@
 import net from 'node:net';
+import tls from 'node:tls';
 
 import mysql from 'mysql2';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -47,6 +48,13 @@ describe('LoginDeadline', () => {
 
   const connected = (socket: net.Socket): Promise<void> => new Promise((resolve) => socket.once('connect', () => resolve()));
 
+  /** What a connection has as its `stream` by the time it is logged in, from the socket opened for it. */
+  const streams: [string, (socket: net.Socket) => net.Socket][] = [
+    ['', (socket) => socket],
+    // From 3.14.4 on, mysql2 puts the TLS session in the socket's place.
+    [' over TLS', (socket) => tls.connect({ socket }).on('error', () => {})],
+  ];
+
   afterEach(() => {
     sockets.splice(0).forEach((socket) => socket.destroy());
     servers.splice(0).forEach((server) => server.close());
@@ -75,12 +83,12 @@ describe('LoginDeadline', () => {
     expect(socket.destroyed).toBe(true);
   });
 
-  it('leaves a connection alone once its login is done', async () => {
+  it.each(streams)('leaves a connection alone once its login%s is done', async (_name, streamOn) => {
     const logins = new LoginDeadline(TIMEOUT_MS);
     const socket = open(logins, await listen());
     await connected(socket);
 
-    logins.loggedIn(socket);
+    logins.loggedIn(streamOn(socket));
 
     expect(await outcome(socket)).toBe('open');
     expect(socket.destroyed).toBe(false);
@@ -88,15 +96,16 @@ describe('LoginDeadline', () => {
 
   // A pool connection is sent its setup statements once it is logged in, and
   // mysql2 times none of them.
-  it('gives a connection setting up the same time again, then ends it', async () => {
+  it.each(streams)('gives a connection setting up%s the same time again, then ends it', async (_name, streamOn) => {
     const logins = new LoginDeadline(TIMEOUT_MS);
-    const socket = open(logins, await listen((server) => server.write('greeting')));
+    const socket = open(logins, await listen());
     await connected(socket);
     await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS / 2));
-    logins.loggedIn(socket);
+    const stream = streamOn(socket);
+    logins.loggedIn(stream);
     const started = Date.now();
 
-    logins.settingUp(socket);
+    logins.settingUp(stream);
 
     expect(await outcome(socket)).toMatchObject({
       code: 'ETIMEDOUT',
@@ -107,13 +116,14 @@ describe('LoginDeadline', () => {
     expect(socket.destroyed).toBe(true);
   });
 
-  it('leaves a connection alone once its setup is answered', async () => {
+  it.each(streams)('leaves a connection alone once its setup%s is answered', async (_name, streamOn) => {
     const logins = new LoginDeadline(TIMEOUT_MS);
     const socket = open(logins, await listen());
     await connected(socket);
-    logins.loggedIn(socket);
+    const stream = streamOn(socket);
+    logins.loggedIn(stream);
 
-    const setUp = logins.settingUp(socket);
+    const setUp = logins.settingUp(stream);
     setUp();
 
     expect(await outcome(socket)).toBe('open');

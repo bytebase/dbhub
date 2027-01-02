@@ -171,9 +171,9 @@ describe('MySQL Connector Integration Tests', () => {
     }, 20_000);
 
     // The login deadline is on the socket, and is told the login is done by
-    // the connection's stream. mysql2 keeps the socket there over TLS too; a
-    // version that put the TLS session in its place would have every TLS
-    // connection cut off at the deadline, in use or not.
+    // the connection's stream. Over TLS, mysql2 from 3.14.4 on has the TLS
+    // session there: taken for the socket, it left every TLS connection to be
+    // cut off at the deadline, in use or not.
     it('keeps a connection that logged in over TLS past the login deadline', async () => {
       const connector = new MySQLConnector();
       try {
