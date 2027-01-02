@@ -602,6 +602,26 @@ describe('search_objects', () => {
         expect(payload).toMatchObject({ success: false, code: 'AUTH_FAILED' });
       });
 
+      // Left unclassified, so that the caller is told what to set on the source.
+      it("fails the search when a later connection is refused the server's public key", async () => {
+        const mysql = vi.mocked(createMockConnector('mysql'));
+        mysql.getSchemas.mockResolvedValue(['app']);
+        mysql.getTables.mockResolvedValue(['users']);
+        mysql.getViews.mockRejectedValue(
+          Object.assign(new Error('Use TLS on this source, or set allowPublicKeyRetrieval=true'), {
+            code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED',
+          })
+        );
+
+        const payload = parseToolResponse(await handlerFor(mysql)({ object_type: 'column' }, null));
+
+        expect(payload).toMatchObject({
+          success: false,
+          code: 'SEARCH_ERROR',
+          error: expect.stringContaining('allowPublicKeyRetrieval=true'),
+        });
+      });
+
       // MongoDB answers a command on a database this user may not read with
       // the code of a failed login. That database is one to skip, as before.
       it('still skips a MongoDB database the user may not read', async () => {

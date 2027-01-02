@@ -1,6 +1,7 @@
 import { samplingFor } from "../connectors/search-sampling.js";
 import { z } from "zod";
 import { isSqlConnectorType, type Connector, type RelationSummary, type RoutineSummary, type TableColumn, type TableIndex } from "../connectors/interface.js";
+import { isPublicKeyRefusal } from "../connectors/mysql/options.js";
 import { connectionFailure } from "../utils/error-classifier.js";
 import { quoteQualifiedIdentifier } from "../utils/identifier-quoter.js";
 import { runToolRequest, ToolError, type ToolBinding } from "../utils/tool-handler-helpers.js";
@@ -119,6 +120,11 @@ function rethrowConnectionFailure(connector: Connector, error: unknown): void {
   // MongoDB refuses a command on a database this user may not read with the
   // code of a failed login (Unauthorized), and that database is one to skip.
   if (failure && !(failure === "AUTH_FAILED" && connector.id === "mongodb")) {
+    throw error;
+  }
+  // A MySQL login that did not happen. It is left unclassified so that its
+  // message, which says what to set on the source, reaches the caller.
+  if (isPublicKeyRefusal(error)) {
     throw error;
   }
 }
