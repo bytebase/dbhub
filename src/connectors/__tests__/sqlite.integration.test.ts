@@ -207,7 +207,7 @@ describe("SQLite Connector Integration Tests", () => {
       }
     });
 
-    it("should count the rows of a table in a database attached with an empty name", async () => {
+    it("should count the columns and rows of a table in a database attached with an empty name", async () => {
       const manager = new ConnectorManager();
       await manager.start({
         sources: [
@@ -218,19 +218,20 @@ describe("SQLite Connector Integration Tests", () => {
             init_script:
               "CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1); " +
               "ATTACH DATABASE ':memory:' AS \"\"; " +
-              'CREATE TABLE "".users (id INTEGER); INSERT INTO "".users VALUES (1), (2)',
+              'CREATE TABLE "".users (id INTEGER, name TEXT); INSERT INTO "".users VALUES (1, NULL), (2, NULL)',
           },
         ],
       });
       try {
-        const response = await liveToolHandler(manager, "lite", "search_objects")(
-          { object_type: "table", pattern: "users", detail_level: "summary" },
-          null
-        );
-        expect(JSON.parse(response.content[0].text).data.results).toMatchObject([
-          { name: "users", schema: "main", row_count: 1 },
-          { name: "users", schema: "", row_count: 2 },
-        ]);
+        const search = liveToolHandler(manager, "lite", "search_objects");
+        // "summary" counts the columns in one read per schema, "full" reads each table on its own.
+        for (const detail_level of ["summary", "full"]) {
+          const response = await search({ object_type: "table", pattern: "users", detail_level }, null);
+          expect(JSON.parse(response.content[0].text).data.results, detail_level).toMatchObject([
+            { name: "users", schema: "main", column_count: 1, row_count: 1 },
+            { name: "users", schema: "", column_count: 2, row_count: 2 },
+          ]);
+        }
       } finally {
         await manager.disconnect();
       }
