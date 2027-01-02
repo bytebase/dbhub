@@ -153,6 +153,24 @@ describe("MongoDB Extended JSON", () => {
       expect(command.filter._id).toEqual({ $oid: "65f0c0ffee0000000000abcd" });
     });
 
+    it("keeps a field named __proto__ as an own property instead of changing the prototype", () => {
+      const command = JSON.parse(
+        '{"find":"c","filter":{"__proto__":{"id":{"$oid":"65f0c0ffee0000000000abcd"}}},"__proto__":{"$numberLong":"9007199254740993"}}'
+      ) as Record<string, unknown>;
+      const decoded = decodeCommand(command);
+
+      expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(decoded, "__proto__")).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(decoded, "__proto__")?.value).toBe(9007199254740993n);
+
+      const filter = decoded.filter as Record<string, unknown>;
+      expect(Object.getPrototypeOf(filter)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(filter, "__proto__")).toBe(true);
+      const nested = Object.getOwnPropertyDescriptor(filter, "__proto__")?.value as Record<string, unknown>;
+      expect(nested.id).toBeInstanceOf(ObjectId);
+      expect(filter.id).toBeUndefined();
+    });
+
     it.each<[string, unknown, string]>([
       ["a malformed $oid", { $oid: "not-an-id" }, "filter.a[0].b"],
       ["a $date that is not a date", { $date: "nope" }, "filter.a[0].b"],
@@ -305,6 +323,22 @@ describe("MongoDB Extended JSON", () => {
       const original = { big: 9007199254740993n, at: new Date(-86400000), id: new ObjectId("65f0c0ffee0000000000abcd") };
       const decoded = decodeCommand({ insert: "c", documents: [serializeDocument(original)] });
       expect((decoded.documents as unknown[])[0]).toEqual(original);
+    });
+
+    it("keeps a field named __proto__ as an own property when serializing a BSON document", () => {
+      const stored = Object.fromEntries([
+        ["__proto__", { big: Long.fromString("9007199254740993"), id: new ObjectId("65f0c0ffee0000000000abcd") }],
+        ["name", "x"],
+      ]);
+      const read = BSON.deserialize(BSON.serialize(stored), { useBigInt64: true });
+      const written = serializeDocument(read);
+
+      expect(Object.getPrototypeOf(written)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(written, "__proto__")).toBe(true);
+      expect(written.big).toBeUndefined();
+      expect(JSON.parse(JSON.stringify(written))).toEqual(
+        JSON.parse('{"__proto__":{"big":{"$numberLong":"9007199254740993"},"id":{"$oid":"65f0c0ffee0000000000abcd"}},"name":"x"}')
+      );
     });
   });
 
