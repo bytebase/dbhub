@@ -557,6 +557,74 @@ describe('search_objects', () => {
       expect(parseToolResponse(unknown).code).toBe('SCHEMA_NOT_FOUND');
     });
 
+    // A fallback is for a read the server refused. A source that is gone
+    // answers nothing, and a search that went on without it came back
+    // successful and short, or empty.
+    describe('a source that stops answering during the search', () => {
+      const gone = () => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      const fails = () => vi.fn().mockRejectedValue(gone());
+
+      it.each<[string, SearchInput, (connector: Mocked<Connector>) => void]>([
+        ['listing the tables of a schema', { object_type: 'table' }, (c) => c.getTables.mockRejectedValue(gone())],
+        ['listing the views of a schema', { object_type: 'view' }, (c) => c.getViews.mockRejectedValue(gone())],
+        ['listing the routines of a schema', { object_type: 'procedure' }, (c) => c.getStoredProcedures.mockRejectedValue(gone())],
+        ['counting the tables of a schema', { object_type: 'schema', detail_level: 'summary' }, (c) => c.getTables.mockRejectedValue(gone())],
+        ['listing views for a column search', { object_type: 'column' }, (c) => c.getViews.mockRejectedValue(gone())],
+        ['reading the columns of a table', { object_type: 'column' }, (c) => c.getTableSchema.mockRejectedValue(gone())],
+        ['reading the columns of a batch of tables', { object_type: 'column' }, (c) => { c.getColumns = fails(); }],
+        ['reading the indexes of a table', { object_type: 'index', detail_level: 'summary' }, (c) => c.getTableIndexes.mockRejectedValue(gone())],
+        ['reading the index names of a batch of tables', { object_type: 'index' }, (c) => { c.getIndexNames = fails(); }],
+        ['reading relation summaries', { object_type: 'table', detail_level: 'summary' }, (c) => { c.getRelationSummaries = fails(); }],
+        ['reading the details of a table', { object_type: 'table', detail_level: 'full' }, (c) => c.getTableSchema.mockRejectedValue(gone())],
+        ['reading the columns of a page of tables', { object_type: 'table', detail_level: 'full' }, (c) => { c.getColumns = fails(); }],
+        ['reading a table comment', { object_type: 'table', detail_level: 'summary' }, (c) => { c.getTableComment = fails(); }],
+        ['counting the rows of a table', { object_type: 'table', detail_level: 'summary' }, (c) => { c.getTableRowCount = fails(); }],
+        ['reading routine summaries', { object_type: 'procedure', detail_level: 'summary' }, (c) => { c.getRoutineSummaries = fails(); }],
+        ['reading the details of a routine', { object_type: 'procedure', detail_level: 'summary' }, (c) => c.getStoredProcedureDetail.mockRejectedValue(gone())],
+      ])('fails the search while %s', async (_name, args, fail) => {
+        fail(db);
+
+        const payload = parseToolResponse(await handlerFor(db)(args, null));
+
+        expect(payload).toMatchObject({ success: false, code: 'SOURCE_UNREACHABLE', details: { source_id: 'default' } });
+      });
+
+      it('fails the search when a later connection is refused the login', async () => {
+        const mysql = vi.mocked(createMockConnector('mysql'));
+        mysql.getSchemas.mockResolvedValue(['app']);
+        mysql.getTables.mockResolvedValue(['users']);
+        mysql.getViews.mockRejectedValue(
+          Object.assign(new Error("Access denied for user 'app'@'%'"), { code: 'ER_ACCESS_DENIED_ERROR', errno: 1045 })
+        );
+
+        const payload = parseToolResponse(await handlerFor(mysql)({ object_type: 'column' }, null));
+
+        expect(payload).toMatchObject({ success: false, code: 'AUTH_FAILED' });
+      });
+
+      // MongoDB answers a command on a database this user may not read with
+      // the code of a failed login. That database is one to skip, as before.
+      it('still skips a MongoDB database the user may not read', async () => {
+        const mongo = vi.mocked(createMockConnector('mongodb'));
+        mongo.getSchemas.mockResolvedValue(['shop', 'admin']);
+        mongo.getTables.mockResolvedValueOnce(['orders']).mockRejectedValueOnce(
+          Object.assign(new Error('not authorized on admin to execute command'), { name: 'MongoServerError', code: 13 })
+        );
+
+        const payload = parseToolResponse(await handlerFor(mongo)({ object_type: 'table' }, null));
+
+        expect(payload).toMatchObject({ success: true, data: { results: [{ name: 'orders', schema: 'shop' }] } });
+      });
+
+      it('still falls back when the server refuses the read', async () => {
+        db.getViews.mockRejectedValue(new Error('permission denied for view'));
+
+        const data = await search({ object_type: 'column', pattern: 'email' });
+
+        expect(data.results).toEqual([{ name: 'email', table: 'users', schema: 'public' }]);
+      });
+    });
+
     it('propagates a login failure during schema selection', async () => {
       const error = Object.assign(new Error('Login failed for user'), { code: 'ELOGIN' });
       const failing = createMockConnector('sqlserver', 'mssql', { getDefaultSchema: vi.fn().mockRejectedValue(error) });

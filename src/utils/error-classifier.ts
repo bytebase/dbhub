@@ -154,6 +154,16 @@ function connectionMessage(
   return `Source '${sourceId}' is unreachable. ${verify}, then retry.`;
 }
 
+/** How the connection to a source failed, or null for an error that is not about the connection. */
+export function connectionFailure(error: unknown, type: ConnectorType): ConnectionErrorCode | null {
+  try {
+    return connectionCode(error, type);
+  } catch {
+    // A thrown object can itself throw on property access.
+    return null;
+  }
+}
+
 /** Return client advice without driver text, or null for the tool's own error path. */
 export function classifyConnectionError(
   error: unknown,
@@ -161,11 +171,6 @@ export function classifyConnectionError(
   sourceId: string,
   stage: FailureStage = "connecting"
 ): { code: ConnectionErrorCode; message: string } | null {
-  try {
-    const code = connectionCode(error, type);
-    return code ? { code, message: connectionMessage(code, sourceId, stage) } : null;
-  } catch {
-    // A thrown object can itself throw on property access.
-    return null;
-  }
+  const code = connectionFailure(error, type);
+  return code ? { code, message: connectionMessage(code, sourceId, stage) } : null;
 }
