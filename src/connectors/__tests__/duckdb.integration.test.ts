@@ -366,14 +366,18 @@ describe("DuckDB Connector Integration Tests", () => {
       }
     });
 
-    it("keeps a string literal containing a comma inside its index key", async () => {
+    it.each([
+      ["a comma", "'a,b'"],
+      ["a doubled quote", "'it''s'"],
+      ["a backslash", "'a\\b'"],
+    ])("keeps a string literal with %s inside its index key", async (_, literal) => {
       const c = await open(
         "duckdb:///:memory:",
         `CREATE TABLE contacts(email VARCHAR, id INTEGER);
-         CREATE INDEX ix_email ON contacts(coalesce(email, 'a,b'), id)`
+         CREATE INDEX ix_email ON contacts(coalesce(email, ${literal}), id)`
       );
       const [index] = await c.getTableIndexes("contacts");
-      expect(index.column_names).toEqual(["COALESCE(email, 'a,b')", "id"]);
+      expect(index.column_names).toEqual([`COALESCE(email, ${literal})`, "id"]);
     });
 
     it("reports macros as functions", async () => {
