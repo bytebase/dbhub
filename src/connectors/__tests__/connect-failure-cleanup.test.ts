@@ -322,6 +322,32 @@ describe("connect() failure cleanup", () => {
       }
     });
 
+    // A pool opens its later connections as connect() opened the first, and
+    // the server can ask one of them for the key it spared the first.
+    it.each<[string, string, (connector: InstanceType<typeof MySQLConnector>) => Promise<unknown>]>([
+      ["a catalog read", "query", (connector) => connector.getSchemas()],
+      ["a statement", "getConnection", (connector) => connector.executeSQL("SELECT 1", {})],
+    ])("says what to set when a later pool connection is refused the server's key under %s", async (_name, method, call) => {
+      probeWith();
+      const refusal = Object.assign(new Error("… (`ssl` option) … `serverPublicKey` …"), {
+        code: "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
+      });
+      Object.assign(pool(), { [method]: vi.fn().mockRejectedValue(refusal) });
+      const connector = new MySQLConnector();
+      await connector.connect(DSN);
+
+      try {
+        const error = await call(connector).then(
+          () => undefined,
+          (thrown: Error) => thrown
+        );
+        expect(error?.message).toContain("allowPublicKeyRetrieval=true");
+        expect(error?.message).not.toContain("serverPublicKey");
+      } finally {
+        await connector.disconnect();
+      }
+    });
+
     it("reports a login the server refuses as it is, and creates no pool", async () => {
       const denied = Object.assign(new Error("Access denied for user 'u'@'localhost'"), {
         code: "ER_ACCESS_DENIED_ERROR",

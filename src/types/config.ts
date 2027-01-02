@@ -68,6 +68,7 @@ export interface ConnectionParams {
   authentication?: SqlServerAuthentication;
   domain?: string; // Required for NTLM authentication
   applicationIntent?: string; // SQL Server only: "ReadOnly" or "ReadWrite", case-insensitive; ReadOnly routes to a readable secondary
+  allowPublicKeyRetrieval?: boolean; // MySQL only: fetch the server's RSA public key over a connection without TLS (caching_sha2_password, sha256_password). Off by default: the key cannot be verified
 }
 
 /**

@@ -4,6 +4,7 @@ import mysql from "mysql2/promise";
 import mysqlCallbacks from "mysql2";
 
 import { closeSocket, LoginDeadline } from "./login-deadline.js";
+import { explainPublicKeyRefusal, mysqlOptions } from "./options.js";
 import type {
   SQLResult,
   ExecuteOptions,
@@ -28,6 +29,7 @@ import {
 } from "../../utils/query-timeout.js";
 import { getConnectionWithin, probeTimeoutError } from "../../utils/connect-timeout.js";
 import { getApplicationName } from "../../utils/app-identity.js";
+import { readDsnQuery } from "../../utils/safe-url.js";
 
 export function parseMySQLDsn(dsn: string, config?: ConnectorConfig): mysql.PoolOptions {
   const { options, iam } = parseMySQLFamilyDsn(dsn, "mysql", config);
@@ -40,6 +42,8 @@ export function parseMySQLDsn(dsn: string, config?: ConnectorConfig): mysql.Pool
   if (iam) {
     pool.authPlugins = { mysql_clear_password: () => () => Buffer.from(options.password + "\0") };
   }
+  // Left unset otherwise, which is the driver's refusal.
+  if (mysqlOptions(readDsnQuery(dsn)).allowPublicKeyRetrieval) pool.allowPublicKeyRetrieval = true;
   return pool;
 }
 
@@ -280,6 +284,15 @@ function isRefusedByServer(error: unknown): boolean {
 }
 
 /**
+ * A pool opens its later connections as it did the first, and the server can
+ * ask one of them for the full login the first was spared (it remembers a
+ * password only until it restarts or the account changes).
+ */
+function rethrowExplained(error: unknown): never {
+  throw explainPublicKeyRefusal(error);
+}
+
+/**
  * MySQL Connector Implementation
  */
 export class MySQLConnector extends MySQLFamilyConnector<mysql.Pool> {
@@ -358,7 +371,7 @@ export class MySQLConnector extends MySQLFamilyConnector<mysql.Pool> {
       }
     } catch (err) {
       await this.discardPool();
-      throw err;
+      throw explainPublicKeyRefusal(err);
     }
   }
 
@@ -371,17 +384,16 @@ export class MySQLConnector extends MySQLFamilyConnector<mysql.Pool> {
   protected requireQuery(): MySQLFamilyQuery {
     const pool = this.requirePool();
     return async (sql, params) => {
-      const [rows] = (await (params === undefined ? pool.query(sql) : pool.query(sql, params))) as [
-        any[],
-        any,
-      ];
+      const [rows] = (await (params === undefined ? pool.query(sql) : pool.query(sql, params)).catch(
+        rethrowExplained
+      )) as [any[], any];
       return rows;
     };
   }
 
   async executeSQL(sql: string, options: ExecuteOptions, parameters?: any[]): Promise<SQLResult> {
     const conn = await getConnectionWithin(
-      this.requirePool().getConnection(),
+      this.requirePool().getConnection().catch(rethrowExplained),
       this.connectionTimeoutMs,
       (ms) => new Error(`Timed out after ${ms} ms waiting for a free connection from the pool`)
     );
