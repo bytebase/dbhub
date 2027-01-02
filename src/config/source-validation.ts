@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { validPort } from "./port.js";
 import type { SourceConfig } from "../types/config.js";
 import { SQLSERVER_FIELDS, sqlServerOptions } from "../connectors/sqlserver/options.js";
+import { MYSQL_FIELDS, mysqlOptions } from "../connectors/mysql/options.js";
 import { resolveAwsIam } from "../connectors/aws-iam.js";
 import { CONNECTOR_TYPES, DATABASES, type ConnectorType, isConnectorType, isCommandConnectorType } from "../connectors/databases.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -20,6 +21,7 @@ import { checkDsnConflicts, resolveSourceFields, type SourceDsn } from "./source
 const ENGINE_VALIDATORS = [
   { type: "postgres", fields: SSL_FILES, validate: validatePostgresCertificates },
   { type: "sqlserver", fields: SQLSERVER_FIELDS, validate: validateSqlServerOptions },
+  { type: "mysql", fields: MYSQL_FIELDS, validate: validateMysqlOptions },
   { type: "oracle", fields: ORACLE_WALLET_FIELDS, validate: validateOracleWallet },
 ] as const;
 
@@ -259,6 +261,14 @@ function validatePostgresCertificates(source: SourceConfig, prefix: string): voi
 function validateSqlServerOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
   try {
     sqlServerOptions(query, source);
+  } catch (error) {
+    throw new Error(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function validateMysqlOptions(source: SourceConfig, prefix: string, query?: Map<string, string[]>): void {
+  try {
+    mysqlOptions(query, source);
   } catch (error) {
     throw new Error(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
   }

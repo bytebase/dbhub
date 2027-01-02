@@ -5,6 +5,7 @@ import { parseDsnDetails, type DsnDetails } from "../utils/dsn-obfuscate.js";
 import { CLIENT_CERT_SSL_MODES, SSL_FILES } from "../utils/dsn-ssl.js";
 import { ORACLE_WALLET_FIELDS } from "../connectors/oracle/wallet.js";
 import { SQLSERVER_FIELDS } from "../connectors/sqlserver/options.js";
+import { MYSQL_FIELDS } from "../connectors/mysql/options.js";
 import { isEntraAuthentication } from "../connectors/sqlserver/auth.js";
 import { SafeURL, bracketIPv6, readDsnQuery } from "../utils/safe-url.js";
 import { expandHomeDir } from "../utils/home-dir.js";
@@ -158,6 +159,14 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
 }
 
 function checkQueryFields(source: SourceConfig, query: Map<string, string[]>, prefix: string): void {
+  // A boolean, so `false` against a DSN that says `true` is a conflict too.
+  for (const key of MYSQL_FIELDS) {
+    const value = source[key];
+    const param = query.get(key)?.[0];
+    if (value !== undefined && param !== undefined && String(value) !== param) {
+      conflict(prefix, key, String(value), param);
+    }
+  }
   for (const key of ["sslmode", ...SSL_FILES, ...SQLSERVER_FIELDS] as const) {
     const value = source[key];
     const param = query.get(key)?.[0];
@@ -196,6 +205,7 @@ function appendSourceOptions(dsn: string, source: SourceConfig): string {
   if (type === "sqlserver") {
     for (const key of SQLSERVER_FIELDS) add(key, source[key]);
   }
+  if (type === "mysql" && source.allowPublicKeyRetrieval) add("allowPublicKeyRetrieval", "true");
   add("sslmode", sslmode);
   if (type === "postgres") {
     if (source.sslrootcert && (sslmode === "verify-ca" || sslmode === "verify-full")) {

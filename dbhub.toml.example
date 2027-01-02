@@ -122,6 +122,10 @@ dsn = "postgres://postgres:postgres@localhost:5432/myapp"
 # [[sources]]
 # id = "local_mysql"
 # dsn = "mysql://root:mysql@localhost:3306/myapp"
+# # MySQL 8.0+ without TLS: the server may need its RSA public key sent to check
+# # the password, which DBHub does not fetch unless told to (the key cannot be
+# # verified). Prefer "?sslmode=require"; on a machine or network you trust:
+# # allowPublicKeyRetrieval = true
 
 # MySQL with explicit timezone for DATETIME interpretation (MySQL/MariaDB only)
 # [[sources]]

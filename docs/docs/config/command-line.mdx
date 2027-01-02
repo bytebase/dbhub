@@ -393,6 +393,7 @@ This page covers command-line flags and environment variables. For TOML configur
   | `authentication` | SQL Server | Auth method: `ntlm`, `azure-active-directory-access-token`, `entra-service-principal` | `?authentication=ntlm` |
   | `domain` | SQL Server | Windows domain (with `authentication=ntlm`) | `?domain=CORP` |
   | `applicationIntent` | SQL Server | `ReadOnly` routes to a readable secondary (Always On AG, Azure SQL Database read scale-out, Managed Instance Business Critical); `ReadWrite` is the default. Key and value are case-insensitive | `?applicationIntent=ReadOnly` |
+  | `allowPublicKeyRetrieval` | MySQL | `true` lets the driver fetch the server's RSA public key on a connection without TLS, which `caching_sha2_password` needs for a login the server checks in full. Off by default: the key cannot be verified. Prefer `sslmode=require`; see [allowPublicKeyRetrieval](/docs/config/toml#allowpublickeyretrieval) | `?allowPublicKeyRetrieval=true` |
   | `sid` | Oracle | Connect by SID instead of service name | `?sid=ORCL` |
   | `wallet_location` | Oracle | Directory containing the PEM wallet (`ewallet.pem`) for mutual TLS (requires `require` or `verify-full`; `~/` is expanded) | `?wallet_location=~%2Fwallets%2Fadb` |
   | `wallet_password` | Oracle | Password of an encrypted `ewallet.pem` (requires `wallet_location`; masked in logs) | `?wallet_password=...` |
@@ -412,6 +413,7 @@ This page covers command-line flags and environment variables. For TOML configur
 
   - No `sslmode`: the connection is **not encrypted** — the same as `disable`. Set `require` or a verify mode for any database reached over a network you don't control.
   - `sslmode=disable`: All SSL/TLS encryption is turned off. Data is transmitted in plaintext.
+  - MySQL 8.0 and later, without TLS: a login the server has to check in full is refused, because it needs the server's RSA public key and that exchange cannot be trusted without TLS. Use `sslmode=require`, or set [`allowPublicKeyRetrieval=true`](/docs/config/toml#allowpublickeyretrieval) on a network you trust.
   - `sslmode=require`: Connection is encrypted, but the server's certificate is not verified.
   - `sslmode=verify-ca`: SSL with CA certificate verification, but no hostname check. **PostgreSQL, MySQL, and MariaDB.** On PostgreSQL use `sslrootcert` to specify the CA certificate path.
   - `sslmode=verify-full`: SSL with CA certificate and hostname verification. **All network databases.** On PostgreSQL use `sslrootcert` to specify the CA certificate path. MySQL, MariaDB, SQL Server and ClickHouse use Node's configured trust roots; set `NODE_EXTRA_CA_CERTS` to a PEM CA bundle before process startup if an additional CA is needed (e.g. the Amazon RDS CA bundle). Oracle uses the system trust store.

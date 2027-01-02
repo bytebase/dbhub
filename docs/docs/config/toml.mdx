@@ -234,7 +234,7 @@ Sources define database connections. Each source represents a database that DBHu
   </Tabs>
 
   <Note>
-  **Mixing `dsn` with individual fields.** A `dsn` already encodes the connection identity (type, host, port, database, user, password). Fields that can also live in the DSN query string — `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `instanceName`, `authentication`, `domain`, `applicationIntent`, and the Oracle `wallet_location`, `wallet_password`, `ssl_server_cert_dn` — may be set alongside a `dsn` and are applied when the DSN omits them.
+  **Mixing `dsn` with individual fields.** A `dsn` already encodes the connection identity (type, host, port, database, user, password). Fields that can also live in the DSN query string — `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `instanceName`, `authentication`, `domain`, `applicationIntent`, the MySQL `allowPublicKeyRetrieval`, and the Oracle `wallet_location`, `wallet_password`, `ssl_server_cert_dn` — may be set alongside a `dsn` and are applied when the DSN omits them.
 
   If such a field is set to a value that **contradicts** the DSN (e.g. `dsn = "...?sslmode=disable"` together with `sslmode = "require"`, or a `host`/`user`/`database` that differs from the DSN), DBHub rejects the configuration at startup rather than silently ignoring the field. Set each value in only one place, or make the two values match.
 
@@ -613,6 +613,33 @@ Sources define database connections. Each source represents a database that DBHu
 
   <Note>
   Routing does not make the source read-only in DBHub. Combine it with `readonly = true` on the `execute_sql` tool if write attempts should be blocked before they reach the server.
+  </Note>
+</ParamField>
+
+### allowPublicKeyRetrieval
+
+<ParamField path="allowPublicKeyRetrieval" type="boolean" default="false">
+  Let the driver ask the server for its RSA public key on a connection without TLS.
+
+  MySQL 8.0 and later check passwords with `caching_sha2_password` by default. Without TLS, that plugin sends the password encrypted with the server's RSA key, which the client first has to ask the server for. Nothing vouches for the key that comes back, so anyone on the network path can answer with their own and read the password. DBHub does not ask for the key unless this option is `true`, and the login fails with a message that names this option.
+
+  Prefer TLS. `sslmode = "require"` (or `verify-ca` / `verify-full`) needs no key exchange, and MySQL 8.0 and later accept TLS connections as installed. Set this option only where the server has no TLS and you trust the network between DBHub and the database, such as a database on the same machine.
+
+  **MySQL only.**
+
+  ```toml
+  [[sources]]
+  id = "local_mysql"
+  dsn = "mysql://root:mysql@localhost:3306/myapp"
+  allowPublicKeyRetrieval = true
+  ```
+
+  <Tip>
+  Can also be set via DSN query parameter: `?allowPublicKeyRetrieval=true`.
+  </Tip>
+
+  <Note>
+  The server remembers a password once it has checked it in full, and answers later logins without its key until it restarts or the account changes. A source without TLS can therefore connect one day and be refused the next. Accounts that use `mysql_native_password` are not affected.
   </Note>
 </ParamField>
 
@@ -1078,6 +1105,7 @@ default = 10
 | `authentication` | string | ❌ | SQL Server auth method |
 | `domain` | string | ❌ | Windows domain (NTLM) |
 | `applicationIntent` | string | ❌ | SQL Server: `ReadOnly` or `ReadWrite` |
+| `allowPublicKeyRetrieval` | boolean | ❌ | MySQL: fetch the server's RSA public key without TLS (default: `false`) |
 | `search_path` | string | ❌ | PostgreSQL schema search path (comma-separated) |
 | `timezone` | string | ❌ | MySQL/MariaDB: `Z`, `local`, or offset like `+09:00` |
 | `charset` | string | ❌ | MySQL/MariaDB: connection character set (`utf8mb4`) |

@@ -469,6 +469,7 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
       ['domain = "CORP"', ['sqlserver'], 'domain but it is only supported for SQL Server'],
       ['instanceName = "PROD"', ['sqlserver'], 'instanceName but it is only supported for SQL Server'],
       ['applicationIntent = "ReadOnly"', ['sqlserver'], 'applicationIntent but it is only supported for SQL Server'],
+      ['allowPublicKeyRetrieval = true', ['mysql'], 'allowPublicKeyRetrieval but it is only supported for MySQL'],
       ['wallet_location = "/opt/wallet"', ['oracle'], 'wallet_location but it is only supported for Oracle'],
       ['wallet_password = "secret"', ['oracle'], 'wallet_password but it is only supported for Oracle'],
       ['ssl_server_cert_dn = "CN=db"', ['oracle'], 'ssl_server_cert_dn but it is only supported for Oracle'],
@@ -663,6 +664,9 @@ ssh_agent = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
         ['applicationIntent against an ADO.NET-cased DSN key', 'dsn = "sqlserver://sa:pass@localhost:1433/db?ApplicationIntent=ReadWrite"\napplicationIntent = "ReadOnly"', 'conflicting applicationIntent'],
         ['applicationIntent against a percent-encoded DSN key', 'dsn = "sqlserver://sa:pass@localhost:1433/db?%61pplicationIntent=ReadWrite"\napplicationIntent = "ReadOnly"', 'conflicting applicationIntent'],
         ['sslcert', 'dsn = "postgres://user:pass@localhost:5432/db?sslmode=require&sslcert=%2Fother.crt&sslkey=%2Fclient.key"\nsslcert = "/client.crt"\nsslkey = "/client.key"', 'conflicting sslcert'],
+        // Off in the file must not be turned on by the DSN, nor the other way round
+        ['allowPublicKeyRetrieval = false', 'dsn = "mysql://user:pass@localhost:3306/db?allowPublicKeyRetrieval=true"\nallowPublicKeyRetrieval = false', 'conflicting allowPublicKeyRetrieval'],
+        ['allowPublicKeyRetrieval = true', 'dsn = "mysql://user:pass@localhost:3306/db?allowPublicKeyRetrieval=false"\nallowPublicKeyRetrieval = true', 'conflicting allowPublicKeyRetrieval'],
       ])('should reject a %s field that conflicts with the DSN', (_label, body, message) => {
         expect(() => loadToml(`
 [[sources]]
@@ -891,6 +895,48 @@ ${sslmodeLine}
         ['sslmode = "require"\nsslcert = "~/"\nsslkey = "~/client.key"', 'sslcert path is not a regular file'],
       ])('rejects invalid certificate settings (%s)', (fields, error) => {
         expect(() => loadSource(fields)).toThrow(error);
+      });
+    });
+
+    describe('MySQL allowPublicKeyRetrieval', () => {
+      const load = (query: string, fields = '') =>
+        loadToml(`[[sources]]\nid = "db"\nlazy = true\ndsn = "mysql://user:pass@localhost:3306/db${query}"\n${fields}`)!.sources[0];
+
+      it.each([
+        ['allowPublicKeyRetrieval = "true"'],
+        ['allowPublicKeyRetrieval = 1'],
+      ])('rejects a value that is not a boolean (%s)', (field) => {
+        expect(() => loadSource(field, 'mysql')).toThrow('Invalid allowPublicKeyRetrieval. Must be a boolean');
+      });
+
+      it.each([
+        ['?allowPublicKeyRetrieval=1', 'Invalid allowPublicKeyRetrieval. Valid values: true, false'],
+        ['?allowPublicKeyRetrieval=TRUE', 'Invalid allowPublicKeyRetrieval. Valid values: true, false'],
+        ['?allowPublicKeyRetrieval=', 'Invalid allowPublicKeyRetrieval. Valid values: true, false'],
+        ['?allowPublicKeyRetrieval=false&allowPublicKeyRetrieval=true', 'Specify allowPublicKeyRetrieval only once'],
+      ])('validates the DSN option of a lazy source (%s)', (query, message) => {
+        expect(() => load(query)).toThrow(message);
+      });
+
+      it.each([
+        ['the field', '', 'allowPublicKeyRetrieval = true', '?allowPublicKeyRetrieval=true'],
+        ['the field beside sslmode', '', 'allowPublicKeyRetrieval = true\nsslmode = "disable"', '?allowPublicKeyRetrieval=true&sslmode=disable'],
+        ['the DSN', '?allowPublicKeyRetrieval=true', '', '?allowPublicKeyRetrieval=true'],
+        ['both, once', '?allowPublicKeyRetrieval=true', 'allowPublicKeyRetrieval = true', '?allowPublicKeyRetrieval=true'],
+      ])('passes it to the connector when set in %s', (_label, query, fields, expected) => {
+        expect(buildDSNFromSource(load(query, fields))).toBe(`mysql://user:pass@localhost:3306/db${expected}`);
+      });
+
+      it.each([
+        ['nothing is set', '', ''],
+        ['the field is false', '', 'allowPublicKeyRetrieval = false'],
+      ])('leaves it out when %s', (_label, query, fields) => {
+        expect(buildDSNFromSource(load(query, fields))).toBe('mysql://user:pass@localhost:3306/db');
+      });
+
+      it('builds it into a DSN made from connection parameters', () => {
+        const source = loadSource('allowPublicKeyRetrieval = true', 'mysql')!.sources[0];
+        expect(new URL(buildDSNFromSource(source)).searchParams.get('allowPublicKeyRetrieval')).toBe('true');
       });
     });
 

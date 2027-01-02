@@ -407,6 +407,32 @@ describe('DSN Parser - SQL Server SSL/TLS Configuration', () => {
   });
 });
 
+// Fetching the server's RSA key without TLS is the driver's to refuse: the
+// option reaches it only when a source asks for it.
+describe('DSN Parser - MySQL allowPublicKeyRetrieval', () => {
+  const dsn = 'mysql://user:pass@localhost:3306/db';
+
+  it.each([
+    ['', undefined],
+    ['?sslmode=require', undefined],
+    ['?allowPublicKeyRetrieval=false', undefined],
+    ['?allowPublicKeyRetrieval=true', true],
+    ['?sslmode=disable&allowPublicKeyRetrieval=true', true],
+  ])('should read %j as %s', (query, expected) => {
+    expect(parseMySQLDsn(dsn + query).allowPublicKeyRetrieval).toBe(expected);
+  });
+
+  it.each(['allowPublicKeyRetrieval=', 'allowPublicKeyRetrieval=yes', 'allowPublicKeyRetrieval=True', 'allowPublicKeyRetrieval=true&allowPublicKeyRetrieval=true'])(
+    'should reject %j', (query) => {
+      expect(() => parseMySQLDsn(`${dsn}?${query}`)).toThrow(/allowPublicKeyRetrieval/);
+    }
+  );
+
+  it('should not pass the option to the MariaDB driver', () => {
+    expect(parseMariaDBDsn('mariadb://user:pass@localhost:3306/db?allowPublicKeyRetrieval=true')).not.toHaveProperty('allowPublicKeyRetrieval');
+  });
+});
+
 describe('DSN Parser - SQL Server applicationIntent', () => {
   it.each([
     ['ReadOnly', true],
