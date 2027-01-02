@@ -623,17 +623,31 @@ describe('search_objects', () => {
       });
 
       // MongoDB answers a command on a database this user may not read with
-      // the code of a failed login. That database is one to skip, as before.
-      it('still skips a MongoDB database the user may not read', async () => {
+      // an error that also stands for a failed login: Unauthorized, and on
+      // Atlas AtlasError. That database is one to skip, as before.
+      const mongoSearch = async (code: number) => {
         const mongo = vi.mocked(createMockConnector('mongodb'));
         mongo.getSchemas.mockResolvedValue(['shop', 'admin']);
         mongo.getTables.mockResolvedValueOnce(['orders']).mockRejectedValueOnce(
-          Object.assign(new Error('not authorized on admin to execute command'), { name: 'MongoServerError', code: 13 })
+          Object.assign(new Error('refused'), { name: 'MongoServerError', code })
         );
+        return parseToolResponse(await handlerFor(mongo)({ object_type: 'table' }, null));
+      };
 
-        const payload = parseToolResponse(await handlerFor(mongo)({ object_type: 'table' }, null));
+      it.each([
+        ['Unauthorized', 13],
+        ['AtlasError', 8000],
+      ])('still skips a MongoDB database the user may not read (%s)', async (_codeName, code) => {
+        expect(await mongoSearch(code)).toMatchObject({
+          success: true,
+          data: { results: [{ name: 'orders', schema: 'shop' }] },
+        });
+      });
 
-        expect(payload).toMatchObject({ success: true, data: { results: [{ name: 'orders', schema: 'shop' }] } });
+      // AuthenticationFailed is only ever a login: a later connection of the
+      // pool, after the credentials changed.
+      it('fails the search when MongoDB refuses a later login', async () => {
+        expect(await mongoSearch(18)).toMatchObject({ success: false, code: 'AUTH_FAILED' });
       });
 
       it('still falls back when the server refuses the read', async () => {

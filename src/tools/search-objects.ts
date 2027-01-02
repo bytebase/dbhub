@@ -117,9 +117,7 @@ async function getTableRowCount(connector: Connector, tableName: string, schemaN
  */
 function rethrowConnectionFailure(connector: Connector, error: unknown): void {
   const failure = connectionFailure(error, connector.id);
-  // MongoDB refuses a command on a database this user may not read with the
-  // code of a failed login (Unauthorized), and that database is one to skip.
-  if (failure && !(failure === "AUTH_FAILED" && connector.id === "mongodb")) {
+  if (failure && !isMongodbRefusal(connector, failure, error)) {
     throw error;
   }
   // A MySQL login that did not happen. It is left unclassified so that its
@@ -127,6 +125,23 @@ function rethrowConnectionFailure(connector: Connector, error: unknown): void {
   if (isPublicKeyRefusal(error)) {
     throw error;
   }
+}
+
+/** MongoDB's AuthenticationFailed, which only a login gets. */
+const MONGODB_LOGIN_FAILED = 18;
+
+/**
+ * MongoDB refuses a command on a database this user may not read with an
+ * error the classifier takes for a failed login: Unauthorized, or on Atlas
+ * AtlasError, which a failed login there carries as well. That database is
+ * one to skip. Only AuthenticationFailed is a login and nothing else.
+ */
+function isMongodbRefusal(connector: Connector, failure: string, error: unknown): boolean {
+  return (
+    connector.id === "mongodb" &&
+    failure === "AUTH_FAILED" &&
+    (error as { code?: unknown } | null)?.code !== MONGODB_LOGIN_FAILED
+  );
 }
 
 /** `value` in place of a catalog read the server refused. */
