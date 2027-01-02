@@ -918,6 +918,17 @@ ${sslmodeLine}
         expect(() => load(query)).toThrow(message);
       });
 
+      // The conflict message quotes both values, and either may have been
+      // interpolated from a secret: only true and false get that far.
+      it.each([
+        ['the DSN option', '?allowPublicKeyRetrieval=hunter2', 'allowPublicKeyRetrieval = true', 'Valid values: true, false'],
+        ['the field', '?allowPublicKeyRetrieval=true', 'allowPublicKeyRetrieval = "hunter2"', 'Must be a boolean'],
+      ])('does not quote an invalid value of %s beside a valid one', (_label, query, fields, message) => {
+        const load = () => loadToml(`[[sources]]\nid = "db"\ndsn = "mysql://user:pass@localhost:3306/db${query}"\n${fields}`);
+        expect(load).toThrow(message);
+        expect(load).not.toThrow(/hunter2|conflicting/);
+      });
+
       it.each([
         ['the field', '', 'allowPublicKeyRetrieval = true', '?allowPublicKeyRetrieval=true'],
         ['the field beside sslmode', '', 'allowPublicKeyRetrieval = true\nsslmode = "disable"', '?allowPublicKeyRetrieval=true&sslmode=disable'],

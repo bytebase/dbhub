@@ -623,7 +623,7 @@ Sources define database connections. Each source represents a database that DBHu
 
   MySQL 8.0 and later check passwords with `caching_sha2_password` by default. Without TLS, that plugin sends the password encrypted with the server's RSA key, which the client first has to ask the server for. Nothing vouches for the key that comes back, so anyone on the network path can answer with their own and read the password. DBHub does not ask for the key unless this option is `true`, and the login fails with a message that names this option.
 
-  Prefer TLS. `sslmode = "require"` (or `verify-ca` / `verify-full`) needs no key exchange, and MySQL 8.0 and later accept TLS connections as installed. Set this option only where the server has no TLS and you trust the network between DBHub and the database, such as a database on the same machine.
+  Prefer TLS, which needs no key exchange. `sslmode = "verify-full"` (or `verify-ca`) also verifies the server's certificate, and that is what stops someone on the network path from posing as the server. `sslmode = "require"` encrypts the connection but accepts any certificate: it protects the password from someone who only listens, and it works with the self-signed certificate MySQL 8.0 and later create when installed. Set `allowPublicKeyRetrieval` only where the server has no TLS and you trust the network between DBHub and the database, such as a database on the same machine.
 
   **MySQL only.**
 

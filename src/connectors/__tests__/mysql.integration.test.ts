@@ -82,6 +82,7 @@ describe('MySQL Connector Integration Tests', () => {
       const { result, unhandled } = await settleWatchingRejections(() => new MySQLConnector().connect(dsn));
 
       expect(result.error).toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' });
+      expect(result.error.message).toContain('sslmode=verify-full');
       expect(result.error.message).toContain('sslmode=require');
       expect(result.error.message).toContain('allowPublicKeyRetrieval=true');
       // Neither a wrong password nor a server that is not there: the caller

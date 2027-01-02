@@ -38,13 +38,17 @@ export function mysqlOptions(
  * The login error mysql2 raises in place of fetching the key, said in terms
  * of what a source can set. The driver's own text names its options (`ssl`,
  * `serverPublicKey`), which are not DBHub's.
+ *
+ * Any TLS gets the login through, since the password then travels inside it.
+ * Only a verifying mode answers the attacker the refusal is about, one who
+ * can pose as the server: `require` accepts any certificate.
  */
 export function explainPublicKeyRefusal<T>(error: T): T {
   if (error instanceof Error && (error as { code?: unknown }).code === PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED) {
     error.message =
       "Checking this password (caching_sha2_password or sha256_password) needs the server's RSA public key, " +
       "and DBHub does not fetch it over a connection without TLS, where anyone on the network path could substitute their own key and read the password. " +
-      "Set sslmode=require (or verify-ca / verify-full) on this source. " +
+      "Use TLS on this source: sslmode=verify-full (or verify-ca) also checks who the server is, and sslmode=require encrypts without checking it. " +
       "If the server has no TLS and you trust the network, set allowPublicKeyRetrieval=true instead.";
   }
   return error;

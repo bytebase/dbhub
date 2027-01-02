@@ -160,10 +160,13 @@ export function checkDsnConflicts(source: SourceConfig, parsed: SourceDsn, prefi
 
 function checkQueryFields(source: SourceConfig, query: Map<string, string[]>, prefix: string): void {
   // A boolean, so `false` against a DSN that says `true` is a conflict too.
+  // Only the two values the option takes are compared and quoted: anything
+  // else is for mysqlOptions to reject without quoting it, since what stands
+  // in place of true or false may have been interpolated from a secret.
   for (const key of MYSQL_FIELDS) {
     const value = source[key];
     const param = query.get(key)?.[0];
-    if (value !== undefined && param !== undefined && String(value) !== param) {
+    if (typeof value === "boolean" && (param === "true" || param === "false") && String(value) !== param) {
       conflict(prefix, key, String(value), param);
     }
   }

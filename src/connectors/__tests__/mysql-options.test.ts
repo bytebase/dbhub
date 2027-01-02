@@ -37,7 +37,8 @@ describe('explainPublicKeyRefusal', () => {
 
     expect(explained).toBe(refusal);
     expect(explained).toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', fatal: true });
-    expect(explained.message).toContain('sslmode=require');
+    // The mode that checks the server comes first: require accepts any certificate.
+    expect(explained.message).toMatch(/sslmode=verify-full.*sslmode=require/);
     expect(explained.message).toContain('allowPublicKeyRetrieval=true');
     // The driver's own option names are not ones a source has.
     expect(explained.message).not.toContain('serverPublicKey');
