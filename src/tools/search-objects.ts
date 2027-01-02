@@ -38,33 +38,62 @@ export type SearchInput = z.input<typeof searchDatabaseObjectsInputSchema>;
 type Search = z.infer<typeof searchDatabaseObjectsInputSchema>;
 type Match = { name: string; schema?: string; table?: string };
 
+type NameMatcher = { test(name: string): boolean };
+
+const ANY = Symbol("%");
+const ONE = Symbol("_");
+
 /**
- * Convert SQL LIKE pattern to JavaScript regex
+ * Build a case-insensitive matcher for a SQL LIKE pattern
  * Supports % (any chars) and _ (single char), and a backslash before %, _ or
  * another backslash to match that character literally, as LIKE does by
  * default on PostgreSQL and MySQL (`order\_%` finds `order_items` but not
  * `orders`). A backslash before anything else is kept as is.
+ *
+ * Not a regex: several % would make it backtrack for a very long time.
  */
-function likePatternToRegex(pattern: string): RegExp {
-  const literal = (char: string) => char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i];
-    const next = pattern[i + 1];
+function likePatternToMatcher(pattern: string): NameMatcher {
+  const fold = (char: string) => char.toUpperCase().toLowerCase();
+  // Array.from splits by code point, so _ consumes a whole one.
+  const chars = Array.from(pattern);
+  const tokens: (string | symbol)[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    const next = chars[i + 1];
     if (char === "\\" && (next === "%" || next === "_" || next === "\\")) {
-      source += literal(next);
+      tokens.push(fold(next));
       i++;
-    } else if (char === "%") {
-      source += ".*";
-    } else if (char === "_") {
-      source += ".";
     } else {
-      source += literal(char);
+      tokens.push(char === "%" ? ANY : char === "_" ? ONE : fold(char));
     }
   }
 
-  // Wildcards include line breaks and _ consumes one Unicode code point.
-  return new RegExp(`^${source}$`, "isu");
+  return {
+    test(name) {
+      const text = Array.from(name);
+      let t = 0;
+      let p = 0;
+      let lastAny = -1;
+      let resume = 0;
+      while (t < text.length) {
+        if (tokens[p] === ANY) {
+          lastAny = p++;
+          resume = t;
+        } else if (tokens[p] === ONE || tokens[p] === fold(text[t])) {
+          p++;
+          t++;
+        } else if (lastAny >= 0) {
+          // Let the last % take one more character and retry from there.
+          p = lastAny + 1;
+          t = ++resume;
+        } else {
+          return false;
+        }
+      }
+      while (tokens[p] === ANY) p++;
+      return p === tokens.length;
+    },
+  };
 }
 
 async function resolveSchemas(connector: Connector, schema?: string): Promise<string[]> {
@@ -190,7 +219,7 @@ async function searchColumnsAndIndexes(
   connector: Connector,
   schema: string,
   search: Search,
-  pattern: RegExp,
+  pattern: NameMatcher,
   limit: number
 ) {
   const tables = await tablesForSearch(connector, schema, search);
@@ -254,7 +283,7 @@ async function searchObjects(connector: Connector, search: Search): Promise<Matc
   const schemas = await resolveSchemas(connector, search.schema);
   // Redis has no indexes. Listing its tables would sample the keyspace for nothing.
   if (type === "index" && connector.id === "redis") return [];
-  const pattern = likePatternToRegex(search.pattern);
+  const pattern = likePatternToMatcher(search.pattern);
   // Probe one extra match to detect truncation, but only fetch details for the page.
   const limit = search.limit + 1;
   if (type === "schema") {

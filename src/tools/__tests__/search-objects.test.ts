@@ -589,4 +589,13 @@ describe('search_objects', () => {
     const data = await search({ object_type: 'table', pattern });
     expect(data.results.map((row: { name: string }) => row.name)).toEqual(expected);
   });
+
+  it('matches a pattern with many % without backtracking', async () => {
+    const name = 'a'.repeat(48);
+    db.getTables.mockResolvedValue([name]);
+    const start = performance.now();
+    const data = await search({ object_type: 'table', pattern: `${'%a'.repeat(6)}%b` });
+    expect(data.results).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });
