@@ -43,6 +43,7 @@ describe("serverThreadIdStatement & resolveServerThreadId", () => {
 
     const rawConn = {
       threadId: 40001, // synthetic id from a handshake-terminating proxy
+      stream: {},
       query: vi.fn((sql: string, cb: (err: unknown, rows?: unknown) => void) => {
         expect(sql).toBe("SELECT CONNECTION_ID() AS id");
         cb(null, [{ id: 29 }]);
@@ -67,6 +68,7 @@ describe("serverThreadIdStatement & resolveServerThreadId", () => {
 
     const rawConn = {
       threadId: 77,
+      stream: {},
       query: vi.fn((_sql: string, cb: (err: unknown, rows?: unknown) => void) => {
         cb(new Error("permission denied"));
       }),
